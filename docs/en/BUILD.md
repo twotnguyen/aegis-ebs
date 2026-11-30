@@ -12,7 +12,7 @@ CI runs exactly these commands on `ubuntu-latest` — see [`.github/workflows/ci
 | Step | Estimated time |
 |---|---|
 | Install JDK 24+ + Maven + Node 26 + sqlite3 | 5–10 minutes |
-| First `mvn -B -ntp verify` (dependency download + 399 tests across the reactor) | 5–10 minutes |
+| First `mvn -B -ntp verify` (dependency download + 401 tests across the reactor) | 5–10 minutes |
 | `npm ci && npm run build && npm test` (dashboard, 22 tests) | 1–2 minutes |
 | `scripts/initdb.sh` (26 tables) + `scripts/gen-server-cert.sh` | < 5 seconds |
 | Server smoke test (demo world seeded with 480 devices) | < 1 minute |
@@ -62,7 +62,7 @@ Work through the steps in order; each has a **verification gate** — proceed on
   ```bash
   mvn -B -ntp verify
   ```
-  **Gate:** `BUILD SUCCESS`; **399 Java tests, 0 failures/errors** (table in §3; `UnicastFallbackTest` skips 1 test on hosts with working multicast, e.g. CI Linux).
+  **Gate:** `BUILD SUCCESS`; **401 Java tests, 0 failures/errors** (table in §3; `UnicastFallbackTest` skips 1 test on hosts with working multicast, e.g. CI Linux).
   All tests run headless — no display/X server needed.
 - [ ] **Step 3 — Dashboard** (~1–2 minutes):
   ```bash
@@ -215,11 +215,11 @@ when the `~/.m2` jars are old** — results will silently diverge from the worki
 | aegis-protocol | `mvn -B -ntp -pl aegis-protocol test` | 57 (FrameCodec fixture/stream/validation + timestamp) |
 | aegis-core | `mvn -B -ntp -pl aegis-core -am test` | 76 (AckLedger, RetryPolicy, DedupIndex, RBAC, TargetResolver, PriorityScheduler) |
 | aegis-persistence | `mvn -B -ntp -pl aegis-persistence -am test` | 59 (Db pragmas/WAL, MigrationRunner 26 tables, TransactionalPublisher, RecoveryScanner, repos, peer-review fixes) |
-| aegis-server | `mvn -B -ntp -pl aegis-server -am test` | 93 (unit + FanoutEngine + TlsLoopbackIntegration + ServerSecurityFixes + UDP channels, admin commands, RMI, rate limit, CAP/HTTP) |
+| aegis-server | `mvn -B -ntp -pl aegis-server -am test` | 95 (unit + FanoutEngine + TlsLoopbackIntegration + ServerSecurityFixes + UDP channels, admin commands, RMI, rate limit, CAP/HTTP) |
 | aegis-client | `mvn -B -ntp -pl aegis-client -am test` | 56 (AlertRecord, ClientConfig, InboxStore, AlertClientEngine, TLS smoke, signed MulticastWakeup) |
 | aegis-simulator | `mvn -B -ntp -pl aegis-simulator -am test` | 20 (SimulatorConfig, deterministic FaultInjector, SimAgent, stats) |
 | aegis-network-lab | `mvn -B -ntp -pl aegis-network-lab -am test` | 38 (UDP discovery trust gate, multicast hint, benchmark, HintSigner Ed25519, AlertArchive) |
-| **Whole reactor** | `mvn -B -ntp verify` (or `./scripts/test.sh`) | **399** (log: `docs/evidence/verify/verify-2026-12-01.log`; older archive: 347) |
+| **Whole reactor** | `mvn -B -ntp verify` (or `./scripts/test.sh`) | **401** (log: `docs/evidence/verify/verify-2026-12-01.log`; older archive: 347) |
 | aegis-dashboard | `cd aegis-dashboard && npm test` | 22 (`node --test test/logic.test.js test/i18n.test.js`) |
 | scripts (offline) | `python3 scripts/test-task2.py && python3 scripts/test-admin-bridge.py` | 17 (7 script + 10 bridge) |
 

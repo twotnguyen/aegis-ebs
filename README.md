@@ -42,13 +42,13 @@ Modular monolith Java, 4 plane: **command** (dashboard/operator) · **delivery**
 | `aegis-protocol` | EBSP/2.0: framing length-prefix + DTO + validation | 57 |
 | `aegis-core` | AckLedger, RetryPolicy, DedupIndex, ScopedRBAC, TargetResolver, PriorityScheduler | 76 |
 | `aegis-persistence` | SQLite WAL, migration 26 bảng, transactional publish (outbox), recovery | 59 |
-| `aegis-server` | TLS gateway, auth/RBAC, incident/alert, fanout, ACK/retry, sync, recovery, audit/metrics, WS status | 93 |
+| `aegis-server` | TLS gateway, auth/RBAC, incident/alert, fanout, ACK/retry, sync, recovery, audit/metrics, WS status | 95 |
 | `aegis-client` | JavaFX desktop, durable inbox, ACK 2 tầng, reconnect, popup | 56 |
 | `aegis-simulator` | Headless 100-agent smoke (200 alert), fault injection; chấp nhận 1–1000 agent | 20 |
 | `aegis-network-lab` | UDP discovery + trust gate, multicast ALERT_HINT, benchmark TCP vs multicast | 38 |
 | `aegis-dashboard` | Web Vite + Three.js 3D twin, timeline/chaos/reports/funnel (Node) | 22 |
 
-**Tổng hiện tại: 399 test Java (0 failure/error) + 22 test dashboard = 421** (surefire XML + `node --test` sau lần verify cuối; bản evidence lưu trữ `docs/evidence/verify/` ghi 347 Java/20 dashboard của lần chạy cũ — xem `docs/BUILD.md`). Cổng: TLS `9443` · WS status `9444` · bridge Operator `9445` · RMI stats `9446` (loopback) · HTTP CAP/metrics `9447` · UDP discovery `9999` · multicast `239.10.10.10:9998` · Vite `5173`.
+**Tổng hiện tại: 401 test Java (0 failure/error) + 22 test dashboard = 423** (surefire XML + `node --test` sau lần verify cuối; bản evidence lưu trữ `docs/evidence/verify/` ghi 347 Java/20 dashboard của lần chạy cũ — xem `docs/BUILD.md`). Cổng: TLS `9443` · WS status `9444` · bridge Operator `9445` · RMI stats `9446` (loopback) · HTTP CAP/metrics `9447` · UDP discovery `9999` · multicast `239.10.10.10:9998` · Vite `5173`.
 
 ## 3. Công nghệ
 
@@ -92,7 +92,7 @@ Trên cmd/PowerShell gõ `run.cmd`. Wrapper gọi `scripts/demo-web.sh` nên kh�
 1. **Mac:** `./run` (server + bridge + dashboard). Banner in ra `multicast : 239.10.10.10:9998` và `discovery : udp :9999`.
 2. Chép **`certs/aegis-truststore.p12`** từ Mac sang cùng đường dẫn trong repo trên PC. File này chỉ chứa cert công khai, không chứa khóa.
 3. **PC:** `run.cmd client DEV-A-F05-B-01 auto`. Client tự tìm server qua UDP và join nhóm multicast.
-4. Publish trên dashboard. Dòng **Fast channel** trên PC tăng `hints`/`SYNC woken`, rồi popup hiện ra.
+4. Publish trên dashboard. Popup hiện ra (bấm **Acknowledge** ngay trên popup để gửi `ACK_USER`), dòng **Fast channel** trên PC tăng `signed hints`. `SYNC woken` thường đứng ở 0 vì TLS push tới trước hint; nó chỉ tăng khi push bị trễ hoặc mất, đúng vai trò "đánh thức" của multicast.
 
 Lần đầu Windows hỏi tường lửa cho Java: chọn **Private network**. Wi-Fi chặn multicast hoặc broadcast thì dùng `run.cmd client DEV-A-F05-B-01 <IP-Mac>`; cảnh báo vẫn đến qua TLS push. Tắt hai kênh UDP ở server: `--no-multicast` / `--no-discovery`; ép NIC: `--multicast-if en0`.
 
@@ -117,7 +117,7 @@ brew install maven          # Java 24+ (Temurin), Maven 3.10
 ### Build + test + DB
 ```bash
 bash scripts/dev.sh            # mvn -DskipTests package
-bash scripts/test.sh           # mvn test  (399 test Java)
+bash scripts/test.sh           # mvn test  (401 test Java)
 bash scripts/initdb.sh         # tạo aegis.db: 26 bảng, foreign_key_check sạch
 ```
 

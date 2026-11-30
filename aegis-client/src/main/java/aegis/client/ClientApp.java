@@ -15,6 +15,7 @@ import javafx.geometry.Insets;
 import javafx.scene.Scene;
 import javafx.scene.control.Alert;
 import javafx.scene.control.Button;
+import javafx.scene.control.ButtonBar;
 import javafx.scene.control.ButtonType;
 import javafx.scene.control.CheckBox;
 import javafx.scene.control.Label;
@@ -51,6 +52,9 @@ import java.util.Random;
 public class ClientApp extends Application {
 
   /** Table row wrapper so ACK state updates without rebuilding the record. */
+  private static final ButtonType ACKNOWLEDGE = new ButtonType("Acknowledge", ButtonBar.ButtonData.OK_DONE);
+  private static final ButtonType LATER = new ButtonType("Later", ButtonBar.ButtonData.CANCEL_CLOSE);
+
   static final class AlertRow {
     final StringProperty alertId = new SimpleStringProperty();
     final StringProperty revision = new SimpleStringProperty();
@@ -107,6 +111,7 @@ public class ClientApp extends Application {
     statusLabel.setStyle("-fx-padding:6 12 6 12;-fx-font-size:13;");
     channelLabel = new Label();
     channelLabel.setStyle("-fx-padding:0 12 6 12;-fx-font-size:12;-fx-text-fill:#455a64;");
+    channelLabel.setWrapText(true);
     startMulticastWakeup();
 
     table = new TableView<>(rows);
@@ -255,7 +260,8 @@ public class ClientApp extends Application {
       if (!fresh) return; // duplicates/stale never redisplay
       Platform.runLater(() -> {
         rows.removeIf(r -> r.alertId.get().equals(alert.alertId()));
-        rows.add(0, new AlertRow(alert, false));
+        AlertRow row = new AlertRow(alert, false);
+        rows.add(0, row);
         if (soundBox.isSelected()) {
           try { Toolkit.getDefaultToolkit().beep(); } catch (Throwable ignored) { }
         }
@@ -264,10 +270,14 @@ public class ClientApp extends Application {
                 + "Alert: " + alert.alertId() + " rev " + alert.revision()
                 + " | Priority: " + alert.priority() + " | Category: " + alert.category()
                 + "\nExpires: " + (alert.expiresAt() == null ? "—" : alert.expiresAt())
-                + "\n\nThis is a SIMULATION. Press Acknowledge to record a user acknowledgement.",
-            ButtonType.OK);
+                + "\n\nThis is a SIMULATION. Acknowledge records a human acknowledgement (ACK_USER).",
+            ACKNOWLEDGE, LATER);
         popup.setTitle("SIMULATION — Emergency Alert");
         popup.setHeaderText("⚠ SIMULATION / TRAINING — " + alert.title());
+        // Same human gesture as the main-window button; "Later" leaves it unacknowledged.
+        popup.resultProperty().addListener((obs, was, choice) -> {
+          if (choice == ACKNOWLEDGE && engine.ackUser(alert.alertId(), cfg.userId())) row.userAcked.set(true);
+        });
         popup.show();
       });
     }

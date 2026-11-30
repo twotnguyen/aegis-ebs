@@ -39,4 +39,30 @@ class AuthRateLimiterTest {
     for (int i = 0; i < 3; i++) limiter.recordFailure(a);
     assertFalse(limiter.allowed(a));
   }
+
+  @Test
+  void onlyFailingSourcesAreTrackedAndRecoveredOnesAreForgotten() throws Exception {
+    InetAddress ok = InetAddress.getByName("10.0.0.7");
+    InetAddress bad = InetAddress.getByName("10.0.0.8");
+    assertTrue(limiter.allowed(ok));
+    assertEquals(0, limiter.retryAfterSeconds(ok));
+    assertEquals(0, limiter.trackedSources(), "successful logins keep no state");
+    limiter.recordFailure(bad);
+    assertEquals(1, limiter.trackedSources());
+    now.addAndGet(1_000_000_000L); // refilled back to capacity
+    assertTrue(limiter.allowed(bad));
+    assertEquals(0, limiter.trackedSources(), "a fully recovered source is dropped");
+  }
+
+  @Test
+  void trackedTableIsBoundedUnderManySourceAddresses() throws Exception {
+    AuthRateLimiter small = new AuthRateLimiter(3, 1000, now::get, 4);
+    for (int i = 0; i < 4; i++) small.recordFailure(InetAddress.getByName("10.1.0." + i));
+    now.addAndGet(3_000_000_000L); // the first four have fully recovered but never came back
+    for (int i = 0; i < 4; i++) small.recordFailure(InetAddress.getByName("10.2.0." + i));
+    assertTrue(small.trackedSources() <= 4, "recovered sources are pruned when the cap is hit");
+    small.recordFailure(InetAddress.getByName("10.2.0.0"));
+    small.recordFailure(InetAddress.getByName("10.2.0.0"));
+    assertFalse(small.allowed(InetAddress.getByName("10.2.0.0")), "an active guesser stays throttled");
+  }
 }

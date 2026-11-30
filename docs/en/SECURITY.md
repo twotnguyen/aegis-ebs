@@ -406,7 +406,7 @@ Status: **Met** ✅ · **Partial/demo** 🟡 · **Designed (awaiting gateway)** 
 
 ## 8. Security limitations & unfinished work (honest)
 
-1. 🔧 **No per-second wire frame quota yet.** In place: auth gate, pre-auth TTL, `maxConnections`, and per-IP `RATE_LIMITED` on failed logins (`AuthRateLimiter`). The rate limiter's IP table is not pruned periodically (acceptable at LAN scale).
+1. 🔧 **No per-second wire frame quota yet.** In place: auth gate, pre-auth TTL, `maxConnections`, and per-IP `RATE_LIMITED` on failed logins (`AuthRateLimiter`). The rate limiter keeps only sources with recent failures, forgets fully recovered ones, and prunes itself at 10,000 entries.
 2. 🔧 **Absolute session TTL** and sessionId renewal on privilege change are not implemented (only heartbeat/suspect exists).
 3. 🟡 **Demo Argon2id parameters (16 MiB) below OWASP recommendation (19 MiB).** Must be raised for production.
 4. ✅ **`StreamReadConstraints` is explicit** in `FrameCodecImpl` (depth 32, max string 64 KiB) alongside the 64 KiB frame cap.
