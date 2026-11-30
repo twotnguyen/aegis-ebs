@@ -8,7 +8,7 @@
 
 Demo được chiếu đồng thời trên ba màn hình, mỗi màn hình một vai trò, để phân biệt rõ ai quan sát, ai nhận cảnh báo, ai điều hành. Ba vai trò dùng chung một server TLS (`9443`), một status feed (`ws://localhost:9444`) và một HTTP bridge (`http://localhost:9445`); khởi động bằng `bash scripts/demo-web.sh` hoặc các lệnh thủ công trong `docs/USER-GUIDE.md`.
 
-Số liệu hiện tại (không suy diễn thêm): 361 test Java (1 skipped) + 22 test dashboard, CI (`.github/workflows/ci.yml`), benchmark 100 client, chaos C01–C05, digital twin footprints 72×50 m, i18n 299 key. Không đưa số liệu mới vào luồng demo.
+Số liệu hiện tại (không suy diễn thêm): 399 test Java + 22 test dashboard, CI (`.github/workflows/ci.yml`), benchmark 100 client, chaos C01–C05, digital twin footprints 72×50 m, i18n 299 key. Không đưa số liệu mới vào luồng demo.
 
 ## 2. Ba vai trò
 
@@ -16,13 +16,13 @@ Số liệu hiện tại (không suy diễn thêm): 361 test Java (1 skipped) + 
 |---|---|---|---|
 | **3D twin** | Dashboard Three.js, `http://localhost:5173`, tab **Twin** | Màn hình nhìn: zone đổi màu theo severity, timeline/replay, chaos panel, reports, delivery funnel; click tầng để fly-to/cutaway/explode. | Không phát, duyệt hay hủy lệnh. |
 | **Zone client** | JavaFX desktop, ví dụ thiết bị `DEV-A-F05-B-01` | Nhận `ALERT_PUSH` đúng zone đích; lưu durable inbox (SQLite WAL) rồi gửi `ACK_RECEIVED`; popup + beep; người bấm **Acknowledge** gửi `ACK_USER` kèm `userId`. | Không nhận alert của zone khác; không tự suy `ACK_USER` từ `ACK_RECEIVED`; không publish. |
-| **Admin console** | Tab **Admin** trên dashboard (HTTP bridge mở rộng `http://localhost:9445`) | Giám sát fleet/trạng thái; duyệt hoặc chỉnh grant `PUBLISH` trong bảng `role_grants`; đọc log `audit_events` (actor, action, scope, outcome, correlationId) qua bridge mở rộng. | Không sửa bản tin đang phân phối; scope luôn lấy từ DB, không tin payload client. |
+| **Admin console** | Tab **Admin** trên dashboard (HTTP bridge mở rộng `http://localhost:9445`) | Giám sát fleet/trạng thái; duyệt hoặc thu hồi grant `PUBLISH` bằng lệnh server `ADMIN_GRANT_APPROVE`/`ADMIN_GRANT_REVOKE` (chỉ `SYSTEM_ADMIN`; grant + audit trong một transaction); đọc log `audit_events` (actor, action, scope, outcome, correlationId) qua bridge mở rộng. | Không sửa bản tin đang phân phối; scope luôn lấy từ DB, không tin payload client. |
 
-Ghi chú: grant `PUBLISH` và log audit dùng đúng hai bảng có sẵn `role_grants` và `audit_events` (xem `docs/ERD.md`). Việc "duyệt/chỉnh grant" và "đọc audit qua bridge mở rộng" là lựa chọn của mô hình demo, không phải bảng hay cột mới. Mọi mutation Admin bắt buộc có `operator` là `SYSTEM_ADMIN` đang bật; `actor_id` trong audit là ID người thật, không phải chuỗi do client tự khai. Bridge mặc định chỉ bind loopback; nếu mở rộng ra Tailscale phải giới hạn bằng ACL và chuyển sang API có xác thực đầy đủ trước khi dùng ngoài lab.
+Ghi chú: grant `PUBLISH` và log audit dùng đúng hai bảng có sẵn `role_grants` và `audit_events` (xem `docs/ERD.md`). Duyệt/thu hồi grant là lệnh EBSP do server thực thi; bridge chỉ chuyển tiếp qua phiên TLS của admin, không ghi thẳng SQLite. Không có bảng hay cột mới. Mọi mutation Admin bắt buộc có `operator` là `SYSTEM_ADMIN` đang bật; `actor_id` trong audit là ID người thật, không phải chuỗi do client tự khai. Bridge mặc định chỉ bind loopback; nếu mở rộng ra Tailscale phải giới hạn bằng ACL và chuyển sang API có xác thực đầy đủ trước khi dùng ngoài lab.
 
 ## 3. Luồng demo 5 bước
 
-**Bước 1 — Admin duyệt grant PUBLISH.** Đăng nhập `admin/admin-demo-secret` (SYSTEM_ADMIN), mở tab **Admin**. Trong bảng `role_grants`, duyệt hoặc chỉnh grant `PUBLISH` cho `secops` (building) và/hoặc `floor7` (floor 7). Scope được suy từ DB. Nếu chưa có grant hợp lệ, lệnh publish của operator trả `DENIED` / `INVALID_SCOPE` và vẫn ghi audit.
+**Bước 1 — Admin duyệt grant PUBLISH.** Đăng nhập `admin/admin-demo-secret` (SYSTEM_ADMIN), mở tab **Admin**. Duyệt hoặc thu hồi grant `PUBLISH` cho `secops` (building) và/hoặc `floor7` (floor 7). Scope được suy từ DB. Nếu chưa có grant hợp lệ, lệnh publish của operator trả `DENIED` / `INVALID_SCOPE` và vẫn ghi audit.
 
 **Bước 2 — Operator publish F05-B.** Operator gửi `ALERT_CREATE` rồi `ALERT_PUBLISH` với `requestId` idempotent; target snapshot là zone `F05-B` (tầng 5, zone B), bất biến sau khi activate. Server kiểm RBAC từ `role_grants`, rồi fanout `ALERT_PUSH` tới các device trong zone theo priority (CRITICAL trước).
 

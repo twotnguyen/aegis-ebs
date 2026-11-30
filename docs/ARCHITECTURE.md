@@ -35,13 +35,13 @@ Blueprint §6.3 đề xuất cây package tham chiếu; repository hiện thực
 | `aegis-protocol` | Java, Jackson | Hợp đồng wire EBSP/2.0: `FrameCodec`, `Envelope`, `MessageType`, `Priority`, `Role`; framing length-prefix, validation. |
 | `aegis-core` | Java (thuần, không I/O) | Logic dùng chung hai phía server/client: `ScopedRBAC`, `TargetResolver`, `PriorityScheduler`, `RetryPolicy`, `DedupIndex`, `AckLedger`, `Grants`. |
 | `aegis-persistence` | Java, sqlite-jdbc | `Db` (WAL + pragmas), `MigrationRunner` (001 + 002), các repo, `TransactionalPublisher`, `RecoveryScanner`, `DeliveryEnqueuer`. |
-| `aegis-server` | Java, SLF4J/Logback, Argon2-jvm | Gateway TLS, `ClientSession`, `SessionRegistry`, `BoundedWriterQueue`, `FanoutEngine`, `AuthService`/`RbacService`, `AlertService`, `IncidentService`, `SyncService`, `AuditService`, `MetricsRegistry`, `StatusNotifier`, `ServerStore`. |
-| `aegis-client` | Java, JavaFX, sqlite-jdbc | Device client / operator UI: `AlertClientEngine` (headless engine), `InboxStore` (inbox bền vững), `ClientApp` (JavaFX), `TlsSupport`, reconnect + ACK. |
+| `aegis-server` | Java, SLF4J/Logback, Argon2-jvm | Gateway TLS, `ClientSession`, `SessionRegistry`, `BoundedWriterQueue`, `FanoutEngine`, `AuthService`/`RbacService`, `AlertService`, `IncidentService`, `SyncService`, `AuditService`, `MetricsRegistry`, `StatusNotifier`, `ServerStore`; `AdminService` (lệnh duyệt/thu hồi grant), `AuthRateLimiter`, `HttpApiServer` + `CapXml` (CAP 1.2, Prometheus), `EbsStatsServer` (RMI chỉ đọc). |
+| `aegis-client` | Java, JavaFX, sqlite-jdbc | Device client / operator UI: `AlertClientEngine` (headless engine), `InboxStore` (inbox bền vững), `ClientApp` (JavaFX), `TlsSupport`, reconnect + ACK; `MulticastWakeup` (nhận hint đã ký → SYNC), tự tìm server bằng `--host auto`. |
 | `aegis-simulator` | Java | Tác nhân thiết bị headless số lượng lớn (mục tiêu 100 client bắt buộc, 200–500 mở rộng) + fault injection, chạy ở chế độ simulation tường minh. |
-| `aegis-network-lab` | Java | UDP discovery (`DiscoveryServer`/`DiscoveryClient`), multicast/unicast hint (`MulticastHintPublisher`/`Subscriber`, `UnicastHintPublisher`/`Subscriber`), TLS lab (`LabTlsServer`/`LabTlsClient`), benchmark (`FanoutBenchmark`). |
+| `aegis-network-lab` | Java | UDP discovery (`DiscoveryServer`/`DiscoveryClient`), multicast/unicast hint (`MulticastHintPublisher`/`Subscriber`, `UnicastHintPublisher`/`Subscriber`), TLS lab (`LabTlsServer`/`LabTlsClient`), benchmark (`FanoutBenchmark`), `HintSigner` (Ed25519), `AlertArchive` (Bài 6, `ObjectOutputStream` có filter). Server và client dùng lại các lớp này trên luồng chính. |
 | `aegis-dashboard` | Node, Vite, Three.js | Digital twin web 2D/3D; client tham chiếu của feed `status/1` (`src/data.js`, `src/ws.js`); không phải backend thứ hai. |
 
-Quan hệ phụ thuộc Maven: `protocol ← core ← {persistence, server, client, simulator}`; `server ← {protocol, core, persistence}`; `network-lab ← protocol`. Dashboard độc lập (Node), chỉ giao tiếp qua WebSocket `status/1`.
+Quan hệ phụ thuộc Maven: `protocol ← core ← {persistence, server, client, simulator}`; `server ← {protocol, core, persistence}`; `network-lab ← protocol`; `{server, client} ← network-lab` (discovery, multicast, chữ ký hint). Dashboard độc lập (Node), chỉ giao tiếp qua WebSocket `status/1`.
 
 ---
 
@@ -63,7 +63,7 @@ Chịu trách nhiệm **nguồn sự thật bền vững và đo lường**: SQL
 
 ### 2.4 Discovery & Experiment plane — mặt phẳng khám phá và thực nghiệm
 
-Chịu trách nhiệm **khám phá server và thực nghiệm mạng có kiểm soát** trên LAN demo cô lập: UDP `DISCOVER_EBS` cổng 9999 (nonce, protocolVersion, clientType; phản hồi chứa serverId, host, tlsPort, nonce echo) và multicast `ALERT_HINT` tới nhóm `239.10.10.10:9998` (nhóm administratively-scoped). Cả hai đều **không được tin cậy**: hint chỉ kích hoạt `SYNC_REQUEST` qua TLS; client luôn xác minh danh tính server bằng truststore trước khi xác thực. Chaos lab (drop/delay ACK, duplicate, force disconnect, reorder ở tầng mô phỏng message, restart server) chạy qua simulator và các adapter của gateway, có seed để tái lập deterministically.
+Chịu trách nhiệm **khám phá server và thực nghiệm mạng có kiểm soát** trên LAN demo cô lập: UDP `DISCOVER_EBS` cổng 9999 (nonce, protocolVersion, clientType; phản hồi chứa serverId, host, tlsPort, nonce echo) và multicast `ALERT_HINT` tới nhóm `239.10.10.10:9998` (nhóm administratively-scoped). Server bật cả hai mặc định (`ServerMain`; tắt bằng `--no-multicast`/`--no-discovery`) và phát đúng 1 hint cho mỗi lần publish/update. Cả hai đều **không được tin cậy**: hint được ký Ed25519 và chỉ kích hoạt `SYNC_REQUEST` qua TLS; client luôn xác minh danh tính server bằng truststore trước khi xác thực. Chaos lab (drop/delay ACK, duplicate, force disconnect, reorder ở tầng mô phỏng message, restart server) chạy qua simulator và các adapter của gateway, có seed để tái lập deterministically.
 
 ### 2.5 Sơ đồ tổng hợp bốn mặt phẳng
 
@@ -155,16 +155,19 @@ flowchart LR
 | 9443 | TCP + TLS | EBSP/2.0: handshake, lệnh operator, ALERT_PUSH/CANCEL_PUSH, ACK, SYNC, HEARTBEAT, STATUS_SUBSCRIBE | Xác thực hai chiều qua truststore + credential; kênh chính duy nhất |
 | 9444 | TCP + WebSocket | Feed `status/1` cho dashboard: `STATUS_SNAPSHOT` / `STATUS_DELTA` | Chỉ đọc; cầu nối từ trạng thái EBSP của server |
 | 9999 | UDP | `DISCOVER_EBS` / phản hồi discovery (serverId, host, tlsPort, nonce echo) | Không tin cậy; chỉ là gợi ý tìm server |
-| 9998 | UDP multicast, nhóm `239.10.10.10` | `ALERT_HINT {alertId, revision, serverId}` | Không tin cậy; advisory, không hiển thị trực tiếp |
+| 9998 | UDP multicast, nhóm `239.10.10.10` (TTL 1) | `ALERT_HINT {alertId, revision, serverId, issuedAt, sig}` | Không tin cậy; chữ ký Ed25519 kiểm bằng khóa nhận qua TLS; advisory, không hiển thị trực tiếp |
+| 9445 | TCP + HTTP (loopback) | Bridge Python `scripts/web-operator-bridge.py` cho tab Operator/Admin của dashboard; chuyển lệnh qua phiên TLS 9443 | Chỉ phục vụ dashboard cục bộ |
+| 9446 | TCP, Java RMI (loopback) | `EbsStatsService` chỉ đọc (tổng quan, alert đang hoạt động, audit gần nhất) — Bài 9 | Chỉ `127.0.0.1`; client có `ObjectInputFilter` |
+| 9447 | TCP + HTTP | `/cap/active` (Atom), `/cap/{id}.xml` (CAP 1.2), `/metrics` (Prometheus), `/healthz` | Chỉ đọc; GET/HEAD |
 | 5173 | TCP + HTTP | Vite dev server của dashboard (chỉ môi trường phát triển) | Không phải kênh nghiệp vụ |
 
-Cấu hình mặc định của server (`ServerConfig`): `tlsPort=9443`, `wsPort=9444`, `buildingId="AEGIS-BLD-A"`, heartbeat 10 s / suspect sau 3 lần lỡ, retry nền 3 s tối đa 3 lần, hàng đợi writer 256, gom batch status 500 ms, Argon2id (iterations=2, memory=16 MiB, parallelism=1). Cổng có thể đặt 0 (ephemeral) trong kiểm thử.
+Cấu hình mặc định của server (`ServerConfig`): `tlsPort=9443`, `wsPort=9444`, `buildingId="AEGIS-BLD-A"`, tối đa 512 kết nối, phiên chưa xác thực bị đóng sau 10 s, heartbeat 10 s / suspect sau 3 lần lỡ, retry nền 3 s tối đa 3 lần, hàng đợi writer 256, gom batch status 500 ms, Argon2id (iterations=2, memory=16 MiB, parallelism=1). Cổng có thể đặt 0 (ephemeral) trong kiểm thử. Multicast, discovery, RMI và HTTP tắt trong builder (để test cô lập) nhưng `ServerMain` bật mặc định: `--multicast-group/--multicast-port/--multicast-if`, `--discovery-port`, `--rmi-port` (9446), `--http-port` (9447), cùng các cờ `--no-*` tương ứng.
 
 ### 3.3 Ghi chú triển khai
 
 - **Một server, một file DB.** Toàn bộ trạng thái bền vững nằm trong `aegis.db` (SQLite WAL) trên cùng host server; không có backend thứ hai cho dashboard.
 - **Simulator bắt buộc chạy chế độ simulation tường minh**, dùng credential phi sản xuất và định danh chỉ dành cho kiểm thử; UI và nội dung luôn hiển thị dấu SIMULATION / TRAINING. Cờ `simulation` trong payload **không phải ranh giới bảo mật** — demo mode của server và allowlist thiết bị riêng mới là kiểm soát bảo mật.
-- **Multicast cần LAN thật hỗ trợ multicast** (đặt TTL/interface, rate limit, mặc định tắt ngoài lab kiểm soát); multicast qua tunnel kiểu Tailscale thường thất bại. Trên một host macOS duy nhất, dùng fallback unicast (`UnicastHintPublisher` / `UnicastHintSubscriber`) để demo hint bus.
+- **Multicast cần LAN thật hỗ trợ multicast** (TTL 1, chọn interface bằng `--multicast-if`; tắt bằng `--no-multicast` ngoài lab kiểm soát); multicast qua tunnel kiểu Tailscale thường thất bại. Khi multicast không tới được, TLS push + ACK/retry vẫn giao đủ. Trên một host macOS duy nhất, dùng fallback unicast (`UnicastHintPublisher` / `UnicastHintSubscriber`) để demo hint bus.
 - **Dashboard** là ứng dụng web (Vite + Three.js) render digital twin từ feed `status/1`; không mở backend riêng. Client dashboard có backoff reconnect 1 s → 15 s + jitter và chế độ MOCK sau 3 lần kết nối thất bại (badge `MOCK FEED`), tự chuyển về LIVE khi nối lại được server.
 - Không điều khiển thiết bị vật lý thật (còi, thang máy, cửa, khóa); kịch bản chỉ tác động các client demo được cấp quyền.
 
@@ -361,9 +364,11 @@ sequenceDiagram
 1. **TLS truststore** xác minh danh tính server (không trust-all trong default production/demo); không gửi mật khẩu / device secret tới server chưa xác minh; xác thực phiên sau TLS.
 2. **Argon2id** cho password operator và credential thiết bị (`Argon2idHasher`); thiết bị disabled không thể xác thực; rotate/revoke theo yêu cầu.
 3. **RBAC theo scope** (`role_grants`): SYSTEM_ADMIN mọi nơi; SECURITY_OPERATOR trong building được cấp; FLOOR_MANAGER chỉ trong floor được cấp; scope suy từ DB, không từ payload client.
-4. **UDP/multicast không tin cậy**: discovery response không được tin chỉ vì đến từ LAN; hint chỉ kích hoạt sync qua TLS đã xác thực.
+4. **UDP/multicast không tin cậy**: discovery response không được tin chỉ vì đến từ LAN; hint phải có chữ ký Ed25519 hợp lệ (khóa nhận qua TLS, cửa sổ 30 s) và cũng chỉ kích hoạt sync qua TLS đã xác thực.
 5. **Simulation marking** bắt buộc trên UI/nội dung; cờ `simulation` không phải ranh giới bảo mật — demo mode + allowlist thiết bị mới là kiểm soát.
 6. Không secrets trong log; lỗi control plane dùng typed error code + correlationId + chi tiết đã sanitize (NFR-016/017).
+7. **Chống dò mật khẩu**: `AuthRateLimiter` (token bucket theo IP, chỉ tính lần sai) trả `RATE_LIMITED` trước khi chạy Argon2id.
+8. **Bề mặt quan sát chỉ đọc**: HTTP 9447 không có thao tác ghi; RMI 9446 chỉ nghe loopback, chỉ có hàm đọc.
 
 ---
 

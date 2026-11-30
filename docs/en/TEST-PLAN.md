@@ -22,6 +22,17 @@ Run unit tests: `mvn -q test` (whole reactor). Surefire XML in target/surefire-r
 | T-28 | secrets in logs | aegis-server | log scan |
 | T-29 | deterministic chaos | aegis-simulator | seeded run |
 | T-30 | fresh install | scripts/README | boot <30min |
+## Additional tests beyond the acceptance matrix (2026-12)
+| Feature | Test | Verifies |
+|---|---|---|
+| Multicast + discovery on the main path (Lessons 7, 8) | `UdpChannelsIntegrationTest` | Real server: broadcast discovery returns IP/TLS port; publish sends exactly one validly signed hint |
+| Ed25519 hint signatures | `HintSignerTest`, `MulticastWakeupTest`, `ClientEngineTest` | Unsigned, foreign-key, tampered, >30 s skewed or pre-auth hints are dropped without a SYNC |
+| Lesson 6 — `ObjectOutputStream` | `AlertArchiveTest` | Socket round trip; classes outside the allow-list fail with `InvalidClassException` |
+| Lesson 9 — RMI | `RmiStatsIntegrationTest` | Real registry lookup; CLI in a separate JVM with an `ObjectInputFilter` |
+| Server-side admin commands | `AdminCommandsIntegrationTest` | `SYSTEM_ADMIN` only; grant effective on the next command, revoke immediate; audit in the same transaction |
+| Password-guessing throttle | `AuthRateLimiterTest`, `AuthRateLimitIntegrationTest` | 11th failure returns `RATE_LIMITED` even with the right password; correct logins cost no token |
+| CAP 1.2 + HTTP | `CapXmlTest`, `HttpApiIntegrationTest` | `Alert`/`Update`/`Cancel` XML valid against the official `CAP-v1.2.xsd`; `/cap/*`, `/metrics`, `/healthz`, 405 on POST |
+| Bridge admin forwarding | `scripts/test-admin-bridge.py` | Bridge sends `ADMIN_GRANT_*` over the TLS session and handles server errors/disconnects |
 ## Chaos C01–C16 (blueprint §12)
 C01 drop ACK · C02 delay ACK · C03 duplicate · C04 disconnect 20% · C05 reconnect · C06 kill after commit · C07 kill after write · C08 unauthorized · C09 fake cert · C10 oversize fuzz · C11 priority burst · C12 cancel offline · C13 forged UDP · C14 multicast block · C15 SQLite contention · C16 slow client.
 

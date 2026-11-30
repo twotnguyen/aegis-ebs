@@ -114,6 +114,8 @@ Môn học yêu cầu hiểu **I/O byte stream** và framing thủ công (`DataI
 | Phương án | Lý do không chọn |
 |---|---|
 | **Java `ObjectOutputStream`/Serializable** | Chỉ JVM đọc được; rủi ro deserialization gadget; không schema tường minh; khó chặn kích thước trước cấp phát. |
+
+> **Ghi chú 2026-12:** Bài 6 vẫn được hiện thực, nhưng tách khỏi kênh chính: `AlertArchive` (aegis-network-lab) gửi `ArrayList<AlertContent>` bằng `ObjectOutputStream`, bên nhận bật `ObjectInputFilter` allow-list; client RMI (Bài 9) cũng có filter. Quyết định "kênh chính dùng JSON" giữ nguyên.
 | **Protobuf / FlatBuffers** | Hiệu quả nhị phân nhưng thêm toolchain/codegen, lệch trọng tâm tự xây dựng giao thức của môn học. |
 | **Newline-delimited JSON** | Mơ hồ khi payload chứa newline; không có length tường minh để chặn oversize trước cấp phát. |
 | **Fixed-size struct** | Kém linh hoạt cho payload nghiệp vụ đa dạng (alert, incident, sync). |
@@ -237,6 +239,7 @@ Multicast/UDP chỉ là **advisory hint**, nội dung authoritative luôn lấy 
 4. **Discovery phải xác minh lại:** `DiscoveryClient.discoverUntrusted` kiểm nonce echo (`DiscoveryClient.java:93-99`); `discoverTrusted` mở TLS với **truststore pinned**, yêu cầu `CN == serverId`, và `HELLO/SERVER_HELLO` echo đúng nonce **qua chính phiên TLS đó** (`DiscoveryClient.java:105-112`).
 5. **Client xác thực server, không trust-all:** `TlsSupport.clientContext` nạp `KeyStore` → `TrustManagerFactory` → `SSLContext("TLS")`, chỉ tin đúng cert trong truststore (`aegis-client/src/main/java/aegis/client/TlsSupport.java:19-27`).
 6. Trên một host macOS, multicast có thể thất bại → fallback unicast (`UnicastHintPublisher`/`UnicastHintSubscriber`, `docs/ARCHITECTURE.md` §3.3).
+7. **Bổ sung 2026-12 (luồng chính):** `ServerMain` bật discovery + multicast mặc định; mỗi publish/update phát đúng 1 hint, được **ký Ed25519** (`HintSigner`, RFC 8032) trên `ALERT_HINT|alertId|revision|serverId|issuedAt`. Public key chỉ gửi trong `AUTH_RESULT` qua TLS; `MulticastWakeup` của client bỏ hint không ký/sai khóa/bị sửa/lệch >30 s trước khi `SYNC_REQUEST`. Quyết định "hint chỉ là trigger" giữ nguyên: hint hợp lệ vẫn không mang nội dung.
 
 ### Hệ quả (Consequences)
 
@@ -249,6 +252,7 @@ Multicast/UDP chỉ là **advisory hint**, nội dung authoritative luôn lấy 
 - Thêm một round-trip fetch qua TLS sau hint → tăng latency hiển thị so với "tin thẳng hint".
 - Multicast cần LAN thật hỗ trợ (TTL/interface, rate limit); qua tunnel kiểu Tailscale thường thất bại (`docs/ARCHITECTURE.md` §3.3).
 - Một hint giả mạo revision cao có thể **chặn một hint thật cùng số revision** sau đó (giới hạn được ghi nhận tường minh tại `VerifiedAlertSubscriber.java:51-52`) — nhưng không tạo nội dung giả.
+- Trên luồng chính, chữ ký Ed25519 loại bỏ hint giả trước khi xử lý, nên giới hạn trên chỉ còn áp dụng cho bus lab không ký (`VerifiedAlertSubscriber`). Khóa ký sinh lại mỗi lần khởi động server; client lấy khóa mới khi kết nối lại.
 - Self-signed truststore không phải CA công cộng, không OCSP/CRL (`docs/SECURITY.md` §6.5).
 
 ### Phương án thay thế (Alternatives)

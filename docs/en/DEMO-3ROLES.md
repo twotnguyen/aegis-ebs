@@ -10,7 +10,7 @@ Language: English | Vietnamese original: docs/DEMO-3ROLES.md
 
 The demo is shown on three screens at once, one role per screen, so it is clear who observes, who receives alerts, and who operates. The three roles share one TLS server (`9443`), one status feed (`ws://localhost:9444`) and one HTTP bridge (`http://localhost:9445`); start everything with `bash scripts/demo-web.sh` or the manual commands in `docs/en/USER-GUIDE.md`.
 
-Current figures (no extrapolation): 361 Java tests (1 skipped) + 22 dashboard tests, CI (`.github/workflows/ci.yml`), 100-client benchmark, chaos C01-C05, digital twin footprints 72x50 m, i18n 299 keys. No new figures are introduced into the demo flow.
+Current figures (no extrapolation): 399 Java tests + 22 dashboard tests, CI (`.github/workflows/ci.yml`), 100-client benchmark, chaos C01-C05, digital twin footprints 72x50 m, i18n 299 keys. No new figures are introduced into the demo flow.
 
 ## 2. The three roles
 
@@ -18,13 +18,13 @@ Current figures (no extrapolation): 361 Java tests (1 skipped) + 22 dashboard te
 |---|---|---|---|
 | **3D twin** | Three.js dashboard, `http://localhost:5173`, **Twin** tab | Viewing screen: zones change color by severity, timeline/replay, chaos panel, reports, delivery funnel; click a floor for fly-to/cutaway/explode. | Does not publish, approve or cancel commands. |
 | **Zone client** | JavaFX desktop, e.g. device `DEV-A-F05-B-01` | Receives `ALERT_PUSH` for its own zone; stores a durable inbox (SQLite WAL) then sends `ACK_RECEIVED`; popup + beep; a person presses **Acknowledge** to send `ACK_USER` with `userId`. | Does not receive alerts for other zones; never derives `ACK_USER` from `ACK_RECEIVED`; cannot publish. |
-| **Admin console** | **Admin** tab on the dashboard (extended HTTP bridge `http://localhost:9445`) | Monitors fleet/status; approves or edits `PUBLISH` grants in the `role_grants` table; reads the `audit_events` log (actor, action, scope, outcome, correlationId) through the extended bridge. | Does not edit an alert already in flight; scope always comes from the DB, never from a client payload. |
+| **Admin console** | **Admin** tab on the dashboard (extended HTTP bridge `http://localhost:9445`) | Monitors fleet/status; approves or revokes `PUBLISH` grants via the server commands `ADMIN_GRANT_APPROVE`/`ADMIN_GRANT_REVOKE` (SYSTEM_ADMIN only; grant + audit in one transaction); reads the `audit_events` log (actor, action, scope, outcome, correlationId) through the extended bridge. | Does not edit an alert already in flight; scope always comes from the DB, never from a client payload. |
 
-Note: PUBLISH grants and the audit log use the two existing tables `role_grants` and `audit_events` (see `docs/en/ERD.md`). Approving/editing a grant and reading audit through the extended bridge are choices of the demo model, not new tables or columns. Every Admin mutation requires an enabled `SYSTEM_ADMIN` as `operator`; the audit `actor_id` is that real user ID, never a self-declared string. The bridge binds loopback by default; if widened to Tailscale, restrict it with ACLs and move to a fully authenticated server API before any non-lab use.
+Note: PUBLISH grants and the audit log use the two existing tables `role_grants` and `audit_events` (see `docs/en/ERD.md`). Approving/revoking a grant is an EBSP command executed by the server; the bridge only forwards it over the admin's TLS session and never writes SQLite directly. No new tables or columns. Every Admin mutation requires an enabled `SYSTEM_ADMIN` as `operator`; the audit `actor_id` is that real user ID, never a self-declared string. The bridge binds loopback by default; if widened to Tailscale, restrict it with ACLs and move to a fully authenticated server API before any non-lab use.
 
 ## 3. Five-step demo flow
 
-**Step 1 - Admin approves the PUBLISH grant.** Log in as `admin/admin-demo-secret` (SYSTEM_ADMIN) and open the **Admin** tab. In `role_grants`, approve or edit the `PUBLISH` grant for `secops` (building) and/or `floor7` (floor 7). Scope is derived from the DB. Without a valid grant, the operator's publish returns `DENIED` / `INVALID_SCOPE` and is still written to the audit.
+**Step 1 - Admin approves the PUBLISH grant.** Log in as `admin/admin-demo-secret` (SYSTEM_ADMIN) and open the **Admin** tab. Approve or revoke the `PUBLISH` grant for `secops` (building) and/or `floor7` (floor 7). Scope is derived from the DB. Without a valid grant, the operator's publish returns `DENIED` / `INVALID_SCOPE` and is still written to the audit.
 
 **Step 2 - Operator publishes F05-B.** The operator sends `ALERT_CREATE` then `ALERT_PUBLISH` with an idempotent `requestId`; the target snapshot is zone `F05-B` (floor 5, zone B), immutable after activation. The server checks RBAC from `role_grants`, then fans out `ALERT_PUSH` to devices in the zone by priority (CRITICAL first).
 

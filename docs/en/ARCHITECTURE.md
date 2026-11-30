@@ -37,13 +37,13 @@ Blueprint §6.3 proposes a reference package tree; the repository merges several
 | `aegis-protocol` | Java, Jackson | EBSP/2.0 wire contract: `FrameCodec`, `Envelope`, `MessageType`, `Priority`, `Role`; length-prefix framing, validation. |
 | `aegis-core` | Java (pure, no I/O) | Logic shared by server/client: `ScopedRBAC`, `TargetResolver`, `PriorityScheduler`, `RetryPolicy`, `DedupIndex`, `AckLedger`, `Grants`. |
 | `aegis-persistence` | Java, sqlite-jdbc | `Db` (WAL + pragmas), `MigrationRunner` (001 + 002), repositories, `TransactionalPublisher`, `RecoveryScanner`, `DeliveryEnqueuer`. |
-| `aegis-server` | Java, SLF4J/Logback, Argon2-jvm | TLS gateway, `ClientSession`, `SessionRegistry`, `BoundedWriterQueue`, `FanoutEngine`, `AuthService`/`RbacService`, `AlertService`, `IncidentService`, `SyncService`, `AuditService`, `MetricsRegistry`, `StatusNotifier`, `ServerStore`. |
-| `aegis-client` | Java, JavaFX, sqlite-jdbc | Device client / operator UI: `AlertClientEngine` (headless engine), `InboxStore` (durable inbox), `ClientApp` (JavaFX), `TlsSupport`, reconnect + ACK. |
+| `aegis-server` | Java, SLF4J/Logback, Argon2-jvm | TLS gateway, `ClientSession`, `SessionRegistry`, `BoundedWriterQueue`, `FanoutEngine`, `AuthService`/`RbacService`, `AlertService`, `IncidentService`, `SyncService`, `AuditService`, `MetricsRegistry`, `StatusNotifier`, `ServerStore`; `AdminService` (grant approve/revoke commands), `AuthRateLimiter`, `HttpApiServer` + `CapXml` (CAP 1.2, Prometheus), `EbsStatsServer` (read-only RMI). |
+| `aegis-client` | Java, JavaFX, sqlite-jdbc | Device client / operator UI: `AlertClientEngine` (headless engine), `InboxStore` (durable inbox), `ClientApp` (JavaFX), `TlsSupport`, reconnect + ACK; `MulticastWakeup` (signed hint → SYNC), server auto-discovery via `--host auto`. |
 | `aegis-simulator` | Java | Large numbers of headless device agents (mandatory target 100 clients, 200–500 extended) + fault injection, running in explicit simulation mode. |
-| `aegis-network-lab` | Java | UDP discovery (`DiscoveryServer`/`DiscoveryClient`), multicast/unicast hints (`MulticastHintPublisher`/`Subscriber`, `UnicastHintPublisher`/`Subscriber`), TLS lab (`LabTlsServer`/`LabTlsClient`), benchmark (`FanoutBenchmark`). |
+| `aegis-network-lab` | Java | UDP discovery (`DiscoveryServer`/`DiscoveryClient`), multicast/unicast hints (`MulticastHintPublisher`/`Subscriber`, `UnicastHintPublisher`/`Subscriber`), TLS lab (`LabTlsServer`/`LabTlsClient`), benchmark (`FanoutBenchmark`), `HintSigner` (Ed25519), `AlertArchive` (Lesson 6, filtered `ObjectOutputStream`). Server and client reuse these classes on the main path. |
 | `aegis-dashboard` | Node, Vite, Three.js | 2D/3D web digital twin; reference client of the `status/1` feed (`src/data.js`, `src/ws.js`); not a second backend. |
 
-Maven dependency relations: `protocol ← core ← {persistence, server, client, simulator}`; `server ← {protocol, core, persistence}`; `network-lab ← protocol`. The dashboard is independent (Node), communicating only via WebSocket `status/1`.
+Maven dependency relations: `protocol ← core ← {persistence, server, client, simulator}`; `server ← {protocol, core, persistence}`; `network-lab ← protocol`; `{server, client} ← network-lab` (discovery, multicast, hint signatures). The dashboard is independent (Node), communicating only via WebSocket `status/1`.
 
 ---
 
@@ -65,7 +65,7 @@ Responsible for the **durable source of truth and measurement**: SQLite WAL (26 
 
 ### 2.4 Discovery & Experiment plane
 
-Responsible for **server discovery and controlled network experimentation** on the isolated demo LAN: UDP `DISCOVER_EBS` on port 9999 (nonce, protocolVersion, clientType; response contains serverId, host, tlsPort, nonce echo) and multicast `ALERT_HINT` to group `239.10.10.10:9998` (administratively-scoped group). Both are **untrusted**: a hint only triggers `SYNC_REQUEST` over TLS; the client always verifies server identity via the truststore before authenticating. The chaos lab (drop/delay ACK, duplicate, forced disconnect, reorder at the simulated message layer, server restart) runs through the simulator and gateway adapters, with seeds for deterministic reproduction.
+Responsible for **server discovery and controlled network experimentation** on the isolated demo LAN: UDP `DISCOVER_EBS` on port 9999 (nonce, protocolVersion, clientType; response contains serverId, host, tlsPort, nonce echo) and multicast `ALERT_HINT` to group `239.10.10.10:9998` (administratively-scoped group). The server enables both by default (`ServerMain`; disable with `--no-multicast`/`--no-discovery`) and sends exactly one hint per publish/update. Both are **untrusted**: hints are Ed25519-signed and only trigger `SYNC_REQUEST` over TLS; the client always verifies server identity via the truststore before authenticating. The chaos lab (drop/delay ACK, duplicate, forced disconnect, reorder at the simulated message layer, server restart) runs through the simulator and gateway adapters, with seeds for deterministic reproduction.
 
 ### 2.5 Combined four-plane diagram
 
@@ -157,16 +157,19 @@ flowchart LR
 | 9443 | TCP + TLS | EBSP/2.0: handshake, operator commands, ALERT_PUSH/CANCEL_PUSH, ACK, SYNC, HEARTBEAT, STATUS_SUBSCRIBE | Mutual verification via truststore + credential; the only primary channel |
 | 9444 | TCP + WebSocket | `status/1` feed for the dashboard: `STATUS_SNAPSHOT` / `STATUS_DELTA` | Read-only; bridge from the server's EBSP state |
 | 9999 | UDP | `DISCOVER_EBS` / discovery response (serverId, host, tlsPort, nonce echo) | Untrusted; only a hint for finding the server |
-| 9998 | UDP multicast, group `239.10.10.10` | `ALERT_HINT {alertId, revision, serverId}` | Untrusted; advisory, never displayed directly |
+| 9998 | UDP multicast, group `239.10.10.10` (TTL 1) | `ALERT_HINT {alertId, revision, serverId, issuedAt, sig}` | Untrusted; Ed25519 signature checked with the key received over TLS; advisory, never displayed directly |
+| 9445 | TCP + HTTP (loopback) | Python bridge `scripts/web-operator-bridge.py` for the dashboard Operator/Admin tabs; forwards commands over a TLS 9443 session | Local dashboard only |
+| 9446 | TCP, Java RMI (loopback) | Read-only `EbsStatsService` (overview, active alerts, recent audit) — Lesson 9 | `127.0.0.1` only; client uses an `ObjectInputFilter` |
+| 9447 | TCP + HTTP | `/cap/active` (Atom), `/cap/{id}.xml` (CAP 1.2), `/metrics` (Prometheus), `/healthz` | Read-only; GET/HEAD |
 | 5173 | TCP + HTTP | dashboard's Vite dev server (development environment only) | Not a business channel |
 
-Default server configuration (`ServerConfig`): `tlsPort=9443`, `wsPort=9444`, `buildingId="AEGIS-BLD-A"`, heartbeat 10 s / suspect after 3 misses, base retry 3 s with at most 3 retries, writer queue 256, status batching 500 ms, Argon2id (iterations=2, memory=16 MiB, parallelism=1). Ports can be set to 0 (ephemeral) in tests.
+Default server configuration (`ServerConfig`): `tlsPort=9443`, `wsPort=9444`, `buildingId="AEGIS-BLD-A"`, at most 512 connections, unauthenticated sessions closed after 10 s, heartbeat 10 s / suspect after 3 misses, base retry 3 s with at most 3 retries, writer queue 256, status batching 500 ms, Argon2id (iterations=2, memory=16 MiB, parallelism=1). Ports can be set to 0 (ephemeral) in tests. Multicast, discovery, RMI and HTTP are off in the builder (for isolated tests) but on by default in `ServerMain`: `--multicast-group/--multicast-port/--multicast-if`, `--discovery-port`, `--rmi-port` (9446), `--http-port` (9447), plus matching `--no-*` flags.
 
 ### 3.3 Deployment notes
 
 - **One server, one DB file.** All durable state lives in `aegis.db` (SQLite WAL) on the same host as the server; there is no second backend for the dashboard.
 - **The simulator must run in explicit simulation mode**, with non-production credentials and test-only identities; UI and content always show the SIMULATION / TRAINING marker. The `simulation` flag in the payload is **not a security boundary** — the server's demo mode and a separate device allowlist are the actual controls.
-- **Multicast needs a real LAN that supports multicast** (set TTL/interface, rate limit, disabled by default outside the controlled lab); multicast over a Tailscale-like tunnel usually fails. On a single macOS host, use the unicast fallback (`UnicastHintPublisher` / `UnicastHintSubscriber`) to demo the hint bus.
+- **Multicast needs a real LAN that supports multicast** (TTL 1, interface via `--multicast-if`; disable with `--no-multicast` outside the controlled lab; when multicast does not arrive, TLS push + ACK/retry still delivers); multicast over a Tailscale-like tunnel usually fails. On a single macOS host, use the unicast fallback (`UnicastHintPublisher` / `UnicastHintSubscriber`) to demo the hint bus.
 - **Dashboard** is a web application (Vite + Three.js) rendering the digital twin from the `status/1` feed; it opens no private backend. The dashboard client has reconnect backoff 1 s → 15 s + jitter and a MOCK mode after 3 connection failures (`MOCK FEED` badge), automatically returning to LIVE when the server is reachable.
 - No real physical devices are controlled (sirens, elevators, doors, locks); scenarios only affect authorized demo clients.
 
@@ -363,9 +366,11 @@ sequenceDiagram
 1. **TLS truststore** verifies server identity (never trust-all in the default production/demo setup); never send passwords / device secrets to an unverified server; authenticate the session after TLS.
 2. **Argon2id** for operator passwords and device credentials (`Argon2idHasher`); disabled devices cannot authenticate; rotate/revoke as required.
 3. **Scoped RBAC** (`role_grants`): SYSTEM_ADMIN everywhere; SECURITY_OPERATOR in the granted building; FLOOR_MANAGER only on the granted floor; scope derived from the DB, not from client payload.
-4. **Untrusted UDP/multicast**: a discovery response is not trusted merely because it came from the LAN; a hint only triggers sync over verified TLS.
+4. **Untrusted UDP/multicast**: a discovery response is not trusted merely because it came from the LAN; a hint must carry a valid Ed25519 signature (key received over TLS, 30 s window) and still only triggers sync over verified TLS.
 5. **Simulation marking** is mandatory in UI/content; the `simulation` flag is not a security boundary — demo mode + device allowlist are the controls.
 6. No secrets in logs; control-plane errors use typed error codes + correlationId + sanitized details (NFR-016/017).
+7. **Password-guessing throttle**: `AuthRateLimiter` (per-IP token bucket, failures only) answers `RATE_LIMITED` before Argon2id runs.
+8. **Read-only observation surfaces**: HTTP 9447 has no write operations; RMI 9446 listens on loopback only and exposes read methods only.
 
 ---
 

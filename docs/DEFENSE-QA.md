@@ -14,7 +14,7 @@ Mục tiêu môn CMP180 là tự xây dựng giao thức + quản lý kết nố
 Không. Mạng không thể exactly-once; ta làm **at-least-once có giới hạn** (retry 3s/6s/12s, max 3) + **idempotent processing**: `deliveryId` ổn định, `alertId/revision`, client dedup (`DedupIndex`) → UI effectively-once (không popup trùng). `requestId` UNIQUE chống tạo alert trùng.
 
 **Q4. Sao multicast chỉ là hint?**
-UDP multicast không tin cậy, không xác thực, không đảm bảo tới mọi receiver. Dùng làm kênh cảnh báo chính là rủi ro an toàn. `MulticastHintPublisher` gửi `ALERT_HINT{alertId,revision,serverId}` advisory; `VerifiedAlertSubscriber` chỉ hiển thị nội dung fetch qua TLS đã xác thực. Multicast vẫn được đo lường thật (giảm ~87.5% gói/~97.8% byte so TCP fanout).
+UDP multicast không tin cậy, không xác thực, không đảm bảo tới mọi receiver. Dùng làm kênh cảnh báo chính là rủi ro an toàn. `MulticastHintPublisher` gửi `ALERT_HINT{alertId,revision,serverId,issuedAt,sig}` advisory, có chữ ký Ed25519 (Q23); `VerifiedAlertSubscriber` chỉ hiển thị nội dung fetch qua TLS đã xác thực. Multicast vẫn được đo lường thật (giảm ~87.5% gói/~97.8% byte so TCP fanout).
 
 **Q5. Server chết thì sao?**
 Single-node, không HA (ghi rõ giới hạn). Nhưng **crash recovery**: `TransactionalPublisher` commit alert+target+deliveries trước khi enqueue (transactional outbox); restart `RecoveryScanner` quét deliveries PENDING/SENT/RETRY_SCHEDULED/FAILED để giao lại. Work đã commit không mất.
@@ -26,7 +26,7 @@ Single-node, không HA (ghi rõ giới hạn). Nhưng **crash recovery**: `Trans
 Server dùng clock đơn điệu: `ackReceipt - dispatchStart` mỗi delivery (`MetricsRegistry` nearest-rank p50/p95/p99). Tách timeout khỏi mẫu thành công để tránh bias. Mỗi run kèm runId/commit SHA/máy đo (xem `docs/evidence/benchmark/*/summary.json`).
 
 **Q8. CAP export có tương thích chuẩn?**
-Chỉ "CAP-inspired metadata" (urgency/severity/certainty). Muốn tuyên bố tương thích CAP 1.2 phải validate XML namespace/required fields/vocabulary bằng schema — hiện là stretch, chưa tuyên bố compliant.
+Có, ở mức schema: `/cap/{id}.xml` xuất CAP 1.2 và `CapXmlTest` validate bằng `CAP-v1.2.xsd` chính thức của OASIS (namespace, trường bắt buộc, vocabulary). Chưa kiểm theo profile riêng như IPAWS-OPEN, nên không tuyên bố đạt profile đó. Chi tiết: Q24.
 
 ## B. Câu hỏi sâu kỹ thuật
 

@@ -276,7 +276,7 @@ Recommended execution order: **F7/B10 (observe first) → B1 → B2 → B7 → B
 
 - One macOS machine (server + simulator + dashboard on the same host — note the limitation in §6.6), JDK ≥24 (`pom.xml:19`), build with `mvn -q -DskipTests package` (run by the executor; this document does not run builds).
 - Server defaults (`ServerConfig.Builder`, `ServerConfig.java:56-74`): TLS 9443, WS 9444, heartbeat 10s/3 missed, retry 3s/6s/12s max 3, writer queue 256, statusBatch 500ms, devicesPerZone 12 (→ 480 seeded devices), Argon2 t=2/m=16MiB/p=1, preAuth TTL 10s, **maxConnections 512**.
-- CLI note: `ServerMain` exposes only `--db --keystore --storepass --tls-port --ws-port --building --devices-per-zone --no-seed --heartbeat-ms --retry-base-ms` (`ServerMain.java:35-52`); knobs `statusBatchMs/maxConnections/argon2` are Builder-only → the benchmark uses defaults, or a separate test harness if variation is needed.
+- CLI note: `ServerMain` exposes only `--db --keystore --storepass --tls-port --ws-port --building --devices-per-zone --no-seed --heartbeat-ms --retry-base-ms`, plus the side-channel flags `--multicast-*`/`--no-multicast`, `--discovery-port`/`--no-discovery`/`--advertise-host`, `--rmi-port`/`--no-rmi`, `--http-port`/`--no-http` (`ServerMain.java`); for benchmarks keep defaults or disable side channels to isolate the TLS path; knobs `statusBatchMs/maxConnections/argon2` are Builder-only → the benchmark uses defaults, or a separate test harness if variation is needed.
 - **500 agents + operator sit close to the 512 cap**; reconnect churn can create overlapping pre-auth sessions → if the cap is hit, reduce to 480 agents or raise the cap via a harness (record the configuration used in the results).
 
 ### 6.2 Provisioning & load scenarios

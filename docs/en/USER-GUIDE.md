@@ -28,7 +28,7 @@ Stop the demo with `Ctrl+C` in the terminal running `scripts/demo-web.sh`.
 brew install maven            # Java 24 (Temurin) + Maven 3.10
 # Node 26 + npm for the dashboard (already installed or: brew install node)
 ./scripts/dev.sh              # mvn -DskipTests package  → BUILD_OK
-./scripts/test.sh             # mvn test → 361 Java tests
+./scripts/test.sh             # mvn test → 399 Java tests
 ./scripts/initdb.sh           # creates aegis.db: 26 tables, clean foreign_key_check
 # Do NOT load seed_demo.sql into aegis.db: placeholder hashes block login; the server seeds 480 devices itself
 ./scripts/gen-server-cert.sh  # certs/aegis-server.p12 + aegis-truststore.p12 (password: aegis-demo)
@@ -38,7 +38,7 @@ brew install maven            # Java 24 (Temurin) + Maven 3.10
 ```bash
 mvn -q -pl aegis-server dependency:build-classpath -Dmdep.outputFile=cp.txt
 # cp.txt lives in aegis-server/; include sibling target/classes (jars in ~/.m2 may be stale)
-java -cp "aegis-server/target/classes:aegis-core/target/classes:aegis-persistence/target/classes:aegis-protocol/target/classes:$(cat aegis-server/cp.txt)" \
+java -cp "aegis-server/target/classes:aegis-core/target/classes:aegis-persistence/target/classes:aegis-protocol/target/classes:aegis-network-lab/target/classes:$(cat aegis-server/cp.txt)" \
   aegis.server.ServerMain --db aegis.db --keystore certs/aegis-server.p12 --storepass aegis-demo
 ```
 Expected output:
@@ -116,6 +116,6 @@ Three roles are shown together (details: `docs/en/DEMO-3ROLES.md`):
 
 - **3D twin** - Three.js dashboard: the viewing screen, zones change color by severity; timeline/replay, chaos, reports, delivery funnel. It issues no commands.
 - **Zone client** - JavaFX desktop (e.g. `DEV-A-F05-B-01`): receives alerts for its own zone, stores a durable inbox, sends `ACK_RECEIVED`; a person presses **Acknowledge** -> `ACK_USER`.
-- **Admin console** - Admin tab on the dashboard: monitors fleet/status; approves or edits `PUBLISH` grants in the `role_grants` table; reads `audit_events` through the extended bridge.
+- **Admin console** - Admin tab on the dashboard: monitors fleet/status; approves/revokes `PUBLISH` grants via the server commands `ADMIN_GRANT_APPROVE`/`ADMIN_GRANT_REVOKE` (the bridge forwards them over the admin's TLS session); reads `audit_events` through the bridge.
 
 Tailscale: works for TCP/TLS/dashboard over `100.x` addresses; **not** for Lesson 8 multicast (TTL=1, L3 overlay) - use a physical LAN or the unicast fallback (see section 9). For the five-step demo flow see `docs/en/DEMO-3ROLES.md`.
