@@ -35,6 +35,20 @@ class InterfaceSelectionTest {
   }
 
   @Test
+  void publisherAcceptsAnExplicitLanInterface() throws Exception {
+    // regression: a dual-stack MulticastSocket threw EINVAL here on Windows (adapter without IPv6)
+    for (NetworkInterface ni : Collections.list(NetworkInterface.getNetworkInterfaces())) {
+      if (!ni.isUp() || ni.isLoopback() || !ni.supportsMulticast()) continue;
+      if (Collections.list(ni.getInetAddresses()).stream().noneMatch(a -> a instanceof Inet4Address)) continue;
+      MulticastConfig cfg = MulticastConfig.defaults().withInterface(ni.getName());
+      try (MulticastHintPublisher p = new MulticastHintPublisher(cfg)) {
+        assertEquals(1, p.ttl(), ni.getName());
+      }
+      return;
+    }
+  }
+
+  @Test
   void directedBroadcastsCoverEveryIpv4LanAndNeverLoopback() throws Exception {
     var targets = DiscoveryClient.directedBroadcasts();
     assertTrue(targets.stream().noneMatch(InetAddress::isLoopbackAddress), targets.toString());

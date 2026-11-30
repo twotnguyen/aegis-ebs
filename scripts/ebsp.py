@@ -15,6 +15,7 @@ import json
 import os
 import platform
 import re
+import signal
 import socket
 import sqlite3
 import ssl
@@ -428,6 +429,14 @@ def _classpath(module: str) -> str:
         parts.append(str(REPO / sibling / "target" / "classes"))
     cp_files = [REPO / module / "target" / f"cp-{module.replace('aegis-', '')}.txt",
                 REPO / module / "cp.txt"]
+    if not any(f.is_file() for f in cp_files):
+        # fresh clone: build + write the dependency list, as chaos-run.sh / bench-load.sh do
+        mvn = "mvn.cmd" if os.name == "nt" else "mvn"
+        subprocess.run([mvn, "-q", "-pl", module, "-am", "-Dmaven.test.skip=true", "install"],
+                       cwd=REPO, check=True)
+        subprocess.run([mvn, "-q", "-pl", module, "dependency:build-classpath",
+                        f"-Dmdep.outputFile={cp_files[0].relative_to(REPO / module).as_posix()}"],
+                       cwd=REPO, check=True)
     for cp_file in cp_files:
         if cp_file.is_file():
             content = cp_file.read_text(encoding="utf-8").strip().replace("\n", "")
