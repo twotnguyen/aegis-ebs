@@ -12,7 +12,7 @@ CI runs exactly these commands on `ubuntu-latest` — see [`.github/workflows/ci
 | Step | Estimated time |
 |---|---|
 | Install JDK 24+ + Maven + Node 26 + sqlite3 | 5–10 minutes |
-| First `mvn -B -ntp verify` (dependency download + 401 tests across the reactor) | 5–10 minutes |
+| First `mvn -B -ntp verify` (dependency download + 404 tests across the reactor) | 5–10 minutes |
 | `npm ci && npm run build && npm test` (dashboard, 22 tests) | 1–2 minutes |
 | `scripts/initdb.sh` (26 tables) + `scripts/gen-server-cert.sh` | < 5 seconds |
 | Server smoke test (demo world seeded with 480 devices) | < 1 minute |
@@ -62,7 +62,7 @@ Work through the steps in order; each has a **verification gate** — proceed on
   ```bash
   mvn -B -ntp verify
   ```
-  **Gate:** `BUILD SUCCESS`; **401 Java tests, 0 failures/errors** (table in §3; `UnicastFallbackTest` skips 1 test on hosts with working multicast, e.g. CI Linux).
+  **Gate:** `BUILD SUCCESS`; **404 Java tests, 0 failures/errors** (table in §3; `UnicastFallbackTest` skips 1 test on hosts with working multicast, e.g. CI Linux).
   All tests run headless — no display/X server needed.
 - [ ] **Step 3 — Dashboard** (~1–2 minutes):
   ```bash
@@ -218,8 +218,8 @@ when the `~/.m2` jars are old** — results will silently diverge from the worki
 | aegis-server | `mvn -B -ntp -pl aegis-server -am test` | 95 (unit + FanoutEngine + TlsLoopbackIntegration + ServerSecurityFixes + UDP channels, admin commands, RMI, rate limit, CAP/HTTP) |
 | aegis-client | `mvn -B -ntp -pl aegis-client -am test` | 56 (AlertRecord, ClientConfig, InboxStore, AlertClientEngine, TLS smoke, signed MulticastWakeup) |
 | aegis-simulator | `mvn -B -ntp -pl aegis-simulator -am test` | 20 (SimulatorConfig, deterministic FaultInjector, SimAgent, stats) |
-| aegis-network-lab | `mvn -B -ntp -pl aegis-network-lab -am test` | 38 (UDP discovery trust gate, multicast hint, benchmark, HintSigner Ed25519, AlertArchive) |
-| **Whole reactor** | `mvn -B -ntp verify` (or `./scripts/test.sh`) | **401** (log: `docs/evidence/verify/verify-2026-12-01.log`; older archive: 347) |
+| aegis-network-lab | `mvn -B -ntp -pl aegis-network-lab -am test` | 41 (UDP discovery trust gate, multicast hint, benchmark, HintSigner Ed25519, AlertArchive) |
+| **Whole reactor** | `mvn -B -ntp verify` (or `./scripts/test.sh`) | **404** (log: `docs/evidence/verify/verify-2026-12-01.log`; older archive: 347) |
 | aegis-dashboard | `cd aegis-dashboard && npm test` | 22 (`node --test test/logic.test.js test/i18n.test.js`) |
 | scripts (offline) | `python3 scripts/test-task2.py && python3 scripts/test-admin-bridge.py` | 17 (7 script + 10 bridge) |
 
@@ -256,6 +256,7 @@ If JavaFX UI tests are added later, choose one of two approaches:
 | `invalid target release: 24` | JDK < 24 — install Temurin 24+, check `mvn -version` (Maven may run on a different JDK from `java -version`) |
 | `NoClassDefFoundError: aegis/core/…` when a client connects | `aegis-*` jars in `~/.m2` older than the working tree — add sibling modules' `target/classes` to the classpath (Step 6) or run `mvn -DskipTests install` |
 | `cat: cp.txt: No such file or directory` | `dependency:build-classpath -pl aegis-server` writes `aegis-server/cp.txt` (module dir), not the repo root |
+| PC with VPN adapters (Radmin, Tailscale, VMware): Fast channel stuck at "waiting for hints" | The client sends discovery to every adapter's broadcast and joins multicast on the adapter that routes to the server. If the server runs on a PC whose LAN adapter has IPv6 disabled, Windows refuses the multicast send interface, so the server falls back to the default one (log `multicast on … failed`): alerts still arrive over TLS. Run the server on the Mac, or enable IPv6 / disable the VPN for the demo |
 | `NoSuchFileException: certs/aegis-truststore.p12` (simulator/client) | `exec:exec`/`javafx:run` forks with working dir = module dir — use `../certs/…` or an absolute path |
 | `BindException: Address already in use` (9443/9444) | An old server is still alive (including orphans) — `lsof -nP -iTCP:9443 -sTCP:LISTEN`, kill the right PID and rerun; if the port is occupied the client will talk to the OLD server/DB |
 | Simulator `auth rejections (permanent)` | Fleet `<prefix>-NNNN` not registered in `devices` or secret does not match the hash — follow the recipe in §2.2 |

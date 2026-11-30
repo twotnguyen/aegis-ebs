@@ -3,6 +3,7 @@ package aegis.client;
 import aegis.networklab.DiscoveryClient;
 import aegis.networklab.MulticastConfig;
 import aegis.networklab.MulticastHintSubscriber;
+import aegis.networklab.MulticastSupport;
 import javafx.application.Application;
 import javafx.application.Platform;
 import javafx.beans.property.BooleanProperty;
@@ -204,8 +205,10 @@ public class ClientApp extends Application {
             + LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss")) + discoveryNote)),
         () -> engine.hintPublicKey(), System::currentTimeMillis);
     try {
+      String nif = cfg.multicastInterface() != null ? cfg.multicastInterface()
+          : MulticastSupport.interfaceToward(cfg.host()); // join on the LAN the server is on
       hintSubscriber = new MulticastHintSubscriber(new MulticastConfig(cfg.multicastGroup(),
-          cfg.multicastPort(), 1, cfg.multicastInterface(), true), wakeup);
+          cfg.multicastPort(), 1, nif, true), wakeup);
       channelLabel.setText("Fast channel: multicast " + where + " joined — waiting for hints" + discoveryNote);
     } catch (Exception e) {
       channelLabel.setText("Fast channel: multicast unavailable (" + e.getMessage()

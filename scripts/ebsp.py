@@ -424,7 +424,7 @@ class Operator:
 
 def _classpath(module: str) -> str:
     parts = [str(REPO / module / "target" / "classes")]
-    for sibling in ("aegis-protocol", "aegis-core", "aegis-persistence"):
+    for sibling in ("aegis-protocol", "aegis-core", "aegis-persistence", "aegis-network-lab"):
         parts.append(str(REPO / sibling / "target" / "classes"))
     cp_files = [REPO / module / "target" / f"cp-{module.replace('aegis-', '')}.txt",
                 REPO / module / "cp.txt"]

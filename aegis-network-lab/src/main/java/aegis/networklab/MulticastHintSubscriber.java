@@ -36,7 +36,8 @@ public final class MulticastHintSubscriber implements HintSubscriber {
       socket.setOption(StandardSocketOptions.SO_REUSEADDR, true);
       socket.bind(new InetSocketAddress(cfg.port()));
       socket.setOption(StandardSocketOptions.IP_MULTICAST_LOOP, cfg.loop());
-      if (ni != null) socket.setOption(StandardSocketOptions.IP_MULTICAST_IF, ni);
+      // joinGroup(group, ni) alone picks the receiving interface. IP_MULTICAST_IF only steers
+      // sends, and Windows rejects it (EINVAL) on an adapter with IPv6 disabled.
       socket.joinGroup(group, ni);
       ok = true;
     } finally {
