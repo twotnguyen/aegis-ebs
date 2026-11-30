@@ -32,7 +32,7 @@ Tham số (có thể bỏ qua từ trái sang phải để dùng mặc định):
 
 Biến môi trường:
   DEVICE_SECRET          mặc định device-demo-secret (credential seed demo của server)
-  USER_ID                UUID user enabled cho ACK_USER (tự lấy từ aegis.db nếu có; bỏ trống = ACK theo device)
+  USER_ID                UUID user enabled cho ACK_USER (tự lấy từ aegis.db khi server là 127.0.0.1/localhost; bỏ trống = ACK theo device)
 
 Ví dụ:
   bash scripts/demo-zone-client.sh
@@ -61,7 +61,10 @@ TS_PASSWORD="${5:-aegis-demo}"
 INBOX="${6:-client-inbox-${DEVICE_CODE}.db}"
 DEVICE_SECRET="${DEVICE_SECRET:-device-demo-secret}"
 USER_ID="${USER_ID:-}"
-if [ -z "$USER_ID" ] && [ -f "$REPO/aegis.db" ] && command -v sqlite3 >/dev/null 2>&1; then
+# the local aegis.db only matches the server when the server runs on this machine: a remote
+# server has its own user UUIDs and rejects a foreign one (FORBIDDEN "unknown or disabled user")
+case "$SERVER_HOST" in 127.0.0.1|localhost) LOCAL_SERVER=1 ;; *) LOCAL_SERVER=0 ;; esac
+if [ -z "$USER_ID" ] && [ "$LOCAL_SERVER" = 1 ] && [ -f "$REPO/aegis.db" ] && command -v sqlite3 >/dev/null 2>&1; then
   USER_ID="$(sqlite3 "$REPO/aegis.db" \
     "SELECT id FROM users WHERE username='employee' LIMIT 1" 2>/dev/null || true)"
 fi
@@ -69,7 +72,7 @@ USER_ARG=""
 if [ -n "$USER_ID" ]; then
   USER_ARG="--user-id $USER_ID"
 else
-  # client machine without the server's aegis.db (Mac<->PC demo): ACK_USER is device-level
+  # remote server or no local aegis.db (Mac<->PC demo): ACK_USER is device-level
   echo "demo-zone-client: no USER_ID — ACK_USER will be recorded per device (no user UUID)"
 fi
 

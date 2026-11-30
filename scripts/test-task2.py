@@ -36,6 +36,19 @@ class Task2Tests(unittest.TestCase):
         for name in ("REPO", "Device", "Operator", "ServerProc", "seed_and_provision"):
             self.assertTrue(hasattr(module, name), name)
 
+    def test_install_signal_handlers_registers_sigterm(self):
+        import signal
+        spec = importlib.util.spec_from_file_location("ebsp_sig", EBSP)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        before = signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT)
+        try:
+            module.install_signal_handlers()  # chaos-run.sh / bench-load.sh call this first
+            self.assertNotEqual(before[0], signal.getsignal(signal.SIGTERM))
+        finally:
+            signal.signal(signal.SIGTERM, before[0])
+            signal.signal(signal.SIGINT, before[1])
+
     def test_fleet_codes_unique_for_49_and_480(self):
         bridge = load_bridge()
         for count in (49, 480):
