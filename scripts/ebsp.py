@@ -558,6 +558,10 @@ def seed_and_provision(db: str | Path, log: str | Path, n_sim: int = 0, n_real: 
                         "INSERT OR IGNORE INTO zone_devices(zone_id,device_id,assigned_at) VALUES(?,?,?)",
                         (zone_id, device_id, stamp))
                     fleet.append({"code": code, "id": device_id})
+            # The demo world seeds ~480 devices that never connect; keep only the fleet as
+            # publish targets so deliveryCount / ACK rate measure the fleet, not offline seeds.
+            con.execute("UPDATE devices SET enabled=0 WHERE device_code NOT LIKE 'SIM-DEV-%'"
+                        " AND device_code NOT LIKE 'REAL-DEV-%'")
             con.commit()
         finally:
             con.close()
