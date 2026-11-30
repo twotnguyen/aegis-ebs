@@ -18,6 +18,7 @@ import java.util.concurrent.CountDownLatch;
  *          --devices-per-zone --no-seed --heartbeat-ms --retry-base-ms
  *          --multicast-group --multicast-port --multicast-if --no-multicast
  *          --discovery-port --no-discovery --advertise-host --rmi-port --no-rmi
+ *          --http-port --no-http
  */
 public final class ServerMain {
 
@@ -39,6 +40,7 @@ public final class ServerMain {
     int discoveryPort = 9999;
     String advertiseHost = null;
     int rmiPort = 9446;
+    int httpPort = 9447;
 
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
@@ -61,6 +63,8 @@ public final class ServerMain {
         case "--advertise-host" -> advertiseHost = args[++i];
         case "--rmi-port" -> rmiPort = Integer.parseInt(args[++i]);
         case "--no-rmi" -> rmiPort = -1;
+        case "--http-port" -> httpPort = Integer.parseInt(args[++i]);
+        case "--no-http" -> httpPort = -1;
         default -> {
           System.err.println("unknown option: " + args[i]);
           System.exit(2);
@@ -80,6 +84,7 @@ public final class ServerMain {
         .multicast(mcastGroup, mcastPort, mcastIf)
         .discovery(discoveryPort, advertiseHost)
         .rmi(rmiPort)
+        .http(httpPort)
         .build();
 
     AegisServer server = new AegisServer(config);
@@ -98,6 +103,8 @@ public final class ServerMain {
         : mcastGroup + ":" + mcastPort + " (ALERT_HINT, ttl=1)"));
     System.out.println("  discovery    : " + (server.discoveryPort() < 0 ? "off"
         : "udp :" + server.discoveryPort()));
+    System.out.println("  http api     : " + (server.httpPort() < 0 ? "off"
+        : "http://localhost:" + server.httpPort() + "/cap/active · /metrics · /healthz"));
     System.out.println("  rmi stats    : " + (server.rmiPort() < 0 ? "off"
         : "rmi://127.0.0.1:" + server.rmiPort() + "/" + EbsStatsService.NAME + " (read-only)"));
     if (seed) {

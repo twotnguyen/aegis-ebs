@@ -1,0 +1,197 @@
+package aegis.server;
+
+import aegis.persistence.Alert;
+import aegis.persistence.AlertRepo;
+import aegis.persistence.AlertRevision;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.io.IOException;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.sql.SQLException;
+import java.time.Clock;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.function.LongSupplier;
+import java.util.regex.Pattern;
+
+/**
+ * Read-only HTTP surface for the outside world, on the JDK's built-in server:
+ * <ul>
+ *   <li>{@code GET /cap/active} — Atom 1.0 index of active alerts (OASIS CAP feed model);</li>
+ *   <li>{@code GET /cap/{alertId}.xml} — the CAP 1.2 document of an alert's current revision;</li>
+ *   <li>{@code GET /metrics} — Prometheus text exposition format 0.0.4 (scrape target);</li>
+ *   <li>{@code GET /healthz} — liveness + database reachability for orchestrators.</li>
+ * </ul>
+ * No endpoint changes state or exposes credentials; alert content is what devices already get.
+ */
+final class HttpApiServer {
+
+  private static final Logger LOG = LoggerFactory.getLogger(HttpApiServer.class);
+  private static final Pattern ALERT_PATH = Pattern.compile("/cap/([A-Za-z0-9-]{1,64})\\.xml");
+
+  private final ServerConfig config;
+  private final AlertRepo alerts;
+  private final ServerStore store;
+  private final MetricsRegistry metrics;
+  private final SessionRegistry sessions;
+  private final LongSupplier hintsSent;
+  private final Clock clock;
+  private HttpServer http;
+  private ExecutorService executor;
+
+  HttpApiServer(ServerConfig config, AlertRepo alerts, ServerStore store, MetricsRegistry metrics,
+                SessionRegistry sessions, LongSupplier hintsSent, Clock clock) {
+    this.config = config;
+    this.alerts = alerts;
+    this.store = store;
+    this.metrics = metrics;
+    this.sessions = sessions;
+    this.hintsSent = hintsSent;
+    this.clock = clock;
+  }
+
+  int start(int port) throws IOException {
+    http = HttpServer.create(new InetSocketAddress(port), 64);
+    executor = Executors.newVirtualThreadPerTaskExecutor();
+    http.setExecutor(executor);
+    http.createContext("/", this::handle);
+    http.start();
+    return http.getAddress().getPort();
+  }
+
+  int port() { return http == null ? -1 : http.getAddress().getPort(); }
+
+  void stop() {
+    if (http != null) http.stop(0);
+    if (executor != null) executor.shutdownNow();
+  }
+
+  private void handle(HttpExchange ex) throws IOException {
+    try (ex) {
+      if (!"GET".equals(ex.getRequestMethod()) && !"HEAD".equals(ex.getRequestMethod())) {
+        ex.getResponseHeaders().set("Allow", "GET, HEAD");
+        send(ex, 405, "text/plain", "method not allowed\n");
+        return;
+      }
+      String path = ex.getRequestURI().getPath();
+      var m = ALERT_PATH.matcher(path);
+      switch (path) {
+        case "/healthz" -> health(ex);
+        case "/metrics" -> send(ex, 200, "text/plain; version=0.0.4; charset=utf-8", prometheus());
+        case "/cap/active" -> send(ex, 200, "application/atom+xml; charset=utf-8", feed(ex));
+        default -> {
+          if (m.matches()) capAlert(ex, m.group(1));
+          else send(ex, 404, "text/plain", "not found\n");
+        }
+      }
+    } catch (SQLException | RuntimeException e) {
+      LOG.warn("http {} failed", ex.getRequestURI(), e);
+      try {
+        send(ex, 500, "text/plain", "internal error\n"); // details stay in the server log
+      } catch (IOException ignored) {
+        // client already gone
+      }
+    }
+  }
+
+  private void health(HttpExchange ex) throws IOException {
+    boolean db;
+    try {
+      db = store.buildingExists(config.buildingId());
+    } catch (SQLException e) {
+      db = false;
+    }
+    send(ex, db ? 200 : 503, "application/json",
+        "{\"status\":\"" + (db ? "UP" : "DOWN") + "\",\"db\":" + db + "}\n");
+  }
+
+  private String feed(HttpExchange ex) throws SQLException {
+    List<Alert> active = store.activeAlerts(config.buildingId());
+    Map<String, AlertRevision> current = new LinkedHashMap<>();
+    for (Alert a : active) {
+      alerts.findRevision(a.id(), a.currentRevision()).ifPresent(r -> current.put(a.id(), r));
+    }
+    String host = Optional.ofNullable(ex.getRequestHeaders().getFirst("Host"))
+        .filter(h -> h.matches("[A-Za-z0-9.:\\[\\]-]{1,255}")) // reflect only a sane Host header
+        .orElse("localhost:" + port());
+    return CapXml.atomFeed("urn:aegis:" + config.buildingId() + ":active", "http://" + host,
+        clock.instant(), active, current);
+  }
+
+  private void capAlert(HttpExchange ex, String alertId) throws SQLException, IOException {
+    Optional<Alert> alert = alerts.findById(alertId);
+    if (alert.isEmpty() || !alert.get().buildingId().equals(config.buildingId())) {
+      send(ex, 404, "text/plain", "unknown alert\n");
+      return;
+    }
+    Alert a = alert.get();
+    List<AlertRevision> revisions = alerts.revisions(a.id());
+    AlertRevision current = revisions.stream().filter(r -> r.revision() == a.currentRevision())
+        .findFirst().orElse(null);
+    if (current == null) {
+      send(ex, 404, "text/plain", "alert has no content\n");
+      return;
+    }
+    List<AlertRevision> previous = revisions.stream().filter(r -> r.revision() < a.currentRevision()).toList();
+    JsonNode meta = Json.MAPPER.readTree(current.metadataJson() == null ? "{}" : current.metadataJson());
+    send(ex, 200, "application/cap+xml; charset=utf-8",
+        CapXml.alert(a, current, previous, meta, "aegis-ebs@" + config.buildingId()));
+  }
+
+  /** Prometheus text format: HELP/TYPE lines, counters end in _total, latency as a summary. */
+  String prometheus() {
+    StringBuilder b = new StringBuilder(1024);
+    counter(b, "aegis_alerts_published_total", "Alerts committed by ALERT_PUBLISH.", metrics.publishedCount());
+    counter(b, "aegis_ack_received_total", "Device receipts (ACK_RECEIVED).", metrics.ackReceivedCount());
+    counter(b, "aegis_ack_user_total", "Human acknowledgements (ACK_USER).", metrics.ackUserCount());
+    counter(b, "aegis_delivery_retries_total", "Delivery retransmissions.", metrics.retryCount());
+    counter(b, "aegis_deliveries_failed_total", "Deliveries that exhausted retries.", metrics.failedCount());
+    counter(b, "aegis_slow_client_drops_total", "Frames evicted from slow clients.", metrics.slowClientDrops());
+    counter(b, "aegis_slow_client_disconnects_total", "Slow clients disconnected.", metrics.slowClientDisconnects());
+    counter(b, "aegis_multicast_hints_sent_total", "Signed ALERT_HINT datagrams sent.", hintsSent.getAsLong());
+    gauge(b, "aegis_devices_online", "Authenticated device sessions.", sessions.onlineDeviceCount());
+    gauge(b, "aegis_sessions_open", "Open TLS sessions (any kind).", sessions.size());
+    b.append("# HELP aegis_delivery_latency_ms Publish-to-ACK_RECEIVED latency (recent window).\n")
+        .append("# TYPE aegis_delivery_latency_ms summary\n");
+    for (double q : new double[] {0.5, 0.95, 0.99}) {
+      b.append("aegis_delivery_latency_ms{quantile=\"").append(String.format(Locale.ROOT, "%.2f", q))
+          .append("\"} ").append(metrics.percentile(q * 100)).append('\n');
+    }
+    return b.toString();
+  }
+
+  private static void counter(StringBuilder b, String name, String help, long v) {
+    b.append("# HELP ").append(name).append(' ').append(help).append('\n')
+        .append("# TYPE ").append(name).append(" counter\n").append(name).append(' ').append(v).append('\n');
+  }
+
+  private static void gauge(StringBuilder b, String name, String help, long v) {
+    b.append("# HELP ").append(name).append(' ').append(help).append('\n')
+        .append("# TYPE ").append(name).append(" gauge\n").append(name).append(' ').append(v).append('\n');
+  }
+
+  private static void send(HttpExchange ex, int status, String type, String body) throws IOException {
+    byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+    ex.getResponseHeaders().set("Content-Type", type);
+    ex.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
+    ex.getResponseHeaders().set("Cache-Control", "no-store");
+    boolean head = "HEAD".equals(ex.getRequestMethod());
+    ex.sendResponseHeaders(status, head ? -1 : bytes.length);
+    if (!head) {
+      try (OutputStream os = ex.getResponseBody()) {
+        os.write(bytes);
+      }
+    }
+  }
+}

@@ -36,7 +36,8 @@ public record ServerConfig(
     String multicastInterface,
     int discoveryPort,
     String advertiseHost,
-    int rmiPort) {
+    int rmiPort,
+    int httpPort) {
 
   public ServerConfig {
     Objects.requireNonNull(dbFile, "dbFile");
@@ -55,6 +56,7 @@ public record ServerConfig(
     if (multicastPort < 1 || multicastPort > 65535) throw new IllegalArgumentException("multicastPort 1..65535");
     if (discoveryPort < -1 || discoveryPort > 65535) throw new IllegalArgumentException("discoveryPort -1..65535");
     if (rmiPort < -1 || rmiPort > 65535) throw new IllegalArgumentException("rmiPort -1..65535");
+    if (httpPort < -1 || httpPort > 65535) throw new IllegalArgumentException("httpPort -1..65535");
   }
 
   /** Multicast ALERT_HINT wake-up channel (Bài 8); null group = disabled. */
@@ -65,6 +67,9 @@ public record ServerConfig(
 
   /** Read-only RMI stats service (Bài 9), loopback only; -1 = disabled. */
   public boolean rmiEnabled() { return rmiPort >= 0; }
+
+  /** Read-only HTTP API (CAP 1.2 feed, Prometheus /metrics, /healthz); -1 = disabled. */
+  public boolean httpEnabled() { return httpPort >= 0; }
 
   public static Builder builder(Path dbFile, Path keystore, String keystorePassword) {
     return new Builder(dbFile, keystore, keystorePassword);
@@ -97,6 +102,7 @@ public record ServerConfig(
     private int discoveryPort = -1;
     private String advertiseHost = null;
     private int rmiPort = -1;
+    private int httpPort = -1;
 
     private Builder(Path dbFile, Path keystore, String keystorePassword) {
       this.dbFile = dbFile;
@@ -133,6 +139,8 @@ public record ServerConfig(
     /** Enable UDP discovery on this port (0 = ephemeral); advertiseHost null = auto-detect LAN IPv4. */
     /** Enable the RMI stats registry on this loopback port (0 = ephemeral, -1 = off). */
     public Builder rmi(int port) { this.rmiPort = port; return this; }
+    /** Enable the read-only HTTP API on this port (0 = ephemeral, -1 = off). */
+    public Builder http(int port) { this.httpPort = port; return this; }
     public Builder discovery(int port, String advertiseHost) {
       this.discoveryPort = port; this.advertiseHost = advertiseHost; return this;
     }
@@ -142,7 +150,7 @@ public record ServerConfig(
           heartbeatIntervalMs, heartbeatMaxMissed, retryBaseDelayMs, maxRetries,
           writerQueueCapacity, statusBatchMs, seedDemo, devicesPerZone,
           argon2Iterations, argon2MemoryKib, argon2Parallelism, preAuthTimeoutMs, maxConnections,
-          multicastGroup, multicastPort, multicastInterface, discoveryPort, advertiseHost, rmiPort);
+          multicastGroup, multicastPort, multicastInterface, discoveryPort, advertiseHost, rmiPort, httpPort);
     }
   }
 }

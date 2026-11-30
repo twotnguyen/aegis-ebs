@@ -2,6 +2,7 @@ package aegis.server;
 
 import aegis.networklab.AlertHint;
 import aegis.networklab.DiscoveryClient;
+import aegis.networklab.HintSigner;
 import aegis.networklab.MulticastConfig;
 import aegis.networklab.MulticastHintSubscriber;
 import aegis.networklab.MulticastSupport;
@@ -59,7 +60,15 @@ class UdpChannelsIntegrationTest {
         "no multicast route on this host");
     CopyOnWriteArrayList<AlertHint> got = new CopyOnWriteArrayList<>();
     try (MulticastHintSubscriber sub = new MulticastHintSubscriber(cfg, got::add);
-         TestTlsClient op = new TestTlsClient(server.tlsPort(), true, true)) {
+         TestTlsClient op = new TestTlsClient(server.tlsPort(), true, true);
+         TestTlsClient dev = new TestTlsClient(server.tlsPort(), true, true)) {
+      dev.request("HELLO", Json.obj().put("clientType", "DEVICE"), 5000);
+      Envelope devAuth = dev.request("AUTH_DEVICE",
+          Json.obj().put("deviceCode", "DEV-A-F01-A-01").put("credential", "device-demo-secret"), 10000);
+      assertTrue(devAuth.payload().get("ok").asBoolean(), devAuth.payload().toString());
+      java.security.PublicKey hintKey =
+          HintSigner.decodePublicKey(devAuth.payload().get("hintPublicKey").asText());
+
       op.request("HELLO", Json.obj().put("clientType", "OPERATOR"), 5000);
       Envelope auth = op.request("AUTH_OPERATOR",
           Json.obj().put("username", "admin").put("password", "admin-demo-secret"), 10000);
@@ -84,6 +93,9 @@ class UdpChannelsIntegrationTest {
       assertEquals(1, hint.revision());
       assertEquals(server.config().buildingId(), hint.serverId());
       assertEquals(1, server.hintsSent());
+      assertTrue(hint.signed(), "production hints are Ed25519-signed");
+      assertTrue(HintSigner.verify(hint, hintKey, System.currentTimeMillis()),
+          "signature verifies with the key from AUTH_RESULT (TLS)");
     }
   }
 

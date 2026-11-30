@@ -27,6 +27,10 @@ Một trung tâm chỉ huy phát cảnh báo khẩn cấp tới hàng trăm clie
 - **UDP discovery (Bài 7):** `--host auto` broadcast `DISCOVER_EBS` lên cổng 9999. Server trả IP LAN và cổng TLS; kết nối TLS có pin truststore mới là cổng tin cậy.
 - **Serialization (Bài 6):** `AlertArchive` gửi `ArrayList<AlertContent>` bằng `ObjectOutputStream` qua TCP, bên nhận đọc bằng `ObjectInputStream` có `ObjectInputFilter` allow-list (chặn gadget). Cố ý tách khỏi giao thức chính (JSON). Chạy: `LabMain archive-serve` / `archive-fetch`.
 - **RMI (Bài 9):** server export remote object `EbsStatsService` chỉ đọc (tổng quan, trạng thái giao nhận từng thông báo, audit gần nhất) trên `rmi://127.0.0.1:9446/EbsStats`. Chỉ nghe loopback, không có hàm ghi, client CLI bật `ObjectInputFilter`. Chạy: `./run rmi` khi `./run` đang chạy.
+- **Ký số Ed25519 cho multicast:** mỗi `ALERT_HINT` được server ký, public key chỉ đến thiết bị qua TLS (`AUTH_RESULT`); client bỏ hint giả, bị sửa hoặc cũ hơn 30 giây trước khi SYNC.
+- **CAP 1.2 + Prometheus:** `http://localhost:9447/cap/active` (feed Atom) và `/cap/{id}.xml` xuất bản tin chuẩn OASIS CAP 1.2 (diễn tập = `Exercise`, validate bằng XSD chính thức); `/metrics` theo định dạng Prometheus, `/healthz` cho orchestrator.
+- **Chống dò mật khẩu:** token bucket theo IP cho các lần đăng nhập sai (10 lần rồi 1 lần/3 giây), kiểm tra trước Argon2id.
+- **Bản đồ học phần:** `docs/COURSE-MAP.md` đối chiếu Bài 1–9 và từng kỹ thuật ngoài giáo trình với class, test và lệnh demo.
 - **Multicast lab:** so sánh TCP fanout vs multicast (đo thật: multicast giảm ~87.5% gói / ~97.8% byte trên link nguồn).
 
 ## 2. Kiến trúc
@@ -38,13 +42,13 @@ Modular monolith Java, 4 plane: **command** (dashboard/operator) · **delivery**
 | `aegis-protocol` | EBSP/2.0: framing length-prefix + DTO + validation | 57 |
 | `aegis-core` | AckLedger, RetryPolicy, DedupIndex, ScopedRBAC, TargetResolver, PriorityScheduler | 76 |
 | `aegis-persistence` | SQLite WAL, migration 26 bảng, transactional publish (outbox), recovery | 59 |
-| `aegis-server` | TLS gateway, auth/RBAC, incident/alert, fanout, ACK/retry, sync, recovery, audit/metrics, WS status | 81 |
-| `aegis-client` | JavaFX desktop, durable inbox, ACK 2 tầng, reconnect, popup | 51 |
+| `aegis-server` | TLS gateway, auth/RBAC, incident/alert, fanout, ACK/retry, sync, recovery, audit/metrics, WS status | 93 |
+| `aegis-client` | JavaFX desktop, durable inbox, ACK 2 tầng, reconnect, popup | 56 |
 | `aegis-simulator` | Headless 100-agent smoke (200 alert), fault injection; chấp nhận 1–1000 agent | 20 |
-| `aegis-network-lab` | UDP discovery + trust gate, multicast ALERT_HINT, benchmark TCP vs multicast | 33 |
+| `aegis-network-lab` | UDP discovery + trust gate, multicast ALERT_HINT, benchmark TCP vs multicast | 38 |
 | `aegis-dashboard` | Web Vite + Three.js 3D twin, timeline/chaos/reports/funnel (Node) | 22 |
 
-**Tổng hiện tại: 377 test Java (0 failure/error) + 22 test dashboard = 399** (surefire XML + `node --test` sau lần verify cuối; bản evidence lưu trữ `docs/evidence/verify/` ghi 347 Java/20 dashboard của lần chạy cũ — xem `docs/BUILD.md`). Cổng: TLS `9443` · WS status `9444` · bridge Operator `9445` · RMI stats `9446` (loopback) · UDP discovery `9999` · multicast `239.10.10.10:9998` · Vite `5173`.
+**Tổng hiện tại: 399 test Java (0 failure/error) + 22 test dashboard = 421** (surefire XML + `node --test` sau lần verify cuối; bản evidence lưu trữ `docs/evidence/verify/` ghi 347 Java/20 dashboard của lần chạy cũ — xem `docs/BUILD.md`). Cổng: TLS `9443` · WS status `9444` · bridge Operator `9445` · RMI stats `9446` (loopback) · HTTP CAP/metrics `9447` · UDP discovery `9999` · multicast `239.10.10.10:9998` · Vite `5173`.
 
 ## 3. Công nghệ
 
@@ -144,6 +148,7 @@ java -cp "aegis-server/target/classes:aegis-core/target/classes:aegis-persistenc
 # tùy chọn: --tls-port --ws-port --building --devices-per-zone --no-seed --heartbeat-ms --retry-base-ms
 #          --multicast-group --multicast-port --multicast-if --no-multicast
 #          --discovery-port --no-discovery --advertise-host --rmi-port --no-rmi
+#          --http-port --no-http
 ```
 Demo logins (chế độ 1 — server tự seed, in ra lúc khởi động): `admin/admin-demo-secret` (SYSTEM_ADMIN), `secops/secops-demo-secret` (building), `floor7/floor7-demo-secret` (floor 7), `employee/employee-demo-secret` (EMPLOYEE). Device credential: `device-demo-secret` (shared fleet hash, lab only); device code `DEV-A-F{nn}-{A..D}-{01..12}`.
 
@@ -205,6 +210,8 @@ TLS self-signed + pinned truststore (không trust-all); RBAC scope kiểm ở se
 
 | File | Nội dung |
 |---|---|
+| `docs/COURSE-MAP.md` | **Bản đồ học phần**: Bài 1–9 + kỹ thuật ngoài giáo trình → class → test → demo |
+| `docs/DEFENSE-QA.md` | Câu hỏi bảo vệ kèm trả lời bám mã nguồn (Q1–Q26) |
 | `docs/PROTOCOL.md` | EBSP/2.0 wire contract (framing, envelope, message catalog, ACK/retry) |
 | `docs/ARCHITECTURE.md` | Sơ đồ 4 plane + deployment + concurrency (mermaid) |
 | `docs/ERD.md` | ERD 26 bảng + 36 quan hệ FK |

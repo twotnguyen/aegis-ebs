@@ -193,9 +193,11 @@ public class ClientApp extends Application {
     String where = cfg.multicastGroup() + ":" + cfg.multicastPort();
     wakeup = new MulticastWakeup(inbox::knownRevisions, () -> engine.requestSync(),
         hint -> Platform.runLater(() -> channelLabel.setText("Fast channel: multicast " + where
-            + " — hints " + wakeup.hintsReceived() + ", SYNC woken " + wakeup.syncsTriggered()
+            + " — signed hints " + wakeup.hintsReceived() + " (forged dropped " + wakeup.hintsRejected()
+            + "), SYNC woken " + wakeup.syncsTriggered()
             + " — last " + hint.alertId() + " rev " + hint.revision() + " at "
-            + LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss")) + discoveryNote)));
+            + LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss")) + discoveryNote)),
+        () -> engine.hintPublicKey(), System::currentTimeMillis);
     try {
       hintSubscriber = new MulticastHintSubscriber(new MulticastConfig(cfg.multicastGroup(),
           cfg.multicastPort(), 1, cfg.multicastInterface(), true), wakeup);

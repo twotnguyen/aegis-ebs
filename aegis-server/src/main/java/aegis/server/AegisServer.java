@@ -15,8 +15,8 @@ import aegis.persistence.UserRepo;
 import aegis.protocol.Envelope;
 import aegis.protocol.Priority;
 import aegis.protocol.Protocol;
-import aegis.networklab.AlertHint;
 import aegis.networklab.DiscoveryServer;
+import aegis.networklab.HintSigner;
 import aegis.networklab.MulticastConfig;
 import aegis.networklab.MulticastHintPublisher;
 import org.slf4j.Logger;
@@ -61,6 +61,8 @@ public final class AegisServer implements AutoCloseable {
   private volatile MulticastHintPublisher hints;
   private volatile DiscoveryServer discovery;
   private final EbsStatsServer rmiStats;
+  private final HintSigner hintSigner = new HintSigner();
+  private final HttpApiServer httpApi;
 
   public AegisServer(ServerConfig config) throws Exception {
     this.config = config;
@@ -82,6 +84,7 @@ public final class AegisServer implements AutoCloseable {
     }
     this.audit = new AuditService(auditRepo);
     this.rmiStats = new EbsStatsServer(config, sessions, store, auditRepo, this::hintsSent);
+    this.httpApi = new HttpApiServer(config, alerts, store, metrics, sessions, this::hintsSent, clock);
     this.status = new StatusFeedService(config.buildingId(), store, alerts, sessions, metrics, clock);
     status.init();
 
@@ -112,7 +115,7 @@ public final class AegisServer implements AutoCloseable {
     RbacService rbac = new RbacService(grantRepo);
     MessageRouter router = new MessageRouter(config, auth, rbac, alertService, incidents, sync,
         engine, sessions, store, alerts, deliveries, users, audit, status, clock,
-        new AdminService(db, clock));
+        new AdminService(db, clock), AuthRateLimiter.defaults(), hintSigner.publicKeyBase64());
 
     this.gateway = new TlsGateway(config, sessions, router, ioExecutor, clock, audit, metrics, status);
     this.feedServer = new StatusFeedServer(config.wsPort(), status, ioExecutor);
@@ -130,6 +133,13 @@ public final class AegisServer implements AutoCloseable {
     feedServer.start();
     gateway.start();
     startUdpChannels();
+    if (config.httpEnabled()) {
+      try {
+        LOG.info("HTTP API (CAP 1.2 /cap/active, /metrics, /healthz) on :{}", httpApi.start(config.httpPort()));
+      } catch (Exception e) {
+        LOG.warn("HTTP API disabled: {}", e.toString());
+      }
+    }
     if (config.rmiEnabled()) {
       try {
         LOG.info("RMI stats (read-only) on rmi://127.0.0.1:{}/{}", rmiStats.start(config.rmiPort()),
@@ -185,7 +195,7 @@ public final class AegisServer implements AutoCloseable {
     MulticastHintPublisher p = hints;
     if (p == null) return;
     try {
-      p.publish(new AlertHint(alertId, revision, config.buildingId()));
+      p.publish(hintSigner.sign(alertId, revision, config.buildingId(), clock.millis()));
     } catch (Exception e) {
       LOG.warn("multicast hint send failed alertId={}: {}", alertId, e.toString());
     }
@@ -210,6 +220,7 @@ public final class AegisServer implements AutoCloseable {
   }
 
   public long hintsSent() { MulticastHintPublisher p = hints; return p == null ? 0 : p.packetsSent(); }
+  public int httpPort() { return config.httpEnabled() ? httpApi.port() : -1; }
   public int rmiPort() { return config.rmiEnabled() ? rmiStats.port() : -1; }
   public int discoveryPort() { DiscoveryServer d = discovery; return d == null ? -1 : d.port(); }
 
@@ -287,6 +298,7 @@ public final class AegisServer implements AutoCloseable {
     gateway.stop();
     feedServer.stop();
     rmiStats.stop();
+    httpApi.stop();
     if (discovery != null) discovery.close();
     if (hints != null) hints.close();
     engine.shutdown();

@@ -65,3 +65,25 @@ Accept loop + reader mỗi kết nối + bounded writer thread/session; `Executo
 
 **Q20. Đo multicast vs TCP thế nào, kết quả?**
 `FanoutBenchmark`: TCP fanout gửi full content N×M lần; multicast gửi M hint (1 bản link nguồn, kernel/switch nhân bản). Đo publisher packets/bytes vs received copies + latency. Kết quả thật (8 sub×200 msg): multicast −87.5% gói/−97.8% byte; latency loopback macOS cao hơn unicast (caveat trung thực: multicast thắng ở copies/bytes trên link thật, không phải loopback latency).
+
+## C. Câu hỏi về phần bổ sung (Bài 6, Bài 9, kỹ thuật ngoài giáo trình)
+
+Bảng đối chiếu đầy đủ Bài 1–9 → class → test → demo: `docs/COURSE-MAP.md`.
+
+**Q21. Bài 6 (tuần tự hóa đối tượng) nằm ở đâu? Sao kênh chính lại dùng JSON?**
+`AlertArchive` (aegis-network-lab): server `ObjectOutputStream.writeObject(ArrayList<AlertContent>)`, client `ObjectInputStream.readObject()` có `ObjectInputFilter` chỉ cho `ArrayList`, `AlertContent`, `java.lang.*`, giới hạn độ sâu/byte. `AlertArchiveTest` chứng minh vòng đi–về và chặn class lạ (`InvalidClassException`). Kênh chính dùng JSON vì phải đọc được từ Python/trình duyệt, và deserialize object Java nhận từ mạng là lỗ hổng gadget chain kinh điển. Demo: `LabMain archive-serve` rồi `archive-fetch`.
+
+**Q22. Bài 9 (RMI) dùng thế nào, có an toàn không?**
+`EbsStatsService extends Remote` có 3 hàm chỉ đọc: `overview()`, `activeAlerts()`, `recentAudit(n)`. `EbsStatsServer` gọi `LocateRegistry.createRegistry(9446, …)` và `UnicastRemoteObject.exportObject` trên cùng một cổng, chỉ nghe loopback; `RmiStatsMain` lookup `EbsStats`. Không có hàm ghi nên kẻ gọi từ xa chỉ quan sát được. Client bật `ObjectInputFilter`, phải cho phép cả class proxy `jdk.proxy*` vì stub RMI là dynamic proxy (`RmiStatsIntegrationTest` chạy CLI ở JVM riêng để bắt đúng lỗi này). Demo: `./run rmi`.
+
+**Q23. Multicast là UDP, ai cũng gửi được. Làm sao chống giả mạo?**
+Mỗi `ALERT_HINT` được server ký Ed25519 (RFC 8032) trên chuỗi `ALERT_HINT|alertId|revision|serverId|issuedAt`. Public key chỉ đến thiết bị qua `AUTH_RESULT` trong phiên TLS đã ghim, không bao giờ qua UDP. `MulticastWakeup` bỏ hint không ký, ký bằng khóa khác, bị sửa trường hoặc cũ hơn 30 giây (chống phát lại) trước khi tốn dù chỉ một SYNC. Ngay cả hint hợp lệ cũng không mang nội dung: client vẫn kéo nội dung thẩm quyền qua TLS. Test: `HintSignerTest`, `MulticastWakeupTest`, `UdpChannelsIntegrationTest` (ký thật trên server thật).
+
+**Q24. CAP 1.2 là gì, xuất ra sao, làm sao biết đúng chuẩn?**
+Chuẩn OASIS để trao đổi cảnh báo khẩn cấp, được FEMA IPAWS và Google Public Alerts dùng. `CapXml` dựng `<alert>` bằng DOM (mọi chuỗi được escape): diễn tập là `status=Exercise`, revision sau là `msgType=Update` kèm `references`, bản hủy là `Cancel`. `HttpApiServer` phục vụ `/cap/active` (Atom) và `/cap/{id}.xml`. `CapXmlTest` validate bằng **CAP-v1.2.xsd chính thức của OASIS** cho cả ba loại message, kèm một test chứng minh validator thật sự từ chối XML thiếu trường.
+
+**Q25. Chống dò mật khẩu thế nào?**
+`AuthRateLimiter`: token bucket theo IP nguồn, 10 lần sai rồi 1 lần mỗi 3 giây. Chỉ đăng nhập **sai** mới trừ token, nên 150 thiết bị sau một NAT vẫn đăng nhập bình thường. Kiểm tra diễn ra trước Argon2id, nên kẻ tấn công không đốt được CPU server. Lần thứ 11 bị trả `RATE_LIMITED` kèm `retryAfterSeconds`, kể cả khi đúng mật khẩu, và được ghi audit `*_THROTTLED`. Test: `AuthRateLimiterTest` (đồng hồ giả), `AuthRateLimitIntegrationTest`.
+
+**Q26. Giám sát hệ thống thế nào?**
+`GET /metrics` theo định dạng Prometheus text 0.0.4: counter `_total` (published, ACK, retry, failed, slow client, hint đã ký), gauge (thiết bị online, phiên mở), summary độ trễ p50/p95/p99. `GET /healthz` trả 200/503 theo khả năng truy cập CSDL, dùng cho orchestrator. Ngoài ra còn RMI (`./run rmi`) và WebSocket feed cho dashboard. Test: `HttpApiIntegrationTest`.
