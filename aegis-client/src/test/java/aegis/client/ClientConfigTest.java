@@ -48,4 +48,26 @@ class ClientConfigTest {
     assertThrows(IllegalArgumentException.class,
         () -> ClientConfig.fromArgs(new String[]{"--retry-max", "0"}));
   }
+
+  @Test
+  void multicastAndDiscoveryFlags() {
+    ClientConfig d = ClientConfig.fromArgs(new String[0]);
+    assertTrue(d.multicastEnabled());
+    assertEquals("239.10.10.10", d.multicastGroup());
+    assertFalse(d.autoDiscover());
+
+    ClientConfig c = ClientConfig.fromArgs(new String[]{"--host", "auto", "--multicast-group", "239.1.2.3",
+        "--multicast-port", "7000", "--multicast-if", "en0", "--discovery-port", "7001"});
+    assertTrue(c.autoDiscover());
+    assertEquals("239.1.2.3", c.multicastGroup());
+    assertEquals(7000, c.multicastPort());
+    assertEquals("en0", c.multicastInterface());
+    assertEquals(7001, c.discoveryPort());
+
+    ClientConfig moved = c.withEndpoint("192.168.1.10", 9443);
+    assertEquals("192.168.1.10", moved.host());
+    assertEquals("239.1.2.3", moved.multicastGroup());
+
+    assertFalse(ClientConfig.fromArgs(new String[]{"--no-multicast"}).multicastEnabled());
+  }
 }

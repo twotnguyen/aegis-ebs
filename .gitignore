@@ -19,3 +19,4 @@ cp.txt
 !docs/evidence/fresh-install/**/*.log
 !docs/evidence/simulator/**/*.log
 !docs/evidence/verify/**/*.log
+__pycache__/

@@ -1,0 +1,577 @@
+[INFO] Scanning for projects...
+[INFO] ------------------------------------------------------------------------
+[INFO] Reactor Build Order:
+[INFO] 
+[INFO] AEGIS Emergency Broadcast System                                   [pom]
+[INFO] aegis-protocol                                                     [jar]
+[INFO] aegis-core                                                         [jar]
+[INFO] aegis-persistence                                                  [jar]
+[INFO] aegis-network-lab                                                  [jar]
+[INFO] aegis-server                                                       [jar]
+[INFO] aegis-client                                                       [jar]
+[INFO] aegis-simulator                                                    [jar]
+[INFO] 
+[INFO] --------------------------< aegis:aegis-ebs >---------------------------
+[INFO] Building AEGIS Emergency Broadcast System 1.0.0                    [1/8]
+[INFO]   from pom.xml
+[INFO] --------------------------------[ pom ]---------------------------------
+[INFO] Loaded 24690 auto-discovered prefixes for remote repository central (prefixes-central.txt)
+[INFO] 
+[INFO] --- install:3.1.2:install (default-install) @ aegis-ebs ---
+[INFO] Installing /Users/twot/Documents/CODE/aegis-ebs/pom.xml to /Users/twot/.m2/repository/aegis/aegis-ebs/1.0.0/aegis-ebs-1.0.0.pom
+[INFO] 
+[INFO] ------------------------< aegis:aegis-protocol >------------------------
+[INFO] Building aegis-protocol 1.0.0                                      [2/8]
+[INFO]   from aegis-protocol/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.3.1:resources (default-resources) @ aegis-protocol ---
+[INFO] skip non existing resourceDirectory /Users/twot/Documents/CODE/aegis-ebs/aegis-protocol/src/main/resources
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ aegis-protocol ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- resources:3.3.1:testResources (default-testResources) @ aegis-protocol ---
+[INFO] Copying 1 resource from src/test/resources to target/test-classes
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ aegis-protocol ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- surefire:3.2.5:test (default-test) @ aegis-protocol ---
+[INFO] Using auto detected provider org.apache.maven.surefire.junitplatform.JUnitPlatformProvider
+[INFO] 
+[INFO] -------------------------------------------------------
+[INFO]  T E S T S
+[INFO] -------------------------------------------------------
+[INFO] Running aegis.protocol.FrameCodecFixtureTest
+[INFO] Tests run: 20, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.160 s -- in aegis.protocol.FrameCodecFixtureTest
+[INFO] Running aegis.protocol.FrameCodecValidationTest
+[INFO] Tests run: 24, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.038 s -- in aegis.protocol.FrameCodecValidationTest
+[INFO] Running aegis.protocol.FrameCodecStreamTest
+[INFO] Tests run: 13, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.015 s -- in aegis.protocol.FrameCodecStreamTest
+[INFO] 
+[INFO] Results:
+[INFO] 
+[INFO] Tests run: 57, Failures: 0, Errors: 0, Skipped: 0
+[INFO] 
+[INFO] 
+[INFO] --- jar:3.4.1:jar (default-jar) @ aegis-protocol ---
+[INFO] 
+[INFO] --- install:3.1.2:install (default-install) @ aegis-protocol ---
+[INFO] Installing /Users/twot/Documents/CODE/aegis-ebs/aegis-protocol/pom.xml to /Users/twot/.m2/repository/aegis/aegis-protocol/1.0.0/aegis-protocol-1.0.0.pom
+[INFO] Installing /Users/twot/Documents/CODE/aegis-ebs/aegis-protocol/target/aegis-protocol-1.0.0.jar to /Users/twot/.m2/repository/aegis/aegis-protocol/1.0.0/aegis-protocol-1.0.0.jar
+[INFO] 
+[INFO] --------------------------< aegis:aegis-core >--------------------------
+[INFO] Building aegis-core 1.0.0                                          [3/8]
+[INFO]   from aegis-core/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.3.1:resources (default-resources) @ aegis-core ---
+[INFO] skip non existing resourceDirectory /Users/twot/Documents/CODE/aegis-ebs/aegis-core/src/main/resources
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ aegis-core ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- resources:3.3.1:testResources (default-testResources) @ aegis-core ---
+[INFO] skip non existing resourceDirectory /Users/twot/Documents/CODE/aegis-ebs/aegis-core/src/test/resources
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ aegis-core ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- surefire:3.2.5:test (default-test) @ aegis-core ---
+[INFO] Using auto detected provider org.apache.maven.surefire.junitplatform.JUnitPlatformProvider
+[INFO] 
+[INFO] -------------------------------------------------------
+[INFO]  T E S T S
+[INFO] -------------------------------------------------------
+[INFO] Running aegis.core.TargetResolverTest
+[INFO] Tests run: 15, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.029 s -- in aegis.core.TargetResolverTest
+[INFO] Running aegis.core.DedupIndexTest
+[INFO] Tests run: 9, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.008 s -- in aegis.core.DedupIndexTest
+[INFO] Running aegis.core.PrioritySchedulerTest
+[INFO] Tests run: 14, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.006 s -- in aegis.core.PrioritySchedulerTest
+[INFO] Running aegis.core.AckLedgerTest
+[INFO] Tests run: 14, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.017 s -- in aegis.core.AckLedgerTest
+[INFO] Running aegis.core.RetryPolicyTest
+[INFO] Tests run: 11, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.008 s -- in aegis.core.RetryPolicyTest
+[INFO] Running aegis.core.ScopedRBACTest
+[INFO] Tests run: 13, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.006 s -- in aegis.core.ScopedRBACTest
+[INFO] 
+[INFO] Results:
+[INFO] 
+[INFO] Tests run: 76, Failures: 0, Errors: 0, Skipped: 0
+[INFO] 
+[INFO] 
+[INFO] --- jar:3.4.1:jar (default-jar) @ aegis-core ---
+[INFO] 
+[INFO] --- install:3.1.2:install (default-install) @ aegis-core ---
+[INFO] Installing /Users/twot/Documents/CODE/aegis-ebs/aegis-core/pom.xml to /Users/twot/.m2/repository/aegis/aegis-core/1.0.0/aegis-core-1.0.0.pom
+[INFO] Installing /Users/twot/Documents/CODE/aegis-ebs/aegis-core/target/aegis-core-1.0.0.jar to /Users/twot/.m2/repository/aegis/aegis-core/1.0.0/aegis-core-1.0.0.jar
+[INFO] 
+[INFO] ----------------------< aegis:aegis-persistence >-----------------------
+[INFO] Building aegis-persistence 1.0.0                                   [4/8]
+[INFO]   from aegis-persistence/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.3.1:resources (default-resources) @ aegis-persistence ---
+[INFO] Copying 3 resources from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ aegis-persistence ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- resources:3.3.1:testResources (default-testResources) @ aegis-persistence ---
+[INFO] skip non existing resourceDirectory /Users/twot/Documents/CODE/aegis-ebs/aegis-persistence/src/test/resources
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ aegis-persistence ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- surefire:3.2.5:test (default-test) @ aegis-persistence ---
+[INFO] Using auto detected provider org.apache.maven.surefire.junitplatform.JUnitPlatformProvider
+[INFO] 
+[INFO] -------------------------------------------------------
+[INFO]  T E S T S
+[INFO] -------------------------------------------------------
+[INFO] Running aegis.persistence.DbTest
+SLF4J(W): No SLF4J providers were found.
+SLF4J(W): Defaulting to no-operation (NOP) logger implementation
+SLF4J(W): See https://www.slf4j.org/codes.html#noProviders for further details.
+WARNING: A restricted method in java.lang.System has been called
+WARNING: java.lang.System::load has been called by org.sqlite.SQLiteJDBCLoader in an unnamed module (file:/Users/twot/.m2/repository/org/xerial/sqlite-jdbc/3.46.1.0/sqlite-jdbc-3.46.1.0.jar)
+WARNING: Use --enable-native-access=ALL-UNNAMED to avoid a warning for callers in this module
+WARNING: Restricted methods will be blocked in a future release unless native access is enabled
+
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.311 s -- in aegis.persistence.DbTest
+[INFO] Running aegis.persistence.MigrationRunnerTest
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.028 s -- in aegis.persistence.MigrationRunnerTest
+[INFO] Running aegis.persistence.AckInsertedContractTest
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.045 s -- in aegis.persistence.AckInsertedContractTest
+[INFO] Running aegis.persistence.TransactionalPublisherTest
+[INFO] Tests run: 6, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.071 s -- in aegis.persistence.TransactionalPublisherTest
+[INFO] Running aegis.persistence.RepositoriesTest
+[INFO] Running aegis.persistence.RepositoriesTest$Audit
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.013 s -- in aegis.persistence.RepositoriesTest$Audit
+[INFO] Running aegis.persistence.RepositoriesTest$Deliveries
+[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.076 s -- in aegis.persistence.RepositoriesTest$Deliveries
+[INFO] Running aegis.persistence.RepositoriesTest$Alerts
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.031 s -- in aegis.persistence.RepositoriesTest$Alerts
+[INFO] Running aegis.persistence.RepositoriesTest$RoleGrants
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.026 s -- in aegis.persistence.RepositoriesTest$RoleGrants
+[INFO] Running aegis.persistence.RepositoriesTest$Devices
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.025 s -- in aegis.persistence.RepositoriesTest$Devices
+[INFO] Running aegis.persistence.RepositoriesTest$Users
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.038 s -- in aegis.persistence.RepositoriesTest$Users
+[INFO] Tests run: 0, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.213 s -- in aegis.persistence.RepositoriesTest
+[INFO] Running aegis.persistence.RecoveryScannerTest
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.058 s -- in aegis.persistence.RecoveryScannerTest
+[INFO] Running aegis.persistence.DeliveryRankGuardTest
+[INFO] Tests run: 7, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.077 s -- in aegis.persistence.DeliveryRankGuardTest
+[INFO] Running aegis.persistence.PeerReviewFixesTest
+[INFO] Running aegis.persistence.PeerReviewFixesTest$PayloadHashCanonical
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.046 s -- in aegis.persistence.PeerReviewFixesTest$PayloadHashCanonical
+[INFO] Running aegis.persistence.PeerReviewFixesTest$ConcurrentFirstOpen
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.083 s -- in aegis.persistence.PeerReviewFixesTest$ConcurrentFirstOpen
+[INFO] Running aegis.persistence.PeerReviewFixesTest$MixedPrecisionTimestampOrdering
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.046 s -- in aegis.persistence.PeerReviewFixesTest$MixedPrecisionTimestampOrdering
+[INFO] Running aegis.persistence.PeerReviewFixesTest$DuplicateAckIsIdempotent
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.029 s -- in aegis.persistence.PeerReviewFixesTest$DuplicateAckIsIdempotent
+[INFO] Running aegis.persistence.PeerReviewFixesTest$CrossDeviceAckRejected
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.042 s -- in aegis.persistence.PeerReviewFixesTest$CrossDeviceAckRejected
+[INFO] Tests run: 0, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.247 s -- in aegis.persistence.PeerReviewFixesTest
+[INFO] 
+[INFO] Results:
+[INFO] 
+[INFO] Tests run: 59, Failures: 0, Errors: 0, Skipped: 0
+[INFO] 
+[INFO] 
+[INFO] --- jar:3.4.1:jar (default-jar) @ aegis-persistence ---
+[INFO] 
+[INFO] --- install:3.1.2:install (default-install) @ aegis-persistence ---
+[INFO] Installing /Users/twot/Documents/CODE/aegis-ebs/aegis-persistence/pom.xml to /Users/twot/.m2/repository/aegis/aegis-persistence/1.0.0/aegis-persistence-1.0.0.pom
+[INFO] Installing /Users/twot/Documents/CODE/aegis-ebs/aegis-persistence/target/aegis-persistence-1.0.0.jar to /Users/twot/.m2/repository/aegis/aegis-persistence/1.0.0/aegis-persistence-1.0.0.jar
+[INFO] 
+[INFO] ----------------------< aegis:aegis-network-lab >-----------------------
+[INFO] Building aegis-network-lab 1.0.0                                   [5/8]
+[INFO]   from aegis-network-lab/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.3.1:resources (default-resources) @ aegis-network-lab ---
+[INFO] Copying 1 resource from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ aegis-network-lab ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- resources:3.3.1:testResources (default-testResources) @ aegis-network-lab ---
+[INFO] skip non existing resourceDirectory /Users/twot/Documents/CODE/aegis-ebs/aegis-network-lab/src/test/resources
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ aegis-network-lab ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- surefire:3.2.5:test (default-test) @ aegis-network-lab ---
+[INFO] Using auto detected provider org.apache.maven.surefire.junitplatform.JUnitPlatformProvider
+[INFO] 
+[INFO] -------------------------------------------------------
+[INFO]  T E S T S
+[INFO] -------------------------------------------------------
+[INFO] Running aegis.networklab.LabDatagramCodecTest
+[INFO] Tests run: 13, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.094 s -- in aegis.networklab.LabDatagramCodecTest
+[INFO] Running aegis.networklab.UnicastFallbackTest
+[UnicastFallbackTest] lo0 probe correctly reports UNAVAILABLE: 3 probes sent, no loopback delivery within 2400ms on lo0 (typical macOS lo0: no multicast route) — use unicast fallback
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 5.751 s -- in aegis.networklab.UnicastFallbackTest
+[INFO] Running aegis.networklab.DiscoveryNonceEchoTest
+[INFO] Tests run: 6, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.336 s -- in aegis.networklab.DiscoveryNonceEchoTest
+[INFO] Running aegis.networklab.VerifiedAlertSubscriberTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 1.382 s -- in aegis.networklab.VerifiedAlertSubscriberTest
+[INFO] Running aegis.networklab.DiscoveryTrustTest
+[INFO] Tests run: 6, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 1.165 s -- in aegis.networklab.DiscoveryTrustTest
+[INFO] Running aegis.networklab.AlertArchiveTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.013 s -- in aegis.networklab.AlertArchiveTest
+[INFO] Running aegis.networklab.HintSignerTest
+[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.017 s -- in aegis.networklab.HintSignerTest
+[INFO] Running aegis.networklab.FanoutBenchmarkTest
+[FanoutBenchmarkTest] real multicast measured: multicast loopback verified on 239.10.10.10:65034 (ttl=1, attempt 1)
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.228 s -- in aegis.networklab.FanoutBenchmarkTest
+[INFO] Running aegis.networklab.MulticastLoopbackTest
+[MulticastLoopbackTest] REAL MULTICAST loopback verified: multicast loopback verified on 239.10.10.10:61231 (ttl=1, attempt 1)
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.793 s -- in aegis.networklab.MulticastLoopbackTest
+[INFO] 
+[INFO] Results:
+[INFO] 
+[INFO] Tests run: 38, Failures: 0, Errors: 0, Skipped: 0
+[INFO] 
+[INFO] 
+[INFO] --- jar:3.4.1:jar (default-jar) @ aegis-network-lab ---
+[INFO] 
+[INFO] --- install:3.1.2:install (default-install) @ aegis-network-lab ---
+[INFO] Installing /Users/twot/Documents/CODE/aegis-ebs/aegis-network-lab/pom.xml to /Users/twot/.m2/repository/aegis/aegis-network-lab/1.0.0/aegis-network-lab-1.0.0.pom
+[INFO] Installing /Users/twot/Documents/CODE/aegis-ebs/aegis-network-lab/target/aegis-network-lab-1.0.0.jar to /Users/twot/.m2/repository/aegis/aegis-network-lab/1.0.0/aegis-network-lab-1.0.0.jar
+[INFO] 
+[INFO] -------------------------< aegis:aegis-server >-------------------------
+[INFO] Building aegis-server 1.0.0                                        [6/8]
+[INFO]   from aegis-server/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.3.1:resources (default-resources) @ aegis-server ---
+[INFO] skip non existing resourceDirectory /Users/twot/Documents/CODE/aegis-ebs/aegis-server/src/main/resources
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ aegis-server ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- resources:3.3.1:testResources (default-testResources) @ aegis-server ---
+[INFO] Copying 1 resource from src/test/resources to target/test-classes
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ aegis-server ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- surefire:3.2.5:test (default-test) @ aegis-server ---
+[INFO] Using auto detected provider org.apache.maven.surefire.junitplatform.JUnitPlatformProvider
+[INFO] 
+[INFO] -------------------------------------------------------
+[INFO]  T E S T S
+[INFO] -------------------------------------------------------
+[INFO] Running aegis.server.AuthRateLimiterTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.021 s -- in aegis.server.AuthRateLimiterTest
+[INFO] Running aegis.server.RbacServiceTest
+WARNING: A restricted method in java.lang.System has been called
+WARNING: java.lang.System::load has been called by org.sqlite.SQLiteJDBCLoader in an unnamed module (file:/Users/twot/.m2/repository/org/xerial/sqlite-jdbc/3.46.1.0/sqlite-jdbc-3.46.1.0.jar)
+WARNING: Use --enable-native-access=ALL-UNNAMED to avoid a warning for callers in this module
+WARNING: Restricted methods will be blocked in a future release unless native access is enabled
+
+[INFO] Tests run: 7, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.345 s -- in aegis.server.RbacServiceTest
+[INFO] Running aegis.server.CapXmlTest
+[INFO] Tests run: 7, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.143 s -- in aegis.server.CapXmlTest
+[INFO] Running aegis.server.AuthRateLimitIntegrationTest
+03:35:34.057 [main] INFO aegis.server.StatusFeedServer -- status feed listening on ws://localhost:63420/ (status/1)
+03:35:34.135 [main] INFO aegis.server.TlsGateway -- EBSP/2.0 TLS gateway listening on port 63421
+03:35:34.135 [main] INFO aegis.server.AegisServer -- aegis-server up: TLS 63421 WS 63420 building AEGIS-BLD-A db /var/folders/r0/09_8jh4s0zs7xbj5h1m4_9gm0000gn/T/aegis-ratelimit6104557312864787417/aegis.db
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.825 s -- in aegis.server.AuthRateLimitIntegrationTest
+[INFO] Running aegis.server.BoundedWriterQueueTest
+[INFO] Tests run: 6, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.115 s -- in aegis.server.BoundedWriterQueueTest
+[INFO] Running aegis.server.HttpApiIntegrationTest
+03:35:34.766 [main] INFO aegis.server.StatusFeedServer -- status feed listening on ws://localhost:63423/ (status/1)
+03:35:34.774 [main] INFO aegis.server.TlsGateway -- EBSP/2.0 TLS gateway listening on port 63424
+03:35:34.778 [main] INFO aegis.server.AegisServer -- HTTP API (CAP 1.2 /cap/active, /metrics, /healthz) on :63425
+03:35:34.778 [main] INFO aegis.server.AegisServer -- aegis-server up: TLS 63424 WS 63423 building AEGIS-BLD-A db /var/folders/r0/09_8jh4s0zs7xbj5h1m4_9gm0000gn/T/aegis-http11822216548908484540/aegis.db
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.557 s -- in aegis.server.HttpApiIntegrationTest
+[INFO] Running aegis.server.ZoneStatusTest
+[INFO] Tests run: 8, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.002 s -- in aegis.server.ZoneStatusTest
+[INFO] Running aegis.server.RmiStatsIntegrationTest
+03:35:35.238 [main] INFO aegis.server.StatusFeedServer -- status feed listening on ws://localhost:63428/ (status/1)
+03:35:35.242 [main] INFO aegis.server.TlsGateway -- EBSP/2.0 TLS gateway listening on port 63429
+03:35:35.249 [main] INFO aegis.server.AegisServer -- RMI stats (read-only) on rmi://127.0.0.1:63430/EbsStats
+03:35:35.249 [main] INFO aegis.server.AegisServer -- aegis-server up: TLS 63429 WS 63428 building AEGIS-BLD-A db /var/folders/r0/09_8jh4s0zs7xbj5h1m4_9gm0000gn/T/aegis-rmi11821350909825204069/aegis.db
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.502 s -- in aegis.server.RmiStatsIntegrationTest
+[INFO] Running aegis.server.SessionRegistryTest
+[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.005 s -- in aegis.server.SessionRegistryTest
+[INFO] Running aegis.server.ServerSecurityFixesTest
+03:35:35.717 [main] INFO aegis.server.StatusFeedServer -- status feed listening on ws://localhost:63447/ (status/1)
+03:35:35.721 [main] INFO aegis.server.TlsGateway -- EBSP/2.0 TLS gateway listening on port 63448
+03:35:35.721 [main] INFO aegis.server.AegisServer -- aegis-server up: TLS 63448 WS 63447 building AEGIS-BLD-A db /var/folders/r0/09_8jh4s0zs7xbj5h1m4_9gm0000gn/T/aegis-sec7477652744881544592/sec.db
+03:35:35.914 [virtual-108] WARN aegis.server.MessageRouter -- command ALERT_UPDATE failed
+java.util.NoSuchElementException: No value present
+	at java.base/java.util.Optional.orElseThrow(Optional.java:381)
+	at aegis.server.AlertService.update(AlertService.java:228)
+	at aegis.server.MessageRouter.alertUpdate(MessageRouter.java:421)
+	at aegis.server.MessageRouter.route(MessageRouter.java:115)
+	at aegis.server.TlsGateway.readLoop(TlsGateway.java:130)
+	at aegis.server.TlsGateway.lambda$acceptLoop$0(TlsGateway.java:108)
+	at java.base/java.util.concurrent.ThreadPerTaskExecutor$TaskRunner.run(ThreadPerTaskExecutor.java:291)
+	at java.base/java.lang.VirtualThread.run(VirtualThread.java:470)
+03:35:35.943 [virtual-108] WARN aegis.server.AlertService -- update failed alertId=9517c2d2-163e-4da2-8643-8b7a44aaf358
+org.sqlite.SQLiteException: [SQLITE_CONSTRAINT_TRIGGER] A RAISE function within a trigger fired, causing the SQL statement to abort (simulated crash)
+	at org.sqlite.core.DB.newSQLException(DB.java:1179)
+	at org.sqlite.core.DB.newSQLException(DB.java:1190)
+	at org.sqlite.core.DB.execute(DB.java:985)
+	at org.sqlite.core.DB.executeUpdate(DB.java:1054)
+	at org.sqlite.jdbc3.JDBC3PreparedStatement.lambda$executeLargeUpdate$2(JDBC3PreparedStatement.java:129)
+	at org.sqlite.jdbc3.JDBC3Statement.withConnectionTimeout(JDBC3Statement.java:454)
+	at org.sqlite.jdbc3.JDBC3PreparedStatement.executeLargeUpdate(JDBC3PreparedStatement.java:124)
+	at org.sqlite.jdbc3.JDBC3PreparedStatement.executeUpdate(JDBC3PreparedStatement.java:105)
+	at aegis.server.ServerStore.insertOperationOn(ServerStore.java:305)
+	at aegis.server.ServerStore.applyUpdate(ServerStore.java:352)
+	at aegis.server.AlertService.update(AlertService.java:233)
+	at aegis.server.MessageRouter.alertUpdate(MessageRouter.java:421)
+	at aegis.server.MessageRouter.route(MessageRouter.java:115)
+	at aegis.server.TlsGateway.readLoop(TlsGateway.java:130)
+	at aegis.server.TlsGateway.lambda$acceptLoop$0(TlsGateway.java:108)
+	at java.base/java.util.concurrent.ThreadPerTaskExecutor$TaskRunner.run(ThreadPerTaskExecutor.java:291)
+	at java.base/java.lang.VirtualThread.run(VirtualThread.java:470)
+03:35:35.978 [virtual-108] WARN aegis.server.AlertService -- cancel failed alertId=566cdb5a-4920-40e5-8f4e-c4b80791702a
+org.sqlite.SQLiteException: [SQLITE_CONSTRAINT_TRIGGER] A RAISE function within a trigger fired, causing the SQL statement to abort (simulated crash)
+	at org.sqlite.core.DB.newSQLException(DB.java:1179)
+	at org.sqlite.core.DB.newSQLException(DB.java:1190)
+	at org.sqlite.core.DB.execute(DB.java:985)
+	at org.sqlite.core.DB.executeUpdate(DB.java:1054)
+	at org.sqlite.jdbc3.JDBC3PreparedStatement.lambda$executeLargeUpdate$2(JDBC3PreparedStatement.java:129)
+	at org.sqlite.jdbc3.JDBC3Statement.withConnectionTimeout(JDBC3Statement.java:454)
+	at org.sqlite.jdbc3.JDBC3PreparedStatement.executeLargeUpdate(JDBC3PreparedStatement.java:124)
+	at org.sqlite.jdbc3.JDBC3PreparedStatement.executeUpdate(JDBC3PreparedStatement.java:105)
+	at aegis.server.ServerStore.insertOperationOn(ServerStore.java:305)
+	at aegis.server.ServerStore.applyCancel(ServerStore.java:386)
+	at aegis.server.AlertService.cancel(AlertService.java:272)
+	at aegis.server.MessageRouter.alertCancel(MessageRouter.java:444)
+	at aegis.server.MessageRouter.route(MessageRouter.java:116)
+	at aegis.server.TlsGateway.readLoop(TlsGateway.java:130)
+	at aegis.server.TlsGateway.lambda$acceptLoop$0(TlsGateway.java:108)
+	at java.base/java.util.concurrent.ThreadPerTaskExecutor$TaskRunner.run(ThreadPerTaskExecutor.java:291)
+	at java.base/java.lang.VirtualThread.run(VirtualThread.java:470)
+03:35:35.989 [virtual-108] WARN aegis.server.IncidentService -- incident create failed building=AEGIS-BLD-A
+org.sqlite.SQLiteException: [SQLITE_CONSTRAINT_TRIGGER] A RAISE function within a trigger fired, causing the SQL statement to abort (simulated crash)
+	at org.sqlite.core.DB.newSQLException(DB.java:1179)
+	at org.sqlite.core.DB.newSQLException(DB.java:1190)
+	at org.sqlite.core.DB.execute(DB.java:985)
+	at org.sqlite.core.DB.executeUpdate(DB.java:1054)
+	at org.sqlite.jdbc3.JDBC3PreparedStatement.lambda$executeLargeUpdate$2(JDBC3PreparedStatement.java:129)
+	at org.sqlite.jdbc3.JDBC3Statement.withConnectionTimeout(JDBC3Statement.java:454)
+	at org.sqlite.jdbc3.JDBC3PreparedStatement.executeLargeUpdate(JDBC3PreparedStatement.java:124)
+	at org.sqlite.jdbc3.JDBC3PreparedStatement.executeUpdate(JDBC3PreparedStatement.java:105)
+	at aegis.server.ServerStore.insertIncidentEventOn(ServerStore.java:250)
+	at aegis.server.ServerStore.createIncidentAtomic(ServerStore.java:429)
+	at aegis.server.IncidentService.create(IncidentService.java:53)
+	at aegis.server.MessageRouter.incidentCreate(MessageRouter.java:347)
+	at aegis.server.MessageRouter.route(MessageRouter.java:112)
+	at aegis.server.TlsGateway.readLoop(TlsGateway.java:130)
+	at aegis.server.TlsGateway.lambda$acceptLoop$0(TlsGateway.java:108)
+	at java.base/java.util.concurrent.ThreadPerTaskExecutor$TaskRunner.run(ThreadPerTaskExecutor.java:291)
+	at java.base/java.lang.VirtualThread.run(VirtualThread.java:470)
+03:35:35.998 [virtual-108] WARN aegis.server.IncidentService -- incident transition failed incidentId=93cbc6c7-7385-407a-9ec3-ad379aa74f9a
+org.sqlite.SQLiteException: [SQLITE_CONSTRAINT_TRIGGER] A RAISE function within a trigger fired, causing the SQL statement to abort (simulated crash)
+	at org.sqlite.core.DB.newSQLException(DB.java:1179)
+	at org.sqlite.core.DB.newSQLException(DB.java:1190)
+	at org.sqlite.core.DB.execute(DB.java:985)
+	at org.sqlite.core.DB.executeUpdate(DB.java:1054)
+	at org.sqlite.jdbc3.JDBC3PreparedStatement.lambda$executeLargeUpdate$2(JDBC3PreparedStatement.java:129)
+	at org.sqlite.jdbc3.JDBC3Statement.withConnectionTimeout(JDBC3Statement.java:454)
+	at org.sqlite.jdbc3.JDBC3PreparedStatement.executeLargeUpdate(JDBC3PreparedStatement.java:124)
+	at org.sqlite.jdbc3.JDBC3PreparedStatement.executeUpdate(JDBC3PreparedStatement.java:105)
+	at aegis.server.ServerStore.insertIncidentEventOn(ServerStore.java:250)
+	at aegis.server.ServerStore.transitionIncidentAtomic(ServerStore.java:455)
+	at aegis.server.IncidentService.transition(IncidentService.java:79)
+	at aegis.server.MessageRouter.incidentTransition(MessageRouter.java:368)
+	at aegis.server.MessageRouter.route(MessageRouter.java:113)
+	at aegis.server.TlsGateway.readLoop(TlsGateway.java:130)
+	at aegis.server.TlsGateway.lambda$acceptLoop$0(TlsGateway.java:108)
+	at java.base/java.util.concurrent.ThreadPerTaskExecutor$TaskRunner.run(ThreadPerTaskExecutor.java:291)
+	at java.base/java.lang.VirtualThread.run(VirtualThread.java:470)
+03:35:37.522 [virtual-124] INFO aegis.server.TlsGateway -- pre-auth session expired session=6c3f0332-8646-4d67-9e8e-a2551c18448c reason=read timeout
+03:35:39.193 [virtual-127] INFO aegis.server.TlsGateway -- pre-auth session expired session=5a2c2366-a230-4663-ba67-fdaa9130ccae reason=ttl
+03:35:42.025 [virtual-104] WARN aegis.server.TlsGateway -- connection cap 12 reached; rejecting /127.0.0.1:63475
+03:35:42.026 [virtual-104] WARN aegis.server.TlsGateway -- connection cap 12 reached; rejecting /127.0.0.1:63476
+03:35:42.027 [virtual-104] WARN aegis.server.TlsGateway -- connection cap 12 reached; rejecting /127.0.0.1:63477
+03:35:42.027 [virtual-104] WARN aegis.server.TlsGateway -- connection cap 12 reached; rejecting /127.0.0.1:63478
+03:35:43.468 [virtual-133] INFO aegis.server.TlsGateway -- pre-auth session expired session=97fa8717-4cee-440b-964a-39c07b7120d4 reason=read timeout
+03:35:43.477 [virtual-135] INFO aegis.server.TlsGateway -- pre-auth session expired session=75e781ee-2055-4a2f-bfee-801dec64c2c0 reason=read timeout
+03:35:43.485 [virtual-137] INFO aegis.server.TlsGateway -- pre-auth session expired session=c70bd60c-49bf-49e0-b458-d275e455e5b4 reason=read timeout
+03:35:43.493 [virtual-139] INFO aegis.server.TlsGateway -- pre-auth session expired session=fbc7fb55-0618-4d49-9990-7d3950088a31 reason=read timeout
+03:35:43.500 [virtual-141] INFO aegis.server.TlsGateway -- pre-auth session expired session=605df5cb-9ba5-4e87-88b4-be1a561d0aab reason=read timeout
+03:35:43.507 [virtual-143] INFO aegis.server.TlsGateway -- pre-auth session expired session=ed366ca6-4cc2-4a24-a3b7-6aadff1a038e reason=read timeout
+03:35:43.512 [virtual-145] INFO aegis.server.TlsGateway -- pre-auth session expired session=e53d6463-7c0e-40c6-9afa-57b676cef3c5 reason=read timeout
+03:35:43.516 [virtual-147] INFO aegis.server.TlsGateway -- pre-auth session expired session=6f56375d-bb7e-4279-a02b-559f4e9d49e2 reason=read timeout
+03:35:43.521 [virtual-149] INFO aegis.server.TlsGateway -- pre-auth session expired session=ca28feac-7532-4087-b99f-91d7b74c0b1c reason=read timeout
+03:35:43.524 [virtual-151] INFO aegis.server.TlsGateway -- pre-auth session expired session=27cdaa01-7334-4036-9919-36f78c07d6f7 reason=read timeout
+03:35:43.527 [virtual-153] INFO aegis.server.TlsGateway -- pre-auth session expired session=9970371f-9dba-4ade-91ab-de178199b0a1 reason=read timeout
+[INFO] Tests run: 15, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 8.272 s -- in aegis.server.ServerSecurityFixesTest
+[INFO] Running aegis.server.FanoutEngineTest
+[INFO] Tests run: 11, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 9.728 s -- in aegis.server.FanoutEngineTest
+[INFO] Running aegis.server.TlsLoopbackIntegrationTest
+03:35:53.839 [main] INFO aegis.server.StatusFeedServer -- status feed listening on ws://localhost:63577/ (status/1)
+03:35:53.842 [main] INFO aegis.server.TlsGateway -- EBSP/2.0 TLS gateway listening on port 63578
+03:35:53.843 [main] INFO aegis.server.AegisServer -- aegis-server up: TLS 63578 WS 63577 building AEGIS-BLD-A db /var/folders/r0/09_8jh4s0zs7xbj5h1m4_9gm0000gn/T/aegis-it7559286007714397946/aegis.db
+03:35:59.452 [aegis-timer-2] INFO aegis.server.AegisServer -- heartbeat suspect session=704685a2-b1a9-463d-8978-64ac739479f5 device=c4eec282-60d2-4ffb-8653-6f5c61bc7810
+03:35:59.585 [main] INFO aegis.server.StatusFeedServer -- status feed listening on ws://localhost:63604/ (status/1)
+03:35:59.588 [main] INFO aegis.server.TlsGateway -- EBSP/2.0 TLS gateway listening on port 63605
+03:35:59.589 [main] INFO aegis.server.AegisServer -- aegis-server up: TLS 63605 WS 63604 building AEGIS-BLD-A db /var/folders/r0/09_8jh4s0zs7xbj5h1m4_9gm0000gn/T/aegis-it7559286007714397946/slow.db
+03:36:00.139 [virtual-443] WARN aegis.server.TlsGateway -- slow client disconnected session=2f83f3d7-b32f-4f6b-803c-c9336e158df6 device=b3aeded7-3aef-4852-a3da-4a97567fa82b
+03:36:01.538 [main] INFO aegis.server.AegisServer -- recovered 5 active deliveries from durable state
+03:36:01.538 [main] INFO aegis.server.StatusFeedServer -- status feed listening on ws://localhost:63609/ (status/1)
+03:36:01.542 [main] INFO aegis.server.TlsGateway -- EBSP/2.0 TLS gateway listening on port 63610
+03:36:01.542 [main] INFO aegis.server.AegisServer -- aegis-server up: TLS 63610 WS 63609 building AEGIS-BLD-A db /var/folders/r0/09_8jh4s0zs7xbj5h1m4_9gm0000gn/T/aegis-it7559286007714397946/aegis.db
+[INFO] Tests run: 10, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 8.473 s -- in aegis.server.TlsLoopbackIntegrationTest
+[INFO] Running aegis.server.UdpChannelsIntegrationTest
+03:36:02.227 [main] INFO aegis.server.StatusFeedServer -- status feed listening on ws://localhost:63614/ (status/1)
+03:36:02.231 [main] INFO aegis.server.TlsGateway -- EBSP/2.0 TLS gateway listening on port 63615
+03:36:02.233 [main] INFO aegis.server.AegisServer -- multicast ALERT_HINT on 239.10.10.10:50823 (ttl=1, if=default)
+03:36:02.234 [main] INFO aegis.server.AegisServer -- UDP discovery on :57436 advertising 127.0.0.1:63615
+03:36:02.234 [main] INFO aegis.server.AegisServer -- aegis-server up: TLS 63615 WS 63614 building AEGIS-BLD-A db /var/folders/r0/09_8jh4s0zs7xbj5h1m4_9gm0000gn/T/aegis-udp10110337441936042766/aegis.db
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.402 s -- in aegis.server.UdpChannelsIntegrationTest
+[INFO] Running aegis.server.MetricsRegistryTest
+[INFO] Tests run: 6, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.001 s -- in aegis.server.MetricsRegistryTest
+[INFO] Running aegis.server.Argon2idHasherTest
+[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.015 s -- in aegis.server.Argon2idHasherTest
+[INFO] Running aegis.server.AdminCommandsIntegrationTest
+03:36:02.652 [main] INFO aegis.server.StatusFeedServer -- status feed listening on ws://localhost:63618/ (status/1)
+03:36:02.656 [main] INFO aegis.server.TlsGateway -- EBSP/2.0 TLS gateway listening on port 63619
+03:36:02.657 [main] INFO aegis.server.AegisServer -- aegis-server up: TLS 63619 WS 63618 building AEGIS-BLD-A db /var/folders/r0/09_8jh4s0zs7xbj5h1m4_9gm0000gn/T/aegis-admin2256279561866453795/aegis.db
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.408 s -- in aegis.server.AdminCommandsIntegrationTest
+[INFO] 
+[INFO] Results:
+[INFO] 
+[INFO] Tests run: 93, Failures: 0, Errors: 0, Skipped: 0
+[INFO] 
+[INFO] 
+[INFO] --- jar:3.4.1:jar (default-jar) @ aegis-server ---
+[INFO] 
+[INFO] --- install:3.1.2:install (default-install) @ aegis-server ---
+[INFO] Installing /Users/twot/Documents/CODE/aegis-ebs/aegis-server/pom.xml to /Users/twot/.m2/repository/aegis/aegis-server/1.0.0/aegis-server-1.0.0.pom
+[INFO] Installing /Users/twot/Documents/CODE/aegis-ebs/aegis-server/target/aegis-server-1.0.0.jar to /Users/twot/.m2/repository/aegis/aegis-server/1.0.0/aegis-server-1.0.0.jar
+[INFO] 
+[INFO] -------------------------< aegis:aegis-client >-------------------------
+[INFO] Building aegis-client 1.0.0                                        [7/8]
+[INFO]   from aegis-client/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.3.1:resources (default-resources) @ aegis-client ---
+[INFO] skip non existing resourceDirectory /Users/twot/Documents/CODE/aegis-ebs/aegis-client/src/main/resources
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ aegis-client ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- resources:3.3.1:testResources (default-testResources) @ aegis-client ---
+[INFO] skip non existing resourceDirectory /Users/twot/Documents/CODE/aegis-ebs/aegis-client/src/test/resources
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ aegis-client ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- surefire:3.2.5:test (default-test) @ aegis-client ---
+[INFO] Using auto detected provider org.apache.maven.surefire.junitplatform.JUnitPlatformProvider
+[INFO] 
+[INFO] -------------------------------------------------------
+[INFO]  T E S T S
+[INFO] -------------------------------------------------------
+[INFO] Running aegis.client.AlertRecordTest
+[INFO] Tests run: 6, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.085 s -- in aegis.client.AlertRecordTest
+[INFO] Running aegis.client.ClientConfigTest
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.006 s -- in aegis.client.ClientConfigTest
+[INFO] Running aegis.client.MulticastWakeupTest
+[INFO] Tests run: 8, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.056 s -- in aegis.client.MulticastWakeupTest
+[INFO] Running aegis.client.ClientTlsSmokeTest
+WARNING: A restricted method in java.lang.System has been called
+WARNING: java.lang.System::load has been called by org.sqlite.SQLiteJDBCLoader in an unnamed module (file:/Users/twot/.m2/repository/org/xerial/sqlite-jdbc/3.46.1.0/sqlite-jdbc-3.46.1.0.jar)
+WARNING: Use --enable-native-access=ALL-UNNAMED to avoid a warning for callers in this module
+WARNING: Restricted methods will be blocked in a future release unless native access is enabled
+
+SLF4J(W): No SLF4J providers were found.
+SLF4J(W): Defaulting to no-operation (NOP) logger implementation
+SLF4J(W): See https://www.slf4j.org/codes.html#noProviders for further details.
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 2.249 s -- in aegis.client.ClientTlsSmokeTest
+[INFO] Running aegis.client.ClientEngineTest
+[INFO] Tests run: 24, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 5.405 s -- in aegis.client.ClientEngineTest
+[INFO] Running aegis.client.InboxStoreTest
+[INFO] Tests run: 12, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.084 s -- in aegis.client.InboxStoreTest
+[INFO] 
+[INFO] Results:
+[INFO] 
+[INFO] Tests run: 56, Failures: 0, Errors: 0, Skipped: 0
+[INFO] 
+[INFO] 
+[INFO] --- jar:3.4.1:jar (default-jar) @ aegis-client ---
+[INFO] 
+[INFO] --- install:3.1.2:install (default-install) @ aegis-client ---
+[INFO] Installing /Users/twot/Documents/CODE/aegis-ebs/aegis-client/pom.xml to /Users/twot/.m2/repository/aegis/aegis-client/1.0.0/aegis-client-1.0.0.pom
+[INFO] Installing /Users/twot/Documents/CODE/aegis-ebs/aegis-client/target/aegis-client-1.0.0.jar to /Users/twot/.m2/repository/aegis/aegis-client/1.0.0/aegis-client-1.0.0.jar
+[INFO] 
+[INFO] -----------------------< aegis:aegis-simulator >------------------------
+[INFO] Building aegis-simulator 1.0.0                                     [8/8]
+[INFO]   from aegis-simulator/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.3.1:resources (default-resources) @ aegis-simulator ---
+[INFO] skip non existing resourceDirectory /Users/twot/Documents/CODE/aegis-ebs/aegis-simulator/src/main/resources
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ aegis-simulator ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- resources:3.3.1:testResources (default-testResources) @ aegis-simulator ---
+[INFO] skip non existing resourceDirectory /Users/twot/Documents/CODE/aegis-ebs/aegis-simulator/src/test/resources
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ aegis-simulator ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- surefire:3.2.5:test (default-test) @ aegis-simulator ---
+[INFO] Using auto detected provider org.apache.maven.surefire.junitplatform.JUnitPlatformProvider
+[INFO] 
+[INFO] -------------------------------------------------------
+[INFO]  T E S T S
+[INFO] -------------------------------------------------------
+[INFO] Running aegis.simulator.SimulatorSmokeTest
+[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 29.67 s -- in aegis.simulator.SimulatorSmokeTest
+[INFO] Running aegis.simulator.SimulatorConfigTest
+[INFO] Tests run: 6, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.022 s -- in aegis.simulator.SimulatorConfigTest
+[INFO] Running aegis.simulator.FaultInjectorTest
+[INFO] Tests run: 9, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.019 s -- in aegis.simulator.FaultInjectorTest
+[INFO] 
+[INFO] Results:
+[INFO] 
+[INFO] Tests run: 20, Failures: 0, Errors: 0, Skipped: 0
+[INFO] 
+[INFO] 
+[INFO] --- jar:3.4.1:jar (default-jar) @ aegis-simulator ---
+[INFO] 
+[INFO] --- install:3.1.2:install (default-install) @ aegis-simulator ---
+[INFO] Installing /Users/twot/Documents/CODE/aegis-ebs/aegis-simulator/pom.xml to /Users/twot/.m2/repository/aegis/aegis-simulator/1.0.0/aegis-simulator-1.0.0.pom
+[INFO] Installing /Users/twot/Documents/CODE/aegis-ebs/aegis-simulator/target/aegis-simulator-1.0.0.jar to /Users/twot/.m2/repository/aegis/aegis-simulator/1.0.0/aegis-simulator-1.0.0.jar
+[INFO] ------------------------------------------------------------------------
+[INFO] Reactor Summary for AEGIS Emergency Broadcast System 1.0.0:
+[INFO] 
+[INFO] AEGIS Emergency Broadcast System ................... SUCCESS [  0.156 s]
+[INFO] aegis-protocol ..................................... SUCCESS [  0.837 s]
+[INFO] aegis-core ......................................... SUCCESS [  0.304 s]
+[INFO] aegis-persistence .................................. SUCCESS [  1.303 s]
+[INFO] aegis-network-lab .................................. SUCCESS [ 10.016 s]
+[INFO] aegis-server ....................................... SUCCESS [ 30.460 s]
+[INFO] aegis-client ....................................... SUCCESS [  8.463 s]
+[INFO] aegis-simulator .................................... SUCCESS [ 30.259 s]
+[INFO] ------------------------------------------------------------------------
+[INFO] BUILD SUCCESS
+[INFO] ------------------------------------------------------------------------
+[INFO] Total time:  01:21 min
+[INFO] Finished at: 2026-12-01T03:36:41+07:00
+[INFO] ------------------------------------------------------------------------
+ℹ tests 22
+ℹ pass 22
+ℹ fail 0
+Ran 10 tests in 0.037s
+
+OK
+Ran 7 tests in 2.919s
+
+OK

@@ -93,6 +93,7 @@ public final class AlertClientEngine implements AutoCloseable {
   private volatile Thread heartbeatThread;
   private volatile long heartbeatIntervalMs;
   private volatile String authenticatedDeviceId;
+  private volatile java.security.PublicKey hintPublicKey;
 
   public AlertClientEngine(ClientConfig cfg, InboxStore inbox, ConnectionFactory connections,
                            Sleeper sleeper, Clock clock, RandomGenerator jitter, ClientListener listener) {
@@ -283,7 +284,22 @@ public final class AlertClientEngine implements AutoCloseable {
     }
     authenticatedDeviceId = result.payload().hasNonNull("deviceId")
         ? result.payload().get("deviceId").asText() : cfg.deviceId();
+    captureHintKey(result.payload());
   }
+
+  /** Ed25519 key for multicast hints; it only ever arrives here, over the pinned TLS session. */
+  private void captureHintKey(JsonNode payload) {
+    JsonNode k = payload.get("hintPublicKey");
+    if (k == null || !k.isTextual()) return;
+    try {
+      hintPublicKey = aegis.networklab.HintSigner.decodePublicKey(k.asText());
+    } catch (java.security.GeneralSecurityException e) {
+      listenerError("hintPublicKey", e); // multicast wake-up stays off; TLS push still works
+    }
+  }
+
+  /** Null until the first successful AUTH_RESULT carrying a key. */
+  public java.security.PublicKey hintPublicKey() { return hintPublicKey; }
 
   private void captureHeartbeatInterval(JsonNode payload) {
     JsonNode n = payload.get("heartbeatIntervalMs");
@@ -426,7 +442,7 @@ public final class AlertClientEngine implements AutoCloseable {
     p.put("deliveryId", deliveryId);
     p.put("revision", revision);
     p.put("deviceId", wireDeviceId());
-    p.put("userId", userId);
+    if (userId != null && !userId.isBlank()) p.put("userId", userId); // blank = device-level ack (server-optional)
     p.put("action", "ACKNOWLEDGE");
     String messageId = "msg-" + UUID.randomUUID();
     CompletableFuture<JsonNode> result = new CompletableFuture<>();

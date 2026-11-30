@@ -476,6 +476,25 @@ class ClientEngineTest {
     assertEquals("UUID-DEVICE-1", ack.payload().get("deviceId").asText());
   }
 
+  @Test void hintKeyFromAuthResultVerifiesServerSignedHints() throws Exception {
+    aegis.networklab.HintSigner signer = new aegis.networklab.HintSigner();
+    server = new TestServer(TestServer.pushScript(
+        List.of(alertPayload("ALT-KEY", 1, "DLV-KEY", "SIMULATION — key")), List.of(), false));
+    server.hintPublicKey = signer.publicKeyBase64();
+    startEngine(server);
+    await("hint key captured", 10_000, () -> engine.hintPublicKey() != null);
+    long now = System.currentTimeMillis();
+    assertTrue(aegis.networklab.HintSigner.verify(signer.sign("A", 1, "S", now), engine.hintPublicKey(), now));
+  }
+
+  @Test void noHintKeyWhenServerDoesNotSendOne() throws Exception {
+    server = new TestServer(TestServer.pushScript(
+        List.of(alertPayload("ALT-NOKEY", 1, "DLV-NOKEY", "SIMULATION — no key")), List.of(), false));
+    startEngine(server);
+    await("alert stored", 10_000, () -> inbox.find("ALT-NOKEY").isPresent());
+    assertNull(engine.hintPublicKey());
+  }
+
   @Test void failedInboxWriteDoesNotPoisonDedupForRedelivery() throws Exception {
     JsonNode alert = alertPayload("ALT-RETRY", 1, "DLV-RETRY", "SIMULATION — retry after failure");
     Path db = tmp.resolve("inbox.db");

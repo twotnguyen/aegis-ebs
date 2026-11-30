@@ -39,6 +39,7 @@ final class TestServer implements AutoCloseable {
   volatile Consumer<Envelope> onFrame = e -> {};
   volatile boolean sawTlsSocket;
   volatile String authDeviceId; // when set, AUTH_RESULT advertises a canonical UUID
+  volatile String hintPublicKey; // when set, AUTH_RESULT carries the multicast hint key
 
   private final ServerSocket serverSocket;
   private final ExecutorService exec = Executors.newVirtualThreadPerTaskExecutor();
@@ -121,6 +122,7 @@ final class TestServer implements AutoCloseable {
       ar.put("ok", authOk);
       if (!authOk) ar.put("reason", "bad secret");
       if (authDeviceId != null) ar.put("deviceId", authDeviceId);
+      if (hintPublicKey != null) ar.put("hintPublicKey", hintPublicKey);
       write("AUTH_RESULT", auth.messageId(), ar);
     }
 

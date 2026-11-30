@@ -50,12 +50,16 @@ public final class MessageRouter {
   private final AuditService audit;
   private final StatusFeedService status;
   private final Clock clock;
+  private final AdminService admin;
+  private final AuthRateLimiter authLimiter;
+  private final String hintPublicKey;
 
   public MessageRouter(ServerConfig config, AuthService auth, RbacService rbac,
                        AlertService alertService, IncidentService incidents, SyncService sync,
                        FanoutEngine engine, SessionRegistry sessions, ServerStore store,
                        AlertRepo alertRepo, DeliveryRepo deliveries, UserRepo users,
-                       AuditService audit, StatusFeedService status, Clock clock) {
+                       AuditService audit, StatusFeedService status, Clock clock, AdminService admin,
+                       AuthRateLimiter authLimiter, String hintPublicKey) {
     this.config = Objects.requireNonNull(config);
     this.auth = Objects.requireNonNull(auth);
     this.rbac = Objects.requireNonNull(rbac);
@@ -71,6 +75,9 @@ public final class MessageRouter {
     this.audit = Objects.requireNonNull(audit);
     this.status = Objects.requireNonNull(status);
     this.clock = Objects.requireNonNull(clock);
+    this.admin = Objects.requireNonNull(admin);
+    this.authLimiter = Objects.requireNonNull(authLimiter);
+    this.hintPublicKey = Objects.requireNonNull(hintPublicKey);
   }
 
   public void route(ClientSession session, Envelope env) {
@@ -108,6 +115,8 @@ public final class MessageRouter {
             case ALERT_UPDATE -> alertUpdate(session, env);
             case ALERT_CANCEL -> alertCancel(session, env);
             case STATUS_SUBSCRIBE -> statusSubscribe(session, env);
+            case ADMIN_GRANT_APPROVE -> adminGrant(session, env, true);
+            case ADMIN_GRANT_REVOKE -> adminGrant(session, env, false);
             default -> replyError(session, env, "UNSUPPORTED", "server does not accept " + type);
           }
         }
@@ -154,8 +163,10 @@ public final class MessageRouter {
     }
     String username = Json.text(env.payload(), "username");
     String password = Json.text(env.payload(), "password");
+    if (rateLimited(session, env, "AUTH_OPERATOR_THROTTLED", username)) return;
     Optional<User> user = auth.authenticateOperator(username, password);
     if (user.isEmpty()) {
+      authLimiter.recordFailure(remote(session));
       audit.append(null, "AUTH_OPERATOR_FAILURE", username, "DENIED", env.messageId());
       ObjectNode payload = Json.obj().put("ok", false).put("code", "AUTH_FAILED");
       reply(session, "AUTH_RESULT", env.messageId(), payload);
@@ -186,8 +197,10 @@ public final class MessageRouter {
     }
     String deviceCode = Json.text(env.payload(), "deviceCode");
     String credential = Json.text(env.payload(), "credential");
+    if (rateLimited(session, env, "AUTH_DEVICE_THROTTLED", deviceCode)) return;
     Optional<Device> device = auth.authenticateDevice(deviceCode, credential);
     if (device.isEmpty()) {
+      authLimiter.recordFailure(remote(session));
       audit.append(null, "AUTH_DEVICE_FAILURE", deviceCode, "DENIED", env.messageId());
       ObjectNode payload = Json.obj().put("ok", false).put("code", "AUTH_FAILED");
       reply(session, "AUTH_RESULT", env.messageId(), payload);
@@ -211,9 +224,25 @@ public final class MessageRouter {
     payload.put("floorId", info.floorId());
     payload.put("floorNumber", info.floorNumber());
     payload.put("zoneCode", info.zoneCode() == null ? "" : info.zoneCode());
+    // Ed25519 key for multicast ALERT_HINT signatures — delivered only over this pinned TLS session
+    payload.put("hintPublicKey", hintPublicKey);
     payload.put("sessionId", session.sessionId());
     payload.put("heartbeatIntervalMs", config.heartbeatIntervalMs());
     reply(session, "AUTH_RESULT", env.messageId(), payload);
+  }
+
+  /** Checked BEFORE the (deliberately slow) Argon2id verify, so guessing also cannot burn CPU. */
+  private boolean rateLimited(ClientSession session, Envelope env, String action, String principal) {
+    java.net.InetAddress ip = remote(session);
+    if (authLimiter.allowed(ip)) return false;
+    audit.append(null, action, principal, "DENIED", env.messageId());
+    reply(session, "AUTH_RESULT", env.messageId(), Json.obj().put("ok", false).put("code", "RATE_LIMITED")
+        .put("retryAfterSeconds", authLimiter.retryAfterSeconds(ip)));
+    return true;
+  }
+
+  private static java.net.InetAddress remote(ClientSession session) {
+    return session.socket() == null ? null : session.socket().getInetAddress();
   }
 
   private void heartbeat(ClientSession session, Envelope env) {
@@ -499,6 +528,26 @@ public final class MessageRouter {
     } catch (IllegalArgumentException e) {
       throw new Json.BadPayload("unknown priority: " + raw);
     }
+  }
+
+  /** Only an authenticated SYSTEM_ADMIN operator may change PUBLISH grants; the actor is the session. */
+  private void adminGrant(ClientSession session, Envelope env, boolean approve) throws SQLException {
+    requireOperator(session);
+    if (session.role() != Role.SYSTEM_ADMIN) {
+      forbidden(session, env, config.buildingId(), env.type());
+      return;
+    }
+    JsonNode p = env.payload();
+    AdminService.Outcome o = approve
+        ? admin.approve(session.userId(), Json.text(p, "username"),
+            Json.optText(p, "buildingId", config.buildingId()), Json.optText(p, "floorId", null),
+            Json.optText(p, "scope", null))
+        : admin.revoke(session.userId(), Json.text(p, "grantId"));
+    ObjectNode extra = Json.obj();
+    if (o.grant() != null) extra.set("grant", o.grant());
+    extra.put("duplicate", o.duplicate());
+    if (o.auditId() != null) extra.put("auditId", o.auditId());
+    replyOutcome(session, env, o.ok(), o.code(), o.message(), extra);
   }
 
   private void forbidden(ClientSession session, Envelope env, String buildingId, String action) {

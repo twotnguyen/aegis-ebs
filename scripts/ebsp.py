@@ -410,6 +410,10 @@ class Operator:
             "requestId": str(uuid.uuid4()), "alertId": alert_id, "reason": reason,
         }, timeout=15).get("payload", {})
 
+    def command(self, msg_type: str, payload: dict[str, Any], timeout: float = 15) -> dict[str, Any]:
+        """Any other command-plane frame (e.g. ADMIN_GRANT_APPROVE); returns the reply payload."""
+        return self._conn.request(msg_type, payload, timeout=timeout).get("payload", {})
+
     def close(self) -> None:
         self._conn.close()
 

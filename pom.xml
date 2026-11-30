@@ -39,6 +39,7 @@
       <dependency><groupId>aegis</groupId><artifactId>aegis-protocol</artifactId><version>${project.version}</version></dependency>
       <dependency><groupId>aegis</groupId><artifactId>aegis-core</artifactId><version>${project.version}</version></dependency>
       <dependency><groupId>aegis</groupId><artifactId>aegis-persistence</artifactId><version>${project.version}</version></dependency>
+      <dependency><groupId>aegis</groupId><artifactId>aegis-network-lab</artifactId><version>${project.version}</version></dependency>
     </dependencies>
   </dependencyManagement>
   <build>

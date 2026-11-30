@@ -1,0 +1,139 @@
+package aegis.server;
+
+import aegis.persistence.Alert;
+import aegis.persistence.AlertRevision;
+import aegis.persistence.AlertState;
+import aegis.protocol.Priority;
+import org.junit.jupiter.api.Test;
+import org.w3c.dom.Document;
+import org.w3c.dom.Element;
+import org.w3c.dom.Node;
+
+import javax.xml.parsers.DocumentBuilderFactory;
+import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class CapXmlTest {
+
+  private static final Instant T0 = Instant.parse("2026-12-01T08:00:00.123Z");
+
+  private static Alert alert(AlertState state, int rev, String category) {
+    return new Alert("A-1", "BLD", "U-1", category, Priority.CRITICAL, state, rev, T0, T0.plusSeconds(3600));
+  }
+
+  private static AlertRevision rev(int n, String title, String body) {
+    return new AlertRevision("A-1", n, title, body, "{}", T0.plusSeconds(60L * (n - 1)), "U-1");
+  }
+
+  static Document parse(String xml) throws Exception {
+    DocumentBuilderFactory f = DocumentBuilderFactory.newInstance();
+    f.setNamespaceAware(true);
+    f.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+    return f.newDocumentBuilder().parse(new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)));
+  }
+
+  /** Validate against the official OASIS CAP-v1.2.xsd (test resource, unmodified). */
+  static void assertValidCap(String xml) throws Exception {
+    javax.xml.validation.SchemaFactory sf =
+        javax.xml.validation.SchemaFactory.newInstance(javax.xml.XMLConstants.W3C_XML_SCHEMA_NS_URI);
+    sf.setProperty(javax.xml.XMLConstants.ACCESS_EXTERNAL_DTD, "");
+    sf.setProperty(javax.xml.XMLConstants.ACCESS_EXTERNAL_SCHEMA, "");
+    javax.xml.validation.Schema schema = sf.newSchema(CapXmlTest.class.getResource("/cap/CAP-v1.2.xsd"));
+    schema.newValidator().validate(new javax.xml.transform.stream.StreamSource(new java.io.StringReader(xml)));
+  }
+
+  static String text(Document d, String name) {
+    return d.getElementsByTagNameNS(CapXml.CAP_NS, name).item(0).getTextContent();
+  }
+
+  /** Child element names of the root, in document order (CAP 1.2 is an xs:sequence). */
+  private static List<String> rootOrder(Document d) {
+    List<String> out = new ArrayList<>();
+    for (Node n = d.getDocumentElement().getFirstChild(); n != null; n = n.getNextSibling()) {
+      if (n instanceof Element e) out.add(e.getLocalName());
+    }
+    return out;
+  }
+
+  @Test
+  void firstRevisionIsAnExerciseAlertInSchemaOrder() throws Exception {
+    Document d = parse(CapXml.alert(alert(AlertState.ACTIVE, 1, "FIRE_DRILL"), rev(1, "Fire drill", "Use stair B"),
+        List.of(), Json.MAPPER.readTree("{\"simulation\":true,\"scope\":{\"floorNumber\":5,\"zoneCode\":\"B\"}}"),
+        "aegis-ebs@BLD"));
+    assertEquals(CapXml.CAP_NS, d.getDocumentElement().getNamespaceURI());
+    assertEquals(List.of("identifier", "sender", "sent", "status", "msgType", "scope", "restriction", "note", "info"),
+        rootOrder(d));
+    assertEquals("urn:aegis:BLD:A-1:1", text(d, "identifier"));
+    assertEquals("2026-12-01T08:00:00+00:00", text(d, "sent"), "CAP dateTime: seconds + explicit offset");
+    assertEquals("Exercise", text(d, "status"));
+    assertEquals("Alert", text(d, "msgType"));
+    assertEquals("Fire", text(d, "category"));
+    assertEquals("Building BLD, floor 5, zone B", text(d, "areaDesc"));
+    assertEquals("CRITICAL", text(d, "value"));
+  }
+
+  @Test
+  void laterRevisionIsAnUpdateReferencingEveryPreviousOne() throws Exception {
+    Document d = parse(CapXml.alert(alert(AlertState.ACTIVE, 3, "FIRE"), rev(3, "v3", "x"),
+        List.of(rev(1, "v1", "x"), rev(2, "v2", "x")), Json.MAPPER.readTree("{\"simulation\":false}"), "S"));
+    assertEquals("Update", text(d, "msgType"));
+    assertEquals("Actual", text(d, "status"));
+    assertEquals("S,urn:aegis:BLD:A-1:1,2026-12-01T08:00:00+00:00 S,urn:aegis:BLD:A-1:2,2026-12-01T08:01:00+00:00",
+        text(d, "references"));
+  }
+
+  @Test
+  void cancelledAlertIsACancelMessage() throws Exception {
+    Document d = parse(CapXml.alert(alert(AlertState.CANCELLED, 2, "FIRE"), rev(2, "v2", "x"),
+        List.of(rev(1, "v1", "x")), Json.MAPPER.readTree("{}"), "S"));
+    assertEquals("Cancel", text(d, "msgType"));
+  }
+
+  @Test
+  void hostileTextIsEscapedAndUnknownEnumsFallBack() throws Exception {
+    String xml = CapXml.alert(alert(AlertState.ACTIVE, 1, "ALIENS"), rev(1, "<script>&\"x\"</script>", "]]> & <b>"),
+        List.of(), Json.MAPPER.readTree("{\"urgency\":\"RIGHT NOW\",\"severity\":\"Minor\"}"), "S");
+    assertFalse(xml.contains("<script>"), "markup must be escaped");
+    Document d = parse(xml);
+    assertEquals("<script>&\"x\"</script>", text(d, "headline"));
+    assertEquals("]]> & <b>", text(d, "instruction"));
+    assertEquals("Other", text(d, "category"));
+    assertEquals("Immediate", text(d, "urgency"), "invalid value replaced by CAP default");
+    assertEquals("Minor", text(d, "severity"));
+  }
+
+  @Test
+  void everyMessageTypeValidatesAgainstTheOfficialSchema() throws Exception {
+    assertValidCap(CapXml.alert(alert(AlertState.ACTIVE, 1, "FIRE_DRILL"), rev(1, "t", "b"), List.of(),
+        Json.MAPPER.readTree("{\"simulation\":true,\"scope\":{\"floorNumber\":5}}"), "aegis-ebs@BLD"));
+    assertValidCap(CapXml.alert(alert(AlertState.ACTIVE, 2, "GAS_LEAK"), rev(2, "t", null),
+        List.of(rev(1, "t", "b")), Json.MAPPER.readTree("{\"simulation\":false}"), "aegis-ebs@BLD"));
+    assertValidCap(CapXml.alert(alert(AlertState.CANCELLED, 2, "X"), rev(2, "<t>", "&"),
+        List.of(rev(1, "t", "b")), Json.MAPPER.readTree("{}"), "aegis-ebs@BLD"));
+  }
+
+  @Test
+  void schemaValidationReallyRejectsBrokenCap() {
+    org.junit.jupiter.api.Assertions.assertThrows(org.xml.sax.SAXException.class, () -> assertValidCap(
+        "<alert xmlns=\"urn:oasis:names:tc:emergency:cap:1.2\"><identifier>x</identifier></alert>"));
+  }
+
+  @Test
+  void atomFeedLinksEachActiveAlertToItsCapDocument() throws Exception {
+    Alert a = alert(AlertState.ACTIVE, 1, "FIRE");
+    Document d = parse(CapXml.atomFeed("urn:feed", "http://h:1", T0, List.of(a), Map.of("A-1", rev(1, "t", "b"))));
+    assertEquals(CapXml.ATOM_NS, d.getDocumentElement().getNamespaceURI());
+    Element link = (Element) d.getElementsByTagNameNS(CapXml.ATOM_NS, "link").item(0);
+    assertEquals("http://h:1/cap/A-1.xml", link.getAttribute("href"));
+    assertEquals("application/cap+xml", link.getAttribute("type"));
+    assertTrue(d.getElementsByTagNameNS(CapXml.ATOM_NS, "entry").getLength() == 1);
+  }
+}

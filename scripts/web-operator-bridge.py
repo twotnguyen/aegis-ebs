@@ -18,7 +18,6 @@ import sys
 import threading
 import time
 import uuid
-from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Union
 from urllib.parse import parse_qs
@@ -56,8 +55,7 @@ _silent_code = None  # deviceCode currently configured with auto_ack=False
 _last_count = 20
 
 ADMIN_SESSION_TTL = 1800
-ALLOWED_GRANT_SCOPES = frozenset({"PUBLISH"})
-_admin_sessions = {}  # token -> {userId, username, role, expiresAt}
+_admin_sessions = {}  # token -> {userId, username, role, op (open ebsp.Operator), expiresAt}
 
 
 class BadRequest(Exception):
@@ -76,6 +74,7 @@ def _admin_session(headers):
             return None
         if time.time() >= session["expiresAt"]:
             _admin_sessions.pop(token, None)
+            _close_quietly(session["op"])
             return None
         result = dict(session)
         result["token"] = token
@@ -97,6 +96,7 @@ def _require_admin(headers):
     if row is None or not row["enabled"] or row["role"] != "SYSTEM_ADMIN":
         with _lock:
             _admin_sessions.pop(session.get("token", ""), None)
+        _close_quietly(session["op"])
         return None
     return session
 
@@ -301,16 +301,10 @@ LEFT JOIN buildings b ON b.id = rg.building_id
 LEFT JOIN floors f ON f.id = rg.floor_id
 """
 ADMIN_GRANT_SELECT = _ADMIN_GRANT_SELECT + " ORDER BY rg.granted_at DESC, rg.id"
-ADMIN_GRANT_BY_ID = _ADMIN_GRANT_SELECT + " WHERE rg.id = ?"
 
 _SCRUB_RE = re.compile(
     r'(?i)("(?:password(?:_hash|Hash)?|credential|secret|token|api[_-]?key)"'
     r'\s*:\s*)"(?:[^"\\]|\\.)*"')
-
-
-def _now_ts():
-    """Fixed-width UTC timestamp (9 fractional digits, like Java Sql.TS)."""
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f") + "000Z"
 
 
 def _connect():
@@ -350,31 +344,6 @@ def _text_field(body, key, required=True):
     if not isinstance(value, str):
         raise BadRequest("%s must be a string" % key)
     return value.strip()
-
-
-def _grant_payload(grant, **extra):
-    payload = {
-        "grantId": grant["id"],
-        "username": grant["username"],
-        "role": grant["role"],
-        "buildingId": grant["building_id"],
-        "floorId": grant["floor_id"],
-        "scope": grant["scope"],
-        "grantedAt": grant["granted_at"],
-    }
-    payload.update(extra)
-    return json.dumps(payload, ensure_ascii=False, sort_keys=True)
-
-
-def _audit_insert(conn, action, grant, operator, correlation_id):
-    audit_id = str(uuid.uuid4())
-    conn.execute(
-        "INSERT INTO audit_events "
-        "(id, occurred_at, actor_id, action, scope, outcome, correlation_id, payload_json) "
-        "VALUES (?,?,?,?,?,?,?,?)",
-        (audit_id, _now_ts(), operator, action, grant["building_id"], "OK",
-         correlation_id, _grant_payload(grant, operator=operator)))
-    return audit_id
 
 
 def admin_overview():
@@ -453,127 +422,73 @@ def admin_audit(limit: Union[int, str, None] = 100, action=None, outcome=None):
             "action": action, "outcome": outcome}
 
 
-def _resolve_admin_operator(conn, actor_id):
-    """The actor comes from the authenticated session, never from the body."""
-    row = conn.execute(
-        "SELECT id, role, enabled FROM users WHERE id = ?", (actor_id,)).fetchone()
-    if row is None or row["role"] != "SYSTEM_ADMIN" or not row["enabled"]:
-        raise BadRequest("operator must be an enabled SYSTEM_ADMIN")
-    return row["id"]
-
-
 def _admin_login(body):
     username = _text_field(body, "username")
     password = body.get("password")
     if not isinstance(password, str) or not password:
         raise BadRequest("password required")
-    op = None
-    principal = None
     try:
         op = ebsp.Operator(username, password, port=TLS_PORT)
-        principal = {"role": getattr(op, "role", None), "userId": getattr(op, "user_id", None)}
     except Exception:
         return 401, {"ok": False, "error": "admin login denied"}
-    finally:
-        if op is not None:
-            try:
-                op.close()
-            except Exception:
-                pass
-    if principal is None or principal["role"] != "SYSTEM_ADMIN" or not principal["userId"]:
-        return 401, {"ok": False, "error": "admin login denied"}
-    conn = _connect()
-    try:
-        row = conn.execute(
-            "SELECT id, role, enabled FROM users WHERE id=? AND username=?",
-            (principal["userId"], username)).fetchone()
-    finally:
-        conn.close()
-    if row is None or row["role"] != "SYSTEM_ADMIN" or not row["enabled"]:
+    if getattr(op, "role", None) != "SYSTEM_ADMIN" or not getattr(op, "user_id", None):
+        _close_quietly(op)
         return 401, {"ok": False, "error": "admin login denied"}
     token = uuid.uuid4().hex
     with _lock:
+        # The authenticated TLS session IS the admin's credential: grant writes are
+        # server commands (ADMIN_GRANT_*), RBAC + audit are enforced by the Java server.
         _admin_sessions[token] = {
-            "userId": row["id"], "username": username, "role": row["role"],
+            "userId": op.user_id, "username": username, "role": op.role, "op": op,
             "expiresAt": time.time() + ADMIN_SESSION_TTL,
         }
-    return 200, {"ok": True, "token": token, "username": username,
-                 "role": row["role"]}
+    return 200, {"ok": True, "token": token, "username": username, "role": op.role}
 
 
-def admin_grant_approve(body, actor_id):
-    username = _text_field(body, "username")
-    building_id = _text_field(body, "buildingId")
-    floor_id = _text_field(body, "floorId", required=False)
-    scope = _text_field(body, "scope", required=False) or "PUBLISH"
-    if scope not in ALLOWED_GRANT_SCOPES:
-        raise BadRequest("unsupported grant scope")
-    with _lock:
-        conn = _connect()
-        try:
-            with conn:
-                resolved_actor = _resolve_admin_operator(conn, actor_id)
-                user = conn.execute("SELECT id, role FROM users WHERE username = ?",
-                                    (username,)).fetchone()
-                if user is None:
-                    raise BadRequest("unknown username")
-                role = user["role"]
-                if role == "SECURITY_OPERATOR" and floor_id is not None:
-                    raise BadRequest("floor-scoped SECOPS grant would broaden to the building")
-                if role == "FLOOR_MANAGER" and floor_id is None:
-                    raise BadRequest("FLOOR_MANAGER grant requires floorId")
-                if role in ("EMPLOYEE", "DEVICE"):
-                    raise BadRequest("role cannot publish")
-                if (not _table_exists(conn, "buildings") or
-                        conn.execute("SELECT 1 FROM buildings WHERE id = ?",
-                                     (building_id,)).fetchone() is None):
-                    raise BadRequest("unknown buildingId")
-                if floor_id is not None:
-                    floor = conn.execute("SELECT building_id FROM floors WHERE id = ?",
-                                         (floor_id,)).fetchone()
-                    if floor is None or floor["building_id"] != building_id:
-                        raise BadRequest("floorId does not belong to buildingId")
-                existing = conn.execute(
-                    "SELECT id FROM role_grants WHERE user_id=? AND building_id=? "
-                    "AND floor_id IS ? AND scope=?",
-                    (user["id"], building_id, floor_id, scope)).fetchone()
-                if existing is not None:
-                    row = conn.execute(ADMIN_GRANT_BY_ID, (existing["id"],)).fetchone()
-                    return {"ok": True, "duplicate": True, "grant": dict(row),
-                            "auditId": None}
-                grant_id = str(uuid.uuid4())
-                granted_at = _now_ts()
-                conn.execute(
-                    "INSERT INTO role_grants "
-                    "(id, user_id, building_id, floor_id, scope, granted_at) "
-                    "VALUES (?,?,?,?,?,?)",
-                    (grant_id, user["id"], building_id, floor_id, scope, granted_at))
-                grant = {"id": grant_id, "username": username, "role": role,
-                         "building_id": building_id, "floor_id": floor_id,
-                         "scope": scope, "granted_at": granted_at}
-                audit_id = _audit_insert(conn, "OPERATOR_GRANT_APPROVED", grant,
-                                         resolved_actor, grant_id)
-        finally:
-            conn.close()
-    return {"ok": True, "duplicate": False, "grant": grant, "auditId": audit_id}
-
-
-def admin_grant_revoke(body, actor_id):
-    grant_id = _text_field(body, "grantId")
-    conn = _connect()
+def _close_quietly(op):
     try:
-        with conn:
-            resolved_actor = _resolve_admin_operator(conn, actor_id)
-            row = conn.execute(ADMIN_GRANT_BY_ID, (grant_id,)).fetchone()
-            if row is None:
-                raise BadRequest("unknown grantId")
-            grant = dict(row)
-            conn.execute("DELETE FROM role_grants WHERE id = ?", (grant_id,))
-            audit_id = _audit_insert(conn, "OPERATOR_GRANT_REVOKED", grant,
-                                     resolved_actor, grant_id)
-    finally:
-        conn.close()
-    return {"ok": True, "revoked": grant_id, "grant": grant, "auditId": audit_id}
+        op.close()
+    except Exception:
+        pass
+
+
+def _admin_command(session, msg_type, payload):
+    try:
+        result = session["op"].command(msg_type, payload)
+    except Exception:
+        with _lock:
+            _admin_sessions.pop(session.get("token", ""), None)
+        _close_quietly(session["op"])
+        raise BadRequest("server connection lost; log in again")
+    if not result.get("ok"):
+        raise BadRequest(result.get("message") or result.get("code") or "rejected by server")
+    grant = result.get("grant") or {}
+    # keep the dashboard's existing snake_case grant shape
+    return {"ok": True, "duplicate": bool(result.get("duplicate")),
+            "auditId": result.get("auditId"),
+            "grant": {"id": grant.get("grantId"), "username": grant.get("username"),
+                      "role": grant.get("role"), "building_id": grant.get("buildingId"),
+                      "floor_id": grant.get("floorId"), "scope": grant.get("scope"),
+                      "granted_at": grant.get("grantedAt")}}
+
+
+def admin_grant_approve(body, session):
+    payload = {"username": _text_field(body, "username"),
+               "buildingId": _text_field(body, "buildingId")}
+    floor_id = _text_field(body, "floorId", required=False)
+    if floor_id is not None:
+        payload["floorId"] = floor_id
+    scope = _text_field(body, "scope", required=False)
+    if scope is not None:
+        payload["scope"] = scope
+    return _admin_command(session, "ADMIN_GRANT_APPROVE", payload)
+
+
+def admin_grant_revoke(body, session):
+    result = _admin_command(session, "ADMIN_GRANT_REVOKE",
+                            {"grantId": _text_field(body, "grantId")})
+    result["revoked"] = result["grant"]["id"]
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -707,9 +622,9 @@ class Handler(BaseHTTPRequestHandler):
                 return 401, {"ok": False, "error": "admin login required"}
 
         if path == "/api/admin/grants/approve":
-            return 200, admin_grant_approve(body, session["userId"])
+            return 200, admin_grant_approve(body, session)
         if path == "/api/admin/grants/revoke":
-            return 200, admin_grant_revoke(body, session["userId"])
+            return 200, admin_grant_revoke(body, session)
 
         if path in ("/api/publish", "/api/cancel"):
             username, password = body.get("username"), body.get("password")

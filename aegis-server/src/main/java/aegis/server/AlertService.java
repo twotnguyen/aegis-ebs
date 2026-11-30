@@ -24,6 +24,7 @@ import java.time.Instant;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.BiConsumer;
 import java.util.Optional;
 
 /**
@@ -58,6 +59,8 @@ public final class AlertService {
   private final MetricsRegistry metrics;
   private final StatusNotifier status;
   private final Clock clock;
+  /** Wake-up hook (alertId, revision) fired after a committed publish/update; never fails a command. */
+  private volatile BiConsumer<String, Integer> hintSink = (alertId, revision) -> { };
 
   public AlertService(AlertRepo alerts, DeliveryRepo deliveries, ServerStore store,
                       TransactionalPublisher publisher, FanoutEngine engine, TargetResolver targets,
@@ -72,6 +75,18 @@ public final class AlertService {
     this.metrics = Objects.requireNonNull(metrics);
     this.status = Objects.requireNonNull(status);
     this.clock = Objects.requireNonNull(clock);
+  }
+
+  public void setHintSink(BiConsumer<String, Integer> sink) {
+    this.hintSink = Objects.requireNonNull(sink);
+  }
+
+  private void fireHint(String alertId, int revision) {
+    try {
+      hintSink.accept(alertId, revision);
+    } catch (RuntimeException e) {
+      LOG.warn("hint sink failed alertId={}", alertId, e); // advisory channel: TLS push still delivers
+    }
   }
 
   /** Resolves a publish scope to a floorId (RBAC) + device snapshot. */
@@ -185,6 +200,7 @@ public final class AlertService {
           Json.obj().put("requestId", requestId).put("alertId", result.alert().id())
               .put("priority", priority.name()).put("targets", deviceIds.size()));
       status.alertsChanged();
+      fireHint(result.alert().id(), 1);
       return CommandOutcome.ok(result.alert().id(), 1, result.deliveries().size(), false);
     } catch (SQLException e) {
       LOG.warn("publish failed requestId={}", requestId, e);
@@ -221,6 +237,7 @@ public final class AlertService {
       audit.append(userId, "UPDATE", alert.buildingId(), "OK", correlationId,
           Json.obj().put("requestId", requestId).put("alertId", alertId).put("revision", newRevision));
       status.alertsChanged();
+      fireHint(alertId, newRevision);
       return CommandOutcome.ok(alertId, newRevision, fresh.size(), false);
     } catch (SQLException e) {
       LOG.warn("update failed alertId={}", alertId, e);
