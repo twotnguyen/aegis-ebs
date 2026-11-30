@@ -404,7 +404,7 @@ Trạng thái: **Đạt** ✅ · **Một phần/demo** 🟡 · **Thiết kế (c
 
 ## 8. Hạn chế bảo mật & việc chưa hoàn thiện (trung thực)
 
-1. 🔧 **Quota frame/giây ở tầng wire chưa có.** Đã có: auth gate, pre-auth TTL, `maxConnections`, và `RATE_LIMITED` cho đăng nhập sai theo IP (`AuthRateLimiter`). Bảng IP của rate limiter chưa được dọn định kỳ (chấp nhận được ở quy mô LAN).
+1. 🔧 **Quota frame/giây ở tầng wire chưa có.** Đã có: auth gate, pre-auth TTL, `maxConnections`, và `RATE_LIMITED` cho đăng nhập sai theo IP (`AuthRateLimiter`). Rate limiter chỉ lưu IP có lần đăng nhập sai gần đây, quên IP đã hồi đủ token và tự dọn khi bảng chạm 10.000 mục.
 2. 🔧 **Hết hạn phiên tuyệt đối (absolute TTL)** và renew sessionId khi đổi quyền chưa hiện thực (mới có heartbeat/suspect).
 3. 🟡 **Tham số Argon2id demo (16 MiB) dưới khuyến nghị OWASP (19 MiB).** Phải nâng khi production.
 4. ✅ **`StreamReadConstraints` đã cấu hình tường minh** trong `FrameCodecImpl` (độ sâu 32, chuỗi tối đa 64 KiB) cộng hard cap frame 64 KiB.

@@ -97,6 +97,16 @@ if [ ! -f "$TRUSTSTORE" ]; then
   exit 1
 fi
 
+# Git Bash paths (/c/...) mean nothing to a Windows JVM: hand Java C:/... paths.
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*) TRUSTSTORE="$(cygpath -m "$TRUSTSTORE")"; INBOX="$(cygpath -m "$INBOX")" ;;
+esac
+
+# A fresh clone (e.g. the PC client) has no aegis-* jars in ~/.m2, and stale ones miss new
+# classes: install the client and the modules it depends on before javafx:run.
+echo "demo-zone-client: building aegis-client + dependencies (first run takes a minute)..."
+mvn -q -pl aegis-client -am -Dmaven.test.skip=true install
+
 echo "demo-zone-client: device=$DEVICE_CODE -> tls://$SERVER_HOST:$TLS_PORT"
 echo "demo-zone-client: truststore=$TRUSTSTORE inbox=$INBOX"
 echo "demo-zone-client: SIMULATION/TRAINING ONLY — không phải báo động thật"

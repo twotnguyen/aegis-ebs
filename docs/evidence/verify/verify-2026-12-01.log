@@ -44,11 +44,11 @@
 [INFO]  T E S T S
 [INFO] -------------------------------------------------------
 [INFO] Running aegis.protocol.FrameCodecFixtureTest
-[INFO] Tests run: 20, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.160 s -- in aegis.protocol.FrameCodecFixtureTest
+[INFO] Tests run: 20, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.150 s -- in aegis.protocol.FrameCodecFixtureTest
 [INFO] Running aegis.protocol.FrameCodecValidationTest
-[INFO] Tests run: 24, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.038 s -- in aegis.protocol.FrameCodecValidationTest
+[INFO] Tests run: 24, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.036 s -- in aegis.protocol.FrameCodecValidationTest
 [INFO] Running aegis.protocol.FrameCodecStreamTest
-[INFO] Tests run: 13, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.015 s -- in aegis.protocol.FrameCodecStreamTest
+[INFO] Tests run: 13, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.009 s -- in aegis.protocol.FrameCodecStreamTest
 [INFO] 
 [INFO] Results:
 [INFO] 
@@ -85,17 +85,17 @@
 [INFO]  T E S T S
 [INFO] -------------------------------------------------------
 [INFO] Running aegis.core.TargetResolverTest
-[INFO] Tests run: 15, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.029 s -- in aegis.core.TargetResolverTest
+[INFO] Tests run: 15, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.028 s -- in aegis.core.TargetResolverTest
 [INFO] Running aegis.core.DedupIndexTest
-[INFO] Tests run: 9, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.008 s -- in aegis.core.DedupIndexTest
+[INFO] Tests run: 9, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.009 s -- in aegis.core.DedupIndexTest
 [INFO] Running aegis.core.PrioritySchedulerTest
 [INFO] Tests run: 14, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.006 s -- in aegis.core.PrioritySchedulerTest
 [INFO] Running aegis.core.AckLedgerTest
-[INFO] Tests run: 14, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.017 s -- in aegis.core.AckLedgerTest
+[INFO] Tests run: 14, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.016 s -- in aegis.core.AckLedgerTest
 [INFO] Running aegis.core.RetryPolicyTest
-[INFO] Tests run: 11, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.008 s -- in aegis.core.RetryPolicyTest
+[INFO] Tests run: 11, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.007 s -- in aegis.core.RetryPolicyTest
 [INFO] Running aegis.core.ScopedRBACTest
-[INFO] Tests run: 13, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.006 s -- in aegis.core.ScopedRBACTest
+[INFO] Tests run: 13, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.005 s -- in aegis.core.ScopedRBACTest
 [INFO] 
 [INFO] Results:
 [INFO] 
@@ -140,43 +140,43 @@ WARNING: java.lang.System::load has been called by org.sqlite.SQLiteJDBCLoader i
 WARNING: Use --enable-native-access=ALL-UNNAMED to avoid a warning for callers in this module
 WARNING: Restricted methods will be blocked in a future release unless native access is enabled
 
-[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.311 s -- in aegis.persistence.DbTest
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.308 s -- in aegis.persistence.DbTest
 [INFO] Running aegis.persistence.MigrationRunnerTest
-[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.028 s -- in aegis.persistence.MigrationRunnerTest
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.027 s -- in aegis.persistence.MigrationRunnerTest
 [INFO] Running aegis.persistence.AckInsertedContractTest
-[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.045 s -- in aegis.persistence.AckInsertedContractTest
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.042 s -- in aegis.persistence.AckInsertedContractTest
 [INFO] Running aegis.persistence.TransactionalPublisherTest
-[INFO] Tests run: 6, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.071 s -- in aegis.persistence.TransactionalPublisherTest
+[INFO] Tests run: 6, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.075 s -- in aegis.persistence.TransactionalPublisherTest
 [INFO] Running aegis.persistence.RepositoriesTest
 [INFO] Running aegis.persistence.RepositoriesTest$Audit
-[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.013 s -- in aegis.persistence.RepositoriesTest$Audit
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.015 s -- in aegis.persistence.RepositoriesTest$Audit
 [INFO] Running aegis.persistence.RepositoriesTest$Deliveries
-[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.076 s -- in aegis.persistence.RepositoriesTest$Deliveries
+[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.078 s -- in aegis.persistence.RepositoriesTest$Deliveries
 [INFO] Running aegis.persistence.RepositoriesTest$Alerts
-[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.031 s -- in aegis.persistence.RepositoriesTest$Alerts
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.032 s -- in aegis.persistence.RepositoriesTest$Alerts
 [INFO] Running aegis.persistence.RepositoriesTest$RoleGrants
-[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.026 s -- in aegis.persistence.RepositoriesTest$RoleGrants
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.027 s -- in aegis.persistence.RepositoriesTest$RoleGrants
 [INFO] Running aegis.persistence.RepositoriesTest$Devices
-[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.025 s -- in aegis.persistence.RepositoriesTest$Devices
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.028 s -- in aegis.persistence.RepositoriesTest$Devices
 [INFO] Running aegis.persistence.RepositoriesTest$Users
-[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.038 s -- in aegis.persistence.RepositoriesTest$Users
-[INFO] Tests run: 0, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.213 s -- in aegis.persistence.RepositoriesTest
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.041 s -- in aegis.persistence.RepositoriesTest$Users
+[INFO] Tests run: 0, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.224 s -- in aegis.persistence.RepositoriesTest
 [INFO] Running aegis.persistence.RecoveryScannerTest
-[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.058 s -- in aegis.persistence.RecoveryScannerTest
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.062 s -- in aegis.persistence.RecoveryScannerTest
 [INFO] Running aegis.persistence.DeliveryRankGuardTest
 [INFO] Tests run: 7, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.077 s -- in aegis.persistence.DeliveryRankGuardTest
 [INFO] Running aegis.persistence.PeerReviewFixesTest
 [INFO] Running aegis.persistence.PeerReviewFixesTest$PayloadHashCanonical
-[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.046 s -- in aegis.persistence.PeerReviewFixesTest$PayloadHashCanonical
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.044 s -- in aegis.persistence.PeerReviewFixesTest$PayloadHashCanonical
 [INFO] Running aegis.persistence.PeerReviewFixesTest$ConcurrentFirstOpen
-[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.083 s -- in aegis.persistence.PeerReviewFixesTest$ConcurrentFirstOpen
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.184 s -- in aegis.persistence.PeerReviewFixesTest$ConcurrentFirstOpen
 [INFO] Running aegis.persistence.PeerReviewFixesTest$MixedPrecisionTimestampOrdering
-[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.046 s -- in aegis.persistence.PeerReviewFixesTest$MixedPrecisionTimestampOrdering
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.047 s -- in aegis.persistence.PeerReviewFixesTest$MixedPrecisionTimestampOrdering
 [INFO] Running aegis.persistence.PeerReviewFixesTest$DuplicateAckIsIdempotent
 [INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.029 s -- in aegis.persistence.PeerReviewFixesTest$DuplicateAckIsIdempotent
 [INFO] Running aegis.persistence.PeerReviewFixesTest$CrossDeviceAckRejected
-[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.042 s -- in aegis.persistence.PeerReviewFixesTest$CrossDeviceAckRejected
-[INFO] Tests run: 0, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.247 s -- in aegis.persistence.PeerReviewFixesTest
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.044 s -- in aegis.persistence.PeerReviewFixesTest$CrossDeviceAckRejected
+[INFO] Tests run: 0, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.350 s -- in aegis.persistence.PeerReviewFixesTest
 [INFO] 
 [INFO] Results:
 [INFO] 
@@ -213,26 +213,26 @@ WARNING: Restricted methods will be blocked in a future release unless native ac
 [INFO]  T E S T S
 [INFO] -------------------------------------------------------
 [INFO] Running aegis.networklab.LabDatagramCodecTest
-[INFO] Tests run: 13, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.094 s -- in aegis.networklab.LabDatagramCodecTest
+[INFO] Tests run: 13, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.093 s -- in aegis.networklab.LabDatagramCodecTest
 [INFO] Running aegis.networklab.UnicastFallbackTest
 [UnicastFallbackTest] lo0 probe correctly reports UNAVAILABLE: 3 probes sent, no loopback delivery within 2400ms on lo0 (typical macOS lo0: no multicast route) — use unicast fallback
-[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 5.751 s -- in aegis.networklab.UnicastFallbackTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 5.722 s -- in aegis.networklab.UnicastFallbackTest
 [INFO] Running aegis.networklab.DiscoveryNonceEchoTest
-[INFO] Tests run: 6, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.336 s -- in aegis.networklab.DiscoveryNonceEchoTest
+[INFO] Tests run: 6, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.333 s -- in aegis.networklab.DiscoveryNonceEchoTest
 [INFO] Running aegis.networklab.VerifiedAlertSubscriberTest
-[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 1.382 s -- in aegis.networklab.VerifiedAlertSubscriberTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 1.375 s -- in aegis.networklab.VerifiedAlertSubscriberTest
 [INFO] Running aegis.networklab.DiscoveryTrustTest
-[INFO] Tests run: 6, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 1.165 s -- in aegis.networklab.DiscoveryTrustTest
+[INFO] Tests run: 6, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 1.166 s -- in aegis.networklab.DiscoveryTrustTest
 [INFO] Running aegis.networklab.AlertArchiveTest
-[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.013 s -- in aegis.networklab.AlertArchiveTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.012 s -- in aegis.networklab.AlertArchiveTest
 [INFO] Running aegis.networklab.HintSignerTest
 [INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.017 s -- in aegis.networklab.HintSignerTest
 [INFO] Running aegis.networklab.FanoutBenchmarkTest
-[FanoutBenchmarkTest] real multicast measured: multicast loopback verified on 239.10.10.10:65034 (ttl=1, attempt 1)
-[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.228 s -- in aegis.networklab.FanoutBenchmarkTest
+[FanoutBenchmarkTest] real multicast measured: multicast loopback verified on 239.10.10.10:52258 (ttl=1, attempt 1)
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.227 s -- in aegis.networklab.FanoutBenchmarkTest
 [INFO] Running aegis.networklab.MulticastLoopbackTest
-[MulticastLoopbackTest] REAL MULTICAST loopback verified: multicast loopback verified on 239.10.10.10:61231 (ttl=1, attempt 1)
-[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.793 s -- in aegis.networklab.MulticastLoopbackTest
+[MulticastLoopbackTest] REAL MULTICAST loopback verified: multicast loopback verified on 239.10.10.10:49569 (ttl=1, attempt 1)
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.736 s -- in aegis.networklab.MulticastLoopbackTest
 [INFO] 
 [INFO] Results:
 [INFO] 
@@ -269,44 +269,44 @@ WARNING: Restricted methods will be blocked in a future release unless native ac
 [INFO]  T E S T S
 [INFO] -------------------------------------------------------
 [INFO] Running aegis.server.AuthRateLimiterTest
-[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.021 s -- in aegis.server.AuthRateLimiterTest
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.020 s -- in aegis.server.AuthRateLimiterTest
 [INFO] Running aegis.server.RbacServiceTest
 WARNING: A restricted method in java.lang.System has been called
 WARNING: java.lang.System::load has been called by org.sqlite.SQLiteJDBCLoader in an unnamed module (file:/Users/twot/.m2/repository/org/xerial/sqlite-jdbc/3.46.1.0/sqlite-jdbc-3.46.1.0.jar)
 WARNING: Use --enable-native-access=ALL-UNNAMED to avoid a warning for callers in this module
 WARNING: Restricted methods will be blocked in a future release unless native access is enabled
 
-[INFO] Tests run: 7, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.345 s -- in aegis.server.RbacServiceTest
+[INFO] Tests run: 7, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.341 s -- in aegis.server.RbacServiceTest
 [INFO] Running aegis.server.CapXmlTest
-[INFO] Tests run: 7, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.143 s -- in aegis.server.CapXmlTest
+[INFO] Tests run: 7, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.135 s -- in aegis.server.CapXmlTest
 [INFO] Running aegis.server.AuthRateLimitIntegrationTest
-03:35:34.057 [main] INFO aegis.server.StatusFeedServer -- status feed listening on ws://localhost:63420/ (status/1)
-03:35:34.135 [main] INFO aegis.server.TlsGateway -- EBSP/2.0 TLS gateway listening on port 63421
-03:35:34.135 [main] INFO aegis.server.AegisServer -- aegis-server up: TLS 63421 WS 63420 building AEGIS-BLD-A db /var/folders/r0/09_8jh4s0zs7xbj5h1m4_9gm0000gn/T/aegis-ratelimit6104557312864787417/aegis.db
-[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.825 s -- in aegis.server.AuthRateLimitIntegrationTest
+04:14:06.783 [main] INFO aegis.server.StatusFeedServer -- status feed listening on ws://localhost:51493/ (status/1)
+04:14:06.863 [main] INFO aegis.server.TlsGateway -- EBSP/2.0 TLS gateway listening on port 51494
+04:14:06.864 [main] INFO aegis.server.AegisServer -- aegis-server up: TLS 51494 WS 51493 building AEGIS-BLD-A db /var/folders/r0/09_8jh4s0zs7xbj5h1m4_9gm0000gn/T/aegis-ratelimit2053722966270651046/aegis.db
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.917 s -- in aegis.server.AuthRateLimitIntegrationTest
 [INFO] Running aegis.server.BoundedWriterQueueTest
-[INFO] Tests run: 6, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.115 s -- in aegis.server.BoundedWriterQueueTest
+[INFO] Tests run: 6, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.114 s -- in aegis.server.BoundedWriterQueueTest
 [INFO] Running aegis.server.HttpApiIntegrationTest
-03:35:34.766 [main] INFO aegis.server.StatusFeedServer -- status feed listening on ws://localhost:63423/ (status/1)
-03:35:34.774 [main] INFO aegis.server.TlsGateway -- EBSP/2.0 TLS gateway listening on port 63424
-03:35:34.778 [main] INFO aegis.server.AegisServer -- HTTP API (CAP 1.2 /cap/active, /metrics, /healthz) on :63425
-03:35:34.778 [main] INFO aegis.server.AegisServer -- aegis-server up: TLS 63424 WS 63423 building AEGIS-BLD-A db /var/folders/r0/09_8jh4s0zs7xbj5h1m4_9gm0000gn/T/aegis-http11822216548908484540/aegis.db
-[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.557 s -- in aegis.server.HttpApiIntegrationTest
+04:14:07.425 [main] INFO aegis.server.StatusFeedServer -- status feed listening on ws://localhost:51497/ (status/1)
+04:14:07.432 [main] INFO aegis.server.TlsGateway -- EBSP/2.0 TLS gateway listening on port 51498
+04:14:07.437 [main] INFO aegis.server.AegisServer -- HTTP API (CAP 1.2 /cap/active, /metrics, /healthz) on :51499
+04:14:07.437 [main] INFO aegis.server.AegisServer -- aegis-server up: TLS 51498 WS 51497 building AEGIS-BLD-A db /var/folders/r0/09_8jh4s0zs7xbj5h1m4_9gm0000gn/T/aegis-http11199911628513822571/aegis.db
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.483 s -- in aegis.server.HttpApiIntegrationTest
 [INFO] Running aegis.server.ZoneStatusTest
 [INFO] Tests run: 8, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.002 s -- in aegis.server.ZoneStatusTest
 [INFO] Running aegis.server.RmiStatsIntegrationTest
-03:35:35.238 [main] INFO aegis.server.StatusFeedServer -- status feed listening on ws://localhost:63428/ (status/1)
-03:35:35.242 [main] INFO aegis.server.TlsGateway -- EBSP/2.0 TLS gateway listening on port 63429
-03:35:35.249 [main] INFO aegis.server.AegisServer -- RMI stats (read-only) on rmi://127.0.0.1:63430/EbsStats
-03:35:35.249 [main] INFO aegis.server.AegisServer -- aegis-server up: TLS 63429 WS 63428 building AEGIS-BLD-A db /var/folders/r0/09_8jh4s0zs7xbj5h1m4_9gm0000gn/T/aegis-rmi11821350909825204069/aegis.db
-[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.502 s -- in aegis.server.RmiStatsIntegrationTest
+04:14:07.843 [main] INFO aegis.server.StatusFeedServer -- status feed listening on ws://localhost:51502/ (status/1)
+04:14:07.850 [main] INFO aegis.server.TlsGateway -- EBSP/2.0 TLS gateway listening on port 51503
+04:14:07.857 [main] INFO aegis.server.AegisServer -- RMI stats (read-only) on rmi://127.0.0.1:51504/EbsStats
+04:14:07.858 [main] INFO aegis.server.AegisServer -- aegis-server up: TLS 51503 WS 51502 building AEGIS-BLD-A db /var/folders/r0/09_8jh4s0zs7xbj5h1m4_9gm0000gn/T/aegis-rmi509729743555978632/aegis.db
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.462 s -- in aegis.server.RmiStatsIntegrationTest
 [INFO] Running aegis.server.SessionRegistryTest
-[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.005 s -- in aegis.server.SessionRegistryTest
+[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.004 s -- in aegis.server.SessionRegistryTest
 [INFO] Running aegis.server.ServerSecurityFixesTest
-03:35:35.717 [main] INFO aegis.server.StatusFeedServer -- status feed listening on ws://localhost:63447/ (status/1)
-03:35:35.721 [main] INFO aegis.server.TlsGateway -- EBSP/2.0 TLS gateway listening on port 63448
-03:35:35.721 [main] INFO aegis.server.AegisServer -- aegis-server up: TLS 63448 WS 63447 building AEGIS-BLD-A db /var/folders/r0/09_8jh4s0zs7xbj5h1m4_9gm0000gn/T/aegis-sec7477652744881544592/sec.db
-03:35:35.914 [virtual-108] WARN aegis.server.MessageRouter -- command ALERT_UPDATE failed
+04:14:08.322 [main] INFO aegis.server.StatusFeedServer -- status feed listening on ws://localhost:51521/ (status/1)
+04:14:08.326 [main] INFO aegis.server.TlsGateway -- EBSP/2.0 TLS gateway listening on port 51522
+04:14:08.326 [main] INFO aegis.server.AegisServer -- aegis-server up: TLS 51522 WS 51521 building AEGIS-BLD-A db /var/folders/r0/09_8jh4s0zs7xbj5h1m4_9gm0000gn/T/aegis-sec8320258128821364877/sec.db
+04:14:08.552 [virtual-108] WARN aegis.server.MessageRouter -- command ALERT_UPDATE failed
 java.util.NoSuchElementException: No value present
 	at java.base/java.util.Optional.orElseThrow(Optional.java:381)
 	at aegis.server.AlertService.update(AlertService.java:228)
@@ -316,7 +316,7 @@ java.util.NoSuchElementException: No value present
 	at aegis.server.TlsGateway.lambda$acceptLoop$0(TlsGateway.java:108)
 	at java.base/java.util.concurrent.ThreadPerTaskExecutor$TaskRunner.run(ThreadPerTaskExecutor.java:291)
 	at java.base/java.lang.VirtualThread.run(VirtualThread.java:470)
-03:35:35.943 [virtual-108] WARN aegis.server.AlertService -- update failed alertId=9517c2d2-163e-4da2-8643-8b7a44aaf358
+04:14:08.574 [virtual-108] WARN aegis.server.AlertService -- update failed alertId=11701473-d6aa-4f87-a583-7853989223c4
 org.sqlite.SQLiteException: [SQLITE_CONSTRAINT_TRIGGER] A RAISE function within a trigger fired, causing the SQL statement to abort (simulated crash)
 	at org.sqlite.core.DB.newSQLException(DB.java:1179)
 	at org.sqlite.core.DB.newSQLException(DB.java:1190)
@@ -335,7 +335,7 @@ org.sqlite.SQLiteException: [SQLITE_CONSTRAINT_TRIGGER] A RAISE function within 
 	at aegis.server.TlsGateway.lambda$acceptLoop$0(TlsGateway.java:108)
 	at java.base/java.util.concurrent.ThreadPerTaskExecutor$TaskRunner.run(ThreadPerTaskExecutor.java:291)
 	at java.base/java.lang.VirtualThread.run(VirtualThread.java:470)
-03:35:35.978 [virtual-108] WARN aegis.server.AlertService -- cancel failed alertId=566cdb5a-4920-40e5-8f4e-c4b80791702a
+04:14:08.611 [virtual-108] WARN aegis.server.AlertService -- cancel failed alertId=22295099-053f-45f9-b2d0-fd170974685c
 org.sqlite.SQLiteException: [SQLITE_CONSTRAINT_TRIGGER] A RAISE function within a trigger fired, causing the SQL statement to abort (simulated crash)
 	at org.sqlite.core.DB.newSQLException(DB.java:1179)
 	at org.sqlite.core.DB.newSQLException(DB.java:1190)
@@ -354,7 +354,7 @@ org.sqlite.SQLiteException: [SQLITE_CONSTRAINT_TRIGGER] A RAISE function within 
 	at aegis.server.TlsGateway.lambda$acceptLoop$0(TlsGateway.java:108)
 	at java.base/java.util.concurrent.ThreadPerTaskExecutor$TaskRunner.run(ThreadPerTaskExecutor.java:291)
 	at java.base/java.lang.VirtualThread.run(VirtualThread.java:470)
-03:35:35.989 [virtual-108] WARN aegis.server.IncidentService -- incident create failed building=AEGIS-BLD-A
+04:14:08.621 [virtual-108] WARN aegis.server.IncidentService -- incident create failed building=AEGIS-BLD-A
 org.sqlite.SQLiteException: [SQLITE_CONSTRAINT_TRIGGER] A RAISE function within a trigger fired, causing the SQL statement to abort (simulated crash)
 	at org.sqlite.core.DB.newSQLException(DB.java:1179)
 	at org.sqlite.core.DB.newSQLException(DB.java:1190)
@@ -373,7 +373,7 @@ org.sqlite.SQLiteException: [SQLITE_CONSTRAINT_TRIGGER] A RAISE function within 
 	at aegis.server.TlsGateway.lambda$acceptLoop$0(TlsGateway.java:108)
 	at java.base/java.util.concurrent.ThreadPerTaskExecutor$TaskRunner.run(ThreadPerTaskExecutor.java:291)
 	at java.base/java.lang.VirtualThread.run(VirtualThread.java:470)
-03:35:35.998 [virtual-108] WARN aegis.server.IncidentService -- incident transition failed incidentId=93cbc6c7-7385-407a-9ec3-ad379aa74f9a
+04:14:08.633 [virtual-108] WARN aegis.server.IncidentService -- incident transition failed incidentId=e3cfd990-4d79-4149-849b-57a14c5bb9c0
 org.sqlite.SQLiteException: [SQLITE_CONSTRAINT_TRIGGER] A RAISE function within a trigger fired, causing the SQL statement to abort (simulated crash)
 	at org.sqlite.core.DB.newSQLException(DB.java:1179)
 	at org.sqlite.core.DB.newSQLException(DB.java:1190)
@@ -392,60 +392,60 @@ org.sqlite.SQLiteException: [SQLITE_CONSTRAINT_TRIGGER] A RAISE function within 
 	at aegis.server.TlsGateway.lambda$acceptLoop$0(TlsGateway.java:108)
 	at java.base/java.util.concurrent.ThreadPerTaskExecutor$TaskRunner.run(ThreadPerTaskExecutor.java:291)
 	at java.base/java.lang.VirtualThread.run(VirtualThread.java:470)
-03:35:37.522 [virtual-124] INFO aegis.server.TlsGateway -- pre-auth session expired session=6c3f0332-8646-4d67-9e8e-a2551c18448c reason=read timeout
-03:35:39.193 [virtual-127] INFO aegis.server.TlsGateway -- pre-auth session expired session=5a2c2366-a230-4663-ba67-fdaa9130ccae reason=ttl
-03:35:42.025 [virtual-104] WARN aegis.server.TlsGateway -- connection cap 12 reached; rejecting /127.0.0.1:63475
-03:35:42.026 [virtual-104] WARN aegis.server.TlsGateway -- connection cap 12 reached; rejecting /127.0.0.1:63476
-03:35:42.027 [virtual-104] WARN aegis.server.TlsGateway -- connection cap 12 reached; rejecting /127.0.0.1:63477
-03:35:42.027 [virtual-104] WARN aegis.server.TlsGateway -- connection cap 12 reached; rejecting /127.0.0.1:63478
-03:35:43.468 [virtual-133] INFO aegis.server.TlsGateway -- pre-auth session expired session=97fa8717-4cee-440b-964a-39c07b7120d4 reason=read timeout
-03:35:43.477 [virtual-135] INFO aegis.server.TlsGateway -- pre-auth session expired session=75e781ee-2055-4a2f-bfee-801dec64c2c0 reason=read timeout
-03:35:43.485 [virtual-137] INFO aegis.server.TlsGateway -- pre-auth session expired session=c70bd60c-49bf-49e0-b458-d275e455e5b4 reason=read timeout
-03:35:43.493 [virtual-139] INFO aegis.server.TlsGateway -- pre-auth session expired session=fbc7fb55-0618-4d49-9990-7d3950088a31 reason=read timeout
-03:35:43.500 [virtual-141] INFO aegis.server.TlsGateway -- pre-auth session expired session=605df5cb-9ba5-4e87-88b4-be1a561d0aab reason=read timeout
-03:35:43.507 [virtual-143] INFO aegis.server.TlsGateway -- pre-auth session expired session=ed366ca6-4cc2-4a24-a3b7-6aadff1a038e reason=read timeout
-03:35:43.512 [virtual-145] INFO aegis.server.TlsGateway -- pre-auth session expired session=e53d6463-7c0e-40c6-9afa-57b676cef3c5 reason=read timeout
-03:35:43.516 [virtual-147] INFO aegis.server.TlsGateway -- pre-auth session expired session=6f56375d-bb7e-4279-a02b-559f4e9d49e2 reason=read timeout
-03:35:43.521 [virtual-149] INFO aegis.server.TlsGateway -- pre-auth session expired session=ca28feac-7532-4087-b99f-91d7b74c0b1c reason=read timeout
-03:35:43.524 [virtual-151] INFO aegis.server.TlsGateway -- pre-auth session expired session=27cdaa01-7334-4036-9919-36f78c07d6f7 reason=read timeout
-03:35:43.527 [virtual-153] INFO aegis.server.TlsGateway -- pre-auth session expired session=9970371f-9dba-4ade-91ab-de178199b0a1 reason=read timeout
-[INFO] Tests run: 15, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 8.272 s -- in aegis.server.ServerSecurityFixesTest
+04:14:10.158 [virtual-124] INFO aegis.server.TlsGateway -- pre-auth session expired session=b420fc56-7bbb-4be0-af15-a276876f4011 reason=read timeout
+04:14:11.847 [virtual-127] INFO aegis.server.TlsGateway -- pre-auth session expired session=a2ad9a02-64cf-43a3-81bd-6b8fe1867c60 reason=ttl
+04:14:14.668 [virtual-104] WARN aegis.server.TlsGateway -- connection cap 12 reached; rejecting /127.0.0.1:51547
+04:14:14.669 [virtual-104] WARN aegis.server.TlsGateway -- connection cap 12 reached; rejecting /127.0.0.1:51548
+04:14:14.670 [virtual-104] WARN aegis.server.TlsGateway -- connection cap 12 reached; rejecting /127.0.0.1:51549
+04:14:14.671 [virtual-104] WARN aegis.server.TlsGateway -- connection cap 12 reached; rejecting /127.0.0.1:51550
+04:14:16.116 [virtual-133] INFO aegis.server.TlsGateway -- pre-auth session expired session=760fdff4-dc25-4bd8-8e26-b51dbbb34e86 reason=read timeout
+04:14:16.122 [virtual-135] INFO aegis.server.TlsGateway -- pre-auth session expired session=a3f40e7a-5961-423d-8394-6de26bdad04e reason=read timeout
+04:14:16.132 [virtual-137] INFO aegis.server.TlsGateway -- pre-auth session expired session=02882163-eb47-4b50-bf97-f0f7e625b0d5 reason=read timeout
+04:14:16.139 [virtual-139] INFO aegis.server.TlsGateway -- pre-auth session expired session=afe79464-766e-40a5-a82f-0caee4662420 reason=read timeout
+04:14:16.145 [virtual-141] INFO aegis.server.TlsGateway -- pre-auth session expired session=45fe7739-bbff-4370-9439-1ec7dde0bdae reason=read timeout
+04:14:16.149 [virtual-143] INFO aegis.server.TlsGateway -- pre-auth session expired session=9063074d-1b90-4c1e-8c60-6d02b2b3935b reason=read timeout
+04:14:16.154 [virtual-145] INFO aegis.server.TlsGateway -- pre-auth session expired session=f8cecc5a-057b-4ea5-afdf-b5f62dc370bf reason=read timeout
+04:14:16.159 [virtual-147] INFO aegis.server.TlsGateway -- pre-auth session expired session=bec88487-844c-4636-95f1-38d37b29708b reason=read timeout
+04:14:16.162 [virtual-149] INFO aegis.server.TlsGateway -- pre-auth session expired session=bb2723bb-be6b-4899-bb31-61f4ca4b244c reason=read timeout
+04:14:16.167 [virtual-151] INFO aegis.server.TlsGateway -- pre-auth session expired session=1ec017d8-57c2-4ef5-a950-2e51911d48b9 reason=read timeout
+04:14:16.170 [virtual-153] INFO aegis.server.TlsGateway -- pre-auth session expired session=82b26f16-b9f3-4dcd-b856-758d94797e7c reason=read timeout
+[INFO] Tests run: 15, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 8.279 s -- in aegis.server.ServerSecurityFixesTest
 [INFO] Running aegis.server.FanoutEngineTest
-[INFO] Tests run: 11, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 9.728 s -- in aegis.server.FanoutEngineTest
+[INFO] Tests run: 11, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 9.697 s -- in aegis.server.FanoutEngineTest
 [INFO] Running aegis.server.TlsLoopbackIntegrationTest
-03:35:53.839 [main] INFO aegis.server.StatusFeedServer -- status feed listening on ws://localhost:63577/ (status/1)
-03:35:53.842 [main] INFO aegis.server.TlsGateway -- EBSP/2.0 TLS gateway listening on port 63578
-03:35:53.843 [main] INFO aegis.server.AegisServer -- aegis-server up: TLS 63578 WS 63577 building AEGIS-BLD-A db /var/folders/r0/09_8jh4s0zs7xbj5h1m4_9gm0000gn/T/aegis-it7559286007714397946/aegis.db
-03:35:59.452 [aegis-timer-2] INFO aegis.server.AegisServer -- heartbeat suspect session=704685a2-b1a9-463d-8978-64ac739479f5 device=c4eec282-60d2-4ffb-8653-6f5c61bc7810
-03:35:59.585 [main] INFO aegis.server.StatusFeedServer -- status feed listening on ws://localhost:63604/ (status/1)
-03:35:59.588 [main] INFO aegis.server.TlsGateway -- EBSP/2.0 TLS gateway listening on port 63605
-03:35:59.589 [main] INFO aegis.server.AegisServer -- aegis-server up: TLS 63605 WS 63604 building AEGIS-BLD-A db /var/folders/r0/09_8jh4s0zs7xbj5h1m4_9gm0000gn/T/aegis-it7559286007714397946/slow.db
-03:36:00.139 [virtual-443] WARN aegis.server.TlsGateway -- slow client disconnected session=2f83f3d7-b32f-4f6b-803c-c9336e158df6 device=b3aeded7-3aef-4852-a3da-4a97567fa82b
-03:36:01.538 [main] INFO aegis.server.AegisServer -- recovered 5 active deliveries from durable state
-03:36:01.538 [main] INFO aegis.server.StatusFeedServer -- status feed listening on ws://localhost:63609/ (status/1)
-03:36:01.542 [main] INFO aegis.server.TlsGateway -- EBSP/2.0 TLS gateway listening on port 63610
-03:36:01.542 [main] INFO aegis.server.AegisServer -- aegis-server up: TLS 63610 WS 63609 building AEGIS-BLD-A db /var/folders/r0/09_8jh4s0zs7xbj5h1m4_9gm0000gn/T/aegis-it7559286007714397946/aegis.db
-[INFO] Tests run: 10, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 8.473 s -- in aegis.server.TlsLoopbackIntegrationTest
+04:14:26.285 [main] INFO aegis.server.StatusFeedServer -- status feed listening on ws://localhost:51651/ (status/1)
+04:14:26.289 [main] INFO aegis.server.TlsGateway -- EBSP/2.0 TLS gateway listening on port 51652
+04:14:26.289 [main] INFO aegis.server.AegisServer -- aegis-server up: TLS 51652 WS 51651 building AEGIS-BLD-A db /var/folders/r0/09_8jh4s0zs7xbj5h1m4_9gm0000gn/T/aegis-it3302695326219816828/aegis.db
+04:14:32.700 [aegis-timer-2] INFO aegis.server.AegisServer -- heartbeat suspect session=49b9554e-4d79-42a1-bd7d-c5ef417903ed device=8a796679-cba5-4a0b-b987-af4567421fd7
+04:14:32.821 [main] INFO aegis.server.StatusFeedServer -- status feed listening on ws://localhost:51677/ (status/1)
+04:14:32.824 [main] INFO aegis.server.TlsGateway -- EBSP/2.0 TLS gateway listening on port 51678
+04:14:32.825 [main] INFO aegis.server.AegisServer -- aegis-server up: TLS 51678 WS 51677 building AEGIS-BLD-A db /var/folders/r0/09_8jh4s0zs7xbj5h1m4_9gm0000gn/T/aegis-it3302695326219816828/slow.db
+04:14:33.396 [virtual-438] WARN aegis.server.TlsGateway -- slow client disconnected session=46f98723-2c01-4856-b733-7b2f76fae1fc device=c43ecd12-1769-4165-bd88-057599bb2216
+04:14:34.548 [main] INFO aegis.server.AegisServer -- recovered 5 active deliveries from durable state
+04:14:34.548 [main] INFO aegis.server.StatusFeedServer -- status feed listening on ws://localhost:51681/ (status/1)
+04:14:34.551 [main] INFO aegis.server.TlsGateway -- EBSP/2.0 TLS gateway listening on port 51682
+04:14:34.551 [main] INFO aegis.server.AegisServer -- aegis-server up: TLS 51682 WS 51681 building AEGIS-BLD-A db /var/folders/r0/09_8jh4s0zs7xbj5h1m4_9gm0000gn/T/aegis-it3302695326219816828/aegis.db
+[INFO] Tests run: 10, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 8.749 s -- in aegis.server.TlsLoopbackIntegrationTest
 [INFO] Running aegis.server.UdpChannelsIntegrationTest
-03:36:02.227 [main] INFO aegis.server.StatusFeedServer -- status feed listening on ws://localhost:63614/ (status/1)
-03:36:02.231 [main] INFO aegis.server.TlsGateway -- EBSP/2.0 TLS gateway listening on port 63615
-03:36:02.233 [main] INFO aegis.server.AegisServer -- multicast ALERT_HINT on 239.10.10.10:50823 (ttl=1, if=default)
-03:36:02.234 [main] INFO aegis.server.AegisServer -- UDP discovery on :57436 advertising 127.0.0.1:63615
-03:36:02.234 [main] INFO aegis.server.AegisServer -- aegis-server up: TLS 63615 WS 63614 building AEGIS-BLD-A db /var/folders/r0/09_8jh4s0zs7xbj5h1m4_9gm0000gn/T/aegis-udp10110337441936042766/aegis.db
-[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.402 s -- in aegis.server.UdpChannelsIntegrationTest
+04:14:35.060 [main] INFO aegis.server.StatusFeedServer -- status feed listening on ws://localhost:51687/ (status/1)
+04:14:35.063 [main] INFO aegis.server.TlsGateway -- EBSP/2.0 TLS gateway listening on port 51688
+04:14:35.065 [main] INFO aegis.server.AegisServer -- multicast ALERT_HINT on 239.10.10.10:57289 (ttl=1, if=default)
+04:14:35.066 [main] INFO aegis.server.AegisServer -- UDP discovery on :50407 advertising 127.0.0.1:51688
+04:14:35.066 [main] INFO aegis.server.AegisServer -- aegis-server up: TLS 51688 WS 51687 building AEGIS-BLD-A db /var/folders/r0/09_8jh4s0zs7xbj5h1m4_9gm0000gn/T/aegis-udp297473449362209506/aegis.db
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.367 s -- in aegis.server.UdpChannelsIntegrationTest
 [INFO] Running aegis.server.MetricsRegistryTest
-[INFO] Tests run: 6, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.001 s -- in aegis.server.MetricsRegistryTest
+[INFO] Tests run: 6, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.002 s -- in aegis.server.MetricsRegistryTest
 [INFO] Running aegis.server.Argon2idHasherTest
-[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.015 s -- in aegis.server.Argon2idHasherTest
+[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.016 s -- in aegis.server.Argon2idHasherTest
 [INFO] Running aegis.server.AdminCommandsIntegrationTest
-03:36:02.652 [main] INFO aegis.server.StatusFeedServer -- status feed listening on ws://localhost:63618/ (status/1)
-03:36:02.656 [main] INFO aegis.server.TlsGateway -- EBSP/2.0 TLS gateway listening on port 63619
-03:36:02.657 [main] INFO aegis.server.AegisServer -- aegis-server up: TLS 63619 WS 63618 building AEGIS-BLD-A db /var/folders/r0/09_8jh4s0zs7xbj5h1m4_9gm0000gn/T/aegis-admin2256279561866453795/aegis.db
-[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.408 s -- in aegis.server.AdminCommandsIntegrationTest
+04:14:35.429 [main] INFO aegis.server.StatusFeedServer -- status feed listening on ws://localhost:51691/ (status/1)
+04:14:35.433 [main] INFO aegis.server.TlsGateway -- EBSP/2.0 TLS gateway listening on port 51692
+04:14:35.433 [main] INFO aegis.server.AegisServer -- aegis-server up: TLS 51692 WS 51691 building AEGIS-BLD-A db /var/folders/r0/09_8jh4s0zs7xbj5h1m4_9gm0000gn/T/aegis-admin9032529609088985961/aegis.db
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.346 s -- in aegis.server.AdminCommandsIntegrationTest
 [INFO] 
 [INFO] Results:
 [INFO] 
-[INFO] Tests run: 93, Failures: 0, Errors: 0, Skipped: 0
+[INFO] Tests run: 95, Failures: 0, Errors: 0, Skipped: 0
 [INFO] 
 [INFO] 
 [INFO] --- jar:3.4.1:jar (default-jar) @ aegis-server ---
@@ -478,25 +478,25 @@ org.sqlite.SQLiteException: [SQLITE_CONSTRAINT_TRIGGER] A RAISE function within 
 [INFO]  T E S T S
 [INFO] -------------------------------------------------------
 [INFO] Running aegis.client.AlertRecordTest
-[INFO] Tests run: 6, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.085 s -- in aegis.client.AlertRecordTest
+[INFO] Tests run: 6, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.073 s -- in aegis.client.AlertRecordTest
 [INFO] Running aegis.client.ClientConfigTest
-[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.006 s -- in aegis.client.ClientConfigTest
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.005 s -- in aegis.client.ClientConfigTest
 [INFO] Running aegis.client.MulticastWakeupTest
-[INFO] Tests run: 8, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.056 s -- in aegis.client.MulticastWakeupTest
+[INFO] Tests run: 8, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.045 s -- in aegis.client.MulticastWakeupTest
 [INFO] Running aegis.client.ClientTlsSmokeTest
+SLF4J(W): No SLF4J providers were found.
+SLF4J(W): Defaulting to no-operation (NOP) logger implementation
+SLF4J(W): See https://www.slf4j.org/codes.html#noProviders for further details.
 WARNING: A restricted method in java.lang.System has been called
 WARNING: java.lang.System::load has been called by org.sqlite.SQLiteJDBCLoader in an unnamed module (file:/Users/twot/.m2/repository/org/xerial/sqlite-jdbc/3.46.1.0/sqlite-jdbc-3.46.1.0.jar)
 WARNING: Use --enable-native-access=ALL-UNNAMED to avoid a warning for callers in this module
 WARNING: Restricted methods will be blocked in a future release unless native access is enabled
 
-SLF4J(W): No SLF4J providers were found.
-SLF4J(W): Defaulting to no-operation (NOP) logger implementation
-SLF4J(W): See https://www.slf4j.org/codes.html#noProviders for further details.
-[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 2.249 s -- in aegis.client.ClientTlsSmokeTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 2.256 s -- in aegis.client.ClientTlsSmokeTest
 [INFO] Running aegis.client.ClientEngineTest
-[INFO] Tests run: 24, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 5.405 s -- in aegis.client.ClientEngineTest
+[INFO] Tests run: 24, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 5.410 s -- in aegis.client.ClientEngineTest
 [INFO] Running aegis.client.InboxStoreTest
-[INFO] Tests run: 12, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.084 s -- in aegis.client.InboxStoreTest
+[INFO] Tests run: 12, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.094 s -- in aegis.client.InboxStoreTest
 [INFO] 
 [INFO] Results:
 [INFO] 
@@ -533,11 +533,11 @@ SLF4J(W): See https://www.slf4j.org/codes.html#noProviders for further details.
 [INFO]  T E S T S
 [INFO] -------------------------------------------------------
 [INFO] Running aegis.simulator.SimulatorSmokeTest
-[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 29.67 s -- in aegis.simulator.SimulatorSmokeTest
+[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 29.62 s -- in aegis.simulator.SimulatorSmokeTest
 [INFO] Running aegis.simulator.SimulatorConfigTest
 [INFO] Tests run: 6, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.022 s -- in aegis.simulator.SimulatorConfigTest
 [INFO] Running aegis.simulator.FaultInjectorTest
-[INFO] Tests run: 9, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.019 s -- in aegis.simulator.FaultInjectorTest
+[INFO] Tests run: 9, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.020 s -- in aegis.simulator.FaultInjectorTest
 [INFO] 
 [INFO] Results:
 [INFO] 
@@ -552,26 +552,26 @@ SLF4J(W): See https://www.slf4j.org/codes.html#noProviders for further details.
 [INFO] ------------------------------------------------------------------------
 [INFO] Reactor Summary for AEGIS Emergency Broadcast System 1.0.0:
 [INFO] 
-[INFO] AEGIS Emergency Broadcast System ................... SUCCESS [  0.156 s]
-[INFO] aegis-protocol ..................................... SUCCESS [  0.837 s]
-[INFO] aegis-core ......................................... SUCCESS [  0.304 s]
-[INFO] aegis-persistence .................................. SUCCESS [  1.303 s]
-[INFO] aegis-network-lab .................................. SUCCESS [ 10.016 s]
-[INFO] aegis-server ....................................... SUCCESS [ 30.460 s]
-[INFO] aegis-client ....................................... SUCCESS [  8.463 s]
-[INFO] aegis-simulator .................................... SUCCESS [ 30.259 s]
+[INFO] AEGIS Emergency Broadcast System ................... SUCCESS [  0.127 s]
+[INFO] aegis-protocol ..................................... SUCCESS [  0.718 s]
+[INFO] aegis-core ......................................... SUCCESS [  0.301 s]
+[INFO] aegis-persistence .................................. SUCCESS [  1.400 s]
+[INFO] aegis-network-lab .................................. SUCCESS [  9.911 s]
+[INFO] aegis-server ....................................... SUCCESS [ 30.554 s]
+[INFO] aegis-client ....................................... SUCCESS [  8.464 s]
+[INFO] aegis-simulator .................................... SUCCESS [ 30.254 s]
 [INFO] ------------------------------------------------------------------------
 [INFO] BUILD SUCCESS
 [INFO] ------------------------------------------------------------------------
 [INFO] Total time:  01:21 min
-[INFO] Finished at: 2026-12-01T03:36:41+07:00
+[INFO] Finished at: 2026-12-01T04:15:14+07:00
 [INFO] ------------------------------------------------------------------------
 ℹ tests 22
 ℹ pass 22
 ℹ fail 0
-Ran 10 tests in 0.037s
+Ran 10 tests in 0.027s
 
 OK
-Ran 7 tests in 2.919s
+Ran 7 tests in 2.652s
 
 OK
