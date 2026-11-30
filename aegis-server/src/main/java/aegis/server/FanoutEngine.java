@@ -24,6 +24,8 @@ import org.slf4j.LoggerFactory;
 import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -107,18 +109,35 @@ public final class FanoutEngine implements DeliveryEnqueuer {
   /** New deliveries from a committed publish (dedup-gated first dispatch). */
   @Override
   public void enqueue(List<Delivery> batch) {
-    for (Delivery d : batch) track(d, true);
+    trackAll(batch, true);
   }
 
   /** Recovery/reconnect path: continues an owned lifecycle, bypasses dedup. */
   public void recoverEnqueue(List<Delivery> batch) {
-    for (Delivery d : batch) track(d, false);
+    trackAll(batch, false);
   }
 
-  private void track(Delivery d, boolean fresh) {
+  /**
+   * Looks up each (alert, revision) and opens its ledger ONCE per batch, not once per delivery:
+   * a 530-device publish otherwise opened ~1,000 SQLite connections and re-read every delivery row
+   * per delivery (O(n^2)) before ALERT_PUBLISH could reply — seconds on Windows.
+   */
+  private void trackAll(List<Delivery> batch, boolean fresh) {
+    BatchCache cache = new BatchCache(new HashMap<>(), new HashMap<>(), new HashSet<>());
+    for (Delivery d : batch) track(d, fresh, cache);
+  }
+
+  private record BatchCache(Map<String, Optional<Alert>> alerts,
+                            Map<String, Optional<AlertRevision>> revisions, Set<String> ledgers) {}
+
+  private void track(Delivery d, boolean fresh, BatchCache cache) {
     if (!running.get()) return;
     try {
-      Optional<Alert> alertOpt = alerts.findById(d.alertId());
+      Optional<Alert> alertOpt = cache.alerts().get(d.alertId());
+      if (alertOpt == null) {
+        alertOpt = alerts.findById(d.alertId());
+        cache.alerts().put(d.alertId(), alertOpt);
+      }
       if (alertOpt.isEmpty()) return;
       Alert alert = alertOpt.get();
       if (alert.state() != AlertState.ACTIVE) {
@@ -126,14 +145,19 @@ public final class FanoutEngine implements DeliveryEnqueuer {
         deliveries.updateState(d.id(), DeliveryState.CANCELLED, null, d.attemptCount());
         return;
       }
-      Optional<AlertRevision> rev = alerts.findRevision(d.alertId(), d.revision());
+      String revKey = d.alertId() + "#" + d.revision();
+      Optional<AlertRevision> rev = cache.revisions().get(revKey);
+      if (rev == null) {
+        rev = alerts.findRevision(d.alertId(), d.revision());
+        cache.revisions().put(revKey, rev);
+      }
       if (rev.isEmpty()) return;
       Tracked t = new Tracked(d.id(), alert, rev.get(), fresh);
       if (tracked.putIfAbsent(d.id(), t) != null) {
         return; // already owned (idempotent enqueue)
       }
       generations.putIfAbsent(d.id(), 0);
-      openLedger(alert.id(), d.revision());
+      if (cache.ledgers().add(revKey)) openLedger(alert.id(), d.revision());
       enqueueWhenDue(t, d, true);
     } catch (SQLException e) {
       LOG.warn("enqueue failed delivery={}: {}", d.id(), e.toString());

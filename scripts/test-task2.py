@@ -101,9 +101,11 @@ class Task2Tests(unittest.TestCase):
                 con = sqlite3.connect(str(db))
                 try:
                     codes = {row[0] for row in con.execute("SELECT device_code FROM devices")}
+                    enabled = {row[0] for row in con.execute("SELECT device_code FROM devices WHERE enabled=1")}
                 finally:
                     con.close()
                 self.assertTrue(all(x["code"] in codes for x in fleet))
+                self.assertEqual({x["code"] for x in fleet}, enabled, "only the fleet is a publish target")
             finally:
                 if server is not None:
                     server.stop()

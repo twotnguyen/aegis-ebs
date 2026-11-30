@@ -170,7 +170,7 @@ try:
 
     # ---- phase 2: retry budget -> FAILED ----------------------------------
     t0 = ebsp.now_iso(); ts = time.time()
-    end = time.time() + 40
+    end = time.time() + 60  # 4 attempts (3s/6s/12s + jitter) then the last ACK wait: FAILED lands ~40s
     row = None
     while time.time() < end:
         rows = q(db, "SELECT id, state, attempt_count, revision FROM deliveries "
