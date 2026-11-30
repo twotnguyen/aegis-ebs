@@ -13,7 +13,7 @@
 - **Trục đánh giá CMP180** (rubric §15): tự xây dựng giao thức ứng dụng qua TCP/UDP trong Java (25%), reliability/concurrency dưới lỗi (25%), kiến trúc/SRS/schema/protocol (15%), security/authorization (10%), dashboard/UX (10%), đo lường/test/reproducible (10%), tài liệu/trình bày (5%). Dàn ý phân bổ thời gian bám các trọng số này.
 - **Song song slide + demo trực tiếp:** slide là mạch tự sự; demo chạy thật theo `DEMO-RUNBOOK.md`. Mỗi slide ghi rõ *thao tác demo* và *bằng chứng cần chiếu*.
 - **Fallback** (blueprint §14): nếu mạng hội trường chặn multicast hoặc nguồn/mạng không ổn định → dùng **video quay từ lần chạy thật** + **simulator deterministic** chạy cục bộ. Phân biệt rõ *recording* vs *live*.
-- **Không tuyên bố quá mức:** không "exactly-once network", không "HA", không "CAP compliant" khi chưa validate schema, không "an toàn sinh mạng".
+- **Không tuyên bố quá mức:** không "exactly-once network", không "HA", không "CAP compliant" ngoài phạm vi đã validate bằng XSD chính thức, không "an toàn sinh mạng".
 
 ---
 
@@ -170,7 +170,7 @@
 
 ### Slide 13 — Network lab: TCP vs multicast (9:15–10:00)
 - **Discovery:** UDP 9999 `DISCOVER_EBS{nonce,version}` → reply `{serverHost,tlsPort,nonce,serverId}`; **không tin** reply khi chưa verify TLS.
-- **Hint:** multicast thật `MulticastSocket` group 239.10.10.10:9998, TTL/interface cấu hình; `ALERT_HINT{alertId,revision,serverId}` advisory → chỉ kích hoạt fetch TLS.
+- **Hint:** multicast thật `MulticastSocket` group 239.10.10.10:9998, TTL 1, bật mặc định trên luồng chính: mỗi publish/update phát đúng 1 `ALERT_HINT{alertId,revision,serverId,issuedAt,sig}` **ký Ed25519**; client kiểm chữ ký bằng khóa nhận qua TLS rồi mới SYNC.
 - **Benchmark:** publisherPackets/Bytes (TCP N×M frame vs multicast M hint), receivedCopies (nhân bản kernel), latency avg/p50/p95/max; report JSON+MD.
 - **Môi trường macOS:** `lo0` có MULTICAST nhưng không route → probe phát hiện, fallback unicast UDP; `en0` giao multicast loopback thật.
 - **Demo:** so sánh TCP reliable push vs multicast hint (nếu VLAN hỗ trợ); giải thích tradeoff.
@@ -183,26 +183,26 @@
 - **Gateway/router chưa hoàn thiện** → một số thực thi bảo mật tầng wire là thiết kế (SECURITY §8).
 - **Argon2id demo 16 MiB** dưới khuyến nghị OWASP 19 MiB; session absolute TTL chưa có.
 - **SQLite single-writer** là bottleneck đã thừa nhận; chưa PostgreSQL.
-- **CAP metadata** resemblance ≠ compliance (chưa validate schema XML).
+- **CAP 1.2**: XML export đã validate bằng `CAP-v1.2.xsd` chính thức (`CapXmlTest`); chưa kiểm theo profile riêng (IPAWS-OPEN, EU-Alert) và chưa ký số XML.
 - **Không phải hệ thống an toàn sinh mạng chứng nhận.**
 - **Ghi chú:** nêu hạn chế chủ động, đúng tinh thần NFR-018 + blueprint §0.2.
 
 ### Slide 15 — Kết luận & hướng phát triển (10:40–11:15)
-- **Đạt được so mục tiêu:** tự xây EBSP/2.0 trên TCP/UDP Java; ACK 2 tầng + retry idempotent + dedup + reconnect + crash recovery; RBAC scoped + audit; digital twin 3D + chaos lab + đo lường. Bằng chứng: verify hiện tại **361 Java/1 skipped + 22 dashboard** (`docs/evidence/verify/`), benchmark 100 client, chaos C01–C05, ảnh LIVE; lần lưu trữ `verify-347-h1h4` (347/14) giữ để đối chiếu lịch sử. 4 finding HIGH của audit chuyên sâu đã sửa (`docs/reviews/backend-depth-audit-fixes.md`).
-- **Hướng phát triển:** HA/active-passive; PostgreSQL khi có bằng chứng bottleneck; CAP XML export validate schema; floor edge relay (nghiên cứu); nâng Argon2id + PKI thật; hoàn thiện gateway thực thi bảo mật wire.
+- **Đạt được so mục tiêu:** tự xây EBSP/2.0 trên TCP/UDP Java; ACK 2 tầng + retry idempotent + dedup + reconnect + crash recovery; RBAC scoped + audit; digital twin 3D + chaos lab + đo lường. Bằng chứng: verify hiện tại **399 Java + 22 dashboard + 17 Python** (`docs/evidence/verify/`), benchmark 100 client, chaos C01–C05, ảnh LIVE; lần lưu trữ `verify-347-h1h4` (347/14) giữ để đối chiếu lịch sử. 4 finding HIGH của audit chuyên sâu đã sửa (`docs/reviews/backend-depth-audit-fixes.md`).
+- **Hướng phát triển:** HA/active-passive; PostgreSQL khi có bằng chứng bottleneck; kiểm CAP theo profile IPAWS + ký XML; quota frame/giây; floor edge relay (nghiên cứu); nâng Argon2id + PKI thật; hoàn thiện gateway thực thi bảo mật wire.
 - **Ghi chú:** kết luận bám mục tiêu slide 3; không tuyên bố vượt quá bằng chứng.
 
 ### Slide 16 — Tóm tắt kỹ thuật CMP180 + dẫn vào Q&A (11:15–12:00)
 - **Ánh xạ giáo trình CMP180 → mã nguồn:**
   - Bài 1–2 (TCP/IP, I/O streams): `FrameCodecImpl` đọc/ghi byte, `DataInputStream.readFully`.
   - Bài 3 (Thread/Runnable, concurrency): writer thread/phiên, `PriorityScheduler`, `FanoutEngine.dispatchLoop`, executor.
-  - Bài 5–6 (Socket/ServerSocket, multi-client, serialization): gateway TLS, `ClientSession`, JSON framing.
-  - Bài 7 (UDP DatagramSocket): discovery 9999, lab datagram codec ≤ 1024 byte.
-  - Bài 8 (MulticastSocket): hint group 239.10.10.10:9998, joinGroup, TTL/interface.
-  - Bài 9 (RMI/RPC — tham khảo mô hình): đối chiếu vì sao chọn socket tự xây thay vì RMI/broker.
+  - Bài 5–6 (Socket/ServerSocket, multi-client, serialization): gateway TLS, `ClientSession`, JSON framing; `AlertArchive` gửi `ArrayList<AlertContent>` bằng `ObjectOutputStream`, bên nhận có `ObjectInputFilter`.
+  - Bài 7 (UDP DatagramSocket, broadcast): client `--host auto` broadcast `DISCOVER_EBS` lên 9999; lab datagram codec ≤ 1024 byte.
+  - Bài 8 (MulticastSocket): hint group 239.10.10.10:9998, joinGroup, TTL 1, có chữ ký Ed25519; dòng "Fast channel" trên client.
+  - Bài 9 (RMI): `EbsStatsService` chỉ đọc qua `LocateRegistry` loopback 9446, demo `./run rmi`. Bảng đầy đủ: `docs/COURSE-MAP.md`.
 - **Disclaimer nhắc lại:** SIMULATION/TRAINING.
 - **Dẫn vào vấn đáp:** "Nhóm em sẵn sàng trả lời câu hỏi." (chuẩn bị mục §4).
-- **Ghi chú:** chỉ rõ *tự cài đặt* Socket/Stream/Thread/UDP/Multicast — trọng số cơ bản 25%.
+- **Ghi chú:** chỉ rõ *tự cài đặt* Socket/Stream/Thread/UDP/Multicast/Serialization/RMI — đủ Bài 1–9.
 
 ---
 
@@ -232,7 +232,7 @@
 > Dùng **timestamp monotonic phía server**: `dispatchStart` và `ackReceipt` cho mỗi delivery, trong cùng vòng đời process (đồng hồ monotonic, không wall-clock nhảy). p50/p95/p99 tính trên các delivery **quan sát thành công**; **báo cáo riêng timeout/omission** để tránh thiên lệch mẫu thành công (successful-sample bias). Kèm metadata run: runId, git SHA, CPU/RAM/OS, JDK, số client, topology LAN, fault profile. (Bằng chứng: `MetricsRegistry.recordLatency`; blueprint §11; NFR-018.)
 
 **Q8. Điều gì làm CAP export được coi là compliant?**
-> Phải đúng **XML namespace, trường bắt buộc, vocabulary, schema validation** và **profile checking** (OASIS CAP 1.2). **Giống metadata thôi là chưa đủ** — chưa validate schema thì không tuyên bố tương thích. Hiện AEGIS mới có CAP-like metadata (severity/urgency/certainty tách biệt priority broadcast); XML export validate schema là **stretch**, chỉ tuyên bố khi schema test pass. (Blueprint §0.1, FR-033, §16.)
+> Phải đúng **XML namespace, trường bắt buộc, vocabulary, schema validation** và **profile checking** (OASIS CAP 1.2). AEGIS xuất `/cap/{id}.xml` bằng DOM và `CapXmlTest` validate cả ba loại `Alert`/`Update`/`Cancel` bằng **`CAP-v1.2.xsd` chính thức của OASIS**, kèm test chứng minh validator từ chối XML thiếu trường. Diễn tập ghi `status=Exercise`. Chưa kiểm theo profile riêng (IPAWS, EU-Alert). (Blueprint §0.1, FR-033, §16.)
 
 ### 4.2. Câu hỏi bảo mật dự kiến (bổ sung, bám SECURITY.md)
 
@@ -286,14 +286,14 @@
 
 - [x] Điền thông tin nhóm/MSSV/lớp (slide 1) và ký lời cam đoan trong BAO-CAO.
 - [x] Thay **toàn bộ** `[TODO: số thật]` bằng bằng chứng thật + runId/SHA/máy/timestamp (slide 9, 10) — xong; xem `docs/evidence/`.
-- [x] Chạy `mvn -B -ntp verify` toàn reactor; lưu surefire XML trong `docs/evidence/verify/` (lần lưu trữ 347 pass; lần hiện tại 361 Java/1 skipped + 22 dashboard).
+- [x] Chạy `mvn -B -ntp verify` toàn reactor; lưu surefire XML trong `docs/evidence/verify/` (lần lưu trữ 347 pass; lần hiện tại 399 Java + 22 dashboard, log `verify-2026-12-01.log`).
 - [x] Chaos có seed: C01–C05 chạy thật bằng `scripts/chaos-run.sh` (`failed=[]`); C06–C16 có unit/integration + probe trong surefire/reviews.
 - [ ] Nếu có máy thứ hai: chạy lại chaos/multicast trên LAN Win+Mac thật; hiện tại đo trên máy M3 Pro single-host loopback.
 - [ ] Chuẩn bị truststore demo (`scripts/gen-server-cert.sh`) + kiểm tra `keytool -list`; nếu demo 2 máy, sinh lại SAN với IP thật.
 - [ ] Kiểm tra multicast hội trường (`probe`); chuẩn bị fallback unicast + video nếu bị chặn.
 - [ ] Gắn nhãn SIMULATION/TRAINING trên mọi slide/demo.
 - [ ] Tập trả lời 8 câu blueprint §16 + câu hỏi bảo mật §4.2; phân công người trả lời theo module.
-- [ ] Rà soát tuyên bố: không exactly-once network, không HA, không CAP compliant khi chưa validate, không an toàn sinh mạng.
+- [ ] Rà soát tuyên bố: không exactly-once network, không HA, CAP chỉ tuyên bố đúng XSD (không tuyên bố đúng profile IPAWS), không an toàn sinh mạng.
 - [ ] Đối chiếu rubric §15: đảm bảo phần Socket/UDP tự cài đặt (25%) và reliability dưới lỗi (25%) được nhấn mạnh đúng mức.
 
 ---

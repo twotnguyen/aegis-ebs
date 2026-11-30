@@ -20,6 +20,17 @@ Chạy unit: `mvn -q test` (toàn reactor). Surefire XML trong target/surefire-r
 | T-28 | secrets in logs | aegis-server | log scan |
 | T-29 | deterministic chaos | aegis-simulator | seeded run |
 | T-30 | fresh install | scripts/README | boot <30min |
+## Kiểm thử bổ sung ngoài ma trận acceptance (2026-12)
+| Tính năng | Test | Kiểm chứng |
+|---|---|---|
+| Multicast + discovery trên luồng chính (Bài 7, 8) | `UdpChannelsIntegrationTest` | Server thật: broadcast discovery trả IP/cổng TLS; publish phát đúng 1 hint có chữ ký hợp lệ |
+| Chữ ký Ed25519 cho hint | `HintSignerTest`, `MulticastWakeupTest`, `ClientEngineTest` | Hint không ký, sai khóa, bị sửa, lệch >30 s hoặc đến trước khi có khóa đều bị bỏ, không phát SYNC |
+| Bài 6 — `ObjectOutputStream` | `AlertArchiveTest` | Vòng đi–về qua socket; class ngoài allow-list bị `InvalidClassException` |
+| Bài 9 — RMI | `RmiStatsIntegrationTest` | Lookup registry thật; CLI chạy ở JVM riêng với `ObjectInputFilter` |
+| Lệnh admin phía server | `AdminCommandsIntegrationTest` | Chỉ `SYSTEM_ADMIN`; grant có hiệu lực ngay lệnh kế, revoke có hiệu lực ngay; audit trong cùng transaction |
+| Chống dò mật khẩu | `AuthRateLimiterTest`, `AuthRateLimitIntegrationTest` | Lần sai thứ 11 trả `RATE_LIMITED` kể cả đúng mật khẩu; đăng nhập đúng không tốn token |
+| CAP 1.2 + HTTP | `CapXmlTest`, `HttpApiIntegrationTest` | XML `Alert`/`Update`/`Cancel` hợp lệ theo `CAP-v1.2.xsd` chính thức; `/cap/*`, `/metrics`, `/healthz`, 405 cho POST |
+| Bridge chuyển lệnh admin | `scripts/test-admin-bridge.py` | Bridge gửi `ADMIN_GRANT_*` qua phiên TLS, xử lý lỗi server/mất kết nối |
 ## Chaos C01–C16 (blueprint §12)
 C01 drop ACK · C02 delay ACK · C03 duplicate · C04 disconnect 20% · C05 reconnect · C06 kill sau commit · C07 kill sau write · C08 unauthorized · C09 cert giả · C10 oversize fuzz · C11 priority burst · C12 cancel offline · C13 UDP forged · C14 multicast block · C15 SQLite contention · C16 slow client.
 

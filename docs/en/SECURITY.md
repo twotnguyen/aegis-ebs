@@ -18,7 +18,7 @@ For academic honesty, every measure is labeled with its status at the time of wr
 |---|---|
 | ✅ **Implemented** | Code exists in the reactor with corresponding unit/integration tests. |
 | 🟡 **Partial / demo** | Code exists but parameters or scope are demo-level and need tuning for real deployment. |
-| 🔧 **Needs hardening** | Demo-level code exists but needs production configuration/tests (rate limits, absolute TTL, central log masking, dual approval). No longer means "gateway missing". |
+| 🔧 **Needs hardening** | Demo-level code exists but needs production configuration/tests (per-second frame quota, absolute TTL, central log masking, dual approval). No longer means "gateway missing". |
 
 **Current-state note:** `aegis-server` now ships `TlsGateway` + `MessageRouter` + `ServerMain`: auth gate before every application message, RBAC reloaded from the DB on every privileged command (revocation is immediate), and ACK_USER validated against a real enabled user and exposed separately as `userAcknowledged` in the status feed. Core modules currently have 57 + 76 + 59 tests. The 🔧 items below are **production hardening gaps**, not unimplemented designs.
 
@@ -34,6 +34,7 @@ For academic honesty, every measure is labeled with its status at the time of wr
 | Delivery plane | EBSP/2.0 over **TCP/TLS** 9443 | **Trusted** after authentication | Authenticated device sessions, bounded queues, retry, ACK. |
 | Persistence/observability | SQLite WAL (local) | Internally trusted | Single-writer; append-only audit; metrics; read-only replay. |
 | Discovery/experiment | **UDP 9999** + **Multicast 239.10.10.10:9998** | **UNTRUSTED** | *Hint/advisory* only; never triggers official alert display. |
+| Read-only observation | **HTTP 9447** (`/cap/*`, `/metrics`, `/healthz`) + **RMI 9446** (loopback only) | Read-only, unauthenticated | No endpoint changes state or exposes credentials; CAP content is what devices already receive. RMI listens on `127.0.0.1` only. |
 
 **Trust-boundary principles (blueprint §0.2, §7.7; PROTOCOL.md):**
 
@@ -59,7 +60,7 @@ Method: list actors/vectors → threatened assets → impact → countermeasures
 
 | ID | Threat | STRIDE | Vector / actor | Assets & impact | Countermeasure (see §3) | Status | Tests |
 |---|---|---|---|---|---|---|---|
-| **T1** | **Rogue LAN spoof discovery** — an attacker on the LAN forges `DISCOVER_EBS`/`ALERT_HINT` responses to redirect clients to a fake server | S, T | Unauthenticated UDP unicast/broadcast 9999; multicast 239.10.10.10:9998 | Client connects to attacker server → credential leak, fake alert display | Hints advisory only; client must verify TLS via pinned truststore + hostname/SAN + `CN==serverId` + nonce echo (`DiscoveryClient.discoverTrusted()`); authoritative content only over TLS | ✅ (network-lab) | T-24, T-25; C13, C14; `DiscoveryTrustTest`, `DiscoveryNonceEchoTest`, `VerifiedAlertSubscriberTest` |
+| **T1** | **Rogue LAN spoof discovery** — an attacker on the LAN forges `DISCOVER_EBS`/`ALERT_HINT` responses to redirect clients to a fake server | S, T | Unauthenticated UDP unicast/broadcast 9999; multicast 239.10.10.10:9998 | Client connects to attacker server → credential leak, fake alert display | Hints advisory only; client must verify TLS via pinned truststore + hostname/SAN + `CN==serverId` + nonce echo (`DiscoveryClient.discoverTrusted()`); authoritative content only over TLS; `ALERT_HINT` is Ed25519-signed, the public key travels only in `AUTH_RESULT` over TLS, and clients drop unsigned/foreign-key/tampered/>30 s skewed hints (replay window) | ✅ | T-24, T-25; C13, C14; `DiscoveryTrustTest`, `DiscoveryNonceEchoTest`, `VerifiedAlertSubscriberTest`, `HintSignerTest`, `MulticastWakeupTest`, `UdpChannelsIntegrationTest` |
 | **T2** | **Stolen device credential** — credential theft (inbox file, memory, logs, network) to impersonate a device | S, I | `device-secret` leak; DB `credential_hash` read | Impersonate device to receive/send false ACKs; escalate to operator session | Argon2id (memory-hard, unique salt) instead of plaintext/fast SHA; wipe char arrays; `enabled=0` accounts cannot authenticate; credential revoke/rotate; no secrets in logs; TLS against eavesdropping | ✅ 🟡 | T-05, T-06; `AuthService`, `Argon2idHasher`; C09 |
 | **T3** | **Session replay** — capture and replay frames/sessionId to reuse a session or old ACK | S, R | TCP sniffing (without TLS); replay of `ALERT_PUSH`/ACK; guess sessionId | Old alerts replayed; fake ACKs; session impersonation | TLS against transport eavesdropping/replay; sessionId UUIDv4 (122-bit entropy, CSPRNG); session expiry (idle + absolute); `deviceOnline()` closes old sessions on reconnect; ACK only advances state (rank guard); dedup `(alertId,revision,deviceId)`; tombstones prevent stale redisplay | ✅ 🔧 | T-13..17; C03, C05, C12; `AckLedgerTest`, `DedupIndexTest`, `InboxStoreTest` |
 | **T4** | **Role escalation** — operator/device elevates privileges (edits role/grant in payload, calls commands above its role) | E, T | Client sends self-declared role/floor; EMPLOYEE/DEVICE calls `ALERT_PUBLISH` | Unauthorized alert broadcast; self privilege modification | Server derives scope from DB (`RbacService.grantsFor`), ignores client role; `ScopedRBAC.canPublish` deny-by-default; router validates message types against authenticated role; EMPLOYEE/DEVICE never publish; no self-service privilege change | ✅ 🔧 | T-07; C08; `ScopedRBACTest` |
@@ -171,7 +172,11 @@ Method: list actors/vectors → threatened assets → impact → countermeasures
 - **Append-only audit** ✅ (`AuditService` + `audit_events`): all high-risk actions (PUBLISH, UPDATE, CANCEL, DENIED, RETRY, DELIVERY_FAILED, SUPERSEDED, DEDUP_SUPPRESS, ALERT_FULLY_ACKED) record actor/scope/outcome/correlationId. Best-effort: an audit write error is logged but **does not break the command path** (this trade-off needs review for real deployment — see §7).
 - **Dual operator approval** (blueprint §9, 🔧 optional): for non-emergency training workflows; a demo may require 2 approvals before publishing a simulation scenario to a wide target set. **Not** a rule for real emergency alerts without an approved safety process.
 - **Tamper-evidence hash chain** (blueprint §9, stretch 🔧): add `previous_hash` + `event_hash` to the incident event log; unauthorized modification is detected when the **chain head is anchored outside the DB**. **Limitation**: a *standalone* hash chain is not immutable and cannot stop an administrator from rewriting the whole DB.
-- **Connection limits / rate limiting** (blueprint §9, 🔧): cap concurrent connections, frames/second quota, `RATE_LIMITED`/`SERVER_BUSY` against DoS.
+- **Connection limits** ✅: `TlsGateway` rejects connections beyond `maxConnections` (default 512); unauthenticated sessions close after `preAuthTimeoutMs` (10 s).
+- **Password-guessing throttle** ✅ (`AuthRateLimiter`): per-source-IP token bucket charged only for **failed** `AUTH_OPERATOR`/`AUTH_DEVICE` (capacity 10, refill 1 token/3 s); checked before Argon2id so attackers cannot burn server CPU; throttled attempts get `RATE_LIMITED` + `retryAfterSeconds` and are audited. Devices behind one NAT that log in correctly are unaffected. Tests: `AuthRateLimiterTest`, `AuthRateLimitIntegrationTest`.
+- **Per-second frame quota** (blueprint §9, 🔧): not yet; today there is a frame size cap, bounded writer queues and the connection cap.
+- **Server-side admin commands** ✅: `ADMIN_GRANT_APPROVE`/`ADMIN_GRANT_REVOKE` are SYSTEM_ADMIN only; grant and audit commit in one `BEGIN IMMEDIATE` transaction; the web bridge forwards them over the admin's TLS session instead of writing SQLite. Test: `AdminCommandsIntegrationTest`.
+- **Filtered Java serialization** ✅: `AlertArchive` (Lesson 6) and the RMI client (Lesson 9) install an `ObjectInputFilter` allow-list with depth/byte limits; unknown classes are rejected (`AlertArchiveTest`, `RmiStatsIntegrationTest`). The primary channel never deserializes Java objects.
 - **PII minimization** (blueprint §9): collect only the personal data needed for ACK_USER accountability; bounded retention (NFR-012).
 - **Credential rotation/revocation** (FR-003): devices/users can rotate credentials and be disabled; `enabled=0` blocks authentication immediately.
 
@@ -401,7 +406,7 @@ Status: **Met** ✅ · **Partial/demo** 🟡 · **Designed (awaiting gateway)** 
 
 ## 8. Security limitations & unfinished work (honest)
 
-1. 🔧 **Wire-level frame quota/rate limiting is not fully implemented** (`TlsGateway` has the auth gate and pre-auth TTL; no per-second frame quota or `RATE_LIMITED` yet).
+1. 🔧 **No per-second wire frame quota yet.** In place: auth gate, pre-auth TTL, `maxConnections`, and per-IP `RATE_LIMITED` on failed logins (`AuthRateLimiter`). The rate limiter's IP table is not pruned periodically (acceptable at LAN scale).
 2. 🔧 **Absolute session TTL** and sessionId renewal on privilege change are not implemented (only heartbeat/suspect exists).
 3. 🟡 **Demo Argon2id parameters (16 MiB) below OWASP recommendation (19 MiB).** Must be raised for production.
 4. ✅ **`StreamReadConstraints` is explicit** in `FrameCodecImpl` (depth 32, max string 64 KiB) alongside the 64 KiB frame cap.
@@ -409,7 +414,7 @@ Status: **Met** ✅ · **Partial/demo** 🟡 · **Designed (awaiting gateway)** 
 6. 🟡 **No centralized log masking filter**; not leaking secrets relies on call-site discipline + T-28 scan.
 7. ✅ **CONFLICT for duplicate requestId with a different payload** is returned: `AlertService` compares the canonical `payload_hash` on both the lookup and unique-race paths.
 8. 🟡 **Public demo credentials + shared device secret** → lab only, not production.
-9. 🔧 **Dual-approval, hash-chain tamper-evidence, pepper, connection/rate limits** are designs/stretch goals, not implemented.
+9. 🔧 **Dual-approval, hash-chain tamper-evidence, pepper** are designs/stretch goals, not implemented. The Ed25519 hint-signing key is regenerated at every server start (not persisted or rotated on a schedule).
 10. **Self-signed TLS** is not a public CA, no OCSP/CRL (§6.5).
 11. **Single-node** → no HA; best-effort audit may lose events if an audit write fails (trade-off to revisit).
 12. **Not a certified life-safety system**; every scenario is SIMULATION/TRAINING.
@@ -426,5 +431,5 @@ Status: **Met** ✅ · **Partial/demo** 🟡 · **Designed (awaiting gateway)** 
 6. IETF **RFC 9106** — Argon2 Inputs and Outputs (Argon2id parameters).
 7. IETF **RFC 8085** — UDP Usage Guidelines (unreliable multicast/discovery).
 8. Oracle Java SE — `SSLSocket` / `SSLServerSocket` / `TrustManagerFactory` / `KeyStore`.
-9. OASIS **CAP 1.2** — severity/urgency/certainty metadata (separate from broadcast priority).
+9. OASIS **CAP 1.2** — XML export via `/cap/*`, validated against the official `CAP-v1.2.xsd` in `CapXmlTest`; severity/urgency/certainty kept separate from broadcast priority. IETF **RFC 8032** — Ed25519 (multicast hint signatures).
 10. Cross-checked source code: `aegis.protocol.{Protocol,FrameCodecImpl,Role,MessageType,Priority}`, `aegis.core.{ScopedRBAC,Grants,AckLedger,DedupIndex,RetryPolicy,PriorityScheduler,TargetResolver}`, `aegis.server.{AuthService,Argon2idHasher,RbacService,SessionRegistry,ClientSession,BoundedWriterQueue,FanoutEngine,AlertService,AuditService,ServerStore}`, `aegis.client.{TlsSupport,ClientConfig,InboxStore}`, `aegis-network-lab` (lab-guide.md), `scripts/gen-server-cert.sh`.

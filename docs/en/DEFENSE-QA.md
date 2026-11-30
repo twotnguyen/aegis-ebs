@@ -16,7 +16,7 @@ The CMP180 course objective is to build the protocol and manage connections ours
 No. Exactly-once is impossible over a network; we implement **bounded at-least-once** (retry 3s/6s/12s, max 3) + **idempotent processing**: stable `deliveryId`, `alertId/revision`, client dedup (`DedupIndex`) → effectively-once UI (no duplicate popups). UNIQUE `requestId` prevents duplicate alert creation.
 
 **Q4. Why is multicast only a hint?**
-UDP multicast is unreliable, unauthenticated, and does not guarantee delivery to every receiver. Using it as the primary alert channel is a safety risk. `MulticastHintPublisher` sends an advisory `ALERT_HINT{alertId,revision,serverId}`; `VerifiedAlertSubscriber` only displays content fetched over authenticated TLS. Multicast is still measured for real (~87.5% fewer packets / ~97.8% fewer bytes than TCP fanout).
+UDP multicast is unreliable, unauthenticated, and does not guarantee delivery to every receiver. Using it as the primary alert channel is a safety risk. `MulticastHintPublisher` sends an advisory, Ed25519-signed `ALERT_HINT{alertId,revision,serverId,issuedAt,sig}` (Q23); `VerifiedAlertSubscriber` only displays content fetched over authenticated TLS. Multicast is still measured for real (~87.5% fewer packets / ~97.8% fewer bytes than TCP fanout).
 
 **Q5. What if the server dies?**
 Single-node, no HA (limitation stated explicitly). However, **crash recovery** exists: `TransactionalPublisher` commits alert+target+deliveries before enqueueing (transactional outbox); on restart `RecoveryScanner` scans deliveries in PENDING/SENT/RETRY_SCHEDULED/FAILED to redeliver them. Committed work is not lost.
@@ -28,7 +28,7 @@ Simple, with reliable transactions at demo load. WAL allows concurrent reads but
 The server uses a monotonic clock: `ackReceipt - dispatchStart` per delivery (`MetricsRegistry` nearest-rank p50/p95/p99). Timeouts are separated from successful samples to avoid bias. Every run includes runId/commit SHA/measurement machine (see `docs/evidence/benchmark/*/summary.json`).
 
 **Q8. Is the CAP export standards-compliant?**
-It is only "CAP-inspired metadata" (urgency/severity/certainty). Claiming CAP 1.2 compliance would require validating the XML namespace/required fields/vocabulary against a schema — currently a stretch goal; no compliance is claimed.
+Yes, at schema level: `/cap/{id}.xml` exports CAP 1.2 and `CapXmlTest` validates it against the official OASIS `CAP-v1.2.xsd` (namespace, required fields, vocabulary). Profile-specific checks such as IPAWS-OPEN are not done, so no profile compliance is claimed. Details: Q24.
 
 ## B. Deep technical questions
 
@@ -67,3 +67,25 @@ Accept loop + one reader per connection + one bounded writer thread per session;
 
 **Q20. How was multicast vs TCP measured, and what was the result?**
 `FanoutBenchmark`: TCP fanout sends full content NxM times; multicast sends M hints (one copy on the source link, replicated by kernel/switch). Measured publisher packets/bytes vs received copies + latency. Real result (8 subscribers x 200 messages): multicast −87.5% packets / −97.8% bytes; macOS loopback latency was higher than unicast (honest caveat: multicast wins on copies/bytes on a real link, not on loopback latency).
+
+## C. Questions about the additions (Lesson 6, Lesson 9, beyond-curriculum techniques)
+
+Full Lesson 1–9 → class → test → demo table: `docs/COURSE-MAP.md`.
+
+**Q21. Where is Lesson 6 (object serialization)? Why does the main channel use JSON?**
+`AlertArchive` (aegis-network-lab): the server calls `ObjectOutputStream.writeObject(ArrayList<AlertContent>)`, the client `ObjectInputStream.readObject()` with an `ObjectInputFilter` that only allows `ArrayList`, `AlertContent`, `java.lang.*` and bounds depth/bytes. `AlertArchiveTest` proves the round trip and that foreign classes are rejected (`InvalidClassException`). The main channel uses JSON because Python and the browser must read it, and deserializing Java objects from the network is the classic gadget-chain hole. Demo: `LabMain archive-serve` then `archive-fetch`.
+
+**Q22. How is Lesson 9 (RMI) used, and is it safe?**
+`EbsStatsService extends Remote` has three read-only methods: `overview()`, `activeAlerts()`, `recentAudit(n)`. `EbsStatsServer` calls `LocateRegistry.createRegistry(9446, …)` and `UnicastRemoteObject.exportObject` on the same port, loopback only; `RmiStatsMain` looks up `EbsStats`. With no write methods, a remote caller can only observe. The client installs an `ObjectInputFilter` that must also allow `jdk.proxy*`, because the RMI stub is a dynamic proxy (`RmiStatsIntegrationTest` runs the CLI in a separate JVM to catch exactly that). Demo: `./run rmi`.
+
+**Q23. Multicast is UDP and anyone can send it. How are forgeries stopped?**
+Every `ALERT_HINT` is Ed25519-signed (RFC 8032) over `ALERT_HINT|alertId|revision|serverId|issuedAt`. The public key reaches devices only in `AUTH_RESULT` inside the pinned TLS session, never over UDP. `MulticastWakeup` drops unsigned, foreign-key, tampered or >30 s old (replay) hints before spending even one SYNC. A valid hint still carries no content: the client pulls authoritative content over TLS. Tests: `HintSignerTest`, `MulticastWakeupTest`, `UdpChannelsIntegrationTest` (real signatures from a real server).
+
+**Q24. What is CAP 1.2, how is it exported, and how do you know it is valid?**
+The OASIS standard for exchanging emergency alerts, used by FEMA IPAWS and Google Public Alerts. `CapXml` builds `<alert>` with DOM (every string escaped): drills are `status=Exercise`, later revisions `msgType=Update` with `references`, cancellations `Cancel`. `HttpApiServer` serves `/cap/active` (Atom) and `/cap/{id}.xml`. `CapXmlTest` validates all three message kinds against the **official OASIS CAP-v1.2.xsd**, plus a test proving the validator really rejects XML with missing fields.
+
+**Q25. How is password guessing stopped?**
+`AuthRateLimiter`: per-source-IP token bucket, 10 failures then one attempt every 3 s. Only **failed** logins consume tokens, so 150 devices behind one NAT still log in normally. The check runs before Argon2id, so attackers cannot burn server CPU. The 11th attempt gets `RATE_LIMITED` with `retryAfterSeconds`, even with the right password, and is audited as `*_THROTTLED`. Tests: `AuthRateLimiterTest` (fake clock), `AuthRateLimitIntegrationTest`.
+
+**Q26. How is the system monitored?**
+`GET /metrics` in Prometheus text format 0.0.4: `_total` counters (published, ACK, retry, failed, slow client, signed hints), gauges (devices online, open sessions), a p50/p95/p99 latency summary. `GET /healthz` returns 200/503 by database reachability, for orchestrators. Plus RMI (`./run rmi`) and the WebSocket feed for the dashboard. Test: `HttpApiIntegrationTest`.

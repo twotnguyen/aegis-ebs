@@ -1,15 +1,18 @@
 # AEGIS Network Lab — UDP discovery + multicast ALERT_HINT + TCP-vs-multicast benchmark
 
-CMP180 Bài 7 (UDP) và Bài 8 (Multicast) áp dụng cho EBS capstone. **SIMULATION/TRAINING only.**
+CMP180 Bài 6 (tuần tự hóa đối tượng), Bài 7 (UDP) và Bài 8 (Multicast) áp dụng cho EBS capstone. **SIMULATION/TRAINING only.**
+
+Các lớp ở đây không chỉ dùng trong lab: `aegis-server` dùng `DiscoveryServer`, `MulticastHintPublisher` và `HintSigner` trên luồng chính (`./run`), `aegis-client` dùng `DiscoveryClient`, `MulticastHintSubscriber` và `HintSigner.verify`.
 
 ## Kiến trúc & mô hình tin cậy
 
 | Kênh | Transport | Nội dung | Tin cậy? |
 |---|---|---|---|
 | Discovery | UDP unicast/broadcast cổng **9999** | `DISCOVER_EBS {nonce,version}` → `{serverHost,tlsPort,nonce,serverId}` | **KHÔNG** — chỉ là con trỏ; nonce echo chống replay nhầm phiên |
-| Hint | **Multicast thật** `MulticastSocket` group **239.10.10.10** cổng **9998**, TTL/interface cấu hình được | `ALERT_HINT {alertId,revision,serverId}` | **KHÔNG** — advisory, không phải lệnh; chỉ kích hoạt fetch |
+| Hint | **Multicast thật** `MulticastSocket` group **239.10.10.10** cổng **9998**, TTL/interface cấu hình được | `ALERT_HINT {alertId,revision,serverId[,issuedAt,sig]}` | **KHÔNG** — advisory, không phải lệnh; chỉ kích hoạt fetch. Server thật luôn ký Ed25519 (`issuedAt` + `sig` đi cùng nhau); client kiểm chữ ký bằng khóa nhận qua TLS, lệch >30 s thì bỏ |
 | Nội dung | TCP/**TLS** (EBSP/2.0, `FrameCodecImpl` + `Envelope` của aegis-protocol) | `HELLO/SERVER_HELLO`, `SYNC_REQUEST/SYNC_RESULT` | **CÓ** — pinned trust store + CN==serverId + nonce echo |
 | Fallback | UDP unicast từng subscriber | `ALERT_HINT` như trên | KHÔNG (vẫn advisory) |
+| Archive (Bài 6) | TCP thuần, cổng **9997** | `ArrayList<AlertContent>` qua `ObjectOutputStream` | Bên nhận bật `ObjectInputFilter` allow-list (`ArrayList`, `AlertContent`, `java.lang.*`; giới hạn độ sâu/byte) |
 
 Client **không bao giờ tin UDP response** khi chưa xác thực TLS: `DiscoveryClient.discoverTrusted()`
 chỉ trả `TrustedServer` sau khi (1) nonce trong reply khớp nonce đã gửi, (2) handshake TLS với
@@ -26,7 +29,7 @@ nên datagram lab dùng codec JSON riêng: 1 object UTF-8 nghiêm ngặt/datagra
 
 Acceptance (TDD):
 ```bash
-cd /Users/twot/Documents/CODE/LTM/CMP180/aegis-ebs
+cd aegis-ebs   # thư mục gốc repo
 mvn -q -pl aegis-network-lab test
 ```
 
@@ -54,6 +57,10 @@ $MVN -Dexec.args="publish --alert demo-alert --revision 2 --count 3"
 $MVN -Dexec.args="bench --subscribers 8 --messages 200 --payload-bytes 512"
 # report: <thư mục chạy mvn>/target/lab-report/fanout-report.{json,md}
 # (mvn -pl chạy từ repo root → aegis-ebs/target/lab-report/)
+
+# 7. Bài 6: gửi object Java qua TCP (terminal 1 serve, terminal 2 fetch)
+$MVN -Dexec.args="archive-serve --port 9997"
+$MVN -Dexec.args="archive-fetch --host 127.0.0.1 --port 9997"
 ```
 
 Tùy chọn multicast mọi lệnh: `--group 239.10.10.10 --port 9998 --ttl 1 --iface en0`.
@@ -83,6 +90,8 @@ Tùy chọn multicast mọi lệnh: `--group 239.10.10.10 --port 9998 --ttl 1 --
 
 - `LabDatagramCodecTest` — unit: roundtrip hint/discovery, nonce echo fields, rejects (UTF-8 lỗi,
   JSON thừa, thiếu/trường sai kiểu, version lạ, revision < 1, oversize >1024).
+- `HintSignerTest` — chữ ký Ed25519: hợp lệ, sai khóa, sửa trường, quá cửa sổ 30 s, hint không ký; codec từ chối datagram chỉ có một nửa (`issuedAt` thiếu `sig`) hoặc chữ ký sai định dạng.
+- `AlertArchiveTest` — Bài 6: vòng đi–về `ObjectOutputStream`/`ObjectInputStream`; class ngoài allow-list bị từ chối.
 - `DiscoveryNonceEchoTest` — UDP loopback: server echo nonce; rogue reply sai nonce bị từ chối;
   timeout; datagram rác bị drop.
 - `DiscoveryTrustTest` — TLS thật (keytool cert): happy path trusted; sai cert (unpinned) reject;

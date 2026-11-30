@@ -15,7 +15,7 @@ Language: English | Vietnamese original: docs/SLIDES.md
 - **CMP180 assessment focus** (rubric §15): self-built application protocol over TCP/UDP in Java (25%), reliability/concurrency under faults (25%), architecture/SRS/schema/protocol (15%), security/authorization (10%), dashboard/UX (10%), measurement/testing/reproducibility (10%), documentation/presentation (5%). The outline allocates time according to these weights.
 - **Slides + live demo in parallel:** the slides provide the narrative; the demo actually runs per `DEMO-RUNBOOK.md`. Each slide states the *demo action* and the *evidence to show*.
 - **Fallback** (blueprint §14): if the venue network blocks multicast or the source/network is unstable → use **video recorded from a real run** + a **deterministic simulator** running locally. Distinguish clearly between *recording* and *live*.
-- **No overclaiming:** no "exactly-once network", no "HA", no "CAP compliant" without schema validation, no "life-safety system".
+- **No overclaiming:** no "exactly-once network", no "HA", no "CAP compliant" beyond what is validated against the official XSD, no "life-safety system".
 
 ---
 
@@ -172,7 +172,7 @@ Language: English | Vietnamese original: docs/SLIDES.md
 
 ### Slide 13 — Network lab: TCP vs multicast (9:15–10:00)
 - **Discovery:** UDP 9999 `DISCOVER_EBS{nonce,version}` → reply `{serverHost,tlsPort,nonce,serverId}`; **do not trust** the reply before TLS verification.
-- **Hint:** real multicast `MulticastSocket` group 239.10.10.10:9998, configured TTL/interface; advisory `ALERT_HINT{alertId,revision,serverId}` → only triggers a TLS fetch.
+- **Hint:** real multicast `MulticastSocket` group 239.10.10.10:9998, TTL 1, on by default on the main path: each publish/update sends exactly one **Ed25519-signed** `ALERT_HINT{alertId,revision,serverId,issuedAt,sig}`; the client verifies it with the key received over TLS before syncing.
 - **Benchmark:** publisherPackets/Bytes (TCP NxM frames vs multicast M hints), receivedCopies (kernel replication), latency avg/p50/p95/max; JSON+MD report.
 - **macOS environment:** `lo0` has MULTICAST but no route → probe detects it, falls back to UDP unicast; `en0` delivers real multicast loopback.
 - **Demo:** compare reliable TCP push vs multicast hint (if the VLAN supports it); explain the trade-off.
@@ -185,26 +185,26 @@ Language: English | Vietnamese original: docs/SLIDES.md
 - **Gateway/router incomplete** → some wire-level security enforcement is design only (SECURITY §8).
 - **Demo Argon2id 16 MiB** below OWASP recommendation 19 MiB; no absolute session TTL yet.
 - **SQLite single-writer** is an acknowledged bottleneck; no PostgreSQL yet.
-- **CAP metadata** resemblance ≠ compliance (no XML schema validation).
+- **CAP 1.2**: XML export validated against the official `CAP-v1.2.xsd` (`CapXmlTest`); no profile-specific checks (IPAWS-OPEN, EU-Alert) and no XML signatures yet.
 - **Not a certified life-safety system.**
 - **Note:** state limitations proactively, in the spirit of NFR-018 + blueprint §0.2.
 
 ### Slide 15 — Conclusion & future work (10:40–11:15)
-- **Achieved against objectives:** self-built EBSP/2.0 over Java TCP/UDP; two-layer ACK + idempotent retry + dedup + reconnect + crash recovery; scoped RBAC + audit; 3D digital twin + chaos lab + measurement. Evidence: current verify **361 Java/1 skipped + 22 dashboard** (`docs/evidence/verify/`), 100-client benchmark, chaos C01–C05, LIVE screenshots; archived `verify-347-h1h4` (347/14) kept for history. All 4 HIGH findings of the in-depth audit were fixed (`docs/reviews/backend-depth-audit-fixes.md`).
-- **Future work:** HA/active-passive; PostgreSQL when bottleneck evidence exists; schema-validated CAP XML export; floor edge relay (research); raise Argon2id parameters + real PKI; complete the gateway for wire-level security enforcement.
+- **Achieved against objectives:** self-built EBSP/2.0 over Java TCP/UDP; two-layer ACK + idempotent retry + dedup + reconnect + crash recovery; scoped RBAC + audit; 3D digital twin + chaos lab + measurement. Evidence: current verify **399 Java + 22 dashboard + 17 Python** (`docs/evidence/verify/`), 100-client benchmark, chaos C01–C05, LIVE screenshots; archived `verify-347-h1h4` (347/14) kept for history. All 4 HIGH findings of the in-depth audit were fixed (`docs/reviews/backend-depth-audit-fixes.md`).
+- **Future work:** HA/active-passive; PostgreSQL when bottleneck evidence exists; IPAWS-profile CAP checks + XML signatures; per-second frame quota; floor edge relay (research); raise Argon2id parameters + real PKI; complete the gateway for wire-level security enforcement.
 - **Note:** conclude against slide 3 objectives; do not claim beyond evidence.
 
 ### Slide 16 — CMP180 technical summary + lead-in to Q&A (11:15–12:00)
 - **CMP180 textbook → source-code mapping:**
   - Lessons 1–2 (TCP/IP, I/O streams): `FrameCodecImpl` byte read/write, `DataInputStream.readFully`.
   - Lesson 3 (Thread/Runnable, concurrency): writer thread per session, `PriorityScheduler`, `FanoutEngine.dispatchLoop`, executors.
-  - Lessons 5–6 (Socket/ServerSocket, multi-client, serialization): TLS gateway, `ClientSession`, JSON framing.
-  - Lesson 7 (UDP DatagramSocket): discovery on 9999, lab datagram codec ≤ 1024 bytes.
-  - Lesson 8 (MulticastSocket): hint group 239.10.10.10:9998, joinGroup, TTL/interface.
-  - Lesson 9 (RMI/RPC — model reference): compare why self-built sockets were chosen over RMI/broker.
+  - Lessons 5–6 (Socket/ServerSocket, multi-client, serialization): TLS gateway, `ClientSession`, JSON framing; `AlertArchive` sends `ArrayList<AlertContent>` via `ObjectOutputStream`, receiver uses an `ObjectInputFilter`.
+  - Lesson 7 (UDP DatagramSocket, broadcast): client `--host auto` broadcasts `DISCOVER_EBS` to 9999; lab datagram codec ≤ 1024 bytes.
+  - Lesson 8 (MulticastSocket): hint group 239.10.10.10:9998, joinGroup, TTL 1, Ed25519-signed; "Fast channel" line on the client.
+  - Lesson 9 (RMI): read-only `EbsStatsService` via loopback `LocateRegistry` 9446, demo `./run rmi`. Full table: `docs/COURSE-MAP.md`.
 - **Repeat disclaimer:** SIMULATION/TRAINING.
 - **Lead-in to Q&A:** "Our team is ready to answer your questions." (prepare section §4).
-- **Note:** point out the *self-implemented* Socket/Stream/Thread/UDP/Multicast — 25% fundamentals weight.
+- **Note:** point out the *self-implemented* Socket/Stream/Thread/UDP/Multicast/Serialization/RMI — all of Lessons 1–9.
 
 ---
 
@@ -234,7 +234,7 @@ Language: English | Vietnamese original: docs/SLIDES.md
 > Use **server-side monotonic timestamps**: `dispatchStart` and `ackReceipt` for each delivery, within the same process lifetime (monotonic clock, not jumpy wall-clock). p50/p95/p99 are computed over **successfully observed** deliveries; **timeouts/omissions are reported separately** to avoid successful-sample bias. Each run includes metadata: runId, git SHA, CPU/RAM/OS, JDK, client count, LAN topology, fault profile. (Evidence: `MetricsRegistry.recordLatency`; blueprint §11; NFR-018.)
 
 **Q8. What would make a CAP export compliant?**
-> Correct **XML namespace, required fields, vocabulary, schema validation** and **profile checking** (OASIS CAP 1.2). **Metadata resemblance is not enough** — without schema validation, no compatibility is claimed. AEGIS currently has CAP-like metadata (severity/urgency/certainty separate from broadcast priority); schema-validated XML export is a **stretch**, claimed only when schema tests pass. (Blueprint §0.1, FR-033, §16.)
+> Correct **XML namespace, required fields, vocabulary, schema validation** and **profile checking** (OASIS CAP 1.2). AEGIS serves `/cap/{id}.xml` built with DOM, and `CapXmlTest` validates `Alert`/`Update`/`Cancel` against the **official OASIS `CAP-v1.2.xsd`**, plus a test proving the validator rejects XML with missing fields. Drills carry `status=Exercise`. No profile-specific checks (IPAWS, EU-Alert) yet. (Blueprint §0.1, FR-033, §16.)
 
 ### 4.2. Expected security questions (supplementary, grounded in SECURITY.md)
 
@@ -288,14 +288,14 @@ Language: English | Vietnamese original: docs/SLIDES.md
 
 - [x] Fill in team/student ID/class info (slide 1) and sign the statement of originality in BAO-CAO.
 - [x] Replace **all** `[TODO: real figures]` with real evidence + runId/SHA/machine/timestamp (slides 9, 10) — done; see `docs/evidence/`.
-- [x] Run `mvn -B -ntp verify` across the whole reactor; save surefire XML in `docs/evidence/verify/` (archived run: 347 pass; current run: 361 Java/1 skipped + 22 dashboard).
+- [x] Run `mvn -B -ntp verify` across the whole reactor; save surefire XML in `docs/evidence/verify/` (archived run: 347 pass; current run: 399 Java + 22 dashboard).
 - [x] Chaos with seeds: C01–C05 really run via `scripts/chaos-run.sh` (`failed=[]`); C06–C16 have unit/integration tests + probes in surefire/reviews.
 - [ ] If a second machine is available: rerun chaos/multicast on a real Win+Mac LAN; currently measured on a single M3 Pro host loopback.
 - [ ] Prepare the demo truststore (`scripts/gen-server-cert.sh`) + verify `keytool -list`; for a 2-machine demo, regenerate the SAN with the real IP.
 - [ ] Check venue multicast (`probe`); prepare unicast fallback + video if blocked.
 - [ ] Label every slide/demo SIMULATION/TRAINING.
 - [ ] Practise answers to the 8 blueprint §16 questions + §4.2 security questions; assign answerers by module.
-- [ ] Review claims: no exactly-once network, no HA, no CAP compliance without validation, no life-safety system.
+- [ ] Review claims: no exactly-once network, no HA, CAP claimed only as XSD-valid (not IPAWS-profile), no life-safety system.
 - [ ] Check against rubric §15: ensure self-implemented Socket/UDP (25%) and reliability under faults (25%) are emphasized appropriately.
 
 ---

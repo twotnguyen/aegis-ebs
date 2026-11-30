@@ -16,7 +16,7 @@
 |---|---|
 | ✅ **Đã hiện thực** | Có mã nguồn trong reactor và kiểm thử đơn vị/tích hợp tương ứng. |
 | 🟡 **Một phần / demo** | Đã có mã nhưng tham số hoặc phạm vi còn ở mức demo, cần hiệu chỉnh khi triển khai thật. |
-| 🔧 **Cần hardening** | Đã có mã ở mức demo nhưng cần cấu hình/kiểm thử thêm cho production (rate limit, TTL tuyệt đối, masking log tập trung, dual approval…). Không còn mang nghĩa "chưa có gateway". |
+| 🔧 **Cần hardening** | Đã có mã ở mức demo nhưng cần cấu hình/kiểm thử thêm cho production (quota frame/giây, TTL tuyệt đối, masking log tập trung, dual approval…). Không còn mang nghĩa "chưa có gateway". |
 
 **Ghi chú hiện trạng:** `aegis-server` hiện có `TlsGateway` + `MessageRouter` + `ServerMain`: auth gate trước mọi lệnh ứng dụng, RBAC nạp lại từ DB mỗi lệnh có quyền (revoke có hiệu lực ngay), ACK_USER được kiểm tra `userId` có thật và phát riêng lên status feed (`userAcknowledged`). Các module lõi đã kiểm thử (hiện tại 57 + 76 + 59 test). Các mục 🔧 bên dưới là **khoảng cách cần hardening cho production**, không phải tuyên bố chưa hiện thực.
 
@@ -31,7 +31,8 @@
 | Command plane | EBSP/2.0 qua **TCP/TLS** cổng 9443 | **Tin cậy** sau xác thực | Dashboard/operator đăng nhập, kiểm tra scope, tạo/sửa/hủy incident & alert. |
 | Delivery plane | EBSP/2.0 qua **TCP/TLS** 9443 | **Tin cậy** sau xác thực | Phiên thiết bị đã xác thực, hàng đợi bounded, retry, ACK. |
 | Persistence/observability | SQLite WAL (cục bộ) | Tin cậy nội bộ | Single-writer; audit append-only; metrics; replay chỉ đọc. |
-| Discovery/experiment | **UDP 9999** + **Multicast 239.10.10.10:9998** | **KHÔNG tin cậy** | Chỉ là *hint/advisory*; không bao giờ kích hoạt hiển thị cảnh báo chính thức. |
+| Discovery/experiment | **UDP 9999** + **Multicast 239.10.10.10:9998** | **KHÔNG tin cậy** | Chỉ là *hint/advisory*; không bao giờ kích hoạt hiển thị cảnh báo chính thức. Hint multicast mang chữ ký Ed25519, client bỏ hint không hợp lệ trước khi SYNC. |
+| Quan sát chỉ đọc | **HTTP 9447** (`/cap/*`, `/metrics`, `/healthz`) + **RMI 9446** (chỉ loopback) | Chỉ đọc, không xác thực | Không endpoint nào đổi trạng thái hay lộ credential; nội dung CAP là nội dung thiết bị đã nhận. RMI chỉ nghe `127.0.0.1`. |
 
 **Nguyên tắc ranh giới tin cậy (blueprint §0.2, §7.7; PROTOCOL.md):**
 
@@ -57,7 +58,7 @@ Phương pháp: liệt kê tác nhân/vector → tài sản bị đe dọa → t
 
 | ID | Mối đe dọa | STRIDE | Vector / tác nhân | Tài sản & tác động | Biện pháp đối phó (mục §3) | Trạng thái | Kiểm thử |
 |---|---|---|---|---|---|---|---|
-| **T1** | **Rogue LAN spoof discovery** — kẻ xấu trong LAN giả mạo phản hồi `DISCOVER_EBS`/`ALERT_HINT` để chuyển hướng client tới server giả | S, T | UDP unicast/broadcast 9999; multicast 239.10.10.10:9998 không xác thực | Client kết nối nhầm server attacker → lộ credential, hiển thị cảnh báo giả | Hint chỉ advisory; client bắt buộc xác thực TLS qua truststore pinned + hostname/SAN + `CN==serverId` + nonce echo (`DiscoveryClient.discoverTrusted()`); nội dung authoritative chỉ lấy qua TLS | ✅ (network-lab) | T-24, T-25; C13, C14; `DiscoveryTrustTest`, `DiscoveryNonceEchoTest`, `VerifiedAlertSubscriberTest` |
+| **T1** | **Rogue LAN spoof discovery** — kẻ xấu trong LAN giả mạo phản hồi `DISCOVER_EBS`/`ALERT_HINT` để chuyển hướng client tới server giả | S, T | UDP unicast/broadcast 9999; multicast 239.10.10.10:9998 không xác thực | Client kết nối nhầm server attacker → lộ credential, hiển thị cảnh báo giả | Hint chỉ advisory; client bắt buộc xác thực TLS qua truststore pinned + hostname/SAN + `CN==serverId` + nonce echo (`DiscoveryClient.discoverTrusted()`); nội dung authoritative chỉ lấy qua TLS; `ALERT_HINT` ký Ed25519, public key chỉ gửi qua `AUTH_RESULT` trong TLS, client bỏ hint không ký/sai khóa/bị sửa/lệch >30 s (chống phát lại) | ✅ | T-24, T-25; C13, C14; `DiscoveryTrustTest`, `DiscoveryNonceEchoTest`, `VerifiedAlertSubscriberTest`, `HintSignerTest`, `MulticastWakeupTest`, `UdpChannelsIntegrationTest` |
 | **T2** | **Stolen device credential** — đánh cắp credential thiết bị (file inbox, bộ nhớ, log, mạng) để mạo danh thiết bị | S, I | Lộ `device-secret`; đọc trộm DB `credential_hash` | Mạo danh thiết bị nhận/gửi ACK sai; leo thang sang phiên operator | Argon2id (memory-hard, salt duy nhất) thay vì plaintext/SHA nhanh; wipe mảng ký tự; tài khoản `enabled=0` không xác thực được; thu hồi/rotate credential; không log secret; TLS chống nghe lén | ✅ 🟡 | T-05, T-06; `AuthService`, `Argon2idHasher`; C09 |
 | **T3** | **Session replay** — bắt và phát lại frame/sessionId để tái sử dụng phiên hoặc ACK cũ | S, R | Nghe lén TCP (nếu không TLS); phát lại `ALERT_PUSH`/ACK; đoán sessionId | Tái diễn cảnh báo cũ; ACK giả; mạo danh phiên | TLS chống nghe lén/replay tầng transport; sessionId UUIDv4 (122-bit entropy, CSPRNG); hết hạn phiên (idle + absolute); `deviceOnline()` đóng phiên cũ khi thiết bị kết nối lại; ACK chỉ tiến trạng thái (rank guard); dedup `(alertId,revision,deviceId)`; tombstone chống hồi sinh alert cũ | ✅ 🔧 | T-13..17; C03, C05, C12; `AckLedgerTest`, `DedupIndexTest`, `InboxStoreTest` |
 | **T4** | **Role escalation** — operator/device tự nâng quyền (sửa role/grant trong payload, gọi lệnh vượt vai trò) | E, T | Client gửi role/floor tự khai; gọi `ALERT_PUBLISH` khi là EMPLOYEE/DEVICE | Phát cảnh báo trái phép; sửa quyền chính mình | Server suy scope từ DB (`RbacService.grantsFor`), bỏ qua role client gửi; `ScopedRBAC.canPublish` deny-by-default; router kiểm tra type message theo role đã xác thực; EMPLOYEE/DEVICE không bao giờ publish; không tự đổi quyền | ✅ 🔧 | T-07; C08; `ScopedRBACTest` |
@@ -169,7 +170,11 @@ Phương pháp: liệt kê tác nhân/vector → tài sản bị đe dọa → t
 - **Audit append-only** ✅ (`AuditService` + `audit_events`): mọi thao tác rủi ro cao (PUBLISH, UPDATE, CANCEL, DENIED, RETRY, DELIVERY_FAILED, SUPERSEDED, DEDUP_SUPPRESS, ALERT_FULLY_ACKED) ghi actor/scope/outcome/correlationId. Best-effort: lỗi ghi audit được log nhưng **không phá đường lệnh** (cần cân nhắc đánh đổi này khi triển khai thật — xem §7).
 - **Dual operator approval** (blueprint §9, 🔧 tùy chọn): cho workflow training không khẩn cấp; demo có thể yêu cầu 2 phê duyệt trước khi publish kịch bản mô phỏng tới tập target rộng. **Không** phải quy tắc cho cảnh báo khẩn cấp thật nếu chưa có quy trình an toàn được phê duyệt.
 - **Tamper-evidence hash chain** (blueprint §9, stretch 🔧): thêm `previous_hash` + `event_hash` vào incident event log; phát hiện sửa đổi trái phép khi **chain head được neo ngoài DB**. **Giới hạn**: hash chain *đơn lẻ* không phải immutable, không chống được administrator viết lại toàn bộ DB.
-- **Connection limits / rate limiting** (blueprint §9, 🔧): giới hạn kết nối đồng thời, quota frame/giây, `RATE_LIMITED`/`SERVER_BUSY` chống DoS.
+- **Giới hạn kết nối** ✅: `TlsGateway` từ chối kết nối vượt `maxConnections` (mặc định 512); phiên chưa xác thực bị đóng sau `preAuthTimeoutMs` (10 s).
+- **Chống dò mật khẩu** ✅ (`AuthRateLimiter`): token bucket theo IP nguồn chỉ trừ cho đăng nhập **sai** (`AUTH_OPERATOR`/`AUTH_DEVICE`), sức chứa 10, hồi 1 token/3 s; kiểm tra trước Argon2id nên không đốt được CPU server; vượt ngưỡng trả `RATE_LIMITED` + `retryAfterSeconds` và ghi audit. Thiết bị sau cùng NAT đăng nhập đúng không bị ảnh hưởng. Test: `AuthRateLimiterTest`, `AuthRateLimitIntegrationTest`.
+- **Quota frame/giây** (blueprint §9, 🔧): chưa có; hiện mới chặn kích thước frame, hàng đợi writer bounded và giới hạn kết nối.
+- **Lệnh quản trị phía server** ✅: `ADMIN_GRANT_APPROVE`/`ADMIN_GRANT_REVOKE` chỉ cho `SYSTEM_ADMIN`, grant và audit ghi trong cùng một transaction `BEGIN IMMEDIATE`; bridge web chuyển tiếp lệnh qua phiên TLS của admin, không ghi thẳng SQLite. Test: `AdminCommandsIntegrationTest`.
+- **Tuần tự hóa Java có filter** ✅: `AlertArchive` (Bài 6) và client RMI (Bài 9) bật `ObjectInputFilter` allow-list, giới hạn độ sâu/số byte; class lạ bị từ chối (`AlertArchiveTest`, `RmiStatsIntegrationTest`). Kênh chính không deserialize object Java.
 - **PII minimization** (blueprint §9): chỉ thu thập dữ liệu cá nhân tối thiểu cần cho quy trách nhiệm ACK_USER; retention bounded (NFR-012).
 - **Credential rotation/revocation** (FR-003): thiết bị/user có thể rotate credential và disable; `enabled=0` chặn xác thực ngay.
 
@@ -399,7 +404,7 @@ Trạng thái: **Đạt** ✅ · **Một phần/demo** 🟡 · **Thiết kế (c
 
 ## 8. Hạn chế bảo mật & việc chưa hoàn thiện (trung thực)
 
-1. 🔧 **Rate limiting/quota frame và read timeout ở tầng wire chưa hiện thực đầy đủ** (`TlsGateway` có auth gate + pre-auth TTL; chưa có quota frame/giây hoặc `RATE_LIMITED`).
+1. 🔧 **Quota frame/giây ở tầng wire chưa có.** Đã có: auth gate, pre-auth TTL, `maxConnections`, và `RATE_LIMITED` cho đăng nhập sai theo IP (`AuthRateLimiter`). Bảng IP của rate limiter chưa được dọn định kỳ (chấp nhận được ở quy mô LAN).
 2. 🔧 **Hết hạn phiên tuyệt đối (absolute TTL)** và renew sessionId khi đổi quyền chưa hiện thực (mới có heartbeat/suspect).
 3. 🟡 **Tham số Argon2id demo (16 MiB) dưới khuyến nghị OWASP (19 MiB).** Phải nâng khi production.
 4. ✅ **`StreamReadConstraints` đã cấu hình tường minh** trong `FrameCodecImpl` (độ sâu 32, chuỗi tối đa 64 KiB) cộng hard cap frame 64 KiB.
@@ -407,7 +412,7 @@ Trạng thái: **Đạt** ✅ · **Một phần/demo** 🟡 · **Thiết kế (c
 6. 🟡 **Chưa có masking filter log tập trung**; việc không lộ secret dựa vào kỷ luật call-site + T-28 scan.
 7. ✅ **CONFLICT khi requestId trùng nhưng payload khác** đã trả về: `AlertService` so sánh `payload_hash` canonical trên cả đường lookup và unique-race.
 8. 🟡 **Credential demo công khai + device secret dùng chung** → chỉ lab, không production.
-9. 🔧 **Dual-approval, hash-chain tamper-evidence, pepper, connection/rate limits** là thiết kế/stretch, chưa hiện thực.
+9. 🔧 **Dual-approval, hash-chain tamper-evidence, pepper** là thiết kế/stretch, chưa hiện thực. Khóa ký hint Ed25519 sinh mới mỗi lần khởi động server (không lưu, không xoay vòng theo lịch).
 10. **Self-signed TLS** không phải CA công cộng, không OCSP/CRL (§6.5).
 11. **Single-node** → không HA; audit best-effort có thể mất sự kiện nếu ghi audit lỗi (đánh đổi cần xem lại).
 12. **Không phải hệ thống an toàn sinh mạng được chứng nhận**; mọi kịch bản là SIMULATION/TRAINING.
@@ -424,5 +429,5 @@ Trạng thái: **Đạt** ✅ · **Một phần/demo** 🟡 · **Thiết kế (c
 6. IETF **RFC 9106** — Argon2 Inputs and Outputs (tham số Argon2id).
 7. IETF **RFC 8085** — UDP Usage Guidelines (multicast/discovery không tin cậy).
 8. Oracle Java SE — `SSLSocket` / `SSLServerSocket` / `TrustManagerFactory` / `KeyStore`.
-9. OASIS **CAP 1.2** — metadata severity/urgency/certainty (tách biệt priority broadcast).
+9. OASIS **CAP 1.2** — xuất XML qua `/cap/*`, validate bằng `CAP-v1.2.xsd` chính thức trong `CapXmlTest`; severity/urgency/certainty tách biệt priority broadcast. IETF **RFC 8032** — Ed25519 (ký hint multicast).
 10. Mã nguồn đối chiếu: `aegis.protocol.{Protocol,FrameCodecImpl,Role,MessageType,Priority}`, `aegis.core.{ScopedRBAC,Grants,AckLedger,DedupIndex,RetryPolicy,PriorityScheduler,TargetResolver}`, `aegis.server.{AuthService,Argon2idHasher,RbacService,SessionRegistry,ClientSession,BoundedWriterQueue,FanoutEngine,AlertService,AuditService,ServerStore}`, `aegis.client.{TlsSupport,ClientConfig,InboxStore}`, `aegis-network-lab` (lab-guide.md), `scripts/gen-server-cert.sh`.

@@ -274,7 +274,7 @@ Thứ tự thực hiện khuyến nghị: **F7/B10 (quan trắc trước) → B1
 
 - Một máy macOS (server + simulator + dashboard cùng máy — ghi rõ hạn chế §6.6), JDK ≥24 (`pom.xml:19`), build bằng `mvn -q -DskipTests package` (người thực hiện chạy; tài liệu này không chạy build).
 - Server mặc định (`ServerConfig.Builder`, `ServerConfig.java:56-74`): TLS 9443, WS 9444, heartbeat 10s/3 missed, retry 3s/6s/12s tối đa 3, writer queue 256, statusBatch 500ms, devicesPerZone 12 (→ 480 device seed), Argon2 t=2/m=16MiB/p=1, preAuth TTL 10s, **maxConnections 512**.
-- Lưu ý CLI: `ServerMain` chỉ expose `--db --keystore --storepass --tls-port --ws-port --building --devices-per-zone --no-seed --heartbeat-ms --retry-base-ms` (`ServerMain.java:35-52`); các knob `statusBatchMs/maxConnections/argon2` chỉ chỉnh qua Builder → benchmark dùng mặc định, hoặc harness test riêng nếu cần biến thiên.
+- Lưu ý CLI: `ServerMain` chỉ expose `--db --keystore --storepass --tls-port --ws-port --building --devices-per-zone --no-seed --heartbeat-ms --retry-base-ms`, cùng các cờ kênh phụ `--multicast-*`/`--no-multicast`, `--discovery-port`/`--no-discovery`/`--advertise-host`, `--rmi-port`/`--no-rmi`, `--http-port`/`--no-http` (`ServerMain.java`); khi benchmark nên giữ mặc định hoặc tắt các kênh phụ để cô lập đường TLS; các knob `statusBatchMs/maxConnections/argon2` chỉ chỉnh qua Builder → benchmark dùng mặc định, hoặc harness test riêng nếu cần biến thiên.
 - **500 agent + operator nằm sát trần 512**; churn reconnect có thể tạo phiên pre-auth chồng lấn → nếu chạm trần, giảm còn 480 agent hoặc nâng trần qua harness (ghi rõ cấu hình đã dùng trong kết quả).
 
 ### 6.2 Provisioning & kịch bản tải

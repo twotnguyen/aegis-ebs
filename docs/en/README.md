@@ -38,7 +38,7 @@ This is the entry point for the English parallel documentation of the CMP180 cap
 | [`en/DEMO-RUNBOOK.md`](DEMO-RUNBOOK.md) | [`../DEMO-RUNBOOK.md`](../DEMO-RUNBOOK.md) | 12-minute demo runbook (blueprint §14) |
 | [`en/TEST-PLAN.md`](TEST-PLAN.md) | [`../TEST-PLAN.md`](../TEST-PLAN.md) | 30 acceptance tests + chaos C01–C16 mapped to modules/commands |
 | [`en/CHAOS-DESIGN.md`](CHAOS-DESIGN.md) | [`../CHAOS-DESIGN.md`](../CHAOS-DESIGN.md) | Extended chaos design C17–C28 (design, not measured) |
-| [`en/DEFENSE-QA.md`](DEFENSE-QA.md) | [`../DEFENSE-QA.md`](../DEFENSE-QA.md) | 20 grounded defense questions and answers |
+| [`en/DEFENSE-QA.md`](DEFENSE-QA.md) | [`../DEFENSE-QA.md`](../DEFENSE-QA.md) | 26 grounded defense questions and answers (Q21–Q26: Lesson 6/9, signed multicast, CAP, rate limit, metrics) |
 | [`en/SLIDES.md`](SLIDES.md) | [`../SLIDES.md`](../SLIDES.md) | 16-slide / 12-minute defense outline + Q&A + backup slides |
 | [`en/PERFORMANCE.md`](PERFORMANCE.md) | [`../PERFORMANCE.md`](../PERFORMANCE.md) | Static performance analysis, proposals B1–B12/F1–F7, benchmark plan |
 
@@ -51,5 +51,5 @@ This is the entry point for the English parallel documentation of the CMP180 cap
 ## Language & navigation
 
 - UI language switch: **VI | EN** button in the dashboard header; preference stored in `localStorage` as `aegis.lang` — see [`docs/I18N.md`](../I18N.md).
-- Vietnamese-only material without an English parallel: `docs/DEMO-VIDEO-SCRIPT.md`, `docs/reviews/**`, `docs/evidence/**`, `Agents.md`, `aegis-network-lab/src/main/resources/lab-guide.md`.
+- Vietnamese-only material without an English parallel: `docs/COURSE-MAP.md` (Lesson 1–9 → class → test → demo), `docs/DEMO-VIDEO-SCRIPT.md`, `docs/reviews/**`, `docs/evidence/**`, `Agents.md`, `aegis-network-lab/src/main/resources/lab-guide.md`.
 - Every English file starts with `Language: English | Vietnamese original: <path>`; when a Vietnamese source changes, update its English parallel together.

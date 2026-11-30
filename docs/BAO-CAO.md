@@ -121,7 +121,7 @@ Khung mục lục tĩnh của báo cáo:
 - Bảng 3.4. Cổng và kênh truyền của hệ thống
 - Bảng 3.5. Phân nhóm 26 bảng của schema AEGIS-EBS
 - Bảng 3.6. Khóa duy nhất và bất biến cốt lõi của schema
-- Bảng 3.7. Danh mục 28 loại thông điệp EBSP/2.0
+- Bảng 3.7. Danh mục 30 loại thông điệp EBSP/2.0
 - Bảng 3.8. Tham số giao thức và cấu hình mặc định
 - Bảng 3.9. Chuyển trạng thái incident hợp lệ
 - Bảng 3.10. Thứ hạng trạng thái delivery (rank guard)
@@ -191,7 +191,7 @@ Vì vậy, cần một hệ thống được thiết kế bài bản ngay từ t
 
 **Mục tiêu cụ thể:**
 
-1. Xây dựng giao thức ứng dụng EBSP/2.0 trên TCP/TLS: khung length-prefix (uint32 big-endian, độ dài 1…65536 byte), thân JSON UTF-8 chặt, phong bì `{version, type, messageId, correlationId, sentAt, payload}` và danh mục 28 loại thông điệp; kiểm tra chặt đầu vào, từ chối khung quá cỡ trước khi cấp phát bộ nhớ.
+1. Xây dựng giao thức ứng dụng EBSP/2.0 trên TCP/TLS: khung length-prefix (uint32 big-endian, độ dài 1…65536 byte), thân JSON UTF-8 chặt, phong bì `{version, type, messageId, correlationId, sentAt, payload}` và danh mục 30 loại thông điệp; kiểm tra chặt đầu vào, từ chối khung quá cỡ trước khi cấp phát bộ nhớ.
 2. Phân phối một-nhiều tới các client theo mục tiêu (tòa nhà/tầng/zone) với bốn mức ưu tiên INFO < WARNING < EMERGENCY < CRITICAL; lập lịch ưu tiên nghiêm ngặt kèm luật công bằng chống bỏ đói luồng mức thấp.
 3. Hiện thực ACK hai tầng: `ACK_RECEIVED` (máy trạm đã nhận và lưu bền vững) tách biệt với `ACK_USER` (người dùng đã xác nhận đọc); trạng thái phân phối chỉ tiến, không lùi.
 4. Thử lại idempotent: mỗi lần thử mang messageId mới nhưng deliveryId/alertId/revision ổn định; lịch thử lại 3s/6s/12s cộng jitter, tối đa 3 lần thử lại rồi chuyển FAILED; client khử trùng để không hiển thị lặp.
@@ -223,7 +223,7 @@ Báo cáo được tổ chức thành bốn chương theo mẫu báo cáo môn h
 
 - **Chương 1 — Tổng quan:** giới thiệu đề tài, tính cấp thiết, ý nghĩa khoa học/thực tiễn, mục tiêu, đối tượng và phạm vi nghiên cứu, cấu trúc báo cáo.
 - **Chương 2 — Cơ sở lý thuyết:** trình bày nền tảng lý thuyết của hệ thống dựa trên giáo trình CMP180 [1] (Bài 1–9) và các nguồn bổ sung [2]–[7]: mô hình client–server; TCP và socket Java; đa tuyến và ExecutorService; InetAddress; truyền JSON/đối tượng qua mạng và framing length-prefix; UDP; multicast; TLS; RBAC và bảo mật; chuẩn CAP 1.2. Mỗi mục đều liên hệ trực tiếp với cách kỹ thuật đó được áp dụng trong AEGIS-EBS.
-- **Chương 3 — Kết quả thực nghiệm:** yêu cầu hệ thống (FR/NFR), phân tích và thiết kế (kiến trúc, sơ đồ module, thiết kế lớp, ERD 26 bảng, giao thức EBSP/2.0, máy trạng thái), cài đặt, hướng dẫn biên dịch/chạy, kiểm thử và số liệu đo thật (bản lưu trữ 347 test Java + 14 dashboard; verify hiện tại 361 Java (1 skipped) + 22 dashboard, ma trận T-01…T-30 với T-30 đo thật 451 s, chaos C01–C05 đo thật + C06–C16 kiểm chứng unit/probe, p50/p95/p99, tỷ lệ ACK, ảnh dashboard LIVE), ưu điểm/hạn chế. Các số liệu có runId/commit SHA/máy đo trong `docs/evidence/`.
+- **Chương 3 — Kết quả thực nghiệm:** yêu cầu hệ thống (FR/NFR), phân tích và thiết kế (kiến trúc, sơ đồ module, thiết kế lớp, ERD 26 bảng, giao thức EBSP/2.0, máy trạng thái), cài đặt, hướng dẫn biên dịch/chạy, kiểm thử và số liệu đo thật (bản lưu trữ 347 test Java + 14 dashboard; verify hiện tại 399 Java + 22 dashboard + 17 Python, ma trận T-01…T-30 với T-30 đo thật 451 s, chaos C01–C05 đo thật + C06–C16 kiểm chứng unit/probe, p50/p95/p99, tỷ lệ ACK, ảnh dashboard LIVE), ưu điểm/hạn chế. Các số liệu có runId/commit SHA/máy đo trong `docs/evidence/`.
 - **Chương 4 — Kết luận và kiến nghị:** đối chiếu kết quả với mục tiêu, tổng kết hạn chế và đề xuất hướng phát triển (đã hoàn thiện theo kết quả nghiệm thu).
 
 Phần Tài liệu tham khảo liệt kê bảy nguồn [1]–[7] được trích dẫn trong toàn báo cáo; Phụ lục trích mã nguồn các module chính.
@@ -330,7 +330,7 @@ Các phương thức truy xuất: `getHostName()` (trả tên, hoặc chuỗi IP
 
 **Bài toán framing trên dòng byte TCP.** TCP cung cấp dòng byte tin cậy, có thứ tự nhưng **không có ranh giới thông điệp**: một thông điệp có thể bị tách thành nhiều lần đọc (fragmentation), hoặc nhiều thông điệp đến dính trong một lần đọc (coalescing) [1, Bài 5] (bản chất dòng byte của stream socket). Giao thức ứng dụng vì thế phải tự đóng khung. Kỹ thuật **length-prefix** đặt trước mỗi thân thông điệp một trường độ dài cố định: phía đọc đọc đủ 4 byte tiền tố, diễn giải độ dài L, rồi đọc đúng L byte thân — không đọc thừa (để dành khung kế tiếp trong luồng), không đọc thiếu.
 
-**Đặc tả khung EBSP/2.0.** Mỗi khung gồm: `uint32 big-endian L` (L ∈ 1…65536) + `L byte JSON UTF-8 chặt` (Hình 2.2). Phong bì: `{version: 2, type, messageId, correlationId?, sentAt (UTC ISO-8601), payload}`; `type` thuộc danh mục 28 loại thông điệp (`HELLO`, `AUTH_*`, `ALERT_CREATE/PUBLISH/UPDATE/CANCEL`, `ALERT_PUSH`, `ACK_RECEIVED`, `ACK_USER`, `SYNC_*`, `HEARTBEAT`, `STATUS_*`…).
+**Đặc tả khung EBSP/2.0.** Mỗi khung gồm: `uint32 big-endian L` (L ∈ 1…65536) + `L byte JSON UTF-8 chặt` (Hình 2.2). Phong bì: `{version: 2, type, messageId, correlationId?, sentAt (UTC ISO-8601), payload}`; `type` thuộc danh mục 30 loại thông điệp (`HELLO`, `AUTH_*`, `ALERT_CREATE/PUBLISH/UPDATE/CANCEL`, `ALERT_PUSH`, `ACK_RECEIVED`, `ACK_USER`, `SYNC_*`, `HEARTBEAT`, `STATUS_*`…).
 
 ```
  byte 0   byte 1   byte 2   byte 3   byte 4 ................ byte 4+L-1
@@ -382,7 +382,7 @@ Thứ tự kiểm tra khi nhận (cài đặt trong `FrameCodecImpl.readFrame`):
 
 **Lớp MulticastSocket.** Là lớp con của `DatagramSocket` trong `java.net`, bổ sung các phương thức nhóm [1, Bài 8.2]: `joinGroup(InetAddress mcastGroup)` gia nhập nhóm, `leaveGroup(InetAddress)` rời nhóm, `setTimeToLive(int ttl)`/`getTimeToLive()` đặt/đọc giới hạn router gói được đi qua. Các bước gửi [1, Bài 8.3.1]: tạo `MulticastSocket` → tham gia nhóm → tạo `DatagramPacket` (đặt địa chỉ nhóm + cổng) → `send()` → rời nhóm. Các bước nhận [1, Bài 8.3.2]: tạo socket **gán đúng cổng nhóm** → `joinGroup` → tạo gói rỗng với bộ đệm → `receive()` chờ gói phân tán tới → xử lý dữ liệu (`new String(packet.getData(), 0, packet.getLength())`) → rời nhóm. (Ghi chú thực hành hiện đại, ngoài giáo trình:) API `joinGroup(InetAddress)`/`setTimeToLive` là dạng cũ; Java mới khuyến nghị `joinGroup(SocketAddress, NetworkInterface)` và đặt tùy chọn qua `StandardSocketOptions.IP_MULTICAST_TTL`, `IP_MULTICAST_IF`, `IP_MULTICAST_LOOP`; `SO_REUSEADDR` cho phép nhiều tiến trình thuê bao cùng chia sẻ cổng nhóm trên một máy (BSD/macOS).
 
-**Liên hệ với AEGIS-EBS.** `MulticastHintPublisher`/`MulticastHintSubscriber` hiện thực đúng các bước của [1, Bài 8.3] bằng API hiện đại: nhóm **239.10.10.10** (dải quản trị 239/8), cổng **9998**, **TTL = 1** (chỉ trong liên kết), giao tiếp ra cấu hình được; publisher gửi **đúng một datagram cho mỗi hint bất kể số thuê bao** — đếm packets/bytes để chứng minh nhân bản xảy ra trong mạng chứ không ở nguồn. Nội dung hint là `ALERT_HINT {alertId, revision, serverId}` — **chỉ mang tính gợi ý (advisory), không bao giờ là lệnh tin cậy**: `VerifiedAlertSubscriber` nhận hint, bỏ qua revision cũ, rồi **tải nội dung thẩm quyền qua phiên TLS đã xác thực** và chỉ đưa nội dung đã xác minh vào kênh hiển thị; hint giả mạo cùng lắm gây một lần fetch. Trên macOS loopback (lo0), gửi multicast thành công nhưng không bao giờ giao được — `MulticastSupport.probe` phát hiện bằng phép thử gửi/nhận thật và `FallbackHintBus` tự chuyển sang unicast UDP. `FanoutBenchmark` so sánh TCP fanout với multicast và unicast fallback về số gói/byte phát tại nguồn, số bản nhận được và độ trễ đầu-cuối — bằng chứng định lượng cho lý thuyết Hình 2.3 (số liệu thật trình bày ở Chương 3). Kịch bản chặn multicast được kiểm thử bằng T-25/C14.
+**Liên hệ với AEGIS-EBS.** `MulticastHintPublisher`/`MulticastHintSubscriber` hiện thực đúng các bước của [1, Bài 8.3] bằng API hiện đại: nhóm **239.10.10.10** (dải quản trị 239/8), cổng **9998**, **TTL = 1** (chỉ trong liên kết), giao tiếp ra cấu hình được; publisher gửi **đúng một datagram cho mỗi hint bất kể số thuê bao** — đếm packets/bytes để chứng minh nhân bản xảy ra trong mạng chứ không ở nguồn. Nội dung hint là `ALERT_HINT {alertId, revision, serverId, issuedAt, sig}` (chữ ký Ed25519 RFC 8032, tham số ở Bảng 3.8) — **chỉ mang tính gợi ý (advisory), không bao giờ là lệnh tin cậy**: `VerifiedAlertSubscriber` nhận hint, bỏ qua revision cũ, rồi **tải nội dung thẩm quyền qua phiên TLS đã xác thực** và chỉ đưa nội dung đã xác minh vào kênh hiển thị; hint giả mạo cùng lắm gây một lần fetch. Trên macOS loopback (lo0), gửi multicast thành công nhưng không bao giờ giao được — `MulticastSupport.probe` phát hiện bằng phép thử gửi/nhận thật và `FallbackHintBus` tự chuyển sang unicast UDP. `FanoutBenchmark` so sánh TCP fanout với multicast và unicast fallback về số gói/byte phát tại nguồn, số bản nhận được và độ trễ đầu-cuối — bằng chứng định lượng cho lý thuyết Hình 2.3 (số liệu thật trình bày ở Chương 3). Kịch bản chặn multicast được kiểm thử bằng T-25/C14.
 
 ### 2.8 TLS với SSLSocket/SSLServerSocket
 
@@ -579,14 +579,17 @@ Mô hình triển khai vật lý là một LAN demo cô lập (Hình 3.2): một
 | 9443 | TCP + TLS | EBSP/2.0: handshake, lệnh operator, ALERT_PUSH/CANCEL_PUSH, ACK, SYNC, HEARTBEAT, STATUS_SUBSCRIBE | Xác thực qua truststore ghim + credential ứng dụng; kênh chính duy nhất |
 | 9444 | TCP + WebSocket | Feed `status/1` cho dashboard: STATUS_SNAPSHOT / STATUS_DELTA | Chỉ đọc; giới hạn 64 subscriber; cầu nối từ trạng thái EBSP của server |
 | 9999 | UDP | DISCOVER_EBS / phản hồi discovery (serverId, host, tlsPort, nonce echo) | Không tin cậy; chỉ là gợi ý tìm server |
-| 9998 | UDP multicast, nhóm 239.10.10.10 | ALERT_HINT {alertId, revision, serverId}, TTL = 1 | Không tin cậy; advisory, không hiển thị trực tiếp |
+| 9998 | UDP multicast, nhóm 239.10.10.10 | ALERT_HINT {alertId, revision, serverId, issuedAt, sig}, TTL = 1 | Không tin cậy; chữ ký Ed25519 kiểm bằng khóa nhận qua TLS; advisory, không hiển thị trực tiếp |
+| 9445 | TCP + HTTP (loopback) | Bridge Python cho tab Operator/Admin của dashboard; chuyển lệnh qua phiên TLS 9443 | Chỉ phục vụ dashboard cục bộ |
+| 9446 | TCP, Java RMI (loopback) | `EbsStatsService` chỉ đọc (Bài 9) | Chỉ `127.0.0.1`; client có `ObjectInputFilter` |
+| 9447 | TCP + HTTP | `/cap/active`, `/cap/{id}.xml` (CAP 1.2), `/metrics` (Prometheus), `/healthz` | Chỉ đọc; GET/HEAD |
 | 5173 | TCP + HTTP | Vite dev server của dashboard (chỉ môi trường phát triển) | Không phải kênh nghiệp vụ |
 
 #### 3.2.2 Thiết kế lớp chính và mô hình đồng thời
 
 **Thiết kế lớp theo module.** Mỗi module tách phần logic thuần khỏi phần I/O để kiểm thử độc lập được:
 
-- *aegis-protocol*: `FrameCodec` (interface) / `FrameCodecImpl` (codec length-prefix), `Envelope` (record phong bì bất biến), `Protocol` (hằng số VERSION = 2, MAX_FRAME_BYTES = 65536, PREFIX_BYTES = 4), `MessageType` (enum 28 loại), `Priority` (INFO/WARNING/EMERGENCY/CRITICAL), `Role` (năm vai trò), `FrameException`.
+- *aegis-protocol*: `FrameCodec` (interface) / `FrameCodecImpl` (codec length-prefix), `Envelope` (record phong bì bất biến), `Protocol` (hằng số VERSION = 2, MAX_FRAME_BYTES = 65536, PREFIX_BYTES = 4), `MessageType` (enum 30 loại), `Priority` (INFO/WARNING/EMERGENCY/CRITICAL), `Role` (năm vai trò), `FrameException`.
 - *aegis-core*: `ScopedRBAC.canPublish(role, grants, buildingId, floorId)` thuần logic; `Grants` record bất biến sao chép phòng thủ; `TargetResolver` resolve thiết bị theo building/floor/zone từ registry nạp từ CSDL; `PriorityScheduler<T>` hàng đợi bốn tầng có fairness; `RetryPolicy` backoff mũ + jitter bão hòa không tràn số, RNG tiêm được; `DedupIndex` khử trùng theo revision max, thread-safe bằng `ConcurrentHashMap.compute`; `AckLedger` sổ ACK chỉ tiến, phương thức `synchronized`.
 - *aegis-persistence*: `Db` (factory kết nối áp pragmas), `MigrationRunner` (idempotent nhờ bảng sentinel), các repo (`AlertRepo`, `DeliveryRepo`, `DeviceRepo`, `UserRepo`, `RoleGrantRepo`, `AuditRepo`) đều dùng `PreparedStatement` bind tham số và có `insertOn(Connection, row)` để ghi composite chia sẻ một giao dịch; `TransactionalPublisher` (công bố nguyên tử), `DeliveryEnqueuer` (interface giao hàng cho scheduler), `RecoveryScanner` (quét chỉ đọc).
 - *aegis-server*: `TlsGateway` (accept loop + reader), `ClientSession` (một writer duy nhất/phiên, trạng thái `volatile`/`AtomicBoolean`, đóng một lần), `SessionRegistry` (online/suspect/offline), `MessageRouter` (dispatch theo MessageType, kiểm role trước khi gọi service), `BoundedWriterQueue`, `FanoutEngine` (dispatch + retry + recovery + dedup gate), các service nghiệp vụ, `ServerStore` (truy vấn/ghi composite nguyên tử), `StatusFeedService`/`StatusFeedServer`/`WsConnection` (cầu nối WebSocket), `MetricsRegistry`, `AuditService`, `Argon2idHasher`.
@@ -680,9 +683,9 @@ Schema có **36 ràng buộc khóa ngoại** và **9 chỉ mục** phục vụ c
 
 **Đóng khung.** Mỗi khung gồm tiền tố độ dài `uint32 big-endian L` (L ∈ 1…65536) nối tiếp `L byte JSON UTF-8 chặt` (cấu trúc khung xem Hình 2.2, Chương 2). Hằng số giao thức tập trung trong lớp `Protocol`: `VERSION = 2`, `MAX_FRAME_BYTES = 65536`, `PREFIX_BYTES = 4`. Thứ tự kiểm tra khi nhận (cài đặt trong `FrameCodecImpl.readFrame`/`decodeBody`): (1) `readFully` 4 byte tiền tố — chịu được header về làm nhiều mẩu nhỏ; (2) kiểm tra L ∈ 1…65536 và **từ chối khung quá cỡ trước khi cấp phát** bộ đệm thân; (3) `readFully` đúng L byte thân — không đụng khung đã dính kế tiếp; (4) giải mã UTF-8 chế độ REPORT (ném lỗi với byte dị dạng, không thay thế âm thầm); (5) phân tích JSON: phải là một object duy nhất, không token thừa sau object; (6) kiểm tra `version == 2` (integer chặt), `type` thuộc enum, `messageId`/`sentAt` không rỗng, `payload` hiện diện. Mọi vi phạm ném `FrameException`; gateway gửi `ERROR {code: BAD_FRAME}` rồi đóng kết nối — không bao giờ "cố hiểu" dữ liệu lỗi.
 
-**Phong bì.** `{version: 2, type, messageId, correlationId?, sentAt (UTC ISO-8601), payload}`. `messageId` định danh từng lần vận chuyển; `correlationId` liên kết đáp ứng với yêu cầu (ví dụ ACK trỏ về messageId của ALERT_PUSH). Danh mục **28 loại thông điệp** (enum `aegis.protocol.MessageType`) được nhóm trong Bảng 3.7.
+**Phong bì.** `{version: 2, type, messageId, correlationId?, sentAt (UTC ISO-8601), payload}`. `messageId` định danh từng lần vận chuyển; `correlationId` liên kết đáp ứng với yêu cầu (ví dụ ACK trỏ về messageId của ALERT_PUSH). Danh mục **30 loại thông điệp** (enum `aegis.protocol.MessageType`) được nhóm trong Bảng 3.7.
 
-**Bảng 3.7.** Danh mục 28 loại thông điệp EBSP/2.0.
+**Bảng 3.7.** Danh mục 30 loại thông điệp EBSP/2.0.
 
 | Nhóm | MessageType | Số lượng |
 |---|---|---|
@@ -690,11 +693,12 @@ Schema có **36 ràng buộc khóa ngoại** và **9 chỉ mục** phục vụ c
 | Lệnh (command plane) | `INCIDENT_CREATE`, `INCIDENT_TRANSITION`, `ALERT_CREATE`, `ALERT_PUBLISH`, `ALERT_UPDATE`, `ALERT_CANCEL`, `COMMAND_RESULT` | 7 |
 | Phân phối và xác nhận | `ALERT_PUSH`, `ACK_RECEIVED`, `ACK_USER`, `CANCEL_PUSH`, `ACK_CANCEL`, `SYNC_REQUEST`, `SYNC_RESULT`, `HEARTBEAT`, `HEARTBEAT_ACK` | 9 |
 | Quan sát và sự kiện | `STATUS_SUBSCRIBE`, `STATUS_SNAPSHOT`, `STATUS_DELTA`, `INCIDENT_EVENT`, `METRIC_SAMPLE` | 5 |
-| **Tổng** | | **28** |
+| Quản trị (chỉ `SYSTEM_ADMIN`) | `ADMIN_GRANT_APPROVE`, `ADMIN_GRANT_REVOKE` (bổ sung tương thích ngược, vẫn `version 2`) | 2 |
+| **Tổng** | | **30** |
 
 **Định danh và idempotency.** Lệnh CREATE mang `requestId` duy nhất (cột `request_id UNIQUE` của `alert_operations`; công bố trùng requestId bị rollback tất định, payload khác fingerprint trả kết quả duplicate/conflict tùy ngữ nghĩa operation). Mỗi delivery có `deliveryId` + `alertId` + `revision` ổn định qua mọi lần thử; mỗi lần thử vận chuyển dùng `messageId` mới để phân biệt attempt (ghi vào `delivery_attempts`). Client khử trùng theo bộ định danh này và lưu hộp thư bền vững, nên `ACK_RECEIVED` (máy đã nhận, đã lưu) tách biệt với `ACK_USER` (thao tác xác nhận của con người, kèm `userId` để quy trách nhiệm). ACK chỉ làm trạng thái tiến lên; hủy/hết hạn để lại tombstone ngăn hiển thị lại tin cũ sau SYNC.
 
-**Mã lỗi typed.** Đáp ứng lỗi dùng mã tường minh kèm correlationId để truy vết mà không lộ nội bộ (NFR-017): router hiện dùng `NOT_AUTHENTICATED`, `FORBIDDEN`, `NOT_FOUND`, `BAD_PAYLOAD`, `UNKNOWN_TYPE`, `UNSUPPORTED`, `INTERNAL` (đã sanitize sau peer-review); đặc tả thiết kế đầy đủ trong `docs/SECURITY.md` gồm `AUTH_REQUIRED`, `ACCESS_DENIED`, `INVALID_SCOPE`, `INVALID_FRAME`, `INVALID_VERSION`, `MESSAGE_TOO_LARGE`, `RATE_LIMITED`, `CONFLICT`, `EXPIRED`, `SERVER_BUSY`, `INTERNAL_ERROR`.
+**Mã lỗi typed.** Đáp ứng lỗi dùng mã tường minh kèm correlationId để truy vết mà không lộ nội bộ (NFR-017): router hiện dùng `NOT_AUTHENTICATED`, `FORBIDDEN`, `NOT_FOUND`, `BAD_PAYLOAD`, `UNKNOWN_TYPE`, `UNSUPPORTED`, `INTERNAL` (đã sanitize sau peer-review), `RATE_LIMITED` (kèm `retryAfterSeconds`, khi đăng nhập sai quá ngưỡng) và `BAD_REQUEST` (lệnh admin vi phạm quy tắc grant); đặc tả thiết kế đầy đủ trong `docs/SECURITY.md` gồm `AUTH_REQUIRED`, `ACCESS_DENIED`, `INVALID_SCOPE`, `INVALID_FRAME`, `INVALID_VERSION`, `MESSAGE_TOO_LARGE`, `RATE_LIMITED`, `CONFLICT`, `EXPIRED`, `SERVER_BUSY`, `INTERNAL_ERROR`.
 
 **Bảng 3.8.** Tham số giao thức và cấu hình mặc định (nguồn: `docs/PROTOCOL.md`, `ServerConfig`, `LabDefaults`, `MetricsRegistry`, `StatusFeedServer`).
 
@@ -702,7 +706,7 @@ Schema có **36 ràng buộc khóa ngoại** và **9 chỉ mục** phục vụ c
 |---|---|---|
 | Phiên bản giao thức | 2 | `version == 2` kiểm tra chặt integer |
 | Độ dài khung L | 1…65536 byte | uint32 big-endian; từ chối quá cỡ trước cấp phát |
-| Cổng TLS / WS / discovery / multicast | 9443 / 9444 / 9999 / 9998 | Bảng 3.4; cổng 0 (ephemeral) dùng trong kiểm thử |
+| Cổng TLS / WS / RMI / HTTP / discovery / multicast | 9443 / 9444 / 9446 / 9447 / 9999 / 9998 | Bảng 3.4; cổng 0 (ephemeral) dùng trong kiểm thử |
 | Nhóm multicast / TTL | 239.10.10.10 / 1 | Dải quản trị 239/8, chỉ trong liên kết LAN |
 | Datagram lab | ≤ 1024 byte | Dưới MTU Ethernet, không phân mảnh IP [1, Bài 7]; RFC 8085 [6] |
 | Heartbeat | Chu kỳ 10s; suspect sau 3 lần lỡ | `SessionRegistry`, logic thuần trên `Clock` tiêm được |
@@ -711,6 +715,8 @@ Schema có **36 ràng buộc khóa ngoại** và **9 chỉ mục** phục vụ c
 | MAX_BURST | 8 | Ưu tiên nghiêm ngặt + fairness chống bỏ đói |
 | Gom batch status | 500 ms | `StatusFeedService` |
 | Giới hạn kết nối / pre-auth | 512 kết nối; TTL pre-auth 10s | Khắc phục S-07 (DoS pre-auth) |
+| Chống dò mật khẩu | Token bucket theo IP: 10 lần sai, hồi 1 token/3 s | `AuthRateLimiter`; chỉ tính lần sai; kiểm tra trước Argon2id |
+| Chữ ký hint multicast | Ed25519 (RFC 8032); cửa sổ lệch giờ ±30 s | `HintSigner`; khóa sinh mỗi lần khởi động, public key gửi trong `AUTH_RESULT` |
 | Subscriber WebSocket | ≤ 64 | Khắc phục S-05 (read-plane bị chặn) |
 | Reservoir latency | 4096 mẫu gần nhất | Percentile nearest-rank p50/p95/p99 |
 | Argon2id (demo) | t=2, m=16 MiB (16384 KiB), p=1 | Triển khai thật cần nâng m ≥ 19 MiB theo OWASP [5] |
@@ -1477,7 +1483,7 @@ Các chức năng dashboard đã được kiểm chứng bằng 22 test logic (m
 
 #### 3.6.1 Ưu điểm
 
-- **Giao thức ứng dụng tự xây dựng, hợp đồng tường minh và bất biến.** EBSP/2.0 đóng khung length-prefix chặt, UTF-8 REPORT, validate version/enum/trường bắt buộc, 28 loại thông điệp; từ chối oversize trước cấp phát. Hợp đồng được kiểm thử độc lập (56 lượt test protocol, fixture round-trip mọi thông điệp mẫu) và peer-review đối kháng 249 check — đúng trục đánh giá tự xây dựng giao thức trên TCP/UDP của CMP180 [1].
+- **Giao thức ứng dụng tự xây dựng, hợp đồng tường minh và bất biến.** EBSP/2.0 đóng khung length-prefix chặt, UTF-8 REPORT, validate version/enum/trường bắt buộc, 30 loại thông điệp; từ chối oversize trước cấp phát. Hợp đồng được kiểm thử độc lập (56 lượt test protocol, fixture round-trip mọi thông điệp mẫu) và peer-review đối kháng 249 check — đúng trục đánh giá tự xây dựng giao thức trên TCP/UDP của CMP180 [1].
 - **Tin cậy phân phối ở tầng ứng dụng, không tuyên bố quá mức.** Transactional outbox trên bảng deliveries (commit trước enqueue), ACK hai tầng tách biệt máy-người, rank guard bảo vệ "chỉ tiến" ở cả hai chiều ghi, retry idempotent 3/6/12s + jitter có ngân sách, khử trùng phía nhận seed từ inbox bền vững, tombstone chặn tin cũ, recovery sau crash — ngữ nghĩa at-least-once + dedup được phát biểu trung thực, không claim exactly-once.
 - **Tài nguyên bị chặn ở mọi tầng.** Frame 64 KiB, hàng đợi writer 256/phiên với chính sách slow-client tất định (evict ưu tiên thấp, ngắt client chậm kèm audit/metric), reservoir 4096 mẫu, giới hạn 512 kết nối TLS + TTL pre-auth 10s, 64 subscriber WS — chống cạn kiệt bộ nhớ và DoS pre-auth bằng thiết kế, đã probe xác nhận.
 - **Bảo mật nhiều lớp phù hợp ngữ cảnh LAN lab.** TLS ghim chứng chỉ (không trust-all), RBAC năm vai trò với scope suy từ CSDL, Argon2id + wipe mảng mật khẩu, audit append-only cả lần từ chối, lỗi typed sanitize không lộ nội bộ, không secret trong log (peer-review grep + probe xác nhận).
@@ -1506,7 +1512,7 @@ Các chức năng dashboard đã được kiểm chứng bằng 22 test logic (m
 
 Đối chiếu với mười mục tiêu cụ thể đã đặt ra ở mục 1.2.3, kết quả của đồ án như sau:
 
-1. **Giao thức EBSP/2.0 trên TCP/TLS — đạt.** Khung length-prefix uint32 big-endian L ∈ 1…65536, thân JSON UTF-8 chặt, phong bì `{version, type, messageId, correlationId, sentAt, payload}`, danh mục 28 loại thông điệp; từ chối khung quá cỡ trước cấp phát. Bằng chứng: 56 lượt test protocol (fixture/stream/validation), peer-review PASS với 249 check đối kháng, Đoạn mã 3.1.
+1. **Giao thức EBSP/2.0 trên TCP/TLS — đạt.** Khung length-prefix uint32 big-endian L ∈ 1…65536, thân JSON UTF-8 chặt, phong bì `{version, type, messageId, correlationId, sentAt, payload}`, danh mục 30 loại thông điệp; từ chối khung quá cỡ trước cấp phát. Bằng chứng: 56 lượt test protocol (fixture/stream/validation), peer-review PASS với 249 check đối kháng, Đoạn mã 3.1.
 2. **Phân phối một-nhiều theo mục tiêu, bốn mức ưu tiên có công bằng — đạt.** Target snapshot bất biến theo tòa nhà/tầng/zone; PriorityScheduler ưu tiên nghiêm ngặt + MAX_BURST 8 chống bỏ đói; hàng đợi writer 256 với chính sách slow-client. Bằng chứng: TargetResolverTest 14, PrioritySchedulerTest 13, BoundedWriterQueueTest 6, FanoutEngineTest; probe flood 5000 CRITICAL + 20.000 ops ngẫu nhiên không starvation.
 3. **ACK hai tầng, trạng thái chỉ tiến — đạt.** ACK_RECEIVED tách biệt ACK_USER; rank guard SQL chiều ACK + guard pre-ack chiều dispatcher (sau khắc phục S-02); client commit inbox trước ACK. Bằng chứng: ClientEngineTest/InboxStoreTest, peer-review review-d xác nhận từng dòng thứ tự durable-first.
 4. **Thử lại idempotent — đạt.** Lịch 3s/6s/12s + jitter, tối đa 3 retry rồi FAILED; messageId mới mỗi attempt, deliveryId/alertId/revision ổn định; client khử trùng không hiển thị lặp. Bằng chứng: RetryPolicyTest 11, probe đo cửa sổ retry khớp PROTOCOL (base 200 ms → 260/522/989 ms), 4 messageId phân biệt.

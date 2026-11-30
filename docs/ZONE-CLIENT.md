@@ -34,8 +34,13 @@ Mặc định: `DEVICE_CODE=DEV-A-F05-A-01`, `SERVER_HOST=127.0.0.1`, `TLS_PORT=
 
 ```bash
 bash scripts/demo-zone-client.sh DEV-A-F05-B-02 127.0.0.1 9443
+bash scripts/demo-zone-client.sh DEV-A-F05-B-02 auto        # tìm server qua UDP discovery (Bài 7)
 bash scripts/demo-zone-client.sh --help
 ```
+
+Lối tắt từ thư mục repo: `./run client DEV-A-F05-B-01 auto` (Windows: `run.cmd client DEV-A-F05-B-01 auto`). `USER_ID` không bắt buộc: script tự lấy từ `aegis.db` nếu có, bỏ trống thì `ACK_USER` là xác nhận mức thiết bị.
+
+**Kênh nhanh multicast (Bài 8).** Sau khi đăng nhập, client nhận public key Ed25519 trong `AUTH_RESULT` và join nhóm `239.10.10.10:9998`. Mỗi lần server publish/update, client nhận một `ALERT_HINT` có chữ ký; hint hợp lệ của revision chưa có sẽ kích hoạt `SYNC_REQUEST` qua TLS ngay. Dòng **Fast channel** trên cửa sổ hiển thị số hint đã ký, số lần SYNC được đánh thức và số hint giả bị bỏ. Nếu mạng chặn multicast, cảnh báo vẫn tới qua TLS push như bình thường.
 
 Lệnh Maven tương đương (script tự chuyển path sang tuyệt đối vì `javafx:run` fork với working dir = `aegis-client/`):
 
@@ -82,7 +87,7 @@ bash scripts/demo-zone-client.sh DEV-A-F05-A-01 <IP-tailnet-cua-server> 9443
 
 Cert demo hiện do `scripts/gen-server-cert.sh` sinh với `SAN=dns:localhost,ip:127.0.0.1`. Client hiện **pin vào truststore** (`certs/aegis-truststore.p12`) và không bật hostname/endpoint identification nên vẫn kết nối được tới IP tailnet bằng cert đó. Nếu bật kiểm tra hostname, kết nối tới `<IP-tailnet-cua-server>` sẽ không khớp SAN: phải sinh lại cert server với SAN chứa IP/hostname tailnet và import lại vào truststore trước khi chạy. Đây là cert tự ký cho lab — không dùng cho production.
 
-Không dùng multicast qua Tailscale; luồng này là TLS unicast trực tiếp tới `SERVER_HOST:TLS_PORT`.
+Không dùng multicast hay `auto` qua Tailscale (overlay L3 không chuyển broadcast/multicast); luồng này là TLS unicast trực tiếp tới `SERVER_HOST:TLS_PORT`, dòng Fast channel sẽ đứng yên ở 0.
 
 ## 6. Xem log ACK trong audit_events
 

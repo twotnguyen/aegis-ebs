@@ -12,7 +12,7 @@ CI runs exactly these commands on `ubuntu-latest` — see [`.github/workflows/ci
 | Step | Estimated time |
 |---|---|
 | Install JDK 24+ + Maven + Node 26 + sqlite3 | 5–10 minutes |
-| First `mvn -B -ntp verify` (dependency download + 361 tests across the reactor) | 5–10 minutes |
+| First `mvn -B -ntp verify` (dependency download + 399 tests across the reactor) | 5–10 minutes |
 | `npm ci && npm run build && npm test` (dashboard, 22 tests) | 1–2 minutes |
 | `scripts/initdb.sh` (26 tables) + `scripts/gen-server-cert.sh` | < 5 seconds |
 | Server smoke test (demo world seeded with 480 devices) | < 1 minute |
@@ -62,7 +62,7 @@ Work through the steps in order; each has a **verification gate** — proceed on
   ```bash
   mvn -B -ntp verify
   ```
-  **Gate:** `BUILD SUCCESS`; **361 Java tests, 0 failures/errors, 1 skipped** (table in §3).
+  **Gate:** `BUILD SUCCESS`; **399 Java tests, 0 failures/errors** (table in §3; `UnicastFallbackTest` skips 1 test on hosts with working multicast, e.g. CI Linux).
   All tests run headless — no display/X server needed.
 - [ ] **Step 3 — Dashboard** (~1–2 minutes):
   ```bash
@@ -85,7 +85,7 @@ Work through the steps in order; each has a **verification gate** — proceed on
 - [ ] **Step 6 — Server smoke test** (< 1 minute):
   ```bash
   mvn -q -pl aegis-server dependency:build-classpath -Dmdep.outputFile=cp.txt
-  java -cp "aegis-server/target/classes:aegis-core/target/classes:aegis-persistence/target/classes:aegis-protocol/target/classes:$(cat aegis-server/cp.txt)" \
+  java -cp "aegis-server/target/classes:aegis-core/target/classes:aegis-persistence/target/classes:aegis-protocol/target/classes:aegis-network-lab/target/classes:$(cat aegis-server/cp.txt)" \
     aegis.server.ServerMain --db aegis.db --keystore certs/aegis-server.p12 --storepass aegis-demo
   ```
   **Gate:** prints `AEGIS EBS server ready` + `EBSP/2.0 TLS : localhost:9443` + `status feed : ws://localhost:9444`;
@@ -152,7 +152,7 @@ Register the fleet with the shared credential `device-demo-secret` (same secret 
 **1) Generate an Argon2id hash with jshell** (uses the server's own `Argon2idHasher` — no code changes needed):
 
 ```bash
-CP="aegis-server/target/classes:aegis-core/target/classes:aegis-persistence/target/classes:aegis-protocol/target/classes:$(cat aegis-server/cp.txt)"
+CP="aegis-server/target/classes:aegis-core/target/classes:aegis-persistence/target/classes:aegis-protocol/target/classes:aegis-network-lab/target/classes:$(cat aegis-server/cp.txt)"
 jshell --class-path "$CP" - <<'EOF'
 var h = new aegis.server.Argon2idHasher(2, 16384, 1);
 String hash = h.hash("device-demo-secret");
@@ -213,14 +213,15 @@ when the `~/.m2` jars are old** — results will silently diverge from the worki
 | Module | Command | Tests (surefire XML, 2026-11-21) |
 |---|---|---|
 | aegis-protocol | `mvn -B -ntp -pl aegis-protocol test` | 57 (FrameCodec fixture/stream/validation + timestamp) |
-| aegis-core | `mvn -B -ntp -pl aegis-core -am test` | 73 (AckLedger, RetryPolicy, DedupIndex, RBAC, TargetResolver, PriorityScheduler) |
-| aegis-persistence | `mvn -B -ntp -pl aegis-persistence -am test` | 52 (Db pragmas/WAL, MigrationRunner 26 tables, TransactionalPublisher, RecoveryScanner, repos, peer-review fixes) |
-| aegis-server | `mvn -B -ntp -pl aegis-server -am test` | 73 (unit + FanoutEngine + TlsLoopbackIntegration + ServerSecurityFixes) |
-| aegis-client | `mvn -B -ntp -pl aegis-client -am test` | 45 (AlertRecord, ClientConfig, InboxStore, AlertClientEngine, TLS smoke) |
+| aegis-core | `mvn -B -ntp -pl aegis-core -am test` | 76 (AckLedger, RetryPolicy, DedupIndex, RBAC, TargetResolver, PriorityScheduler) |
+| aegis-persistence | `mvn -B -ntp -pl aegis-persistence -am test` | 59 (Db pragmas/WAL, MigrationRunner 26 tables, TransactionalPublisher, RecoveryScanner, repos, peer-review fixes) |
+| aegis-server | `mvn -B -ntp -pl aegis-server -am test` | 93 (unit + FanoutEngine + TlsLoopbackIntegration + ServerSecurityFixes + UDP channels, admin commands, RMI, rate limit, CAP/HTTP) |
+| aegis-client | `mvn -B -ntp -pl aegis-client -am test` | 56 (AlertRecord, ClientConfig, InboxStore, AlertClientEngine, TLS smoke, signed MulticastWakeup) |
 | aegis-simulator | `mvn -B -ntp -pl aegis-simulator -am test` | 20 (SimulatorConfig, deterministic FaultInjector, SimAgent, stats) |
-| aegis-network-lab | `mvn -B -ntp -pl aegis-network-lab -am test` | 31 (UDP discovery trust gate, multicast hint, benchmark) |
-| **Whole reactor** | `mvn -B -ntp verify` (or `./scripts/test.sh`) | **361** (1 skipped; archived evidence: 347) |
+| aegis-network-lab | `mvn -B -ntp -pl aegis-network-lab -am test` | 38 (UDP discovery trust gate, multicast hint, benchmark, HintSigner Ed25519, AlertArchive) |
+| **Whole reactor** | `mvn -B -ntp verify` (or `./scripts/test.sh`) | **399** (log: `docs/evidence/verify/verify-2026-12-01.log`; older archive: 347) |
 | aegis-dashboard | `cd aegis-dashboard && npm test` | 22 (`node --test test/logic.test.js test/i18n.test.js`) |
+| scripts (offline) | `python3 scripts/test-task2.py && python3 scripts/test-admin-bridge.py` | 17 (7 script + 10 bridge) |
 
 Exact test count: `-q` hides the figures — read the XML in `<module>/target/surefire-reports/`:
 

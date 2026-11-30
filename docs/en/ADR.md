@@ -116,6 +116,8 @@ Define framing **`uint32 BE length L` + `L bytes strict UTF-8 JSON`**, with `L �
 | Option | Why not chosen |
 |---|---|
 | **Java `ObjectOutputStream`/Serializable** | JVM-only; deserialization gadget risk; no explicit schema; hard to bound size before allocation. |
+
+> **Note 2026-12:** Lesson 6 is still implemented, but off the main channel: `AlertArchive` (aegis-network-lab) sends `ArrayList<AlertContent>` with `ObjectOutputStream`, the receiver installs an `ObjectInputFilter` allow-list; the RMI client (Lesson 9) is filtered too. The "JSON on the main channel" decision stands.
 | **Protobuf / FlatBuffers** | Binary efficiency but adds a toolchain/codegen, diverging from the course's self-built protocol focus. |
 | **Newline-delimited JSON** | Ambiguous when payloads contain newlines; no explicit length to reject oversize before allocation. |
 | **Fixed-size struct** | Inflexible for varied business payloads (alert, incident, sync). |
@@ -239,6 +241,7 @@ Multicast/UDP is an **advisory hint** only; authoritative content always comes o
 4. **Discovery must be re-verified:** `DiscoveryClient.discoverUntrusted` checks nonce echo (`DiscoveryClient.java:93-99`); `discoverTrusted` opens TLS with a **pinned truststore**, requires `CN == serverId`, and echoes the nonce correctly in `HELLO/SERVER_HELLO` **over that same TLS session** (`DiscoveryClient.java:105-112`).
 5. **Client authenticates the server, never trust-all:** `TlsSupport.clientContext` loads `KeyStore` → `TrustManagerFactory` → `SSLContext("TLS")`, trusting only the certificate in the truststore (`aegis-client/src/main/java/aegis/client/TlsSupport.java:19-27`).
 6. On a single macOS host, multicast may fail → unicast fallback (`UnicastHintPublisher`/`UnicastHintSubscriber`, `docs/ARCHITECTURE.md` §3.3).
+7. **Addition 2026-12 (main path):** `ServerMain` enables discovery + multicast by default; each publish/update sends exactly one hint, **Ed25519-signed** (`HintSigner`, RFC 8032) over `ALERT_HINT|alertId|revision|serverId|issuedAt`. The public key travels only in `AUTH_RESULT` over TLS; the client's `MulticastWakeup` drops unsigned/foreign-key/tampered/>30 s skewed hints before `SYNC_REQUEST`. The "hint is only a trigger" decision stands: a valid hint still carries no content.
 
 ### Consequences
 
@@ -251,6 +254,7 @@ Multicast/UDP is an **advisory hint** only; authoritative content always comes o
 - An extra TLS fetch round-trip after a hint → higher display latency than "trusting the hint directly".
 - Multicast needs a supporting real LAN (TTL/interface, rate limit); tunnels like Tailscale usually fail (`docs/ARCHITECTURE.md` §3.3).
 - A forged hint with a high revision can **block a genuine hint with the same revision number** afterwards (limitation explicitly recorded at `VerifiedAlertSubscriber.java:51-52`) — but cannot create fake content.
+- On the main path the Ed25519 signature rejects forged hints before processing, so the limitation above only applies to the unsigned lab bus (`VerifiedAlertSubscriber`). The signing key is regenerated at each server start; clients fetch the new key on reconnect.
 - Self-signed truststore is not a public CA, no OCSP/CRL (`docs/SECURITY.md` §6.5).
 
 ### Alternatives

@@ -23,7 +23,15 @@ A command center broadcasts emergency alerts to hundreds of clients on a LAN, **
 **Showcase (P1):**
 - **3D digital twin** (Three.js): 10 floors x 4 zones change color with real status; incident timeline/replay; chaos panel; reports/export; delivery funnel.
 - **Network Chaos Lab:** drop/delay/duplicate ACK, disconnect, server restart — reproducible measurements with a fixed seed.
-- **Multicast lab (Lesson 8):** real multicast `239.10.10.10:9998` + UDP discovery (Lesson 7) + TCP fanout vs multicast comparison (measured: multicast reduces ~87.5% of packets / ~97.8% of bytes on the source link).
+- **Multicast on the main path (Lesson 8):** on every publish/update the server sends exactly one `ALERT_HINT` datagram to `239.10.10.10:9998` (TTL 1). A client that receives a hint for a revision it lacks pulls the content over TLS (`SYNC_REQUEST`) at once. Hints carry no content and are not trusted; TLS push + ACK/retry remains the fallback when the network blocks UDP. The JavaFX client shows a **Fast channel** line counting hints/SYNCs for the demo.
+- **UDP discovery (Lesson 7):** `--host auto` broadcasts `DISCOVER_EBS` to port 9999. The server replies with its LAN IP and TLS port; only the pinned-truststore TLS connection is trusted.
+- **Serialization (Lesson 6):** `AlertArchive` sends `ArrayList<AlertContent>` with `ObjectOutputStream` over TCP; the receiver reads with `ObjectInputStream` behind an `ObjectInputFilter` allow-list (blocks gadgets). Deliberately kept off the main (JSON) protocol. Run: `LabMain archive-serve` / `archive-fetch`.
+- **RMI (Lesson 9):** the server exports the read-only remote object `EbsStatsService` (overview, per-alert delivery status, recent audit) at `rmi://127.0.0.1:9446/EbsStats`. Loopback only, no write methods, the CLI client enables an `ObjectInputFilter`. Run: `./run rmi` while `./run` is up.
+- **Ed25519-signed multicast:** every `ALERT_HINT` is signed by the server; the public key reaches devices only over TLS (`AUTH_RESULT`); clients drop forged, tampered or >30 s old hints before syncing.
+- **CAP 1.2 + Prometheus:** `http://localhost:9447/cap/active` (Atom feed) and `/cap/{id}.xml` publish OASIS CAP 1.2 alerts (drills = `Exercise`, validated against the official XSD); `/metrics` in Prometheus format, `/healthz` for orchestrators.
+- **Password-guessing throttle:** per-IP token bucket for failed logins (10 attempts, then 1 per 3 s), checked before Argon2id.
+- **Course map:** `docs/COURSE-MAP.md` maps Lessons 1–9 and each beyond-curriculum technique to classes, tests and demo commands.
+- **Multicast lab:** TCP fanout vs multicast comparison (measured: multicast reduces ~87.5% of packets / ~97.8% of bytes on the source link).
 
 ## 2. Architecture
 
@@ -34,17 +42,17 @@ Java modular monolith with 4 planes: **command** (dashboard/operator) · **deliv
 | `aegis-protocol` | EBSP/2.0: length-prefix framing + DTO + validation | 57 |
 | `aegis-core` | AckLedger, RetryPolicy, DedupIndex, ScopedRBAC, TargetResolver, PriorityScheduler | 76 |
 | `aegis-persistence` | SQLite WAL, 26-table migration, transactional publish (outbox), recovery | 59 |
-| `aegis-server` | TLS gateway, auth/RBAC, incident/alert, fanout, ACK/retry, sync, recovery, audit/metrics, WS status | 73 |
-| `aegis-client` | JavaFX desktop, durable inbox, two-layer ACK, reconnect, popup | 45 |
+| `aegis-server` | TLS gateway, auth/RBAC, incident/alert, fanout, ACK/retry, sync, recovery, audit/metrics, WS status | 93 |
+| `aegis-client` | JavaFX desktop, durable inbox, two-layer ACK, reconnect, popup | 56 |
 | `aegis-simulator` | Headless 100-agent smoke (200 alerts), accepts 1–1000 agents | 20 |
-| `aegis-network-lab` | UDP discovery + trust gate, multicast ALERT_HINT, TCP vs multicast benchmark | 31 |
+| `aegis-network-lab` | UDP discovery + trust gate, multicast ALERT_HINT, TCP vs multicast benchmark | 38 |
 | `aegis-dashboard` | Web Vite + Three.js 3D twin, timeline/chaos/reports/funnel, VI/EN i18n (Node) | 22 (16 logic + 6 i18n) |
 
-**Current total: 361 Java tests (1 skipped, 0 failures/errors) + 22 dashboard tests = 383** (from the latest surefire XML and `npm test`; the archived `docs/evidence/verify/` capture recorded 347 Java / 20 dashboard from an earlier run — see `docs/BUILD.md`). Ports: TLS `9443` · status WS `9444` · Operator bridge `9445` · UDP discovery `9999` · multicast `239.10.10.10:9998` · Vite `5173`.
+**Current total: 399 Java tests (0 failures/errors) + 22 dashboard tests = 421** (from the latest surefire XML and `npm test`; the archived `docs/evidence/verify/` capture recorded 347 Java / 20 dashboard from an earlier run — see `docs/BUILD.md`). Ports: TLS `9443` · status WS `9444` · Operator bridge `9445` · RMI stats `9446` (loopback) · HTTP CAP/metrics `9447` · UDP discovery `9999` · multicast `239.10.10.10:9998` · Vite `5173`.
 
 ## 3. Technology
 
-Java 24 (Maven 3.10) · `Socket`/`ServerSocket`/`SSLSocket`/`SSLServerSocket` · `DatagramSocket`/`MulticastSocket` · `ExecutorService`/virtual threads · SQLite WAL (`sqlite-jdbc`) · Jackson (JSON) · Argon2id (`argon2-jvm`) · JavaFX 24 · Three.js + Vite (Node 26) · JUnit 5.
+Java 24 (Maven 3.10) · `Socket`/`ServerSocket`/`SSLSocket`/`SSLServerSocket` · `DatagramSocket`/`MulticastSocket` · `ObjectOutputStream`/`ObjectInputFilter` · Java RMI · `ExecutorService`/virtual threads · Ed25519 (JDK) · JDK `HttpServer` · SQLite WAL (`sqlite-jdbc`) · Jackson (JSON) · Argon2id (`argon2-jvm`) · JavaFX 24 · Three.js + Vite (Node 26) · JUnit 5.
 
 ## 4. Directory structure
 
@@ -79,6 +87,15 @@ On cmd/PowerShell type `run.cmd`. The wrapper calls `scripts/demo-web.sh`, so th
 - **Fleet Start (20)** → **Publish FIRE_DRILL F05** (red zone + ACKs on the LIVE dashboard) → **Retry demo** (1 silent device, `FAILED` after 3s/6s/12s) → **Cancel**.
 - Press `Ctrl+C` to stop. The manual setup commands below are only needed for a real studio/chaos setup; see `docs/USER-GUIDE.md` section 0 for details.
 
+### Two-machine demo (Mac as server, PC as client) on the same LAN
+
+1. **Mac:** `./run` (server + bridge + dashboard). The banner prints `multicast : 239.10.10.10:9998` and `discovery : udp :9999`.
+2. Copy **`certs/aegis-truststore.p12`** from the Mac to the same path in the repo on the PC. It contains only the public certificate, no keys.
+3. **PC:** `run.cmd client DEV-A-F05-B-01 auto`. The client finds the server over UDP and joins the multicast group.
+4. Publish on the dashboard. The **Fast channel** line on the PC increments `hints`/`SYNC woken`, then the popup appears.
+
+On first run Windows asks for a Java firewall rule: choose **Private network**. If the Wi-Fi blocks multicast or broadcast, use `run.cmd client DEV-A-F05-B-01 <Mac-IP>`; alerts still arrive via TLS push. Disable the two UDP channels on the server with `--no-multicast` / `--no-discovery`; force a NIC with `--multicast-if en0`.
+
 ### Three-role demo model
 
 The demo is presented through three distinct roles (details: `docs/en/DEMO-3ROLES.md`):
@@ -87,7 +104,7 @@ The demo is presented through three distinct roles (details: `docs/en/DEMO-3ROLE
 |---|---|---|
 | **3D twin** | Three.js dashboard (`http://localhost:5173`) | Viewing screen: zones change color by severity, timeline/replay, delivery funnel. Observe only; it issues no commands. |
 | **Zone client** | JavaFX desktop (`DEV-A-F05-B-01`) | Receives `ALERT_PUSH` for zone `F05-B` only; stores a durable inbox then sends `ACK_RECEIVED`; a person presses **Acknowledge** to send `ACK_USER`. |
-| **Admin console** | Admin tab on the dashboard | Monitors fleet/status; approves or edits `PUBLISH` grants in the `role_grants` table; reads the `audit_events` log through the extended bridge. |
+| **Admin console** | Admin tab on the dashboard | Monitors fleet/status; approves/revokes `PUBLISH` grants via the server commands `ADMIN_GRANT_APPROVE`/`ADMIN_GRANT_REVOKE` (SYSTEM_ADMIN only, grant + audit in one transaction); reads the `audit_events` log through the extended bridge. |
 
 Five-step flow: admin approves grant -> operator publishes `F05-B` -> JavaFX client popup + Acknowledge -> twin changes color -> admin reads audit. Tailscale works for TCP/TLS/dashboard over `100.x` addresses, **not** for Lesson 8 multicast (TTL=1, L3 overlay) - use a physical LAN or the unicast fallback.
 
@@ -100,7 +117,7 @@ brew install maven          # Java 24+ (Temurin), Maven 3.10
 ### Build + test + DB
 ```bash
 bash scripts/dev.sh            # mvn -DskipTests package
-bash scripts/test.sh           # mvn test  (361 Java tests)
+bash scripts/test.sh           # mvn test  (399 Java tests)
 bash scripts/initdb.sh         # creates aegis.db: 26 tables, clean foreign_key_check
 ```
 
@@ -125,10 +142,13 @@ mvn -q -pl aegis-server dependency:build-classpath -Dmdep.outputFile=cp.txt
 # Note: cp.txt is in aegis-server/ (the module dir). The classpath must also include
 # target/classes of the sibling modules in the working tree — aegis-* jars installed
 # in ~/.m2 may be OLD (missing new classes → NoClassDefFoundError when a client connects).
-java -cp "aegis-server/target/classes:aegis-core/target/classes:aegis-persistence/target/classes:aegis-protocol/target/classes:$(cat aegis-server/cp.txt)" \
+java -cp "aegis-server/target/classes:aegis-core/target/classes:aegis-persistence/target/classes:aegis-protocol/target/classes:aegis-network-lab/target/classes:$(cat aegis-server/cp.txt)" \
   aegis.server.ServerMain --db aegis.db --keystore certs/aegis-server.p12 --storepass aegis-demo
-# TLS :9443 · status WS :9444
+# TLS :9443 · status WS :9444 · RMI :9446 · HTTP :9447 · multicast/discovery on
 # optional: --tls-port --ws-port --building --devices-per-zone --no-seed --heartbeat-ms --retry-base-ms
+#           --multicast-group --multicast-port --multicast-if --no-multicast
+#           --discovery-port --no-discovery --advertise-host --rmi-port --no-rmi
+#           --http-port --no-http
 ```
 Demo logins (mode 1 — seeded by the server, printed at startup): `admin/admin-demo-secret` (SYSTEM_ADMIN), `secops/secops-demo-secret` (building), `floor7/floor7-demo-secret` (floor 7), `employee/employee-demo-secret` (EMPLOYEE). Device credential: `device-demo-secret` (shared fleet hash, lab only); device code `DEV-A-F{nn}-{A..D}-{01..12}`.
 
@@ -184,12 +204,14 @@ mvn -q -pl aegis-network-lab compile exec:java \
 
 ## 7. Security (demo)
 
-Self-signed TLS + pinned truststore (no trust-all); server-side scoped RBAC; Argon2id; 64 KiB frame cap; bounded writer queue of 256 + slow-client eviction; requestId idempotency; append-only audit; no secrets in logs. **Limitations:** self-signed certificate (not a public CA), public demo passwords, single-node (no HA). Details: `docs/SECURITY.md` (threat model + RBAC matrix + OWASP checklist).
+Self-signed TLS + pinned truststore (no trust-all); server-side scoped RBAC; Argon2id; 64 KiB frame cap; bounded writer queue of 256 + slow-client eviction; requestId idempotency; append-only audit; no secrets in logs; Ed25519-signed multicast hints; per-IP `RATE_LIMITED` on failed logins; admin grant commands executed by the server; filtered Java deserialization (Lessons 6/9). **Limitations:** self-signed certificate (not a public CA), public demo passwords, single-node (no HA). Details: `docs/SECURITY.md` (threat model + RBAC matrix + OWASP checklist).
 
 ## 8. Documentation
 
 | File | Contents |
 |---|---|
+| `docs/COURSE-MAP.md` | **Course map**: Lessons 1–9 + beyond-curriculum techniques → class → test → demo (Vietnamese) |
+| `docs/en/DEFENSE-QA.md` | Defense questions with source-grounded answers (Q1–Q26) |
 | `docs/PROTOCOL.md` | EBSP/2.0 wire contract (framing, envelope, message catalog, ACK/retry) |
 | `docs/ARCHITECTURE.md` | 4-plane diagrams + deployment + concurrency (mermaid) |
 | `docs/ERD.md` | ERD with 26 tables + 36 FK relationships |
@@ -205,4 +227,4 @@ English parallel documentation: [`README.en.md`](README.en.md) and [`docs/en/REA
 
 ## 9. Academic context
 
-CMP180 project — Computer Network Programming, HUTECH. Advisor: Nguyen Van Can (ThS.). Academic year 2025–2026. References: CMP180 textbook (Lessons 1–9), OASIS CAP 1.2, RFC 8085, OWASP, SQLite WAL, Three.js. See the References section of `docs/BAO-CAO.md`.
+CMP180 project — Computer Network Programming, HUTECH. Advisor: Nguyen Van Can (ThS.). Academic year 2025–2026. References: CMP180 textbook (Lessons 1–9), OASIS CAP 1.2, RFC 8032 (Ed25519), RFC 8085, OWASP, SQLite WAL, Three.js. See the References section of `docs/BAO-CAO.md`.

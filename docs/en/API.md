@@ -42,7 +42,7 @@ Language: English | Vietnamese original: docs/API.md
 | SERVER_HELLO | S→C | serverId, challenge, heartbeatIntervalMs, nonce echo |
 | AUTH_DEVICE | C→S | deviceCode, credential |
 | AUTH_OPERATOR | C→S | username, password |
-| AUTH_RESULT | S→C | ok, sessionId, permissions, reason? |
+| AUTH_RESULT | S→C | ok, sessionId, permissions, reason?; devices: `hintPublicKey` (Ed25519, Base64); throttled: `code=RATE_LIMITED`, `retryAfterSeconds` |
 | LOGOUT | C→S | — |
 | ERROR | S→C | code, message (sanitized) |
 
@@ -56,19 +56,29 @@ Language: English | Vietnamese original: docs/API.md
 | ALERT_UPDATE | requestId, alertId, new revision, content |
 | ALERT_CANCEL | requestId, alertId, reason |
 | COMMAND_RESULT | ok, alertId/incidentId, duplicate?, code? |
+| ADMIN_GRANT_APPROVE | username, buildingId?, floorId?, scope?=PUBLISH — `SYSTEM_ADMIN` only; returns `COMMAND_RESULT{ok, grant, duplicate, auditId}` |
+| ADMIN_GRANT_REVOKE | grantId — `SYSTEM_ADMIN` only; returns `COMMAND_RESULT{ok, grant, auditId}` |
 
 ### Delivery / Client
 | Type | Direction | Main payload |
 |---|---|---|
 | ALERT_PUSH | S→C | incidentId, alertId, revision, deliveryId, buildingId, priority, category, title, instruction, urgency/severity/certainty, expiresAt, simulation |
 | ACK_RECEIVED | C→S | alertId, deliveryId, revision, deviceId, ackAt |
-| ACK_USER | C→S | alertId, deliveryId, revision, deviceId, userId, action=ACKNOWLEDGE |
+| ACK_USER | C→S | alertId, deliveryId, revision, deviceId, userId? (omitted = device-level acknowledgement), action=ACKNOWLEDGE |
 | CANCEL_PUSH | S→C | alertId, revision, operationId, reason, simulation |
 | ACK_CANCEL | C→S | alertId, operationId, deliveryId, deviceId |
 | SYNC_REQUEST | C→S | deviceId, knownRevisions{alertId:revision} |
 | SYNC_RESULT | S→C | alerts[] (active latest revision), tombstones[] (cancelled/expired) |
 | HEARTBEAT | C→S / S→C | ts |
 | HEARTBEAT_ACK | reply | ts |
+
+### UDP and HTTP channels (outside EBSP framing)
+| Channel | Content |
+|---|---|
+| UDP 9999 discovery | `DISCOVER_EBS{nonce,version}` → `{serverHost,tlsPort,nonce,serverId}` |
+| Multicast 239.10.10.10:9998 | `ALERT_HINT{alertId,revision,serverId,issuedAt,sig}`, Ed25519 over `ALERT_HINT\|alertId\|revision\|serverId\|issuedAt` |
+| HTTP 9447 (GET/HEAD) | `/cap/active` (Atom), `/cap/{id}.xml` (CAP 1.2), `/metrics` (Prometheus 0.0.4), `/healthz` (`{"status":"UP","db":true}` or 503) |
+| RMI 9446 (loopback) | `rmi://127.0.0.1:9446/EbsStats`: `overview()`, `activeAlerts()`, `recentAudit(n)` |
 
 ### Dashboard status feed (WS `ws://host:9444/`, feed `status/1`)
 | Type | Payload |
@@ -98,7 +108,7 @@ Language: English | Vietnamese original: docs/API.md
 ```
 
 ## 5. Error codes
-`AUTH_REQUIRED, ACCESS_DENIED, INVALID_SCOPE, INVALID_FRAME, INVALID_VERSION, MESSAGE_TOO_LARGE, RATE_LIMITED, CONFLICT, EXPIRED, SERVER_BUSY, INTERNAL_ERROR, NOT_FOUND, PRE_AUTH_EXPIRED, FORBIDDEN`.
+`AUTH_REQUIRED, ACCESS_DENIED, INVALID_SCOPE, INVALID_FRAME, INVALID_VERSION, MESSAGE_TOO_LARGE, RATE_LIMITED, CONFLICT, EXPIRED, SERVER_BUSY, INTERNAL_ERROR, NOT_FOUND, PRE_AUTH_EXPIRED, FORBIDDEN, BAD_REQUEST`.
 
 ## 6. Semantic conventions
 - **Two-layer ACK**: `ACK_RECEIVED` (client persisted durably) ≠ `ACK_USER` (human gesture). Neither implies the other.
@@ -107,4 +117,4 @@ Language: English | Vietnamese original: docs/API.md
 - **Sync**: on reconnect send `knownRevisions`; the server returns active latest revisions + tombstones; cancelled/expired alerts are not resurrected.
 - **Heartbeat**: 10s; suspect after 3 misses; client-initiated HEARTBEAT + server HEARTBEAT_ACK.
 - **Priority**: CRITICAL > EMERGENCY > WARNING > INFO (application-level scheduling, fairness burst 8).
-- **Multicast/UDP**: hint only, not a reliable command; the client must fetch verified content over TLS before display.
+- **Multicast/UDP**: hint only, not a reliable command; the client verifies the Ed25519 signature (30 s window), then fetches verified content over TLS before display.

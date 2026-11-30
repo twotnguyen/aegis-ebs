@@ -52,7 +52,7 @@ Modular monolith Java, 4 plane: **command** (dashboard/operator) · **delivery**
 
 ## 3. Công nghệ
 
-Java 24 (Maven 3.10) · `Socket`/`ServerSocket`/`SSLSocket`/`SSLServerSocket` · `DatagramSocket`/`MulticastSocket` · `ExecutorService`/virtual threads · SQLite WAL (`sqlite-jdbc`) · Jackson (JSON) · Argon2id (`argon2-jvm`) · JavaFX 24 · Three.js + Vite (Node 26) · JUnit 5.
+Java 24 (Maven 3.10) · `Socket`/`ServerSocket`/`SSLSocket`/`SSLServerSocket` · `DatagramSocket`/`MulticastSocket` · `ObjectOutputStream`/`ObjectInputFilter` · Java RMI · `ExecutorService`/virtual threads · Ed25519 (JDK) · JDK `HttpServer` · SQLite WAL (`sqlite-jdbc`) · Jackson (JSON) · Argon2id (`argon2-jvm`) · JavaFX 24 · Three.js + Vite (Node 26) · JUnit 5.
 
 ## 4. Cấu trúc thư mục
 
@@ -117,7 +117,7 @@ brew install maven          # Java 24+ (Temurin), Maven 3.10
 ### Build + test + DB
 ```bash
 bash scripts/dev.sh            # mvn -DskipTests package
-bash scripts/test.sh           # mvn test  (361 test Java)
+bash scripts/test.sh           # mvn test  (399 test Java)
 bash scripts/initdb.sh         # tạo aegis.db: 26 bảng, foreign_key_check sạch
 ```
 
@@ -142,9 +142,9 @@ mvn -q -pl aegis-server dependency:build-classpath -Dmdep.outputFile=cp.txt
 # Lưu ý: cp.txt nằm trong aegis-server/ (module dir). Phải kèm target/classes của
 # các module anh em trong working tree — jar aegis-* cài trong ~/.m2 có thể CŨ
 # (thiếu class mới → NoClassDefFoundError khi client kết nối).
-java -cp "aegis-server/target/classes:aegis-core/target/classes:aegis-persistence/target/classes:aegis-protocol/target/classes:$(cat aegis-server/cp.txt)" \
+java -cp "aegis-server/target/classes:aegis-core/target/classes:aegis-persistence/target/classes:aegis-protocol/target/classes:aegis-network-lab/target/classes:$(cat aegis-server/cp.txt)" \
   aegis.server.ServerMain --db aegis.db --keystore certs/aegis-server.p12 --storepass aegis-demo
-# TLS :9443 · WS status :9444
+# TLS :9443 · WS status :9444 · RMI :9446 · HTTP :9447 · multicast/discovery bật
 # tùy chọn: --tls-port --ws-port --building --devices-per-zone --no-seed --heartbeat-ms --retry-base-ms
 #          --multicast-group --multicast-port --multicast-if --no-multicast
 #          --discovery-port --no-discovery --advertise-host --rmi-port --no-rmi
@@ -204,7 +204,7 @@ mvn -q -pl aegis-network-lab compile exec:java \
 
 ## 7. Bảo mật (demo)
 
-TLS self-signed + pinned truststore (không trust-all); RBAC scope kiểm ở server; Argon2id; frame giới hạn 64 KiB; bounded writer queue 256 + slow-client eviction; requestId idempotency; audit append-only; không log secret. **Giới hạn:** chứng chỉ tự ký (không phải CA công cộng), mật khẩu demo công khai, single-node (không HA). Chi tiết: `docs/SECURITY.md` (threat model + RBAC matrix + OWASP checklist).
+TLS self-signed + pinned truststore (không trust-all); RBAC scope kiểm ở server; Argon2id; frame giới hạn 64 KiB; bounded writer queue 256 + slow-client eviction; requestId idempotency; audit append-only; không log secret; hint multicast ký Ed25519; `RATE_LIMITED` theo IP cho đăng nhập sai; lệnh duyệt/thu hồi grant do server thực thi; deserialize Java có filter (Bài 6/9). **Giới hạn:** chứng chỉ tự ký (không phải CA công cộng), mật khẩu demo công khai, single-node (không HA). Chi tiết: `docs/SECURITY.md` (threat model + RBAC matrix + OWASP checklist).
 
 ## 8. Tài liệu
 
@@ -225,4 +225,4 @@ TLS self-signed + pinned truststore (không trust-all); RBAC scope kiểm ở se
 
 ## 9. Học thuật
 
-Đồ án CMP180 — Lập trình mạng máy tính, HUTECH. GVHD: ThS. Nguyễn Văn Cẩn. Năm học 2025–2026. Tham khảo: giáo trình CMP180 (Bài 1–9), OASIS CAP 1.2, RFC 8085, OWASP, SQLite WAL, Three.js. Xem `docs/BAO-CAO.md` mục Tài liệu tham khảo.
+Đồ án CMP180 — Lập trình mạng máy tính, HUTECH. GVHD: ThS. Nguyễn Văn Cẩn. Năm học 2025–2026. Tham khảo: giáo trình CMP180 (Bài 1–9), OASIS CAP 1.2, RFC 8032 (Ed25519), RFC 8085, OWASP, SQLite WAL, Three.js. Xem `docs/BAO-CAO.md` mục Tài liệu tham khảo.

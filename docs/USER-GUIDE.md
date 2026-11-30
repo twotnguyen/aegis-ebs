@@ -28,7 +28,7 @@ Dừng demo bằng `Ctrl+C` tại terminal đang chạy `scripts/demo-web.sh`.
 brew install maven            # Java 24 (Temurin) + Maven 3.10
 # Node 26 + npm cho dashboard (đã có hoặc brew install node)
 bash scripts/dev.sh              # mvn -DskipTests package  → BUILD_OK
-bash scripts/test.sh             # mvn test → 361 test Java
+bash scripts/test.sh             # mvn test → 399 test Java
 bash scripts/initdb.sh           # tạo aegis.db: 26 bảng, foreign_key_check sạch
 # KHÔNG nạp seed_demo.sql vào aegis.db: hash placeholder chặn đăng nhập; server tự seed 480 device
 bash scripts/gen-server-cert.sh  # certs/aegis-server.p12 + aegis-truststore.p12 (password: aegis-demo)
@@ -38,7 +38,7 @@ bash scripts/gen-server-cert.sh  # certs/aegis-server.p12 + aegis-truststore.p12
 ```bash
 mvn -q -pl aegis-server dependency:build-classpath -Dmdep.outputFile=cp.txt
 # cp.txt nằm trong aegis-server/; kèm target/classes của module anh em (jar ~/.m2 có thể cũ)
-java -cp "aegis-server/target/classes:aegis-core/target/classes:aegis-persistence/target/classes:aegis-protocol/target/classes:$(cat aegis-server/cp.txt)" \
+java -cp "aegis-server/target/classes:aegis-core/target/classes:aegis-persistence/target/classes:aegis-protocol/target/classes:aegis-network-lab/target/classes:$(cat aegis-server/cp.txt)" \
   aegis.server.ServerMain --db aegis.db --keystore certs/aegis-server.p12 --storepass aegis-demo
 ```
 Output mong đợi:
@@ -116,6 +116,6 @@ Ba vai trò chiếu cùng lúc (chi tiết: `docs/DEMO-3ROLES.md`):
 
 - **3D twin** — dashboard Three.js: màn hình nhìn, zone đổi màu theo severity; timeline/replay, chaos, reports, delivery funnel. Không phát lệnh.
 - **Zone client** — JavaFX desktop (ví dụ `DEV-A-F05-B-01`): nhận alert đúng zone, lưu inbox bền vững, gửi `ACK_RECEIVED`; người bấm **Acknowledge** → `ACK_USER`.
-- **Admin console** — tab Admin trên dashboard: giám sát fleet/trạng thái; duyệt/chỉnh grant `PUBLISH` trong bảng `role_grants`; đọc `audit_events` qua bridge mở rộng.
+- **Admin console** — tab Admin trên dashboard: giám sát fleet/trạng thái; duyệt/thu hồi grant `PUBLISH` bằng lệnh server `ADMIN_GRANT_APPROVE`/`ADMIN_GRANT_REVOKE` (bridge chuyển qua phiên TLS của admin); đọc `audit_events` qua bridge.
 
 Tailscale: dùng được cho TCP/TLS/dashboard qua IP `100.x`; **không** dùng cho multicast Bài 8 (TTL=1, overlay L3) — dùng LAN vật lý hoặc fallback unicast (xem mục 9). Luồng demo 5 bước xem `docs/DEMO-3ROLES.md`.
