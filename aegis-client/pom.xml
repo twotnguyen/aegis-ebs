@@ -6,6 +6,7 @@
   <dependencies>
     <dependency><groupId>aegis</groupId><artifactId>aegis-protocol</artifactId></dependency>
     <dependency><groupId>aegis</groupId><artifactId>aegis-core</artifactId></dependency>
+    <dependency><groupId>aegis</groupId><artifactId>aegis-network-lab</artifactId></dependency>
     <dependency><groupId>org.openjfx</groupId><artifactId>javafx-controls</artifactId></dependency>
     <dependency><groupId>org.openjfx</groupId><artifactId>javafx-graphics</artifactId></dependency>
     <dependency><groupId>org.xerial</groupId><artifactId>sqlite-jdbc</artifactId></dependency>

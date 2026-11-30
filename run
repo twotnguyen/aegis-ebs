@@ -1,3 +1,21 @@
 #!/usr/bin/env bash
+# ./run            -> server + bridge + dashboard (scripts/demo-web.sh)
+# ./run client ... -> one JavaFX device client (scripts/demo-zone-client.sh), e.g. ./run client DEV-A-F05-A-01 auto
+# ./run rmi [...]  -> read-only RMI stats of the running server (Bài 9), needs ./run started once
 set -euo pipefail
-exec bash "$(cd "$(dirname "$0")" && pwd)/scripts/demo-web.sh" "$@"
+DIR="$(cd "$(dirname "$0")" && pwd)"
+if [ "${1:-}" = "client" ]; then
+  shift
+  exec bash "$DIR/scripts/demo-zone-client.sh" "$@"
+fi
+if [ "${1:-}" = "rmi" ]; then
+  shift
+  case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*|Windows_NT) SEP=';'; R="$(cygpath -m "$DIR")" ;;
+    *) SEP=':'; R="$DIR" ;;
+  esac
+  CP="$R/aegis-server/target/classes"
+  for m in persistence core protocol; do CP="$CP$SEP$R/aegis-$m/target/classes"; done
+  exec java -cp "$CP$SEP$(tr -d '\n' < "$DIR/aegis-server/cp.txt")" aegis.server.RmiStatsMain "$@"
+fi
+exec bash "$DIR/scripts/demo-web.sh" "$@"

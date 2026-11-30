@@ -23,7 +23,8 @@ Server phải đang chạy và máy này cần màn hình thật (JavaFX không 
 
 Tham số (có thể bỏ qua từ trái sang phải để dùng mặc định):
   1  DEVICE_CODE          mặc định DEV-A-F05-A-01 (phải là device có thật trong server seed)
-  2  SERVER_HOST          mặc định 127.0.0.1 (Tailscale: IP tailnet của máy server)
+  2  SERVER_HOST          mặc định 127.0.0.1; "auto" = tìm server qua UDP discovery trong LAN
+                         (Tailscale: IP tailnet của máy server — Tailscale không chuyển broadcast/multicast)
   3  TLS_PORT             mặc định 9443
   4  TRUSTSTORE           mặc định certs/aegis-truststore.p12 (đường dẫn tương đối tính từ gốc repo)
   5  TRUSTSTORE_PASSWORD  mặc định aegis-demo
@@ -31,7 +32,7 @@ Tham số (có thể bỏ qua từ trái sang phải để dùng mặc định):
 
 Biến môi trường:
   DEVICE_SECRET          mặc định device-demo-secret (credential seed demo của server)
-  USER_ID                UUID user enabled cho ACK_USER (tự lấy từ aegis.db nếu có)
+  USER_ID                UUID user enabled cho ACK_USER (tự lấy từ aegis.db nếu có; bỏ trống = ACK theo device)
 
 Ví dụ:
   bash scripts/demo-zone-client.sh
@@ -64,9 +65,12 @@ if [ -z "$USER_ID" ] && [ -f "$REPO/aegis.db" ] && command -v sqlite3 >/dev/null
   USER_ID="$(sqlite3 "$REPO/aegis.db" \
     "SELECT id FROM users WHERE username='employee' LIMIT 1" 2>/dev/null || true)"
 fi
-if [ -z "$USER_ID" ]; then
-  echo "demo-zone-client: set USER_ID to an enabled server user UUID for ACK_USER" >&2
-  exit 2
+USER_ARG=""
+if [ -n "$USER_ID" ]; then
+  USER_ARG="--user-id $USER_ID"
+else
+  # client machine without the server's aegis.db (Mac<->PC demo): ACK_USER is device-level
+  echo "demo-zone-client: no USER_ID — ACK_USER will be recorded per device (no user UUID)"
 fi
 
 if [ -z "$DEVICE_CODE" ] || [ -z "$SERVER_HOST" ]; then
@@ -97,4 +101,4 @@ echo "demo-zone-client: device=$DEVICE_CODE -> tls://$SERVER_HOST:$TLS_PORT"
 echo "demo-zone-client: truststore=$TRUSTSTORE inbox=$INBOX"
 echo "demo-zone-client: SIMULATION/TRAINING ONLY — không phải báo động thật"
 
-exec mvn -pl aegis-client javafx:run -Djavafx.args="--host $SERVER_HOST --port $TLS_PORT --device-id $DEVICE_CODE --user-id $USER_ID --device-secret $DEVICE_SECRET --truststore $TRUSTSTORE --truststore-password $TS_PASSWORD --inbox $INBOX"
+exec mvn -pl aegis-client javafx:run -Djavafx.args="--host $SERVER_HOST --port $TLS_PORT --device-id $DEVICE_CODE $USER_ARG --device-secret $DEVICE_SECRET --truststore $TRUSTSTORE --truststore-password $TS_PASSWORD --inbox $INBOX"

@@ -28,13 +28,15 @@ public final class LabMain {
       case "publish" -> publish(o);
       case "subscribe" -> subscribe(o);
       case "bench" -> bench(o);
+      case "archive-serve" -> archiveServe(o);
+      case "archive-fetch" -> archiveFetch(o);
       default -> { usage(); System.exit(1); }
     }
   }
 
   private static void usage() {
     System.out.println("""
-        AEGIS network lab (CMP180 Bài 7/8) — commands:
+        AEGIS network lab (CMP180 Bài 6/7/8) — commands:
           probe      [--group G] [--port P] [--ttl T] [--iface N]
           serve      [--discovery-port 9999] [--tls-port 9443] [--server-id aegis-lab-server]
                      [--advertise-host 127.0.0.1] [--cert-dir target/lab-certs]
@@ -47,6 +49,8 @@ public final class LabMain {
                      [--group G] [--port P] [--ttl T] [--iface N]
           bench      [--subscribers 8] [--messages 100] [--payload-bytes 512]
                      [--report-dir target/lab-report] [--group G] [--port P] [--ttl T] [--iface N]
+          archive-serve [--port 9997]               (Bài 6: ObjectOutputStream over TCP)
+          archive-fetch [--host 127.0.0.1] [--port 9997]  (ObjectInputStream + allow-list filter)
         """);
   }
 
@@ -201,6 +205,23 @@ public final class LabMain {
     CountDownLatch stop = new CountDownLatch(1);
     Runtime.getRuntime().addShutdownHook(new Thread(() -> { bus.close(); try { tls.close(); } catch (Exception ignore) { } stop.countDown(); }));
     stop.await();
+  }
+
+  private static void archiveServe(Map<String, String> o) throws Exception {
+    List<AlertContent> demo = List.of(
+        new AlertContent("ARCH-1", 1, "SIMULATION — fire drill", "Leave by stair B.", "CRITICAL", "2026-12-01T08:00:00Z"),
+        new AlertContent("ARCH-2", 2, "SIMULATION — gas check", "Floor 5 only.", "WARNING", "2026-12-01T08:05:00Z"));
+    try (java.net.ServerSocket s = AlertArchive.serve(intOpt(o, "port", 9997), () -> demo)) {
+      System.out.println("[archive] serving " + demo.size() + " serialized AlertContent on tcp :" + s.getLocalPort()
+          + " — Ctrl-C to stop");
+      new CountDownLatch(1).await();
+    }
+  }
+
+  private static void archiveFetch(Map<String, String> o) throws Exception {
+    List<AlertContent> got = AlertArchive.fetch(o.getOrDefault("host", "127.0.0.1"), intOpt(o, "port", 9997), 3000);
+    System.out.println("[archive] deserialized " + got.size() + " objects (filter: " + AlertArchive.FILTER + ")");
+    got.forEach(a -> System.out.println("  " + a));
   }
 
   private static void bench(Map<String, String> o) throws Exception {

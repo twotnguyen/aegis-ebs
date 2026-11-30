@@ -44,6 +44,8 @@ CREATE TABLE audit_events (id TEXT PRIMARY KEY, occurred_at TEXT NOT NULL,
                            payload_json TEXT);
 """
 TS = "2026-01-01T00:00:00.000000000Z"
+FRAMES = []          # (type, payload) the bridge sent over the admin TLS session
+SERVER_DOWN = False
 
 
 def seed(db_path):
@@ -96,9 +98,24 @@ def fake_ebsp_module(db_path):
                 raise PermissionError("auth rejected")
             self.role = row[1]
             self.user_id = row[0]
+            self.closed = False
+            FRAMES.clear()
+
+        def command(self, msg_type, payload, timeout=15):
+            # Grant rules are the Java server's job (AdminCommandsIntegrationTest);
+            # here we only check what the bridge forwards and how it maps replies.
+            FRAMES.append((msg_type, dict(payload)))
+            if SERVER_DOWN:
+                raise ConnectionError("server gone")
+            if payload.get("username") == "employee":
+                return {"ok": False, "code": "BAD_REQUEST", "message": "role cannot publish"}
+            grant = {"grantId": payload.get("grantId", "G-NEW"), "username": "alice",
+                     "role": "SECURITY_OPERATOR", "buildingId": payload.get("buildingId", "B-1"),
+                     "floorId": None, "scope": "PUBLISH", "grantedAt": TS}
+            return {"ok": True, "duplicate": False, "auditId": "AUD-1", "grant": grant}
 
         def close(self):
-            pass
+            self.closed = True
 
     module = types.ModuleType("ebsp")
     module.Operator = BoundOperator
@@ -222,7 +239,7 @@ class AdminBridgeTest(unittest.TestCase):
             self.assertEqual(401, status, (username, result))
             self.assert_clean(result)
 
-    def test_04_authenticated_reads_and_actor_from_session(self):
+    def test_04_authenticated_reads_and_approve_is_a_server_command(self):
         token = self.login()
         status, result = self.req("GET", "/api/admin/overview", token=token)
         self.assertEqual(200, status, result)
@@ -232,62 +249,47 @@ class AdminBridgeTest(unittest.TestCase):
             "username": "alice", "buildingId": "B-1", "operator": "alice",
         }, token=token)
         self.assertEqual(200, status, result)
-        con = sqlite3.connect(str(self.db))
-        try:
-            event = con.execute(
-                "SELECT actor_id FROM audit_events WHERE id=?",
-                (result["auditId"],)).fetchone()
-            self.assertEqual("U-ADMIN", event[0])
-        finally:
-            con.close()
+        # the actor comes from the authenticated TLS session, never from the body
+        self.assertEqual([("ADMIN_GRANT_APPROVE", {"username": "alice", "buildingId": "B-1"})],
+                         FRAMES)
+        self.assertEqual("G-NEW", result["grant"]["id"])
+        self.assertEqual("B-1", result["grant"]["building_id"])
+        self.assertEqual("AUD-1", result["auditId"])
+        # the bridge itself no longer writes role_grants
+        self.assertEqual(1, self.bridge.admin_overview()["counts"]["roleGrants"])
 
-    def test_05_view_scope_rejected(self):
+    def test_05_non_admin_login_rejected(self):
+        status, result = self.req("POST", "/api/admin/login",
+                                  {"username": "alice", "password": "alice-pass"})
+        self.assertEqual(401, status, result)
+
+    def test_06_server_rejection_is_400(self):
         token = self.login()
-        before = self.bridge.admin_overview()["counts"]["roleGrants"]
         status, result = self.req("POST", "/api/admin/grants/approve", {
-            "username": "alice", "buildingId": "B-1", "scope": "VIEW",
+            "username": "employee", "buildingId": "B-1", "scope": "PUBLISH",
         }, token=token)
         self.assertEqual(400, status, result)
-        self.assertEqual(before, self.bridge.admin_overview()["counts"]["roleGrants"])
+        self.assertEqual("PUBLISH", FRAMES[-1][1]["scope"])
 
-    def test_06_floor_scoped_seops_rejected(self):
+    def test_07_revoke_forwards_grant_id(self):
         token = self.login()
-        status, result = self.req("POST", "/api/admin/grants/approve", {
-            "username": "alice", "buildingId": "B-1", "floorId": "F-1-1",
-        }, token=token)
-        self.assertEqual(400, status, result)
-        status, result = self.req("POST", "/api/admin/grants/approve", {
-            "username": "alice", "buildingId": "B-1",
-        }, token=token)
-        self.assertEqual(200, status, result)
-
-    def test_07_duplicate_approve_is_idempotent(self):
-        token = self.login()
-        body = {"username": "alice", "buildingId": "B-1"}
-        first = self.req("POST", "/api/admin/grants/approve", body, token=token)[1]
-        before = self.bridge.admin_overview()["counts"]
-        second = self.req("POST", "/api/admin/grants/approve", body, token=token)[1]
-        self.assertTrue(second.get("duplicate"))
-        self.assertEqual(first["grant"]["id"], second["grant"]["id"])
-        self.assertEqual(before, self.bridge.admin_overview()["counts"])
-
-    def test_08_revoke_deletes_grant_and_audits(self):
-        token = self.login()
-        created = self.bridge.admin_grant_approve({
-            "username": "alice", "buildingId": "B-1"}, "U-ADMIN")
-        grant_id = created["grant"]["id"]
         status, result = self.req("POST", "/api/admin/grants/revoke",
-                                  {"grantId": grant_id}, token=token)
+                                  {"grantId": "G-SEED"}, token=token)
         self.assertEqual(200, status, result)
-        con = sqlite3.connect(str(self.db))
+        self.assertEqual([("ADMIN_GRANT_REVOKE", {"grantId": "G-SEED"})], FRAMES)
+        self.assertEqual("G-SEED", result["revoked"])
+
+    def test_08_lost_server_connection_ends_the_session(self):
+        global SERVER_DOWN
+        token = self.login()
+        SERVER_DOWN = True
         try:
-            self.assertIsNone(con.execute(
-                "SELECT 1 FROM role_grants WHERE id=?", (grant_id,)).fetchone())
-            event = con.execute("SELECT actor_id FROM audit_events WHERE id=?",
-                                (result["auditId"],)).fetchone()
-            self.assertEqual("U-ADMIN", event[0])
+            status, _ = self.req("POST", "/api/admin/grants/revoke",
+                                 {"grantId": "G-SEED"}, token=token)
+            self.assertEqual(400, status)
         finally:
-            con.close()
+            SERVER_DOWN = False
+        self.assertEqual(401, self.req("GET", "/api/admin/overview", token=token)[0])
 
     def test_09_audit_filters_and_scrub(self):
         token = self.login()

@@ -16,6 +16,8 @@ import java.util.concurrent.CountDownLatch;
  *
  * Options: --db --keystore --storepass --tls-port --ws-port --building
  *          --devices-per-zone --no-seed --heartbeat-ms --retry-base-ms
+ *          --multicast-group --multicast-port --multicast-if --no-multicast
+ *          --discovery-port --no-discovery --advertise-host --rmi-port --no-rmi
  */
 public final class ServerMain {
 
@@ -31,6 +33,12 @@ public final class ServerMain {
     boolean seed = true;
     long heartbeatMs = 10_000;
     long retryBaseMs = 3_000;
+    String mcastGroup = "239.10.10.10";
+    int mcastPort = 9998;
+    String mcastIf = null;
+    int discoveryPort = 9999;
+    String advertiseHost = null;
+    int rmiPort = 9446;
 
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
@@ -44,6 +52,15 @@ public final class ServerMain {
         case "--no-seed" -> seed = false;
         case "--heartbeat-ms" -> heartbeatMs = Long.parseLong(args[++i]);
         case "--retry-base-ms" -> retryBaseMs = Long.parseLong(args[++i]);
+        case "--multicast-group" -> mcastGroup = args[++i];
+        case "--multicast-port" -> mcastPort = Integer.parseInt(args[++i]);
+        case "--multicast-if" -> mcastIf = args[++i];
+        case "--no-multicast" -> mcastGroup = null;
+        case "--discovery-port" -> discoveryPort = Integer.parseInt(args[++i]);
+        case "--no-discovery" -> discoveryPort = -1;
+        case "--advertise-host" -> advertiseHost = args[++i];
+        case "--rmi-port" -> rmiPort = Integer.parseInt(args[++i]);
+        case "--no-rmi" -> rmiPort = -1;
         default -> {
           System.err.println("unknown option: " + args[i]);
           System.exit(2);
@@ -60,6 +77,9 @@ public final class ServerMain {
         .tlsPort(tlsPort).wsPort(wsPort).buildingId(building)
         .devicesPerZone(devicesPerZone).seedDemo(seed)
         .heartbeat(heartbeatMs, 3).retry(retryBaseMs, 3)
+        .multicast(mcastGroup, mcastPort, mcastIf)
+        .discovery(discoveryPort, advertiseHost)
+        .rmi(rmiPort)
         .build();
 
     AegisServer server = new AegisServer(config);
@@ -74,6 +94,12 @@ public final class ServerMain {
     System.out.println("  EBSP/2.0 TLS : localhost:" + server.tlsPort());
     System.out.println("  status feed  : ws://localhost:" + server.wsPort() + "/ (status/1)");
     System.out.println("  database     : " + db.toAbsolutePath());
+    System.out.println("  multicast    : " + (mcastGroup == null ? "off"
+        : mcastGroup + ":" + mcastPort + " (ALERT_HINT, ttl=1)"));
+    System.out.println("  discovery    : " + (server.discoveryPort() < 0 ? "off"
+        : "udp :" + server.discoveryPort()));
+    System.out.println("  rmi stats    : " + (server.rmiPort() < 0 ? "off"
+        : "rmi://127.0.0.1:" + server.rmiPort() + "/" + EbsStatsService.NAME + " (read-only)"));
     if (seed) {
       System.out.println("  demo operators: admin/admin-demo-secret (SYSTEM_ADMIN),");
       System.out.println("    secops/secops-demo-secret (building), floor7/floor7-demo-secret (floor 7)");

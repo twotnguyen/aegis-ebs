@@ -15,10 +15,18 @@ import aegis.persistence.UserRepo;
 import aegis.protocol.Envelope;
 import aegis.protocol.Priority;
 import aegis.protocol.Protocol;
+import aegis.networklab.AlertHint;
+import aegis.networklab.DiscoveryServer;
+import aegis.networklab.MulticastConfig;
+import aegis.networklab.MulticastHintPublisher;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.net.NetworkInterface;
 import java.time.Clock;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -50,6 +58,9 @@ public final class AegisServer implements AutoCloseable {
   private final ServerStore store;
   private final AuditService audit;
   private volatile boolean started = false;
+  private volatile MulticastHintPublisher hints;
+  private volatile DiscoveryServer discovery;
+  private final EbsStatsServer rmiStats;
 
   public AegisServer(ServerConfig config) throws Exception {
     this.config = config;
@@ -70,6 +81,7 @@ public final class AegisServer implements AutoCloseable {
       store.seedWorld(config.buildingId(), config.devicesPerZone(), hasher);
     }
     this.audit = new AuditService(auditRepo);
+    this.rmiStats = new EbsStatsServer(config, sessions, store, auditRepo, this::hintsSent);
     this.status = new StatusFeedService(config.buildingId(), store, alerts, sessions, metrics, clock);
     status.init();
 
@@ -93,12 +105,14 @@ public final class AegisServer implements AutoCloseable {
     TargetResolver targets = TargetResolver.of(store.deviceLocations());
     AlertService alertService = new AlertService(alerts, deliveries, store, publisher, engine,
         targets, audit, metrics, status, clock);
+    alertService.setHintSink(this::sendHint);
     IncidentService incidents = new IncidentService(store, audit, sessions, clock);
     SyncService sync = new SyncService(store, engine, clock);
     AuthService auth = new AuthService(users, devices, hasher);
     RbacService rbac = new RbacService(grantRepo);
     MessageRouter router = new MessageRouter(config, auth, rbac, alertService, incidents, sync,
-        engine, sessions, store, alerts, deliveries, users, audit, status, clock);
+        engine, sessions, store, alerts, deliveries, users, audit, status, clock,
+        new AdminService(db, clock));
 
     this.gateway = new TlsGateway(config, sessions, router, ioExecutor, clock, audit, metrics, status);
     this.feedServer = new StatusFeedServer(config.wsPort(), status, ioExecutor);
@@ -115,6 +129,15 @@ public final class AegisServer implements AutoCloseable {
     }
     feedServer.start();
     gateway.start();
+    startUdpChannels();
+    if (config.rmiEnabled()) {
+      try {
+        LOG.info("RMI stats (read-only) on rmi://127.0.0.1:{}/{}", rmiStats.start(config.rmiPort()),
+            EbsStatsService.NAME);
+      } catch (Exception e) {
+        LOG.warn("RMI stats disabled: {}", e.toString()); // management view only, never fatal
+      }
+    }
 
     long hb = config.heartbeatIntervalMs();
     timers.scheduleAtFixedRate(this::sweepHeartbeats, hb, hb, TimeUnit.MILLISECONDS);
@@ -127,6 +150,68 @@ public final class AegisServer implements AutoCloseable {
     LOG.info("aegis-server up: TLS {} WS {} building {} db {}",
         gateway.port(), feedServer.port(), config.buildingId(), config.dbFile());
   }
+
+  /**
+   * Bài 7 + Bài 8 on the main path: UDP discovery lets clients find the TLS endpoint, and every
+   * committed publish/update emits ONE multicast ALERT_HINT so clients wake up and SYNC over TLS
+   * at once. Both are advisory: a LAN that blocks UDP only loses speed, never an alert (TLS push
+   * + ACK/retry still deliver), so a failure here is logged, not fatal.
+   */
+  private void startUdpChannels() {
+    if (config.multicastEnabled()) {
+      try {
+        hints = new MulticastHintPublisher(new MulticastConfig(config.multicastGroup(),
+            config.multicastPort(), 1, config.multicastInterface(), true));
+        LOG.info("multicast ALERT_HINT on {}:{} (ttl=1, if={})", config.multicastGroup(),
+            config.multicastPort(), config.multicastInterface() == null ? "default" : config.multicastInterface());
+      } catch (Exception e) {
+        LOG.warn("multicast hints disabled: {}", e.toString());
+      }
+    }
+    if (config.discoveryEnabled()) {
+      try {
+        String host = config.advertiseHost() != null ? config.advertiseHost() : detectLanAddress();
+        discovery = new DiscoveryServer(new DiscoveryServer.Config(config.discoveryPort(), host,
+            gateway.port(), config.buildingId()));
+        discovery.start();
+        LOG.info("UDP discovery on :{} advertising {}:{}", discovery.port(), host, gateway.port());
+      } catch (Exception e) {
+        LOG.warn("UDP discovery disabled: {}", e.toString());
+      }
+    }
+  }
+
+  private void sendHint(String alertId, int revision) {
+    MulticastHintPublisher p = hints;
+    if (p == null) return;
+    try {
+      p.publish(new AlertHint(alertId, revision, config.buildingId()));
+    } catch (Exception e) {
+      LOG.warn("multicast hint send failed alertId={}: {}", alertId, e.toString());
+    }
+  }
+
+  /** First up, non-virtual, site-local IPv4 (skips loopback, utun/Tailscale, bridges); else loopback. */
+  static String detectLanAddress() {
+    try {
+      for (NetworkInterface ni : Collections.list(NetworkInterface.getNetworkInterfaces())) {
+        String name = ni.getName().toLowerCase();
+        if (!ni.isUp() || ni.isLoopback() || ni.isVirtual() || name.startsWith("utun")
+            || name.startsWith("bridge") || name.startsWith("vmnet") || name.startsWith("docker")
+            || ni.getDisplayName().toLowerCase().contains("virtual")) continue;
+        for (InetAddress a : Collections.list(ni.getInetAddresses())) {
+          if (a instanceof Inet4Address && a.isSiteLocalAddress()) return a.getHostAddress();
+        }
+      }
+    } catch (Exception e) {
+      LOG.warn("LAN address detection failed: {}", e.toString());
+    }
+    return "127.0.0.1";
+  }
+
+  public long hintsSent() { MulticastHintPublisher p = hints; return p == null ? 0 : p.packetsSent(); }
+  public int rmiPort() { return config.rmiEnabled() ? rmiStats.port() : -1; }
+  public int discoveryPort() { DiscoveryServer d = discovery; return d == null ? -1 : d.port(); }
 
   private void sweepHeartbeats() {
     try {
@@ -201,6 +286,9 @@ public final class AegisServer implements AutoCloseable {
     started = false;
     gateway.stop();
     feedServer.stop();
+    rmiStats.stop();
+    if (discovery != null) discovery.close();
+    if (hints != null) hints.close();
     engine.shutdown();
     timers.shutdownNow();
     ioExecutor.shutdown();

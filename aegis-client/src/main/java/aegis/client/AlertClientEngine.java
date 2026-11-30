@@ -426,7 +426,7 @@ public final class AlertClientEngine implements AutoCloseable {
     p.put("deliveryId", deliveryId);
     p.put("revision", revision);
     p.put("deviceId", wireDeviceId());
-    p.put("userId", userId);
+    if (userId != null && !userId.isBlank()) p.put("userId", userId); // blank = device-level ack (server-optional)
     p.put("action", "ACKNOWLEDGE");
     String messageId = "msg-" + UUID.randomUUID();
     CompletableFuture<JsonNode> result = new CompletableFuture<>();

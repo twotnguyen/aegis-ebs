@@ -30,7 +30,13 @@ public record ServerConfig(
     int argon2MemoryKib,
     int argon2Parallelism,
     long preAuthTimeoutMs,
-    int maxConnections) {
+    int maxConnections,
+    String multicastGroup,
+    int multicastPort,
+    String multicastInterface,
+    int discoveryPort,
+    String advertiseHost,
+    int rmiPort) {
 
   public ServerConfig {
     Objects.requireNonNull(dbFile, "dbFile");
@@ -46,7 +52,19 @@ public record ServerConfig(
     if (devicesPerZone < 0) throw new IllegalArgumentException("devicesPerZone >= 0");
     if (preAuthTimeoutMs <= 0) throw new IllegalArgumentException("preAuthTimeoutMs > 0");
     if (maxConnections < 1) throw new IllegalArgumentException("maxConnections >= 1");
+    if (multicastPort < 1 || multicastPort > 65535) throw new IllegalArgumentException("multicastPort 1..65535");
+    if (discoveryPort < -1 || discoveryPort > 65535) throw new IllegalArgumentException("discoveryPort -1..65535");
+    if (rmiPort < -1 || rmiPort > 65535) throw new IllegalArgumentException("rmiPort -1..65535");
   }
+
+  /** Multicast ALERT_HINT wake-up channel (Bài 8); null group = disabled. */
+  public boolean multicastEnabled() { return multicastGroup != null; }
+
+  /** UDP discovery responder (Bài 7); -1 = disabled. */
+  public boolean discoveryEnabled() { return discoveryPort >= 0; }
+
+  /** Read-only RMI stats service (Bài 9), loopback only; -1 = disabled. */
+  public boolean rmiEnabled() { return rmiPort >= 0; }
 
   public static Builder builder(Path dbFile, Path keystore, String keystorePassword) {
     return new Builder(dbFile, keystore, keystorePassword);
@@ -72,6 +90,13 @@ public record ServerConfig(
     private int argon2Parallelism = 1;
     private long preAuthTimeoutMs = 10_000;
     private int maxConnections = 512;
+    // off by default so unit/integration tests never touch the LAN; ServerMain turns them on
+    private String multicastGroup = null;
+    private int multicastPort = 9998;
+    private String multicastInterface = null;
+    private int discoveryPort = -1;
+    private String advertiseHost = null;
+    private int rmiPort = -1;
 
     private Builder(Path dbFile, Path keystore, String keystorePassword) {
       this.dbFile = dbFile;
@@ -100,12 +125,24 @@ public record ServerConfig(
     public Builder preAuthTimeoutMs(long v) { this.preAuthTimeoutMs = v; return this; }
     /** Hard cap on concurrent TLS sessions, pre-auth included (S-07). */
     public Builder maxConnections(int v) { this.maxConnections = v; return this; }
+    /** Enable multicast hints on group:port, optionally pinned to a NIC name (null = default route). */
+    public Builder multicast(String group, int port, String interfaceName) {
+      this.multicastGroup = group; this.multicastPort = port; this.multicastInterface = interfaceName;
+      return this;
+    }
+    /** Enable UDP discovery on this port (0 = ephemeral); advertiseHost null = auto-detect LAN IPv4. */
+    /** Enable the RMI stats registry on this loopback port (0 = ephemeral, -1 = off). */
+    public Builder rmi(int port) { this.rmiPort = port; return this; }
+    public Builder discovery(int port, String advertiseHost) {
+      this.discoveryPort = port; this.advertiseHost = advertiseHost; return this;
+    }
 
     public ServerConfig build() {
       return new ServerConfig(tlsPort, wsPort, dbFile, keystore, keystorePassword, buildingId,
           heartbeatIntervalMs, heartbeatMaxMissed, retryBaseDelayMs, maxRetries,
           writerQueueCapacity, statusBatchMs, seedDemo, devicesPerZone,
-          argon2Iterations, argon2MemoryKib, argon2Parallelism, preAuthTimeoutMs, maxConnections);
+          argon2Iterations, argon2MemoryKib, argon2Parallelism, preAuthTimeoutMs, maxConnections,
+          multicastGroup, multicastPort, multicastInterface, discoveryPort, advertiseHost, rmiPort);
     }
   }
 }

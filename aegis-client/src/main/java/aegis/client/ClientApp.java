@@ -1,5 +1,8 @@
 package aegis.client;
 
+import aegis.networklab.DiscoveryClient;
+import aegis.networklab.MulticastConfig;
+import aegis.networklab.MulticastHintSubscriber;
 import javafx.application.Application;
 import javafx.application.Platform;
 import javafx.beans.property.BooleanProperty;
@@ -28,6 +31,8 @@ import javafx.stage.Stage;
 import java.awt.Toolkit;
 import java.nio.file.Path;
 import java.time.Clock;
+import java.time.LocalTime;
+import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Random;
 
@@ -75,11 +80,16 @@ public class ClientApp extends Application {
   private Label statusLabel;
   private CheckBox soundBox;
   private TableView<AlertRow> table;
+  private Label channelLabel;
+  private MulticastWakeup wakeup;
+  private MulticastHintSubscriber hintSubscriber;
+  private String discoveryNote = "";
 
   @Override
   public void start(Stage stage) {
     List<String> raw = getParameters().getRaw();
     cfg = ClientConfig.fromArgs(raw.toArray(new String[0]));
+    if (cfg.autoDiscover()) cfg = discover(cfg);
     System.out.println("AEGIS client (SIMULATION/TRAINING) device=" + cfg.deviceId()
         + " target=" + cfg.host() + ":" + cfg.port() + " inbox=" + cfg.inboxDb());
     inbox = new InboxStore(cfg.inboxDb(), cfg.deviceId());
@@ -95,6 +105,9 @@ public class ClientApp extends Application {
 
     statusLabel = new Label("State: NEW — " + cfg.deviceId() + " → " + cfg.host() + ":" + cfg.port());
     statusLabel.setStyle("-fx-padding:6 12 6 12;-fx-font-size:13;");
+    channelLabel = new Label();
+    channelLabel.setStyle("-fx-padding:0 12 6 12;-fx-font-size:12;-fx-text-fill:#455a64;");
+    startMulticastWakeup();
 
     table = new TableView<>(rows);
     table.getSelectionModel().setSelectionMode(SelectionMode.SINGLE);
@@ -129,7 +142,7 @@ public class ClientApp extends Application {
 
     VBox center = new VBox(table);
     BorderPane root = new BorderPane();
-    VBox top = new VBox(banner, statusLabel);
+    VBox top = new VBox(banner, statusLabel, channelLabel);
     root.setTop(top);
     root.setCenter(center);
     root.setBottom(buttons);
@@ -151,8 +164,46 @@ public class ClientApp extends Application {
   }
 
   private void shutdown() {
+    if (hintSubscriber != null) hintSubscriber.close();
     if (engine != null) engine.close();
     if (inbox != null) inbox.close();
+  }
+
+  /** Bài 7: broadcast DISCOVER_EBS; the reply is untrusted until the pinned TLS handshake succeeds. */
+  private ClientConfig discover(ClientConfig c) {
+    try {
+      DiscoveryClient.UntrustedEndpoint ep = new DiscoveryClient(
+          new DiscoveryClient.Config("255.255.255.255", c.discoveryPort(), 2000, null)).discoverUntrusted();
+      discoveryNote = " (found by UDP discovery: " + ep.serverId() + ")";
+      System.out.println("[client] discovered " + ep.serverId() + " at " + ep.serverHost() + ":" + ep.tlsPort());
+      return c.withEndpoint(ep.serverHost(), ep.tlsPort());
+    } catch (Exception e) {
+      discoveryNote = " (UDP discovery failed, using localhost: " + e.getMessage() + ")";
+      System.out.println("[client] discovery failed: " + e.getMessage());
+      return c.withEndpoint("localhost", c.port());
+    }
+  }
+
+  /** Bài 8: join the hint group; each hint for an unseen revision triggers a TLS SYNC. */
+  private void startMulticastWakeup() {
+    if (!cfg.multicastEnabled()) {
+      channelLabel.setText("Fast channel: multicast off — alerts arrive by TLS push" + discoveryNote);
+      return;
+    }
+    String where = cfg.multicastGroup() + ":" + cfg.multicastPort();
+    wakeup = new MulticastWakeup(inbox::knownRevisions, () -> engine.requestSync(),
+        hint -> Platform.runLater(() -> channelLabel.setText("Fast channel: multicast " + where
+            + " — hints " + wakeup.hintsReceived() + ", SYNC woken " + wakeup.syncsTriggered()
+            + " — last " + hint.alertId() + " rev " + hint.revision() + " at "
+            + LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss")) + discoveryNote)));
+    try {
+      hintSubscriber = new MulticastHintSubscriber(new MulticastConfig(cfg.multicastGroup(),
+          cfg.multicastPort(), 1, cfg.multicastInterface(), true), wakeup);
+      channelLabel.setText("Fast channel: multicast " + where + " joined — waiting for hints" + discoveryNote);
+    } catch (Exception e) {
+      channelLabel.setText("Fast channel: multicast unavailable (" + e.getMessage()
+          + ") — TLS push still delivers" + discoveryNote);
+    }
   }
 
   private void reloadFromInbox() {
