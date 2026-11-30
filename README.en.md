@@ -45,10 +45,10 @@ Java modular monolith with 4 planes: **command** (dashboard/operator) · **deliv
 | `aegis-server` | TLS gateway, auth/RBAC, incident/alert, fanout, ACK/retry, sync, recovery, audit/metrics, WS status | 95 |
 | `aegis-client` | JavaFX desktop, durable inbox, two-layer ACK, reconnect, popup | 56 |
 | `aegis-simulator` | Headless 100-agent smoke (200 alerts), accepts 1–1000 agents | 20 |
-| `aegis-network-lab` | UDP discovery + trust gate, multicast ALERT_HINT, TCP vs multicast benchmark | 38 |
+| `aegis-network-lab` | UDP discovery + trust gate, multicast ALERT_HINT, TCP vs multicast benchmark | 41 |
 | `aegis-dashboard` | Web Vite + Three.js 3D twin, timeline/chaos/reports/funnel, VI/EN i18n (Node) | 22 (16 logic + 6 i18n) |
 
-**Current total: 401 Java tests (0 failures/errors) + 22 dashboard tests = 423** (from the latest surefire XML and `npm test`; the archived `docs/evidence/verify/` capture recorded 347 Java / 20 dashboard from an earlier run — see `docs/BUILD.md`). Ports: TLS `9443` · status WS `9444` · Operator bridge `9445` · RMI stats `9446` (loopback) · HTTP CAP/metrics `9447` · UDP discovery `9999` · multicast `239.10.10.10:9998` · Vite `5173`.
+**Current total: 404 Java tests (0 failures/errors) + 22 dashboard tests = 426** (from the latest surefire XML and `npm test`; the archived `docs/evidence/verify/` capture recorded 347 Java / 20 dashboard from an earlier run — see `docs/BUILD.md`). Ports: TLS `9443` · status WS `9444` · Operator bridge `9445` · RMI stats `9446` (loopback) · HTTP CAP/metrics `9447` · UDP discovery `9999` · multicast `239.10.10.10:9998` · Vite `5173`.
 
 ## 3. Technology
 
@@ -117,7 +117,7 @@ brew install maven          # Java 24+ (Temurin), Maven 3.10
 ### Build + test + DB
 ```bash
 bash scripts/dev.sh            # mvn -DskipTests package
-bash scripts/test.sh           # mvn test  (401 Java tests)
+bash scripts/test.sh           # mvn test  (404 Java tests)
 bash scripts/initdb.sh         # creates aegis.db: 26 tables, clean foreign_key_check
 ```
 

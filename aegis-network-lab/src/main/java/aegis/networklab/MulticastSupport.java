@@ -1,6 +1,7 @@
 package aegis.networklab;
 
 import java.net.DatagramPacket;
+import java.net.DatagramSocket;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.MulticastSocket;
@@ -24,6 +25,30 @@ public final class MulticastSupport {
   private static final int PROBE_TIMEOUT_MS = 800;
 
   private MulticastSupport() {}
+
+  /**
+   * Name of the interface this host uses to reach {@code host} (Bài 4: routing table via a
+   * connected UDP socket, no packet sent), or null for loopback/unresolvable = OS default.
+   * The OS default multicast interface is the lowest-metric one, which on a PC with VPN adapters
+   * (Radmin, Tailscale...) is the VPN, not the LAN the server is on.
+   */
+  public static String interfaceToward(String host) {
+    try {
+      InetAddress target = InetAddress.getByName(host);
+      InetAddress local = target;
+      if (NetworkInterface.getByInetAddress(target) == null) { // not one of our own addresses
+        try (DatagramSocket s = new DatagramSocket()) {
+          s.connect(target, 9);
+          local = s.getLocalAddress();
+        }
+      }
+      if (local.isLoopbackAddress() || local.isAnyLocalAddress()) return null;
+      NetworkInterface ni = NetworkInterface.getByInetAddress(local);
+      return ni == null ? null : ni.getName();
+    } catch (Exception e) {
+      return null;
+    }
+  }
 
   public static ProbeResult probe(MulticastConfig cfg) {
     String ifLabel = cfg.interfaceName() == null ? "default" : cfg.interfaceName();

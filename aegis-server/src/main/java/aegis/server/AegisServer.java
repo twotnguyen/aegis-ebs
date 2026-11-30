@@ -19,9 +19,11 @@ import aegis.networklab.DiscoveryServer;
 import aegis.networklab.HintSigner;
 import aegis.networklab.MulticastConfig;
 import aegis.networklab.MulticastHintPublisher;
+import aegis.networklab.MulticastSupport;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.IOException;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.NetworkInterface;
@@ -168,19 +170,31 @@ public final class AegisServer implements AutoCloseable {
    * + ACK/retry still deliver), so a failure here is logged, not fatal.
    */
   private void startUdpChannels() {
+    String host = config.advertiseHost() != null ? config.advertiseHost() : detectLanAddress();
     if (config.multicastEnabled()) {
       try {
-        hints = new MulticastHintPublisher(new MulticastConfig(config.multicastGroup(),
-            config.multicastPort(), 1, config.multicastInterface(), true));
+        // send hints out of the interface we advertise, not the OS default (a VPN on some PCs)
+        String nif = config.multicastInterface() != null ? config.multicastInterface()
+            : MulticastSupport.interfaceToward(host);
+        try {
+          hints = new MulticastHintPublisher(new MulticastConfig(config.multicastGroup(),
+              config.multicastPort(), 1, nif, true));
+        } catch (IOException e) {
+          if (config.multicastInterface() != null || nif == null) throw e;
+          // e.g. Windows rejects IP_MULTICAST_IF on an adapter with IPv6 disabled: OS default
+          LOG.warn("multicast on {} failed ({}), using the OS default interface", nif, e.toString());
+          nif = null;
+          hints = new MulticastHintPublisher(new MulticastConfig(config.multicastGroup(),
+              config.multicastPort(), 1, null, true));
+        }
         LOG.info("multicast ALERT_HINT on {}:{} (ttl=1, if={})", config.multicastGroup(),
-            config.multicastPort(), config.multicastInterface() == null ? "default" : config.multicastInterface());
+            config.multicastPort(), nif == null ? "default" : nif);
       } catch (Exception e) {
         LOG.warn("multicast hints disabled: {}", e.toString());
       }
     }
     if (config.discoveryEnabled()) {
       try {
-        String host = config.advertiseHost() != null ? config.advertiseHost() : detectLanAddress();
         discovery = new DiscoveryServer(new DiscoveryServer.Config(config.discoveryPort(), host,
             gateway.port(), config.buildingId()));
         discovery.start();

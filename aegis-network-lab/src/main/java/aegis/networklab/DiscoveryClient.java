@@ -6,9 +6,14 @@ import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.InterfaceAddress;
+import java.net.NetworkInterface;
 import java.net.SocketTimeoutException;
 import java.security.SecureRandom;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HexFormat;
+import java.util.List;
 
 /**
  * Discovery client. TWO-STAGE trust model (docs/PROTOCOL.md line 11):
@@ -69,6 +74,17 @@ public final class DiscoveryClient {
     try (DatagramSocket socket = new DatagramSocket()) {
       InetAddress addr = InetAddress.getByName(cfg.host());
       socket.send(new DatagramPacket(req, req.length, addr, cfg.port()));
+      // Windows sends 255.255.255.255 out of ONE interface (lowest metric, often a VPN adapter):
+      // also hit every LAN's directed broadcast so the server's subnet always gets the request.
+      if (addr.getHostAddress().equals("255.255.255.255")) {
+        for (InetAddress b : directedBroadcasts()) {
+          try {
+            socket.send(new DatagramPacket(req, req.length, b, cfg.port()));
+          } catch (IOException ignore) {
+            // one unreachable adapter must not stop discovery on the others
+          }
+        }
+      }
       long deadline = System.nanoTime() + cfg.timeoutMillis() * 1_000_000L;
       byte[] buf = new byte[LabDatagramCodec.MAX_DATAGRAM_BYTES];
       while (true) {
@@ -99,6 +115,23 @@ public final class DiscoveryClient {
         return new UntrustedEndpoint(resp.serverHost(), resp.tlsPort(), resp.nonce(), resp.serverId());
       }
     }
+  }
+
+  /** Directed broadcast (e.g. 192.168.1.255) of every up, non-loopback IPv4 interface. */
+  static List<InetAddress> directedBroadcasts() {
+    List<InetAddress> out = new ArrayList<>();
+    try {
+      for (NetworkInterface ni : Collections.list(NetworkInterface.getNetworkInterfaces())) {
+        if (!ni.isUp() || ni.isLoopback()) continue;
+        for (InterfaceAddress ia : ni.getInterfaceAddresses()) {
+          InetAddress b = ia.getBroadcast();
+          if (b != null && !out.contains(b)) out.add(b);
+        }
+      }
+    } catch (IOException e) {
+      // no interface list: the limited broadcast already went out
+    }
+    return out;
   }
 
   /**
