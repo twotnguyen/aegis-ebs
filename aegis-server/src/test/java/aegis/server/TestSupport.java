@@ -4,6 +4,7 @@ import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLEngine;
 import javax.net.ssl.TrustManager;
 import javax.net.ssl.X509ExtendedTrustManager;
+import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.file.Path;
@@ -30,8 +31,11 @@ final class TestSupport {
 
   /** Connected loopback pair: sessionSide plays the server, peerSide plays the client. */
   static SocketPair socketPair() throws Exception {
-    try (ServerSocket ss = new ServerSocket(0)) {
-      Socket peer = new Socket("localhost", ss.getLocalPort());
+    // Bind and connect on the same loopback address: "localhost" vs a wildcard bind could hit a
+    // different listener on that port and leave accept() blocked forever (flaky hang on macOS).
+    try (ServerSocket ss = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
+      ss.setSoTimeout(10_000);
+      Socket peer = new Socket(ss.getInetAddress(), ss.getLocalPort());
       Socket session = ss.accept();
       peer.setTcpNoDelay(true);
       session.setTcpNoDelay(true);
