@@ -190,7 +190,7 @@ Language: English | Vietnamese original: docs/SLIDES.md
 - **Note:** state limitations proactively, in the spirit of NFR-018 + blueprint §0.2.
 
 ### Slide 15 — Conclusion & future work (10:40–11:15)
-- **Achieved against objectives:** self-built EBSP/2.0 over Java TCP/UDP; two-layer ACK + idempotent retry + dedup + reconnect + crash recovery; scoped RBAC + audit; 3D digital twin + chaos lab + measurement. Evidence: current verify **407 Java + 22 dashboard + 18 Python** (`docs/evidence/verify/`), 100-client benchmark, chaos C01–C05, LIVE screenshots; archived `verify-347-h1h4` (347/14) kept for history. All 4 HIGH findings of the in-depth audit were fixed (`docs/reviews/backend-depth-audit-fixes.md`).
+- **Achieved against objectives:** self-built EBSP/2.0 over Java TCP/UDP; two-layer ACK + idempotent retry + dedup + reconnect + crash recovery; scoped RBAC + audit; 3D digital twin + chaos lab + measurement. Evidence: current verify **407 Java + 22 dashboard + 19 Python** (`docs/evidence/verify/`), 100-client benchmark, chaos C01–C05, LIVE screenshots; archived `verify-347-h1h4` (347/14) kept for history. All 4 HIGH findings of the in-depth audit were fixed (`docs/reviews/backend-depth-audit-fixes.md`).
 - **Future work:** HA/active-passive; PostgreSQL when bottleneck evidence exists; IPAWS-profile CAP checks + XML signatures; per-second frame quota; floor edge relay (research); raise Argon2id parameters + real PKI; complete the gateway for wire-level security enforcement.
 - **Note:** conclude against slide 3 objectives; do not claim beyond evidence.
 
