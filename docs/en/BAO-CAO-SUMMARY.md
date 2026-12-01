@@ -66,7 +66,7 @@ All ten objectives were built and functionally verified with real evidence (`ver
 - **Single-node:** one LAN server is a single point of failure; crash recovery does not equal high availability — no new alerts are delivered while the server is down; SQLite's single writer remains a write bottleneck.
 - **LAN-scoped multicast:** group `239.10.10.10` with TTL=1 stays on the link; no router/NAT traversal; depends on switch IGMP snooping; macOS loopback needs unicast fallback. No promise for an unfamiliar venue network — fallback = unicast + recorded video.
 - **Self-signed TLS:** minimal trust model for a one-server lab; no CA, no lifecycle/revocation, hostname verification not enabled on raw SSLSocket, demo Argon2id parameters below OWASP thresholds.
-- Additional: extended measurements (mixed/200–500, CPU/RSS/WAL, real 2-machine LAN) and group identity information were not available at submission; minor codec/memory-lifecycle items are listed in §3.6.2 of the full report.
+- Additional: extended measurements (mixed/200–500, CPU/RSS/WAL, quantitative benchmark on a real 2-machine LAN) were not available at submission; the functional GUI demo on a real 2-machine LAN (Mac ↔ Windows 10, both directions, 2026-12-01) passed; minor codec/memory-lifecycle items are listed in §3.6.2 of the full report.
 
 ### 4.3 Recommendations and future work
 1. HA: active–passive cluster with leader election or floor relays; share the durable outbox across nodes using the existing idempotency contract.
