@@ -294,6 +294,34 @@ class FanoutEngineTest {
     assertEquals(d0.alertId(), push.payload().get("alertId").asText());
   }
 
+  /** One enqueue batch spanning two alerts: the per-batch alert/revision cache must not mix them up. */
+  @Test
+  void mixedAlertBatchPushesEachDeliveryWithItsOwnAlert() throws Exception {
+    engine.shutdown(); // deliveries stay PENDING until the batch below is enqueued
+    var repo = new aegis.persistence.DeviceRepo(db);
+    List<String> ids = List.of(repo.findByCode("DEV-A-F01-A-01").orElseThrow().id(),
+        repo.findByCode("DEV-A-F01-B-01").orElseThrow().id());
+    List<Delivery> batch = new ArrayList<>(publish("req-mix-a", ids).deliveries());
+    batch.addAll(publish("req-mix-b", ids).deliveries());
+    FanoutEngine reborn = newEngine();
+    reborn.start(io);
+    Dev d1 = connectDevice("DEV-A-F01-A-01");
+    Dev d2 = connectDevice("DEV-A-F01-B-01");
+    reborn.recoverEnqueue(batch);
+    java.util.Set<String> expected = new java.util.HashSet<>();
+    for (Delivery d : batch) expected.add(d.alertId() + "/" + d.id());
+    java.util.Set<String> got = new java.util.HashSet<>();
+    for (Dev dev : List.of(d1, d2)) {
+      for (int i = 0; i < 2; i++) {
+        Envelope push = readFrame(dev.peer(), 3000);
+        assertNotNull(push, "each device gets both alerts");
+        got.add(push.payload().get("alertId").asText() + "/" + push.payload().get("deliveryId").asText());
+      }
+    }
+    assertEquals(expected, got);
+    reborn.shutdown();
+  }
+
   @Test
   void recoveryScannerRebuildsEngineAfterCrash() throws Exception {
     var device = new aegis.persistence.DeviceRepo(db).findByCode("DEV-A-F02-B-01").orElseThrow();
