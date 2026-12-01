@@ -47,6 +47,8 @@ class Task2Tests(unittest.TestCase):
             conn.sock = socket.create_connection(listener.getsockname())
             conn.sock.settimeout(30)  # as connect() does: recv then waits in poll(), which close() misses
             peer, _ = listener.accept()
+            # like the real server: read until the client's FIN, then close its side
+            threading.Thread(target=lambda: (peer.recv(1), peer.close()), daemon=True).start()
             try:
                 conn._reader = threading.Thread(target=conn._read_loop, daemon=True)
                 conn._reader.start()
