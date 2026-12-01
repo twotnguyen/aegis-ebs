@@ -2,7 +2,7 @@
 
 Tài liệu này dùng khi chấm và khi bảo vệ. Mỗi bài trong giáo trình được chỉ ra **class nào hiện thực**, **test nào chứng minh** và **lệnh demo** tương ứng. Phần thứ hai liệt kê các kỹ thuật ngoài giáo trình mà hệ thống cảnh báo thật đang dùng, kèm lý do chọn.
 
-Kiểm chứng mọi dòng bên dưới bằng `mvn -o test` (406 test Java), `npm test` trong `aegis-dashboard` (22 test), và `python3 scripts/test-admin-bridge.py` / `scripts/test-task2.py`.
+Kiểm chứng mọi dòng bên dưới bằng `mvn -o test` (407 test Java), `npm test` trong `aegis-dashboard` (22 test), và `python3 scripts/test-admin-bridge.py` / `scripts/test-task2.py`.
 
 ## 1. Kiến thức cơ bản của giáo trình (phần 70%)
 

@@ -76,7 +76,7 @@ Dự án này được xây dựng bởi một **orchestrator** (agent `cmp180-t
 
 ## 8. Bằng chứng kiểm định (tính đến commit gần nhất)
 
-- 406 test Java + 22 test dashboard + 18 test Python (log `docs/evidence/verify/verify-2026-12-01.log`; 52 surefire XML lưu trữ trong `docs/evidence/verify/`); peer-review reports trong `docs/reviews/`.
+- 407 test Java + 22 test dashboard + 18 test Python (log `docs/evidence/verify/verify-2026-12-01.log`; 52 surefire XML lưu trữ trong `docs/evidence/verify/`); peer-review reports trong `docs/reviews/`.
 - Integration TLS loopback thật: auth → publish → fanout → ACK → retry → FAILED → RBAC deny → cancel tombstone → reconnect SYNC → WS snapshot/delta → heartbeat suspect → slow-client eviction → server restart recovery.
 - Multicast thật đo được: giảm ~87.5% gói / ~97.8% byte so TCP fanout (8 subscriber × 200 message).
 - Simulator fleet 100 agent: 200/200 ACK; fault injection cùng seed cho kết quả identical.

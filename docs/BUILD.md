@@ -11,7 +11,7 @@ CI chạy `mvn verify`, tạo cert + classpath, chạy test Python bridge rồi 
 | Bước | Thời gian ước tính |
 |---|---|
 | Cài JDK 24+ + Maven + Node 26 + sqlite3 | 5–10 phút |
-| `mvn -B -ntp verify` lần đầu (tải dependency + 406 test toàn reactor) | 5–10 phút |
+| `mvn -B -ntp verify` lần đầu (tải dependency + 407 test toàn reactor) | 5–10 phút |
 | `npm ci && npm test && npm run build` (dashboard, 22 test) | 1–2 phút |
 | `scripts/initdb.sh` (26 bảng) + `scripts/gen-server-cert.sh` | < 5 giây |
 | Smoke test server (seed thế giới demo 480 device) | < 1 phút |
@@ -62,7 +62,7 @@ Làm lần lượt; mỗi bước có **cổng kiểm chứng** — chỉ bướ
   ```bash
   mvn -B -ntp verify
   ```
-  **Cổng:** `BUILD SUCCESS`; **406 test Java, 0 failure/error** (bảng §3; `UnicastFallbackTest` tự skip 1 test trên máy có multicast thật, ví dụ CI Linux).
+  **Cổng:** `BUILD SUCCESS`; **407 test Java, 0 failure/error** (bảng §3; `UnicastFallbackTest` tự skip 1 test trên máy có multicast thật, ví dụ CI Linux).
   Toàn bộ test chạy headless — không cần màn hình/X server.
 - [ ] **Bước 3 — Dashboard** (~1–2 phút):
   ```bash
@@ -218,8 +218,8 @@ khi jar `~/.m2` cũ** — kết quả sẽ âm thầm lệch working tree.
 | aegis-server | `mvn -B -ntp -pl aegis-server -am test` | 96 (unit + FanoutEngine + TlsLoopbackIntegration + ServerSecurityFixes + UDP channels, admin commands, RMI, rate limit, CAP/HTTP) |
 | aegis-client | `mvn -B -ntp -pl aegis-client -am test` | 56 (AlertRecord, ClientConfig, InboxStore, AlertClientEngine, TLS smoke, MulticastWakeup chữ ký) |
 | aegis-simulator | `mvn -B -ntp -pl aegis-simulator -am test` | 20 (SimulatorConfig, FaultInjector deterministic, SimAgent, stats) |
-| aegis-network-lab | `mvn -B -ntp -pl aegis-network-lab -am test` | 42 (UDP discovery trust gate, multicast hint, benchmark, HintSigner Ed25519, AlertArchive) |
-| **Toàn reactor** | `mvn -B -ntp verify` (hoặc `bash scripts/test.sh`) | **406** (log: `docs/evidence/verify/verify-2026-12-01.log`; bản lưu trữ cũ: 347) |
+| aegis-network-lab | `mvn -B -ntp -pl aegis-network-lab -am test` | 43 (UDP discovery trust gate, multicast hint, benchmark, HintSigner Ed25519, AlertArchive) |
+| **Toàn reactor** | `mvn -B -ntp verify` (hoặc `bash scripts/test.sh`) | **407** (log: `docs/evidence/verify/verify-2026-12-01.log`; bản lưu trữ cũ: 347) |
 | aegis-dashboard | `cd aegis-dashboard && npm test` | 22 (`node --test test/logic.test.js test/i18n.test.js`) |
 | scripts (offline) | `python3 scripts/test-task2.py && python3 scripts/test-admin-bridge.py` | 17 (7 script + 10 bridge) |
 

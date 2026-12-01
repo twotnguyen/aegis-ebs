@@ -45,6 +45,32 @@ class DiscoveryNonceEchoTest {
   }
 
   @Test
+  void lostFirstRequestIsRecoveredByResend() throws Exception {
+    // regression: one dropped DISCOVER_EBS (Wi-Fi broadcast loss) made the client give up
+    try (DatagramSocket fake = new DatagramSocket(0, InetAddress.getByName("127.0.0.1"))) {
+      fake.setSoTimeout(3000);
+      Thread responder = new Thread(() -> {
+        try {
+          DatagramPacket p = new DatagramPacket(new byte[1024], 1024);
+          fake.receive(p); // first request: "lost"
+          fake.receive(p); // resend: answer it
+          byte[] data = java.util.Arrays.copyOf(p.getData(), p.getLength());
+          String nonce = codec.decodeRequest(data).nonce();
+          byte[] reply = codec.encode(new DiscoverResponse("127.0.0.1", 9443, nonce, "aegis-lab-server"));
+          fake.send(new DatagramPacket(reply, reply.length, p.getSocketAddress()));
+        } catch (Exception ignored) {
+          // the assertion below reports the failure
+        }
+      });
+      responder.start();
+      DiscoveryClient client = new DiscoveryClient(new DiscoveryClient.Config(
+          "127.0.0.1", fake.getLocalPort(), 2000, null));
+      assertEquals(NONCE, client.discoverUntrusted(NONCE).nonce());
+      responder.join(3000);
+    }
+  }
+
+  @Test
   void clientAcceptsMatchingNonce() throws Exception {
     try (DiscoveryServer server = new DiscoveryServer(new DiscoveryServer.Config(
         0, "127.0.0.1", 9443, "aegis-lab-server"))) {

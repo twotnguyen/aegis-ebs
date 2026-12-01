@@ -47,6 +47,8 @@ public final class DiscoveryClient {
   /** Stage-2 result: TLS-authenticated endpoint (pinned cert, CN==serverId, nonce echoed). */
   public record TrustedServer(String serverHost, int tlsPort, String serverId, String nonce) {}
 
+  static final int RESEND_MILLIS = 500;
+
   private final Config cfg;
   private final LabDatagramCodec codec = new LabDatagramCodec();
   private final SecureRandom random = new SecureRandom();
@@ -73,30 +75,28 @@ public final class DiscoveryClient {
     }
     try (DatagramSocket socket = new DatagramSocket()) {
       InetAddress addr = InetAddress.getByName(cfg.host());
-      socket.send(new DatagramPacket(req, req.length, addr, cfg.port()));
-      // Windows sends 255.255.255.255 out of ONE interface (lowest metric, often a VPN adapter):
-      // also hit every LAN's directed broadcast so the server's subnet always gets the request.
-      if (addr.getHostAddress().equals("255.255.255.255")) {
-        for (InetAddress b : directedBroadcasts()) {
-          try {
-            socket.send(new DatagramPacket(req, req.length, b, cfg.port()));
-          } catch (IOException ignore) {
-            // one unreachable adapter must not stop discovery on the others
-          }
-        }
-      }
+      sendRequest(socket, req, addr);
       long deadline = System.nanoTime() + cfg.timeoutMillis() * 1_000_000L;
+      // UDP broadcast has no retransmission (and Wi-Fi drops broadcasts): resend the SAME request
+      // every RESEND_MILLIS until the deadline, like DHCP, so one lost datagram is not a failure.
+      long nextResend = System.nanoTime() + RESEND_MILLIS * 1_000_000L;
       byte[] buf = new byte[LabDatagramCodec.MAX_DATAGRAM_BYTES];
       while (true) {
-        long remainMs = (deadline - System.nanoTime()) / 1_000_000L;
+        long now = System.nanoTime();
+        long remainMs = (deadline - now) / 1_000_000L;
         if (remainMs <= 0)
           throw new DiscoveryRejectedException("no DISCOVER_EBS reply within " + cfg.timeoutMillis() + "ms");
-        socket.setSoTimeout((int) Math.max(1, remainMs));
+        if (now >= nextResend) {
+          sendRequest(socket, req, addr);
+          nextResend = now + RESEND_MILLIS * 1_000_000L;
+        }
+        long waitMs = Math.min(remainMs, Math.max(1, (nextResend - now) / 1_000_000L));
+        socket.setSoTimeout((int) Math.max(1, waitMs));
         DatagramPacket packet = new DatagramPacket(buf, buf.length);
         try {
           socket.receive(packet);
         } catch (SocketTimeoutException ex) {
-          throw new DiscoveryRejectedException("no DISCOVER_EBS reply within " + cfg.timeoutMillis() + "ms", ex);
+          continue; // resend or give up at the top of the loop
         }
         byte[] data = new byte[packet.getLength()];
         System.arraycopy(packet.getData(), packet.getOffset(), data, 0, packet.getLength());
@@ -113,6 +113,21 @@ public final class DiscoveryClient {
           throw new DiscoveryRejectedException("serverId " + resp.serverId()
               + " != expected " + cfg.expectedServerId());
         return new UntrustedEndpoint(resp.serverHost(), resp.tlsPort(), resp.nonce(), resp.serverId());
+      }
+    }
+  }
+
+  private void sendRequest(DatagramSocket socket, byte[] req, InetAddress addr) throws IOException {
+    socket.send(new DatagramPacket(req, req.length, addr, cfg.port()));
+    // Windows sends 255.255.255.255 out of ONE interface (lowest metric, often a VPN adapter):
+    // also hit every LAN's directed broadcast so the server's subnet always gets the request.
+    if (addr.getHostAddress().equals("255.255.255.255")) {
+      for (InetAddress b : directedBroadcasts()) {
+        try {
+          socket.send(new DatagramPacket(req, req.length, b, cfg.port()));
+        } catch (IOException ignore) {
+          // one unreachable adapter must not stop discovery on the others
+        }
       }
     }
   }
