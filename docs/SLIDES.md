@@ -188,7 +188,7 @@
 - **Ghi chú:** nêu hạn chế chủ động, đúng tinh thần NFR-018 + blueprint §0.2.
 
 ### Slide 15 — Kết luận & hướng phát triển (10:40–11:15)
-- **Đạt được so mục tiêu:** tự xây EBSP/2.0 trên TCP/UDP Java; ACK 2 tầng + retry idempotent + dedup + reconnect + crash recovery; RBAC scoped + audit; digital twin 3D + chaos lab + đo lường. Bằng chứng: verify hiện tại **407 Java + 22 dashboard + 18 Python** (`docs/evidence/verify/`), benchmark 100 client, chaos C01–C05, ảnh LIVE; lần lưu trữ `verify-347-h1h4` (347/14) giữ để đối chiếu lịch sử. 4 finding HIGH của audit chuyên sâu đã sửa (`docs/reviews/backend-depth-audit-fixes.md`).
+- **Đạt được so mục tiêu:** tự xây EBSP/2.0 trên TCP/UDP Java; ACK 2 tầng + retry idempotent + dedup + reconnect + crash recovery; RBAC scoped + audit; digital twin 3D + chaos lab + đo lường. Bằng chứng: verify hiện tại **407 Java + 22 dashboard + 19 Python** (`docs/evidence/verify/`), benchmark 100 client, chaos C01–C05, ảnh LIVE; lần lưu trữ `verify-347-h1h4` (347/14) giữ để đối chiếu lịch sử. 4 finding HIGH của audit chuyên sâu đã sửa (`docs/reviews/backend-depth-audit-fixes.md`).
 - **Hướng phát triển:** HA/active-passive; PostgreSQL khi có bằng chứng bottleneck; kiểm CAP theo profile IPAWS + ký XML; quota frame/giây; floor edge relay (nghiên cứu); nâng Argon2id + PKI thật; hoàn thiện gateway thực thi bảo mật wire.
 - **Ghi chú:** kết luận bám mục tiêu slide 3; không tuyên bố vượt quá bằng chứng.
 

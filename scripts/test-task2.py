@@ -36,6 +36,28 @@ class Task2Tests(unittest.TestCase):
         for name in ("REPO", "Device", "Operator", "ServerProc", "seed_and_provision"):
             self.assertTrue(hasattr(module, name), name)
 
+    def test_connection_close_does_not_wait_for_a_blocked_reader(self):
+        # regression: close() left the reader blocked in recv, so every close waited the 2 s join
+        import socket, threading, time
+        spec = importlib.util.spec_from_file_location("ebsp_close", EBSP)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with socket.create_server(("127.0.0.1", 0)) as listener:
+            conn = module._Connection(listener.getsockname()[1], "127.0.0.1", lambda env: None)
+            conn.sock = socket.create_connection(listener.getsockname())
+            conn.sock.settimeout(30)  # as connect() does: recv then waits in poll(), which close() misses
+            peer, _ = listener.accept()
+            try:
+                conn._reader = threading.Thread(target=conn._read_loop, daemon=True)
+                conn._reader.start()
+                time.sleep(0.1)  # reader is now blocked in recv
+                started = time.monotonic()
+                conn.close()
+                self.assertLess(time.monotonic() - started, 1.0)
+                self.assertFalse(conn._reader.is_alive())
+            finally:
+                peer.close()
+
     def test_install_signal_handlers_registers_sigterm(self):
         import signal
         spec = importlib.util.spec_from_file_location("ebsp_sig", EBSP)

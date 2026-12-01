@@ -201,13 +201,20 @@ class _Connection:
             self._waiters.clear()
         for event, _result in waiters:
             event.set()
+        # shutdown -> join -> close: close() alone does not reliably wake the reader's blocked
+        # recv (and races it onto a closed fd), so every close could stall the full 2 s join.
+        if self.sock is not None:
+            try:
+                self.sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        if self._reader and self._reader.is_alive() and self._reader is not threading.current_thread():
+            self._reader.join(timeout=2)
         if self.sock is not None:
             try:
                 self.sock.close()
             except OSError:
                 pass
-        if self._reader and self._reader.is_alive():
-            self._reader.join(timeout=2)
 
 
 # ---------------------------------------------------------------------------
