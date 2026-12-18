@@ -117,6 +117,7 @@ public final class MessageRouter {
             case STATUS_SUBSCRIBE -> statusSubscribe(session, env);
             case ADMIN_GRANT_APPROVE -> adminGrant(session, env, true);
             case ADMIN_GRANT_REVOKE -> adminGrant(session, env, false);
+            case DEVICE_SOS -> deviceSos(session, env);
             default -> replyError(session, env, "UNSUPPORTED", "server does not accept " + type);
           }
         }
@@ -258,6 +259,44 @@ public final class MessageRouter {
     if (session.kind() != ClientSession.Kind.DEVICE) {
       throw new SecurityException("device session required");
     }
+  }
+
+  /** Same device pressing SOS again within this window is one report (button bounce / retries). */
+  static final java.time.Duration SOS_DEDUP_WINDOW = java.time.Duration.ofSeconds(30);
+  private final java.util.Map<String, java.time.Instant> lastSosAt = new java.util.concurrent.ConcurrentHashMap<>();
+  private final java.util.Map<String, String> lastSosId = new java.util.concurrent.ConcurrentHashMap<>();
+
+  /**
+   * DEVICE_SOS {deviceId, note?}: a person on the floor asks for help from a physical beacon.
+   * Devices may only REPORT; broadcasting stays an operator command (RBAC). Location comes from
+   * the authenticated session, never from the payload, so a device cannot claim another zone.
+   */
+  private void deviceSos(ClientSession session, Envelope env) {
+    requireDevice(session, env);
+    JsonNode p = env.payload();
+    String deviceId = Json.text(p, "deviceId");
+    if (!deviceId.equals(session.deviceId())) {
+      replyError(session, env, "FORBIDDEN", "SOS for another device");
+      return;
+    }
+    java.time.Instant now = clock.instant();
+    java.time.Instant prev = lastSosAt.get(deviceId);
+    boolean duplicate = prev != null && prev.plus(SOS_DEDUP_WINDOW).isAfter(now);
+    String sosId = duplicate ? lastSosId.get(deviceId) : Json.uuid();
+    if (!duplicate) {
+      lastSosAt.put(deviceId, now);
+      lastSosId.put(deviceId, sosId);
+      status.sosReported(sosId, deviceId, session.floorNumber(), session.zoneCode(), now);
+      LOG.warn("SOS from device {} floor {} zone {}", deviceId, session.floorNumber(), session.zoneCode());
+    }
+    audit.append(deviceId, "DEVICE_SOS", session.zoneCode(), duplicate ? "DUPLICATE" : "OK",
+        env.messageId(), Json.obj().put("sosId", sosId).put("floorNumber", session.floorNumber())
+            .put("note", Json.optText(p, "note", "")));
+    ObjectNode payload = Json.obj();
+    payload.put("ok", true);
+    payload.put("duplicate", duplicate);
+    payload.put("sosId", sosId);
+    reply(session, "COMMAND_RESULT", env.messageId(), payload);
   }
 
   private void ack(ClientSession session, Envelope env, AckKind kind) throws SQLException {

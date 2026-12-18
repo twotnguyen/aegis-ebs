@@ -582,4 +582,38 @@ class TlsLoopbackIntegrationTest {
       assertEquals(10, snapshot.get("floors").size());
     }
   }
+
+  @Test
+  @Order(11)
+  void deviceSosIsAuditedDedupedAndShownOnStatusFeed() throws Exception {
+    // a physical beacon holds its button: report goes through with location from the SESSION
+    Envelope first = d1.request("DEVICE_SOS", Json.obj().put("deviceId", d1Id).put("note", "button"), 10000);
+    assertTrue(first.payload().get("ok").asBoolean(), first.payload().toString());
+    assertFalse(first.payload().get("duplicate").asBoolean());
+    String sosId = first.payload().get("sosId").asText();
+
+    // retry / button bounce inside the window is the SAME report (idempotent)
+    Envelope again = d1.request("DEVICE_SOS", Json.obj().put("deviceId", d1Id), 10000);
+    assertTrue(again.payload().get("duplicate").asBoolean());
+    assertEquals(sosId, again.payload().get("sosId").asText());
+
+    // a device cannot raise SOS in another device's name
+    d1.send("DEVICE_SOS", Json.obj().put("deviceId", "someone-else"), null);
+    assertEquals("FORBIDDEN", d1.await("ERROR", 8000).payload().get("code").asText());
+
+    // operators broadcast; only devices report SOS
+    operator.send("DEVICE_SOS", Json.obj().put("deviceId", d1Id), null);
+    assertEquals("FORBIDDEN", operator.await("ERROR", 8000).payload().get("code").asText());
+
+    assertTrue(auditHas("DEVICE_SOS"), "SOS must be in the append-only audit log");
+    try (TestWsClient ws = new TestWsClient(server.wsPort())) {
+      JsonNode snapshot = ws.await("STATUS_SNAPSHOT", 8000);
+      JsonNode reports = snapshot.get("sosReports");
+      assertEquals(1, reports.size(), reports.toString());
+      assertEquals(sosId, reports.get(0).get("sosId").asText());
+      assertEquals(D1_CODE, reports.get(0).get("deviceCode").asText());
+      assertEquals(1, reports.get(0).get("floorNumber").asInt());
+      assertTrue(reports.get(0).get("zoneCode").asText().endsWith("A"), reports.toString());
+    }
+  }
 }

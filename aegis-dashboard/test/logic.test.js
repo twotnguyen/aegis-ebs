@@ -29,6 +29,15 @@ test('deriveSeverity implements the normative rules', () => {
   assert.equal(deriveSeverity({ devicesTotal: 5, online: 5, received: 10, acknowledged: 10, failed: 0 }), 'online');
 });
 
+test('applyDelta replaces sosReports wholesale and keeps them when absent', () => {
+  const snap = { ...makeMockSnapshot(7), sosReports: [] };
+  const report = { sosId: 's1', deviceCode: 'DEV-A-F05-A-02', floorNumber: 5, zoneCode: 'F05-A', at: '2026-12-18T14:00:00Z' };
+  const withSos = applyDelta(snap, { version: 1, type: 'STATUS_DELTA', buildingId: snap.buildingId, sosReports: [report] });
+  assert.deepEqual(withSos.sosReports, [report]);
+  const kept = applyDelta(withSos, { version: 1, type: 'STATUS_DELTA', buildingId: snap.buildingId, metrics: { connected: 2 } });
+  assert.deepEqual(kept.sosReports, [report]);
+});
+
 test('applyDelta merges partial zones, recomputes severity, replaces alerts', () => {
   const snap = makeMockSnapshot(42);
   const zone = snap.floors[0].zones[0];

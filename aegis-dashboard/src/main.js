@@ -59,6 +59,10 @@ const canvas = $('scene');
 const badgeEl = $('conn-badge');
 const alertsEl = $('alerts');
 const alertCountEl = $('alert-count');
+const sosPanelEl = $('sos-panel');
+const sosListEl = $('sos-list');
+const sosCountEl = $('sos-count');
+const seenSos = new Set();
 const tooltipEl = $('tooltip');
 const feedModeEl = $('feed-mode');
 const lastUpdateEl = $('last-update');
@@ -441,6 +445,34 @@ function renderHud(s = state) {
     alertsEl.replaceChildren(li);
   }
   lastUpdateEl.textContent = t('footer.lastUpdate', { time: new Date(s.ts).toLocaleTimeString() });
+  renderSos(s.sosReports ?? []);
+}
+
+// Device SOS (physical beacon button held 3 s): newest first; a new report flies the 3D view there.
+function renderSos(reports) {
+  sosPanelEl.hidden = reports.length === 0;
+  sosCountEl.textContent = String(reports.length);
+  sosListEl.replaceChildren(
+    ...reports.map((r) => {
+      const li = document.createElement('li');
+      li.className = 'alert alert-critical alert-sos';
+      li.title = t('sos.locate');
+      const head = document.createElement('strong');
+      head.textContent = `SOS ${r.deviceCode}`;
+      const where = document.createElement('div');
+      where.textContent = t('sos.item', {
+        floor: r.floorNumber, zone: r.zoneCode ?? '–', time: new Date(r.at).toLocaleTimeString(),
+      });
+      li.append(head, where);
+      li.addEventListener('click', () => r.zoneCode && highlightZone(r.zoneCode));
+      return li;
+    }),
+  );
+  for (const r of reports) {
+    if (seenSos.has(r.sosId)) continue;
+    seenSos.add(r.sosId);
+    if (r.zoneCode) highlightZone(r.zoneCode);
+  }
 }
 
 const BADGE = {

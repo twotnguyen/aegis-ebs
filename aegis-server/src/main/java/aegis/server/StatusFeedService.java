@@ -54,6 +54,12 @@ public final class StatusFeedService implements StatusNotifier {
   private final AtomicLong cacheGeneration = new AtomicLong(-1);
   private volatile ObjectNode lastBroadcast;
 
+  /** Recent device SOS reports shown on the dashboard (newest first, bounded, time-limited). */
+  static final int SOS_MAX = 10;
+  static final java.time.Duration SOS_TTL = java.time.Duration.ofMinutes(30);
+  private final java.util.Deque<ObjectNode> sosReports = new java.util.concurrent.ConcurrentLinkedDeque<>();
+  private final Map<String, String> deviceCodes = new ConcurrentHashMap<>();
+
   public StatusFeedService(String buildingId, ServerStore store, AlertRepo alerts,
                            SessionRegistry sessions, MetricsRegistry metrics, Clock clock) {
     this.buildingId = Objects.requireNonNull(buildingId);
@@ -67,6 +73,7 @@ public final class StatusFeedService implements StatusNotifier {
   /** Loads topology + device placement once (demo world is static). */
   public void init() throws SQLException {
     deviceInfo.putAll(store.deviceInfoMap());
+    deviceCodes.putAll(store.deviceCodeMap());
     zonesByFloor.putAll(store.zonesByFloor(buildingId));
     devicesTotalByZone.putAll(store.deviceCountByZone(buildingId));
     rebuildAlertCache();
@@ -119,6 +126,30 @@ public final class StatusFeedService implements StatusNotifier {
     // online counts are gauges computed at broadcast time; nothing to cache
   }
 
+  // ---- SOS -----------------------------------------------------------------
+
+  /** A device's SOS button was held; appears on the dashboard until it expires (30 min). */
+  public void sosReported(String sosId, String deviceId, int floorNumber, String zoneCode,
+                          java.time.Instant at) {
+    ObjectNode r = Json.obj();
+    r.put("sosId", sosId);
+    r.put("deviceId", deviceId);
+    r.put("deviceCode", deviceCodes.getOrDefault(deviceId, deviceId));
+    r.put("floorNumber", floorNumber);
+    if (zoneCode != null) r.put("zoneCode", zoneCode);
+    r.put("at", Json.ts(at));
+    sosReports.addFirst(r);
+    while (sosReports.size() > SOS_MAX) sosReports.pollLast();
+  }
+
+  private ArrayNode sosNode() {
+    java.time.Instant cutoff = clock.instant().minus(SOS_TTL);
+    sosReports.removeIf(r -> java.time.Instant.parse(r.get("at").asText()).isBefore(cutoff));
+    ArrayNode out = Json.MAPPER.createArrayNode();
+    for (ObjectNode r : sosReports) out.add(r.deepCopy());
+    return out;
+  }
+
   // ---- snapshot / delta -----------------------------------------------------
 
   public ObjectNode snapshot() {
@@ -130,6 +161,7 @@ public final class StatusFeedService implements StatusNotifier {
     root.set("floors", floorsNode(true));
     root.set("activeAlerts", alertCache == null ? Json.MAPPER.createArrayNode() : alertCache.deepCopy());
     root.set("metrics", metricsNode());
+    root.set("sosReports", sosNode());
     return root;
   }
 
@@ -236,6 +268,10 @@ public final class StatusFeedService implements StatusNotifier {
     }
     if (!current.get("activeAlerts").equals(previous.get("activeAlerts"))) {
       delta.set("activeAlerts", current.get("activeAlerts"));
+      changed = true;
+    }
+    if (!current.get("sosReports").equals(previous.get("sosReports"))) {
+      delta.set("sosReports", current.get("sosReports")); // FULL replacement list, like activeAlerts
       changed = true;
     }
     lastBroadcast = current;
