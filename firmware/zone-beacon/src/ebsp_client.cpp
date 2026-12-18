@@ -1,0 +1,376 @@
+#include "ebsp_client.h"
+#include <NetworkClientSecure.h>
+#include "clock_utc.h"
+#include "config.h"
+#include "secrets.h"
+#include "server_cert.h"
+
+static const uint32_t MAX_FRAME = 65536;       // EBSP/2.0 limit, checked BEFORE allocating
+static const uint32_t HANDSHAKE_TIMEOUT_MS = 8000;
+static NetworkClientSecure tls;
+
+static String uuid4() {
+  uint8_t b[16];
+  esp_fill_random(b, sizeof(b));
+  b[6] = (b[6] & 0x0F) | 0x40;
+  b[8] = (b[8] & 0x3F) | 0x80;
+  char s[37];
+  snprintf(s, sizeof(s), "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x", b[0], b[1],
+           b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]);
+  return String(s);
+}
+
+LinkResult EbspClient::connect(const String& host, uint16_t port) {
+  close();
+  retryAfterMs_ = 0;
+  // Trust anchor = the AEGIS server's own (self-signed) certificate, nothing else: no public CA
+  // can vouch for an impostor. We dial the discovered IP but verify the name written in the cert,
+  // and mbedTLS also checks signature + validity dates (that is why NTP must sync first).
+  IPAddress ip;
+  if (!ip.fromString(host)) {
+    Serial.printf("[tls] server host '%s' is not an IP address\n", host.c_str());
+    return LinkResult::NetError;
+  }
+  tls.setHandshakeTimeout(10);
+  Serial.printf("[tls] connecting %s:%u (expect cert '%s') ...\n", host.c_str(), port, AEGIS_SERVER_CERT_NAME);
+  uint32_t t0 = millis();
+  if (!tls.connect(ip, port, AEGIS_SERVER_CERT_NAME, AEGIS_SERVER_CERT_PEM, nullptr, nullptr)) {
+    char err[128] = "";
+    int code = tls.lastError(err, sizeof(err));
+    Serial.printf("[tls] handshake failed (%d): %s\n", code, err);
+    // mbedTLS X509 verify failure => this is not our server: never fall back to plaintext/insecure.
+    return (code == -0x2700 /* MBEDTLS_ERR_X509_CERT_VERIFY_FAILED */) ? LinkResult::BadCert
+                                                                        : LinkResult::NetError;
+  }
+  tls.setNoDelay(true);  // TCP_NODELAY like the Java client: small frames go out at once
+  Serial.printf("[tls] handshake ok in %lu ms, server cert verified\n", (unsigned long)(millis() - t0));
+
+  JsonDocument hello;
+  hello["clientType"] = "DEVICE";
+  hello["deviceId"] = AEGIS_DEVICE_CODE;
+  hello["supportedVersions"].add(AEGIS_PROTOCOL_VERSION);
+  if (!sendFrame("HELLO", nullptr, hello)) return LinkResult::NetError;
+
+  JsonDocument env;
+  if (!readFrameBlocking(env, HANDSHAKE_TIMEOUT_MS) || env["type"] != "SERVER_HELLO") {
+    Serial.println("[ebsp] no SERVER_HELLO");
+    close();
+    return LinkResult::NetError;
+  }
+  captureHeartbeat(env["payload"]);
+
+  JsonDocument auth;
+  auth["deviceCode"] = AEGIS_DEVICE_CODE;
+  auth["credential"] = AEGIS_DEVICE_SECRET;
+  if (!sendFrame("AUTH_DEVICE", nullptr, auth)) return LinkResult::NetError;
+
+  env.clear();
+  if (!readFrameBlocking(env, HANDSHAKE_TIMEOUT_MS) || env["type"] != "AUTH_RESULT") {
+    Serial.println("[ebsp] no AUTH_RESULT");
+    close();
+    return LinkResult::NetError;
+  }
+  JsonVariantConst p = env["payload"];
+  if (p["ok"] == false) {
+    const char* code = p["code"] | "";
+    Serial.printf("[ebsp] AUTH rejected: %s %s\n", code, (const char*)(p["reason"] | ""));
+    close();
+    if (strcmp(code, "RATE_LIMITED") == 0) {
+      retryAfterMs_ = (uint32_t)(p["retryAfterSeconds"] | 3) * 1000;
+      return LinkResult::RateLimited;
+    }
+    return LinkResult::AuthRejected;
+  }
+  captureHeartbeat(p);
+  deviceId_ = (const char*)(p["deviceId"] | AEGIS_DEVICE_CODE);
+  online_ = true;
+  lastFrameAt_ = lastSentHb_ = millis();
+  Serial.printf("[ebsp] ONLINE as %s (uuid %s), heartbeat %lu ms\n", AEGIS_DEVICE_CODE,
+                deviceId_.c_str(), (unsigned long)heartbeatMs_);
+  for (int k = 0; k < MAX_PENDING; k++) pendingMsg_[k] = "";
+  sendSyncRequest();  // authoritative state on first connect and on every reconnect
+  resendPending();
+  if (sosPending_) sendSos();
+  return LinkResult::Ok;
+}
+
+void EbspClient::close() {
+  online_ = false;
+  tls.stop();
+  hdrGot_ = bodyGot_ = bodyLen_ = 0;
+  if (body_) { free(body_); body_ = nullptr; }
+}
+
+void EbspClient::captureHeartbeat(JsonVariantConst payload) {
+  uint32_t ms = payload["heartbeatIntervalMs"] | 0;
+  if (ms >= 1000 && ms <= 120000) heartbeatMs_ = ms;
+}
+
+bool EbspClient::sendFrame(const char* type, const char* correlationId, JsonDocument& payload,
+                           String* outMessageId) {
+  JsonDocument env;
+  String messageId = "msg-" + uuid4();  // new id for every transport attempt
+  if (outMessageId) *outMessageId = messageId;
+  env["version"] = AEGIS_PROTOCOL_VERSION;
+  env["type"] = type;
+  env["messageId"] = messageId;
+  if (correlationId) env["correlationId"] = correlationId;
+  env["sentAt"] = isoNow();
+  env["payload"] = payload;
+  size_t len = measureJson(env);
+  if (len == 0 || len > MAX_FRAME) return false;
+  uint8_t* buf = (uint8_t*)ps_malloc(len + 5);  // +4 length prefix, +1 for the NUL serializeJson writes
+  if (!buf) return false;
+  buf[0] = len >> 24; buf[1] = len >> 16; buf[2] = len >> 8; buf[3] = len;  // big-endian prefix
+  serializeJson(env, (char*)buf + 4, len + 1);
+  // write the prefix and body as ONE TLS record so the server never sees a half frame by accident
+  size_t w = tls.write(buf, len + 4);
+  free(buf);
+  if (w != len + 4) {
+    Serial.printf("[ebsp] send %s failed\n", type);
+    return false;
+  }
+  if (strcmp(type, "HEARTBEAT") != 0) Serial.printf("[ebsp] -> %s (%u B)\n", type, (unsigned)len);
+  return true;
+}
+
+// Non-blocking incremental reader: copes with partial and coalesced TCP reads.
+bool EbspClient::pumpFrame(JsonDocument& out) {
+  while (tls.available() > 0) {
+    if (hdrGot_ < 4) {
+      int r = tls.read(hdr_ + hdrGot_, 4 - hdrGot_);
+      if (r <= 0) return false;
+      hdrGot_ += r;
+      if (hdrGot_ < 4) continue;
+      bodyLen_ = ((uint32_t)hdr_[0] << 24) | ((uint32_t)hdr_[1] << 16) | ((uint32_t)hdr_[2] << 8) | hdr_[3];
+      if (bodyLen_ < 1 || bodyLen_ > MAX_FRAME) {  // reject before allocation
+        Serial.printf("[ebsp] bad frame length %lu, dropping link\n", (unsigned long)bodyLen_);
+        close();
+        return false;
+      }
+      body_ = (uint8_t*)ps_malloc(bodyLen_ + 1);
+      if (!body_) { close(); return false; }
+      bodyGot_ = 0;
+    }
+    int r = tls.read(body_ + bodyGot_, bodyLen_ - bodyGot_);
+    if (r <= 0) return false;
+    bodyGot_ += r;
+    if (bodyGot_ == bodyLen_) return decodeBody(out);
+  }
+  return false;
+}
+
+bool EbspClient::decodeBody(JsonDocument& out) {
+  DeserializationError err = deserializeJson(out, (const char*)body_, bodyLen_);
+  free(body_);
+  body_ = nullptr;
+  hdrGot_ = bodyGot_ = 0;
+  if (err || out["version"] != AEGIS_PROTOCOL_VERSION || !out["type"].is<const char*>()) {
+    Serial.println("[ebsp] malformed frame dropped");
+    return false;
+  }
+  lastFrameAt_ = millis();
+  return true;
+}
+
+bool EbspClient::readFrameBlocking(JsonDocument& out, uint32_t timeoutMs) {
+  uint32_t t0 = millis();
+  while (millis() - t0 < timeoutMs) {
+    if (!tls.connected() && tls.available() <= 0) return false;
+    if (pumpFrame(out)) return true;
+    delay(5);
+  }
+  return false;
+}
+
+void EbspClient::dispatch(JsonDocument& env) {
+  const char* type = env["type"] | "";
+  JsonVariantConst p = env["payload"];
+  if (strcmp(type, "HEARTBEAT") == 0) {
+    JsonDocument ack;
+    ack["deviceId"] = deviceId_;
+    ack["receivedAt"] = isoNow();
+    sendFrame("HEARTBEAT_ACK", env["messageId"], ack);
+  } else if (strcmp(type, "HEARTBEAT_ACK") == 0) {
+    // liveness already recorded by lastFrameAt_
+  } else if (strcmp(type, "ALERT_PUSH") == 0) {
+    handleAlert(p, env["messageId"] | "");
+  } else if (strcmp(type, "CANCEL_PUSH") == 0) {
+    handleCancel(p, env["messageId"] | "");
+  } else if (strcmp(type, "SYNC_RESULT") == 0) {
+    int na = 0, nt = 0;
+    for (JsonVariantConst a : p["alerts"].as<JsonArrayConst>()) { handleAlert(a, env["messageId"] | ""); na++; }
+    for (const char* f : {"tombstones", "cancels"})
+      for (JsonVariantConst c : p[f].as<JsonArrayConst>()) { handleCancel(c, nullptr); nt++; }
+    Serial.printf("[ebsp] <- SYNC_RESULT: %d active alert(s), %d tombstone(s)\n", na, nt);
+  } else if (strcmp(type, "COMMAND_RESULT") == 0 || strcmp(type, "ERROR") == 0) {
+    const char* corr = env["correlationId"] | "";
+    if (sosMsgId_.length() && sosMsgId_ == corr) {
+      bool ok = p["ok"] | false;
+      Serial.printf("[sos] server %s SOS (id %s%s)\n", ok ? "CONFIRMED" : "REJECTED",
+                    (const char*)(p["sosId"] | (const char*)(p["code"] | "?")), (p["duplicate"] | false) ? ", duplicate" : "");
+      sosPending_ = false;
+      sosMsgId_ = "";
+      if (ok) sosConfirmedAt_ = millis();
+    }
+    for (int k = 0; k < MAX_PENDING; k++) {
+      if (pendingMsg_[k].length() && pendingMsg_[k] == corr) {
+        bool ok = p["ok"] | false;
+        Serial.printf("[ebsp] <- %s for ACK_USER %s: %s\n", type, pendingAlert_[k].c_str(), ok ? "ok" : "rejected");
+        // ok, or a definitive rejection (alert gone/duplicate): stop resending either way
+        inbox.markUserAckSent(pendingAlert_[k]);
+        pendingMsg_[k] = "";
+      }
+    }
+  } else {
+    Serial.printf("[ebsp] <- %s\n", type);
+  }
+}
+
+bool EbspClient::poll() {
+  if (!online_) return false;
+  if (!tls.connected() && tls.available() <= 0) {
+    Serial.println("[ebsp] server closed the connection");
+    close();
+    return false;
+  }
+  JsonDocument env;
+  while (online_ && pumpFrame(env)) {
+    dispatch(env);
+    env.clear();
+  }
+  if (!online_) return false;
+
+  uint32_t now = millis();
+  if (sosPending_ && now - sosLastSent_ >= 5000) sendSos();
+  if (now - lastSentHb_ >= heartbeatMs_) {
+    lastSentHb_ = now;
+    JsonDocument hb;
+    hb["deviceId"] = deviceId_;
+    hb["sentAt"] = isoNow();
+    if (!sendFrame("HEARTBEAT", nullptr, hb)) { close(); return false; }
+  }
+  // Same rule as the server: 3 missed heartbeat intervals of silence => link is suspect.
+  if (now - lastFrameAt_ > 3 * heartbeatMs_ + 2000) {
+    Serial.println("[ebsp] server silent for 3 heartbeats, reconnecting");
+    close();
+    return false;
+  }
+  return true;
+}
+
+// ---------------------------------------------------------------- alerts & ACKs (stage 3)
+
+void EbspClient::handleAlert(JsonVariantConst p, const char* pushMsgId) {
+  InboxAlert a;
+  a.alertId = (const char*)(p["alertId"] | "");
+  a.revision = p["revision"] | 0;
+  a.deliveryId = (const char*)(p["deliveryId"] | "");
+  a.title = (const char*)(p["title"] | "");
+  if (!a.alertId.length() || a.revision < 1 || !a.deliveryId.length() || !a.title.length()) {
+    Serial.println("[alert] malformed alert dropped");
+    return;
+  }
+  a.priority = (const char*)(p["priority"] | "INFO");
+  a.category = (const char*)(p["category"] | "");
+  a.instruction = (const char*)(p["instruction"] | "");
+  a.expiresAt = (const char*)(p["expiresAt"] | "");
+  a.pushMsgId = pushMsgId ? pushMsgId : "";
+
+  StoreResult r = inbox.store(a);  // 1) commit to flash
+  if (r == StoreResult::Failed) {
+    Serial.println("[alert] FLASH WRITE FAILED - not acknowledging, server will retry");
+    return;
+  }
+  if (r == StoreResult::Duplicate) {
+    // retry/SYNC of something we already hold: re-ACK (idempotent) but do not alarm again
+    InboxAlert* cur = inbox.find(a.alertId);
+    if (cur && !cur->cancelled) sendAckReceived(*cur);
+    return;
+  }
+  Serial.printf("[alert] NEW %s rev %ld [%s/%s] \"%s\" - %s\n", a.alertId.c_str(), a.revision,
+                a.priority.c_str(), a.category.c_str(), a.title.c_str(), a.instruction.c_str());
+  sendAckReceived(a);                               // 2) then tell the server
+  inbox.markAckRecvSent(a.alertId, a.revision);     // 3) then remember we told it
+}
+
+void EbspClient::sendAckReceived(const InboxAlert& a) {
+  JsonDocument ack;
+  ack["alertId"] = a.alertId;
+  ack["deliveryId"] = a.deliveryId;
+  ack["revision"] = a.revision;
+  ack["deviceId"] = deviceId_;
+  ack["ackAt"] = isoNow();
+  sendFrame("ACK_RECEIVED", a.pushMsgId.length() ? a.pushMsgId.c_str() : nullptr, ack);
+}
+
+void EbspClient::handleCancel(JsonVariantConst p, const char* pushMsgId) {
+  String alertId = (const char*)(p["alertId"] | "");
+  long revision = p["revision"] | 0;
+  if (!alertId.length() || revision < 1) return;
+  InboxAlert* known = inbox.find(alertId);
+  String deliveryId = (const char*)(p["deliveryId"] | (known ? known->deliveryId.c_str() : ""));
+  bool hid = inbox.applyCancel(alertId, revision);
+  if (hid) Serial.printf("[alert] CANCELLED %s (%s)\n", alertId.c_str(), (const char*)(p["reason"] | ""));
+  if (!pushMsgId) return;  // SYNC tombstones need no ACK_CANCEL
+  JsonDocument ack;
+  ack["alertId"] = alertId;
+  ack["revision"] = revision;
+  ack["deviceId"] = deviceId_;
+  ack["ackAt"] = isoNow();
+  if (deliveryId.length()) ack["deliveryId"] = deliveryId;
+  if (p["operationId"].is<const char*>()) ack["operationId"] = p["operationId"];
+  sendFrame("ACK_CANCEL", pushMsgId, ack);
+}
+
+bool EbspClient::sendUserAck(const InboxAlert& a) {
+  JsonDocument ack;
+  ack["alertId"] = a.alertId;
+  ack["deliveryId"] = a.deliveryId;
+  ack["revision"] = a.revision;
+  ack["deviceId"] = deviceId_;
+  ack["action"] = "ACKNOWLEDGE";  // no userId: device-level acknowledgement (allowed by EBSP)
+  String msgId;
+  if (!sendFrame("ACK_USER", a.pushMsgId.length() ? a.pushMsgId.c_str() : nullptr, ack, &msgId)) return false;
+  for (int k = 0; k < MAX_PENDING; k++)
+    if (!pendingMsg_[k].length()) { pendingMsg_[k] = msgId; pendingAlert_[k] = a.alertId; break; }
+  return true;
+}
+
+void EbspClient::userAcknowledge(InboxAlert& a) {
+  if (!a.userAcked && !inbox.markUserAcked(a.alertId)) Serial.println("[alert] flash write failed");
+  Serial.printf("[alert] USER ACK %s%s\n", a.alertId.c_str(), online_ ? "" : " (offline: queued)");
+  if (online_) sendUserAck(a);
+}
+
+void EbspClient::sendSyncRequest() {
+  JsonDocument p;
+  p["deviceId"] = deviceId_;
+  inbox.knownRevisions(p["knownRevisions"].to<JsonObject>());
+  sendFrame("SYNC_REQUEST", nullptr, p);
+}
+
+void EbspClient::resendPending() {
+  for (int k = 0; k < inbox.count(); k++) {
+    InboxAlert& a = inbox.at(k);
+    if (a.cancelled) continue;
+    if (!a.ackRecvSent) { sendAckReceived(a); inbox.markAckRecvSent(a.alertId, a.revision); }
+    if (a.userAcked && !a.userAckSent) sendUserAck(a);
+  }
+}
+
+// ---------------------------------------------------------------- SOS
+
+void EbspClient::requestSos() {
+  sosPending_ = true;
+  Serial.printf("[sos] SOS requested%s\n", online_ ? "" : " (offline: will send on reconnect)");
+  if (online_) sendSos();
+}
+
+void EbspClient::sendSos() {
+  JsonDocument p;
+  p["deviceId"] = deviceId_;
+  p["note"] = "button held 3s";
+  sosLastSent_ = millis();
+  if (!sendFrame("DEVICE_SOS", nullptr, p, &sosMsgId_)) sosMsgId_ = "";
+}

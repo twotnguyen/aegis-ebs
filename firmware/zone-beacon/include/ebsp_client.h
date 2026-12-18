@@ -1,0 +1,71 @@
+#pragma once
+#include <Arduino.h>
+#include <ArduinoJson.h>
+#include "inbox.h"
+
+// EBSP/2.0 device session over TLS (Bài 5 + 6): uint32 big-endian length + UTF-8 JSON envelope.
+// Handshake HELLO -> SERVER_HELLO -> AUTH_DEVICE -> AUTH_RESULT, then client heartbeats.
+enum class LinkResult { Ok, NetError, BadCert, AuthRejected, RateLimited };
+
+class EbspClient {
+ public:
+  LinkResult connect(const String& host, uint16_t port);
+  void close();
+  bool online() const { return online_; }
+  // Call from loop(): reads frames, answers server HEARTBEAT, sends ours, detects silence.
+  // Returns false when the link is dead and the caller should reconnect.
+  bool poll();
+
+  // Human pressed the button: durable first, then ACK_USER (resent after reconnect until
+  // the server answers COMMAND_RESULT ok).
+  void userAcknowledge(InboxAlert& a);
+
+  // SOS (button held 3 s): sent now if online, else as soon as the link is back; resent every
+  // 5 s until the server confirms (it dedups repeats into one report).
+  void requestSos();
+  bool sosPending() const { return sosPending_; }
+  // millis() when the server last confirmed an SOS (0 = never), for the LED confirmation.
+  uint32_t sosConfirmedAt() const { return sosConfirmedAt_; }
+
+  const String& deviceId() const { return deviceId_; }
+  uint32_t heartbeatMs() const { return heartbeatMs_; }
+  uint32_t retryAfterMs() const { return retryAfterMs_; }
+
+ private:
+  bool sendFrame(const char* type, const char* correlationId, JsonDocument& payload,
+                 String* outMessageId = nullptr);
+  void handleAlert(JsonVariantConst p, const char* pushMsgId);
+  void handleCancel(JsonVariantConst p, const char* pushMsgId);
+  void sendAckReceived(const InboxAlert& a);
+  bool sendUserAck(const InboxAlert& a);
+  void sendSyncRequest();
+  void resendPending();
+  bool readFrameBlocking(JsonDocument& out, uint32_t timeoutMs);
+  bool pumpFrame(JsonDocument& out);  // non-blocking; true when a full frame is decoded
+  bool decodeBody(JsonDocument& out);
+  void dispatch(JsonDocument& env);
+  void captureHeartbeat(JsonVariantConst payload);
+
+  bool online_ = false;
+  String deviceId_;            // canonical UUID from AUTH_RESULT
+  uint32_t heartbeatMs_ = 10000;
+  uint32_t retryAfterMs_ = 0;
+  uint32_t lastSentHb_ = 0;
+  uint32_t lastFrameAt_ = 0;
+  // ACK_USER waiting for COMMAND_RESULT: messageId -> alertId (small, fixed)
+  static const int MAX_PENDING = 8;
+  String pendingMsg_[MAX_PENDING];
+  String pendingAlert_[MAX_PENDING];
+  bool sosPending_ = false;
+  uint32_t sosLastSent_ = 0;
+  uint32_t sosConfirmedAt_ = 0;
+  String sosMsgId_;
+  void sendSos();
+
+  // incremental frame reader state
+  uint8_t hdr_[4];
+  size_t hdrGot_ = 0;
+  uint32_t bodyLen_ = 0;
+  size_t bodyGot_ = 0;
+  uint8_t* body_ = nullptr;
+};

@@ -1,0 +1,5 @@
+.pio/
+build.log
+# Wi-Fi credentials live only on the developer machine
+include/secrets.h
+include/server_cert.h

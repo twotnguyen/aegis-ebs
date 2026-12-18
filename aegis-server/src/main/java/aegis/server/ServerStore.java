@@ -124,6 +124,17 @@ public final class ServerStore {
   }
 
   /** deviceId -> placement info for every enabled device (one query). */
+  /** deviceId (UUID) -> human device code, e.g. DEV-A-F05-A-02 (dashboard labels). */
+  public Map<String, String> deviceCodeMap() throws SQLException {
+    Map<String, String> out = new LinkedHashMap<>();
+    try (Connection c = db.open();
+         PreparedStatement ps = c.prepareStatement("SELECT id, device_code FROM devices");
+         ResultSet rs = ps.executeQuery()) {
+      while (rs.next()) out.put(rs.getString(1), rs.getString(2));
+    }
+    return out;
+  }
+
   public Map<String, DeviceInfo> deviceInfoMap() throws SQLException {
     Map<String, DeviceInfo> out = new LinkedHashMap<>();
     try (Connection c = db.open();
