@@ -10,7 +10,7 @@ Language: English | Vietnamese original: docs/design/ERD.md
 - `002_showcase_expansion.sql` — additive v2 migration, **14 tables**.
 - Total **26 tables**, applied sequentially by `MigrationRunner.migrate()`.
 
-This document reflects the **actual schema exactly** (table names, columns, keys, constraints); `Plan/AEGIS_MASTER_BLUEPRINT.md` §8 is only a design reference. Note: blueprint §8.1 writes `alert_templates_locales`, but the real schema names the table **`alert_template_locales`** — this document uses the real name.
+This document reflects the **actual schema exactly** (table names, columns, keys, constraints); `docs/plan/AEGIS_MASTER_BLUEPRINT.md` §8 is only a design reference. Note: blueprint §8.1 writes `alert_templates_locales`, but the real schema names the table **`alert_template_locales`** — this document uses the real name.
 
 **General schema conventions:**
 
@@ -477,6 +477,6 @@ Composite primary keys: `zone_devices(zone_id, device_id)`, `incident_alerts(inc
 
 1. `aegis-persistence/src/main/resources/db/001_base_schema.sql` — 12 base v1 tables.
 2. `aegis-persistence/src/main/resources/db/002_showcase_expansion.sql` — 14 v2 extension tables.
-3. `Plan/AEGIS_MASTER_BLUEPRINT.md` §8 — Database architecture v2 (design source; table names in this document follow the real schema).
+3. `docs/plan/AEGIS_MASTER_BLUEPRINT.md` §8 — Database architecture v2 (design source; table names in this document follow the real schema).
 4. `docs/design/ARCHITECTURE.md` — four-plane architecture, concurrency and the publish → fanout → ACK → retry → recovery flow.
 5. Reference source code: `Db`, `MigrationRunner`, `TransactionalPublisher`, `RecoveryScanner`, `DeliveryRepo` (package `aegis.persistence`).

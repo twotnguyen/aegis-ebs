@@ -8,7 +8,7 @@ Language: English | Vietnamese original: docs/design/ARCHITECTURE.md
 
 **Primary sources:**
 
-- `Plan/AEGIS_MASTER_BLUEPRINT.md` — §5 (state machines and invariants), §6 (physical / logical / deployment architecture), §7 (EBSP/2.0 protocol), §8 (data architecture).
+- `docs/plan/AEGIS_MASTER_BLUEPRINT.md` — §5 (state machines and invariants), §6 (physical / logical / deployment architecture), §7 (EBSP/2.0 protocol), §8 (data architecture).
 - Source code of the modules: `aegis-protocol`, `aegis-core`, `aegis-persistence`, `aegis-server`, `aegis-client`, `aegis-network-lab`, `aegis-simulator`, `aegis-dashboard`.
 - Actual SQLite schema: `aegis-persistence/src/main/resources/db/001_base_schema.sql` (12 tables) and `002_showcase_expansion.sql` (14 tables) — **26 tables** in total, specified in detail in [`docs/design/ERD.md`](ERD.md).
 - Related documents: [`docs/design/PROTOCOL.md`](PROTOCOL.md) (EBSP/2.0 wire contract), `aegis-dashboard/docs/status-contract.md` (status feed contract `status/1`).
@@ -376,7 +376,7 @@ sequenceDiagram
 
 ## References
 
-1. `Plan/AEGIS_MASTER_BLUEPRINT.md` — AEGIS EBS Command Center / Showcase Edition, CMP180 Capstone Blueprint v2.0 (§5–§8).
+1. `docs/plan/AEGIS_MASTER_BLUEPRINT.md` — AEGIS EBS Command Center / Showcase Edition, CMP180 Capstone Blueprint v2.0 (§5–§8).
 2. `docs/design/PROTOCOL.md` — EBSP/2.0 wire contract (framing, envelope, idempotency, retry, message catalog).
 3. `aegis-dashboard/docs/status-contract.md` — status feed contract `status/1` (WebSocket :9444).
 4. `aegis-persistence/src/main/resources/db/001_base_schema.sql`, `002_showcase_expansion.sql` — 26-table schema; relationships specified in [`docs/design/ERD.md`](ERD.md).

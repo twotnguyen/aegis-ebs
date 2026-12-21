@@ -8,7 +8,7 @@
 
 **Quy ước trạng thái:** `Chấp nhận (Accepted)` — quyết định đã được hiện thực trong mã nguồn và kiểm thử. Tài liệu này chỉ mô tả quyết định; đặc tả wire contract xem [`docs/design/PROTOCOL.md`](PROTOCOL.md), kiến trúc tổng thể xem [`docs/design/ARCHITECTURE.md`](ARCHITECTURE.md), mô hình bảo mật xem [`docs/design/SECURITY.md`](SECURITY.md).
 
-**Nguồn quyết định:** `Plan/AEGIS_MASTER_BLUEPRINT.md` (blueprint v2.0) §0, §5–§10, §16; mã nguồn các module `aegis-protocol`, `aegis-core`, `aegis-persistence`, `aegis-server`, `aegis-client`, `aegis-network-lab`, `aegis-simulator`, `aegis-dashboard`.
+**Nguồn quyết định:** `docs/plan/AEGIS_MASTER_BLUEPRINT.md` (blueprint v2.0) §0, §5–§10, §16; mã nguồn các module `aegis-protocol`, `aegis-core`, `aegis-persistence`, `aegis-server`, `aegis-client`, `aegis-network-lab`, `aegis-simulator`, `aegis-dashboard`.
 
 ---
 
@@ -410,7 +410,7 @@ Xây dashboard bằng **Vite + Three.js** (web), render 3D twin từ feed `statu
 
 ## Tài liệu tham khảo
 
-1. `Plan/AEGIS_MASTER_BLUEPRINT.md` — AEGIS EBS Command Center / Showcase Edition, CMP180 Capstone Blueprint v2.0 (§0, §5–§10, §15–§17).
+1. `docs/plan/AEGIS_MASTER_BLUEPRINT.md` — AEGIS EBS Command Center / Showcase Edition, CMP180 Capstone Blueprint v2.0 (§0, §5–§10, §15–§17).
 2. `docs/design/PROTOCOL.md` — EBSP/2.0 wire contract.
 3. `docs/design/ARCHITECTURE.md` — Kiến trúc hệ thống AEGIS-EBS.
 4. `docs/design/SECURITY.md` — Mô hình bảo mật & quyền riêng tư.

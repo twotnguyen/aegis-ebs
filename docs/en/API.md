@@ -2,7 +2,7 @@ Language: English | Vietnamese original: docs/design/API.md
 
 # API REFERENCE — EBSP/2.0 (Emergency Broadcast System Protocol)
 
-> A custom application protocol over TCP/TLS. Exact reference: `aegis.protocol` + `docs/design/PROTOCOL.md` + `Plan/protocol_examples.json`.
+> A custom application protocol over TCP/TLS. Exact reference: `aegis.protocol` + `docs/design/PROTOCOL.md` + `docs/plan/protocol_examples.json`.
 
 ## 1. Framing (wire contract)
 ```

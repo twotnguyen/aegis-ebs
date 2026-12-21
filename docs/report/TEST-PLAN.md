@@ -1,6 +1,6 @@
 # TEST PLAN — ánh xạ acceptance & chaos vào module/lệnh
 Chạy unit: `mvn -q test` (toàn reactor). Surefire XML trong target/surefire-reports cho số liệu chính xác.
-## Acceptance (từ Plan/ACCEPTANCE_TEST_MATRIX.csv, 30 test)
+## Acceptance (từ docs/plan/ACCEPTANCE_TEST_MATRIX.csv, 30 test)
 | Test | Kịch bản | Module phụ trách | Lệnh/verify |
 |---|---|---|---|
 | T-01..04 | Framing fragment/coalesce/oversize/invalid | aegis-protocol | mvn -pl aegis-protocol test (FrameCodecStream/Validation) |

@@ -1,6 +1,6 @@
 # API REFERENCE — EBSP/2.0 (Emergency Broadcast System Protocol)
 
-> Giao thức ứng dụng tự thiết kế trên TCP/TLS. Tham chiếu chính xác theo `aegis.protocol` + `docs/design/PROTOCOL.md` + `Plan/protocol_examples.json`.
+> Giao thức ứng dụng tự thiết kế trên TCP/TLS. Tham chiếu chính xác theo `aegis.protocol` + `docs/design/PROTOCOL.md` + `docs/plan/protocol_examples.json`.
 
 ## 1. Framing (wire contract)
 ```

@@ -6,7 +6,7 @@
 
 **Nguồn chính:**
 
-- `Plan/AEGIS_MASTER_BLUEPRINT.md` — §5 (máy trạng thái và bất biến), §6 (kiến trúc vật lý / logic / triển khai), §7 (giao thức EBSP/2.0), §8 (kiến trúc dữ liệu).
+- `docs/plan/AEGIS_MASTER_BLUEPRINT.md` — §5 (máy trạng thái và bất biến), §6 (kiến trúc vật lý / logic / triển khai), §7 (giao thức EBSP/2.0), §8 (kiến trúc dữ liệu).
 - Mã nguồn các module: `aegis-protocol`, `aegis-core`, `aegis-persistence`, `aegis-server`, `aegis-client`, `aegis-network-lab`, `aegis-simulator`, `aegis-dashboard`.
 - Schema SQLite thật: `aegis-persistence/src/main/resources/db/001_base_schema.sql` (12 bảng) và `002_showcase_expansion.sql` (14 bảng) — tổng cộng **26 bảng**, đặc tả chi tiết trong [`docs/design/ERD.md`](ERD.md).
 - Tài liệu liên quan: [`docs/design/PROTOCOL.md`](PROTOCOL.md) (wire contract EBSP/2.0), `aegis-dashboard/docs/status-contract.md` (hợp đồng feed trạng thái `status/1`).
@@ -374,7 +374,7 @@ sequenceDiagram
 
 ## Tài liệu tham khảo
 
-1. `Plan/AEGIS_MASTER_BLUEPRINT.md` — AEGIS EBS Command Center / Showcase Edition, CMP180 Capstone Blueprint v2.0 (§5–§8).
+1. `docs/plan/AEGIS_MASTER_BLUEPRINT.md` — AEGIS EBS Command Center / Showcase Edition, CMP180 Capstone Blueprint v2.0 (§5–§8).
 2. `docs/design/PROTOCOL.md` — EBSP/2.0 wire contract (framing, envelope, idempotency, retry, message catalog).
 3. `aegis-dashboard/docs/status-contract.md` — hợp đồng feed trạng thái `status/1` (WebSocket :9444).
 4. `aegis-persistence/src/main/resources/db/001_base_schema.sql`, `002_showcase_expansion.sql` — schema 26 bảng; đặc tả quan hệ trong [`docs/design/ERD.md`](ERD.md).

@@ -4,7 +4,7 @@ Language: English | Vietnamese original: docs/design/SECURITY.md
 
 **Course:** CMP180 — Computer Network Programming · **Project:** AEGIS Emergency Broadcast System (Showcase Edition)
 **Document type:** Security design + implementation mapping + OWASP checklist.
-**Sources:** Blueprint `Plan/AEGIS_MASTER_BLUEPRINT.md` §9 (Security & privacy), §7 (EBSP/2.0), §3 (NFR); `docs/design/PROTOCOL.md` (EBSP/2.0 wire contract); OWASP Cheat Sheet Series (Authorization, Session Management, Password Storage).
+**Sources:** Blueprint `docs/plan/AEGIS_MASTER_BLUEPRINT.md` §9 (Security & privacy), §7 (EBSP/2.0), §3 (NFR); `docs/design/PROTOCOL.md` (EBSP/2.0 wire contract); OWASP Cheat Sheet Series (Authorization, Session Management, Password Storage).
 
 > ⚠️ **SIMULATION / TRAINING.** This document describes the security design of an **academic simulation system**, not a certified fire alarm/evacuation system, and does not replace life-safety devices. All test figures must be **real evidence** (runId, commit SHA, machine configuration, timestamp) per NFR-018; this document **does not** fill in assumed measurements.
 
@@ -423,7 +423,7 @@ Status: **Met** ✅ · **Partial/demo** 🟡 · **Designed (awaiting gateway)** 
 
 ## 9. References
 
-1. `Plan/AEGIS_MASTER_BLUEPRINT.md` — §9 (Security & privacy), §7 (EBSP/2.0), §3 (NFR-008..018), §5 (invariants), §6 (architecture), §12 (chaos), §16 (Q&A).
+1. `docs/plan/AEGIS_MASTER_BLUEPRINT.md` — §9 (Security & privacy), §7 (EBSP/2.0), §3 (NFR-008..018), §5 (invariants), §6 (architecture), §12 (chaos), §16 (Q&A).
 2. `docs/design/PROTOCOL.md` — EBSP/2.0 wire contract (framing, envelope, idempotency, message catalog, TLS primary / multicast advisory).
 3. OWASP **Authorization** Cheat Sheet — https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html
 4. OWASP **Session Management** Cheat Sheet — https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html

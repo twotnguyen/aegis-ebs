@@ -12,7 +12,7 @@ Retry demo: 3s/6s/12s + jitter, max 3 retries then FAILED. Heartbeat 10s, suspec
 
 Primary channel: TCP/TLS. Multicast/UDP = advisory hint only; the client must fetch verified content over authenticated TLS before display.
 
-Message catalog: see aegis.protocol.MessageType. Fixtures: Plan/protocol_examples.json.
+Message catalog: see aegis.protocol.MessageType. Fixtures: docs/plan/protocol_examples.json.
 
 ## Additive extensions (2026-12, backward compatible, still version 2)
 

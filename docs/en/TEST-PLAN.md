@@ -2,7 +2,7 @@ Language: English | Vietnamese original: docs/report/TEST-PLAN.md
 
 # TEST PLAN — mapping acceptance & chaos tests to modules/commands
 Run unit tests: `mvn -q test` (whole reactor). Surefire XML in target/surefire-reports provides the exact figures.
-## Acceptance (from Plan/ACCEPTANCE_TEST_MATRIX.csv, 30 tests)
+## Acceptance (from docs/plan/ACCEPTANCE_TEST_MATRIX.csv, 30 tests)
 | Test | Scenario | Responsible module | Command/verify |
 |---|---|---|---|
 | T-01..04 | Framing fragment/coalesce/oversize/invalid | aegis-protocol | mvn -pl aegis-protocol test (FrameCodecStream/Validation) |

@@ -4,7 +4,7 @@ Language: English | Vietnamese original: docs/report/SLIDES.md
 
 **Course:** CMP180 — Computer Network Programming · **Project:** AEGIS Emergency Broadcast System (Showcase Edition)
 **Presentation duration:** 12 minutes (720 seconds) · **Q&A:** after the presentation (section §4).
-**Basis:** Blueprint `Plan/AEGIS_MASTER_BLUEPRINT.md` §14 (12-minute demo runbook), §15 (rubric), §16 (Q&A); `docs/guides/DEMO-RUNBOOK.md`; `docs/report/TEST-PLAN.md`; `docs/design/PROTOCOL.md`; `docs/design/SECURITY.md`.
+**Basis:** Blueprint `docs/plan/AEGIS_MASTER_BLUEPRINT.md` §14 (12-minute demo runbook), §15 (rubric), §16 (Q&A); `docs/guides/DEMO-RUNBOOK.md`; `docs/report/TEST-PLAN.md`; `docs/design/PROTOCOL.md`; `docs/design/SECURITY.md`.
 
 > ⚠️ **SIMULATION / TRAINING.** Every slide and demo must carry the simulation label. **Do not fill in assumed measurements**: `[TODO: real figures]` cells must be replaced with real evidence including **runId, commit SHA, machine configuration, timestamp** (NFR-018). Figures are valid only when captured from a runnable test.
 
@@ -303,7 +303,7 @@ Language: English | Vietnamese original: docs/report/SLIDES.md
 
 ## 7. Slide references
 
-1. `Plan/AEGIS_MASTER_BLUEPRINT.md` — external course blueprint (not part of this repository); §14 (runbook), §15 (rubric), §16 (Q&A), §11 (observability), §12 (chaos).
+1. `docs/plan/AEGIS_MASTER_BLUEPRINT.md` — original design blueprint of the project (`docs/plan/`); §14 (runbook), §15 (rubric), §16 (Q&A), §11 (observability), §12 (chaos).
 2. `docs/guides/DEMO-RUNBOOK.md`, `docs/report/TEST-PLAN.md`, `docs/design/PROTOCOL.md`, `docs/design/SECURITY.md`, `docs/report/BAO-CAO.md`.
 3. `aegis-network-lab/src/main/resources/lab-guide.md` (UDP/multicast lab + benchmark).
 4. `aegis-dashboard/docs/status-contract.md` (status feed `status/1`).

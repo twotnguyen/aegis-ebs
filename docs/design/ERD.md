@@ -8,7 +8,7 @@
 - `002_showcase_expansion.sql` — migration additive v2, **14 bảng**.
 - Tổng cộng **26 bảng**, áp dụng tuần tự bởi `MigrationRunner.migrate()`.
 
-Tài liệu này phản ánh **đúng schema thật** (tên bảng, cột, khóa, ràng buộc); blueprint `Plan/AEGIS_MASTER_BLUEPRINT.md` §8 chỉ là nguồn tham chiếu thiết kế. Lưu ý: blueprint §8.1 viết `alert_templates_locales`, nhưng schema thật đặt tên **`alert_template_locales`** — tài liệu này dùng tên thật.
+Tài liệu này phản ánh **đúng schema thật** (tên bảng, cột, khóa, ràng buộc); blueprint `docs/plan/AEGIS_MASTER_BLUEPRINT.md` §8 chỉ là nguồn tham chiếu thiết kế. Lưu ý: blueprint §8.1 viết `alert_templates_locales`, nhưng schema thật đặt tên **`alert_template_locales`** — tài liệu này dùng tên thật.
 
 **Quy ước chung của schema:**
 
@@ -475,6 +475,6 @@ Khóa chính tổ hợp: `zone_devices(zone_id, device_id)`, `incident_alerts(in
 
 1. `aegis-persistence/src/main/resources/db/001_base_schema.sql` — 12 bảng nền v1.
 2. `aegis-persistence/src/main/resources/db/002_showcase_expansion.sql` — 14 bảng mở rộng v2.
-3. `Plan/AEGIS_MASTER_BLUEPRINT.md` §8 — Database architecture v2 (nguồn thiết kế; tên bảng trong tài liệu này lấy theo schema thật).
+3. `docs/plan/AEGIS_MASTER_BLUEPRINT.md` §8 — Database architecture v2 (nguồn thiết kế; tên bảng trong tài liệu này lấy theo schema thật).
 4. `docs/design/ARCHITECTURE.md` — kiến trúc 4 mặt phẳng, concurrency và luồng publish → fanout → ACK → retry → recovery.
 5. Mã nguồn tham chiếu: `Db`, `MigrationRunner`, `TransactionalPublisher`, `RecoveryScanner`, `DeliveryRepo` (package `aegis.persistence`).

@@ -10,7 +10,7 @@ Language: English | Vietnamese original: docs/design/ADR.md
 
 **Status convention:** `Accepted` — the decision has been implemented in source code and tested. This document records decisions only; for the wire contract see [`docs/design/PROTOCOL.md`](PROTOCOL.md), for overall architecture see [`docs/design/ARCHITECTURE.md`](ARCHITECTURE.md), for the security model see [`docs/design/SECURITY.md`](SECURITY.md).
 
-**Decision sources:** `Plan/AEGIS_MASTER_BLUEPRINT.md` (blueprint v2.0) §0, §5–§10, §16; source code of modules `aegis-protocol`, `aegis-core`, `aegis-persistence`, `aegis-server`, `aegis-client`, `aegis-network-lab`, `aegis-simulator`, `aegis-dashboard`.
+**Decision sources:** `docs/plan/AEGIS_MASTER_BLUEPRINT.md` (blueprint v2.0) §0, §5–§10, §16; source code of modules `aegis-protocol`, `aegis-core`, `aegis-persistence`, `aegis-server`, `aegis-client`, `aegis-network-lab`, `aegis-simulator`, `aegis-dashboard`.
 
 ---
 
@@ -412,7 +412,7 @@ Build the dashboard with **Vite + Three.js** (web), rendering the 3D twin from t
 
 ## References
 
-1. `Plan/AEGIS_MASTER_BLUEPRINT.md` — AEGIS EBS Command Center / Showcase Edition, CMP180 Capstone Blueprint v2.0 (§0, §5–§10, §15–§17).
+1. `docs/plan/AEGIS_MASTER_BLUEPRINT.md` — AEGIS EBS Command Center / Showcase Edition, CMP180 Capstone Blueprint v2.0 (§0, §5–§10, §15–§17).
 2. `docs/design/PROTOCOL.md` — EBSP/2.0 wire contract.
 3. `docs/design/ARCHITECTURE.md` — AEGIS-EBS System Architecture.
 4. `docs/design/SECURITY.md` — Security & Privacy Model.

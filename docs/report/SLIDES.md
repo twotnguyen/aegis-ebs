@@ -2,7 +2,7 @@
 
 **Học phần:** CMP180 — Lập trình mạng máy tính · **Đồ án:** AEGIS Emergency Broadcast System (Showcase Edition)
 **Thời lượng trình bày:** 12 phút (720 giây) · **Vấn đáp:** sau trình bày (mục §4).
-**Căn cứ:** Blueprint `Plan/AEGIS_MASTER_BLUEPRINT.md` §14 (Demo runbook 12 phút), §15 (rubric), §16 (Q&A); `docs/guides/DEMO-RUNBOOK.md`; `docs/report/TEST-PLAN.md`; `docs/design/PROTOCOL.md`; `docs/design/SECURITY.md`.
+**Căn cứ:** Blueprint `docs/plan/AEGIS_MASTER_BLUEPRINT.md` §14 (Demo runbook 12 phút), §15 (rubric), §16 (Q&A); `docs/guides/DEMO-RUNBOOK.md`; `docs/report/TEST-PLAN.md`; `docs/design/PROTOCOL.md`; `docs/design/SECURITY.md`.
 
 > ⚠️ **SIMULATION / TRAINING.** Mọi slide và demo phải gắn nhãn mô phỏng. **Không điền số liệu đo đạc giả định**: các ô `[TODO: số thật]` phải được thay bằng bằng chứng thật kèm **runId, commit SHA, cấu hình máy, timestamp** (NFR-018). Số liệu chỉ hợp lệ khi capture từ test chạy được.
 
@@ -303,7 +303,7 @@
 
 ## 7. Tài liệu tham khảo cho slide
 
-1. `Plan/AEGIS_MASTER_BLUEPRINT.md` — blueprint giáo trình bên ngoài repository (không nằm trong repo này); §14 (runbook), §15 (rubric), §16 (Q&A), §11 (observability), §12 (chaos).
+1. `docs/plan/AEGIS_MASTER_BLUEPRINT.md` — blueprint thiết kế gốc của đồ án (`docs/plan/`); §14 (runbook), §15 (rubric), §16 (Q&A), §11 (observability), §12 (chaos).
 2. `docs/guides/DEMO-RUNBOOK.md`, `docs/report/TEST-PLAN.md`, `docs/design/PROTOCOL.md`, `docs/design/SECURITY.md`, `docs/report/BAO-CAO.md`.
 3. `aegis-network-lab/src/main/resources/lab-guide.md` (UDP/multicast lab + benchmark).
 4. `aegis-dashboard/docs/status-contract.md` (status feed `status/1`).

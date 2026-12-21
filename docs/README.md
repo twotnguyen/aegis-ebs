@@ -47,6 +47,12 @@ Mục lục tài liệu, sắp theo việc bạn đang muốn làm. Bản tiến
 | [report/COURSE-MAP.md](report/COURSE-MAP.md) | Bản đồ học phần Bài 1–9 sang lớp, test, lệnh demo |
 | [report/TEST-PLAN.md](report/TEST-PLAN.md) | 30 acceptance test và 16 kịch bản chaos |
 
+## Thiết kế gốc
+
+| Thư mục | Nội dung |
+|---|---|
+| [plan/](plan/README.md) | Blueprint v2.0 (nguồn của các trích dẫn "blueprint §N"), ma trận 30 test chấp nhận, mẫu thông điệp giao thức |
+
 ## Bằng chứng và rà soát
 
 | Thư mục | Nội dung |

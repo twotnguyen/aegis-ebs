@@ -17,7 +17,7 @@ import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-/** Round-trips every message in Plan/protocol_examples.json (copied to test resources). */
+/** Round-trips every message in docs/plan/protocol_examples.json (copied to test resources). */
 class FrameCodecFixtureTest {
 
   private final FrameCodec codec = new FrameCodecImpl();
