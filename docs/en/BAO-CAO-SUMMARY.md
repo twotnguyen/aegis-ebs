@@ -42,6 +42,9 @@ Java 24 (Maven 3.10), sqlite-jdbc, Jackson, Argon2id, JavaFX 24, Three.js + Vite
 
 **Additions (2026-12):** Lesson 7/8 channels on the main path (UDP discovery `--host auto`; one Ed25519-signed multicast `ALERT_HINT` per publish/update that wakes clients to SYNC over TLS); Lesson 6 `AlertArchive` (`ObjectOutputStream` + `ObjectInputFilter`); Lesson 9 read-only RMI `EbsStatsService`; server-side `ADMIN_GRANT_APPROVE/REVOKE`; per-IP `RATE_LIMITED` on failed logins; CAP 1.2/Atom export and Prometheus `/metrics` + `/healthz` on HTTP 9447. Lesson-by-lesson mapping: `docs/report/COURSE-MAP.md`.
 
+
+**Real hardware device (section 3.3.5 of the Vietnamese report).** An ESP32-S3 board runs an EBSP/2.0 client (firmware `firmware/zone-beacon`): UDP discovery, TLS with a single embedded trusted certificate, `AUTH_DEVICE`, heartbeats, `ALERT_PUSH`/`CANCEL_PUSH`/`SYNC_RESULT`. It follows the same durable-first rule as the JavaFX client: an alert is committed to flash before `ACK_RECEIVED`, and `ACK_USER` is saved before it is sent and resent after reconnecting. Priority is shown by buzzer pattern, LED colour and a touch screen; a physical SOS button sends `DEVICE_SOS`. Tested by hand against the real server (CRITICAL/WARNING/INFO, two-layer ACK, SOS, cancel, stop/restart server; H01–H09, evidence in `docs/evidence/hardware/`); no automated firmware tests yet, CI only builds it. See `docs/en/ZONE-BEACON.md`.
+
 ### 3.4 Build and run
 `./scripts/dev.sh`, `./scripts/test.sh`, `./scripts/initdb.sh`, `./scripts/gen-server-cert.sh`, `bash scripts/demo-web.sh`; fresh-install budget < 30 minutes; full commands in `docs/guides/BUILD.md` and `docs/guides/USER-GUIDE.md`.
 
@@ -66,6 +69,7 @@ All ten objectives were built and functionally verified with real evidence (`ver
 - **Single-node:** one LAN server is a single point of failure; crash recovery does not equal high availability — no new alerts are delivered while the server is down; SQLite's single writer remains a write bottleneck.
 - **LAN-scoped multicast:** group `239.10.10.10` with TTL=1 stays on the link; no router/NAT traversal; depends on switch IGMP snooping; macOS loopback needs unicast fallback. No promise for an unfamiliar venue network — fallback = unicast + recorded video.
 - **Self-signed TLS:** minimal trust model for a one-server lab; no CA, no lifecycle/revocation, hostname verification not enabled on raw SSLSocket, demo Argon2id parameters below OWASP thresholds.
+- **Hardware prototype:** the ESP32 firmware has no automated tests (CI builds it; H01–H09 were run by hand); the board's 5V pin is dead so the buzzer runs on 3V3; device code and server certificate are fixed at build time, with no bulk provisioning or OTA update.
 - Additional: extended measurements (mixed/200–500, CPU/RSS/WAL, quantitative benchmark on a real 2-machine LAN) were not available at submission; the functional GUI demo on a real 2-machine LAN (Mac ↔ Windows 10, both directions, 2026-12-01) passed; minor codec/memory-lifecycle items are listed in §3.6.2 of the full report.
 
 ### 4.3 Recommendations and future work

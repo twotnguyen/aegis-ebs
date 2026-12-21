@@ -108,7 +108,7 @@ Khung mục lục tĩnh của báo cáo:
 
 ## DANH MỤC BẢNG
 
-> Khi chuyển sang Word: dùng References → Table of Contents/Insert Caption để tự động tạo mục lục, danh mục bảng/hình và cập nhật số trang. Toàn bộ bảng Chương 3 đã được điền số liệu thật (xem Bảng 3.13–3.20 và `docs/evidence/`).
+> Khi chuyển sang Word: dùng References → Table of Contents/Insert Caption để tự động tạo mục lục, danh mục bảng/hình và cập nhật số trang. Toàn bộ bảng Chương 3 đã được điền số liệu thật (xem Bảng 3.14–3.20 và `docs/evidence/`).
 
 - Bảng 2.1. So sánh hai giao thức vận chuyển TCP và UDP
 - Bảng 2.2. Phân dải số hiệu cổng của TCP/UDP
@@ -126,15 +126,16 @@ Khung mục lục tĩnh của báo cáo:
 - Bảng 3.9. Chuyển trạng thái incident hợp lệ
 - Bảng 3.10. Thứ hạng trạng thái delivery (rank guard)
 - Bảng 3.11. Môi trường phát triển, kiểm thử và thư viện
-- Bảng 3.12. Ngân sách thời gian fresh install (ước tính tham khảo)
-- Bảng 3.13. Kiểm kê test theo module và kết quả các lần chạy gần nhất
-- Bảng 3.14. Ma trận kiểm thử chấp nhận T-01…T-30
-- Bảng 3.15. Kết quả peer-review độc lập
-- Bảng 3.16. Ma trận chaos C01…C16 và ánh xạ kiểm thử
-- Bảng 3.17. Preset kịch bản lỗi của aegis-simulator
-- Bảng 3.18. Chỉ số tải 100 client (số đo thật runId `276dedf5`)
-- Bảng 3.19. Kết quả benchmark fanout thật (TCP/multicast/unicast)
-- Bảng 3.20. Danh mục bằng chứng thực nghiệm
+- Bảng 3.12. Linh kiện và chân nối của thiết bị Zone Beacon (ESP32-S3)
+- Bảng 3.13. Ngân sách thời gian fresh install (ước tính tham khảo)
+- Bảng 3.14. Kiểm kê test theo module và kết quả các lần chạy gần nhất
+- Bảng 3.15. Ma trận kiểm thử chấp nhận T-01…T-30
+- Bảng 3.16. Kết quả peer-review độc lập
+- Bảng 3.17. Ma trận chaos C01…C16 và ánh xạ kiểm thử
+- Bảng 3.18. Preset kịch bản lỗi của aegis-simulator
+- Bảng 3.19. Chỉ số tải 100 client (số đo thật runId `276dedf5`)
+- Bảng 3.20. Kết quả benchmark fanout thật (TCP/multicast/unicast)
+- Bảng 3.21. Danh mục bằng chứng thực nghiệm
 
 ## DANH MỤC HÌNH
 
@@ -502,7 +503,7 @@ Các yêu cầu phi chức năng ràng buộc chất lượng vận hành và t�
 | NFR-05 | Bảo mật kênh và danh tính | TLS truststore ghim (pinning), không trust-all; mật khẩu băm Argon2id (demo t=2, m=16 MiB, p=1; triển khai thật cần ≥ 19 MiB theo OWASP [5]); xóa mảng ký tự mật khẩu sau dùng | NFR-009; T-05, T-06, T-28; C09 |
 | NFR-06 | Lỗi typed và sanitize | Mã lỗi tường minh + correlationId; không lộ chi tiết nội bộ (SQL/đường dẫn) hay secret ra wire/log | NFR-016, NFR-017; T-28; C10 |
 | NFR-07 | Tái lập thực nghiệm | Chaos seed xác định: mỗi quyết định tiêm lỗi tiêu thụ đúng 4 số ngẫu nhiên theo thứ tự cố định; cùng (profile, seed) cho cùng chuỗi quyết định | T-29; C01–C16 |
-| NFR-08 | Cài đặt mới nhanh | Fresh install < 30 phút trên máy sạch (CI đặt timeout 30 phút) | NFR-015; T-30; Bảng 3.12 |
+| NFR-08 | Cài đặt mới nhanh | Fresh install < 30 phút trên máy sạch (CI đặt timeout 30 phút) | NFR-015; T-30; Bảng 3.13 |
 | NFR-09 | Trung thực bằng chứng | Mọi số đo kèm runId, commit SHA, cấu hình máy, timestamp; không bịa số; placeholder cho hạng mục chưa đo | NFR-018; mục 3.5.8 |
 | NFR-10 | Retention có giới hạn | Audit/metrics/hộp thư có giới hạn lưu trữ; eviction theo vòng đời alert (một phần còn hạn chế — mục 3.6) | NFR-012 |
 
@@ -1150,7 +1151,7 @@ Dashboard là ứng dụng web độc lập (Vite 8 + Three.js 0.187 [7]), khôn
 
 Ngoài client JavaFX, đồ án có một client **phần cứng thật** để cảnh báo đến được người trong zone bằng đèn, còi và màn hình. Thiết bị dùng vi điều khiển ESP32-S3 (WiFi, 16 MB flash) chạy firmware C++ (Arduino/PlatformIO, `firmware/zone-beacon`), tự cài đặt phía client của EBSP/2.0 trên `NetworkClientSecure`: tìm server bằng UDP broadcast `DISCOVER_EBS` (cổng 9999), bắt tay TLS với chứng chỉ server được nhúng làm trust anchor duy nhất (không bao giờ hạ xuống kết nối không xác thực), đăng nhập `AUTH_DEVICE`, gửi heartbeat và xử lý `ALERT_PUSH`/`CANCEL_PUSH` và `SYNC_RESULT`. Thiết bị tuân theo cùng nguyên tắc durable-first như `AlertClientEngine`: cảnh báo được ghi vào NVS flash **trước** khi gửi `ACK_RECEIVED`; `ACK_USER` do người bấm nút được lưu bền vững trước rồi mới gửi, và được gửi lại sau khi nối lại cho tới khi server trả `COMMAND_RESULT` thành công. Kết nối lỗi được thử lại theo backoff lũy tiến có jitter ±25%, và sau 3 lần thất bại liên tiếp thiết bị tìm lại server (phòng khi server đổi địa chỉ).
 
-**Bảng 3.x. Linh kiện và chân nối của Zone Beacon**
+**Bảng 3.12.** Linh kiện và chân nối của Zone Beacon (ESP32-S3).
 
 | Thiết bị | Chân ESP32-S3 | Vai trò |
 |---|---|---|
@@ -1179,7 +1180,7 @@ Trình tự dưới đây tái lập được từ máy sạch (chi tiết đầ
 mvn -B -ntp verify
 ```
 
-Kết quả mong đợi `BUILD SUCCESS`; số liệu test chính xác đọc từ XML trong `<module>/target/surefire-reports/` (cờ `-q` ẩn số liệu console). Kiểm kê test hiện hành của mã nguồn xem Bảng 3.13. Lệnh tắt: `./scripts/dev.sh` = `mvn -q -DskipTests package`; `./scripts/test.sh` = `mvn -q test`.
+Kết quả mong đợi `BUILD SUCCESS`; số liệu test chính xác đọc từ XML trong `<module>/target/surefire-reports/` (cờ `-q` ẩn số liệu console). Kiểm kê test hiện hành của mã nguồn xem Bảng 3.14. Lệnh tắt: `./scripts/dev.sh` = `mvn -q -DskipTests package`; `./scripts/test.sh` = `mvn -q test`.
 
 **Bước 3 — Dashboard.**
 
@@ -1237,7 +1238,7 @@ mvn -pl aegis-simulator org.codehaus.mojo:exec-maven-plugin:3.2.0:exec \
   --truststore certs/aegis-truststore.p12 --truststore-password aegis-demo --duration 30"
 ```
 
-Bắt buộc dùng `exec:exec` (fork JVM riêng) vì `SimulatorMain` gọi `System.exit` với mã 0/1/2 — `exec:java` sẽ giết Maven giữa chừng. Kịch bản: `clean | lossy | delayed | duplicate | flaky | mixed` (Bảng 3.17); mặc định agents=100, seed=42, duration=20s, stagger=5ms, định danh `SIM-DEV-0001…`. Đội simulator dùng credential mô phỏng và phải được server demo cho phép (demo mode + allowlist thiết bị) trước khi chạy tải; cờ `simulation` trong payload không phải ranh giới bảo mật. Kết thúc in bảng tổng kết `SimStats` (connects, reconnects, alerts received, duplicate pushes, ACK sent/dropped/delayed, disconnects, SYNC requests, heartbeats, auth rejections).
+Bắt buộc dùng `exec:exec` (fork JVM riêng) vì `SimulatorMain` gọi `System.exit` với mã 0/1/2 — `exec:java` sẽ giết Maven giữa chừng. Kịch bản: `clean | lossy | delayed | duplicate | flaky | mixed` (Bảng 3.18); mặc định agents=100, seed=42, duration=20s, stagger=5ms, định danh `SIM-DEV-0001…`. Đội simulator dùng credential mô phỏng và phải được server demo cho phép (demo mode + allowlist thiết bị) trước khi chạy tải; cờ `simulation` trong payload không phải ranh giới bảo mật. Kết thúc in bảng tổng kết `SimStats` (connects, reconnects, alerts received, duplicate pushes, ACK sent/dropped/delayed, disconnects, SYNC requests, heartbeats, auth rejections).
 
 **Bước 9 — Phòng thí nghiệm mạng và benchmark.**
 
@@ -1259,9 +1260,9 @@ Chưa có server thì dashboard chạy MOCK FEED (badge hiển thị rõ); có s
 
 **Chạy test từng module và đếm số liệu.** Từ gốc repo, dùng `-am` để Maven tự build module thượng nguồn: `mvn -B -ntp -pl aegis-protocol test`, `mvn -B -ntp -pl aegis-core -am test`, … (tương tự cho persistence/server/client/simulator/network-lab). Đếm chính xác từ surefire XML: `grep -h "tests=" <module>/target/surefire-reports/*.xml`. Lưu ý quy trình: chạy `-pl` không `-am` sẽ resolve module phụ thuộc từ jar đã install trong `~/.m2` — kết quả có thể lệch nếu jar cũ; nghiệm thu nên chạy toàn reactor hoặc `-am` (khuyến nghị R0 của peer-review server).
 
-**Ngân sách fresh install (NFR-015).** Bảng 3.12 là ngân sách tham khảo trên máy sạch, mạng bình thường (theo `docs/guides/BUILD.md`) — đây là **ước tính lập kế hoạch**, không phải số đo; phép đo fresh install thật (T-30) ghi nhận ở mục 3.5.2.
+**Ngân sách fresh install (NFR-015).** Bảng 3.13 là ngân sách tham khảo trên máy sạch, mạng bình thường (theo `docs/guides/BUILD.md`) — đây là **ước tính lập kế hoạch**, không phải số đo; phép đo fresh install thật (T-30) ghi nhận ở mục 3.5.2.
 
-**Bảng 3.12.** Ngân sách thời gian fresh install (ước tính tham khảo, không phải số đo).
+**Bảng 3.13.** Ngân sách thời gian fresh install (ước tính tham khảo, không phải số đo).
 
 | Bước | Thời gian ước tính |
 |---|---|
@@ -1280,9 +1281,9 @@ Chiến lược kiểm thử của đồ án gồm năm tầng: (i) unit test lo
 
 #### 3.5.1 Kiểm kê test và kết quả unit/integration
 
-**Kiểm kê từ mã nguồn (mốc lịch sử HEAD `9f0dad2`, trước vòng khắc phục H1–H4).** Đếm annotation `@Test` khi đó được **318 phương thức test**; riêng `FrameCodecFixtureTest` có 4 phương thức `@ParameterizedTest` với 5 fixture (4 × 5 = 20 lượt), tổng **338** lượt Java. Sau vòng khắc phục 4 finding HIGH của backend-depth-audit, thêm `DeliveryRankGuardTest` (7) và hai test `ServerSecurityFixesTest` (H3/H4) nên kiểm kê tại mốc đó **327 phương thức + 20 fixture = 347 lượt Java**, phân bố theo Bảng 3.13 và nghiệm thu `verify-347-h1h4` ở cuối mục này. Dashboard có **14 test** tại mốc đó trong `test/logic.test.js` chạy bằng `node --test`.
+**Kiểm kê từ mã nguồn (mốc lịch sử HEAD `9f0dad2`, trước vòng khắc phục H1–H4).** Đếm annotation `@Test` khi đó được **318 phương thức test**; riêng `FrameCodecFixtureTest` có 4 phương thức `@ParameterizedTest` với 5 fixture (4 × 5 = 20 lượt), tổng **338** lượt Java. Sau vòng khắc phục 4 finding HIGH của backend-depth-audit, thêm `DeliveryRankGuardTest` (7) và hai test `ServerSecurityFixesTest` (H3/H4) nên kiểm kê tại mốc đó **327 phương thức + 20 fixture = 347 lượt Java**, phân bố theo Bảng 3.14 và nghiệm thu `verify-347-h1h4` ở cuối mục này. Dashboard có **14 test** tại mốc đó trong `test/logic.test.js` chạy bằng `node --test`.
 
-**Bảng 3.13.** Kiểm kê test theo module và kết quả các lần chạy gần nhất.
+**Bảng 3.14.** Kiểm kê test theo module và kết quả các lần chạy gần nhất.
 
 | Module | Số lượt test (đếm từ mã nguồn) | Surefire gần nhất trên đĩa (tests/failures) | Nguồn đối chiếu |
 |---|---|---|---|
@@ -1326,9 +1327,9 @@ Lần chạy này xác nhận đủ 347 lượt test Java trên đĩa (kể cả
 
 #### 3.5.2 Kiểm thử chấp nhận T-01…T-30
 
-Ma trận acceptance trong `docs/report/TEST-PLAN.md` ánh xạ 30 bài kiểm thử chấp nhận vào module phụ trách và lệnh/verify (Bảng 3.14). Nhiều kịch bản đã được phủ bởi test tự động hiện có (ví dụ: T-01…T-04 bởi 57 lượt test protocol; T-07 bởi ScopedRBACTest 13 test; T-09/T-10 bởi TransactionalPublisherTest 6 test; T-18/T-19 bởi RecoveryScannerTest 4 test và TlsLoopbackIntegrationTest crash-recovery; T-22 bởi PrioritySchedulerTest 13 test; T-23 bởi BoundedWriterQueueTest 6 test và integration slow-client; T-24/T-25 bởi DiscoveryTrustTest/MulticastLoopbackTest/UnicastFallbackTest). Cột "Kết quả chính thức" trong Bảng 3.14 đã được điền từ bằng chứng thật (surefire XML, `docs/evidence/`, peer-review); các scenario không có file run riêng ghi rõ nguồn đối chiếu tương ứng.
+Ma trận acceptance trong `docs/report/TEST-PLAN.md` ánh xạ 30 bài kiểm thử chấp nhận vào module phụ trách và lệnh/verify (Bảng 3.15). Nhiều kịch bản đã được phủ bởi test tự động hiện có (ví dụ: T-01…T-04 bởi 57 lượt test protocol; T-07 bởi ScopedRBACTest 13 test; T-09/T-10 bởi TransactionalPublisherTest 6 test; T-18/T-19 bởi RecoveryScannerTest 4 test và TlsLoopbackIntegrationTest crash-recovery; T-22 bởi PrioritySchedulerTest 13 test; T-23 bởi BoundedWriterQueueTest 6 test và integration slow-client; T-24/T-25 bởi DiscoveryTrustTest/MulticastLoopbackTest/UnicastFallbackTest). Cột "Kết quả chính thức" trong Bảng 3.15 đã được điền từ bằng chứng thật (surefire XML, `docs/evidence/`, peer-review); các scenario không có file run riêng ghi rõ nguồn đối chiếu tương ứng.
 
-**Bảng 3.14.** Ma trận kiểm thử chấp nhận T-01…T-30 (theo `docs/report/TEST-PLAN.md`).
+**Bảng 3.15.** Ma trận kiểm thử chấp nhận T-01…T-30 (theo `docs/report/TEST-PLAN.md`).
 
 | Test | Kịch bản | Module phụ trách | Lệnh/verify | Kết quả chính thức |
 |---|---|---|---|---|
@@ -1354,9 +1355,9 @@ Tất cả dòng trên đối chiếu với `docs/evidence/verify/verify-summary
 
 #### 3.5.3 Peer-review độc lập và vòng lặp khắc phục
 
-Bốn module/nhóm module được review bởi các reviewer độc lập **không phải tác giả**, cùng ngày 21/11/2026, theo quy trình: chạy lại test và đối chiếu surefire XML (không dựa console `-q`), audit đọc từng dòng mã nguồn trọng tâm, viết probe đối kháng chạy thật trong scratch (không sửa source module, không git commit), đối chiếu ngữ nghĩa với PROTOCOL/SECURITY/status-contract. Kết quả lưu trong `docs/reviews/` (Bảng 3.15).
+Bốn module/nhóm module được review bởi các reviewer độc lập **không phải tác giả**, cùng ngày 21/11/2026, theo quy trình: chạy lại test và đối chiếu surefire XML (không dựa console `-q`), audit đọc từng dòng mã nguồn trọng tâm, viết probe đối kháng chạy thật trong scratch (không sửa source module, không git commit), đối chiếu ngữ nghĩa với PROTOCOL/SECURITY/status-contract. Kết quả lưu trong `docs/reviews/` (Bảng 3.16).
 
-**Bảng 3.15.** Kết quả peer-review độc lập (nguồn: `docs/reviews/*.md`, ngày 21/11/2026).
+**Bảng 3.16.** Kết quả peer-review độc lập (nguồn: `docs/reviews/*.md`, ngày 21/11/2026).
 
 | Review | Module | Commit được review | Chạy lại test | Kiểm thử đối kháng | Verdict ban đầu | Issue | Commit khắc phục |
 |---|---|---|---|---|---|---|---|
@@ -1377,9 +1378,9 @@ Sau khắc phục, kiểm kê test tăng tương ứng: server 52 → 63 (thêm 
 
 #### 3.5.4 Kiểm thử chaos C01…C16
 
-Mười sáu kịch bản chaos (blueprint §12, ánh xạ trong `docs/report/TEST-PLAN.md`) được tiêm lỗi qua simulator (FaultInjector có seed), các adapter của gateway và điều khiển mạng lab. Bảng 3.16 ghi cơ chế tiêm và nguồn bằng chứng: C01–C05 có run thật (`docs/evidence/chaos/*.json`, runId e1943406/d04af662/04c97420/8e92ca3c/3fe99b11); C06–C16 có unit/integration + probe trong surefire/`docs/reviews/`, **không có file chaos-run riêng** (đã nêu rõ trong `docs/report/TEST-PLAN.md:45`). Không suy diễn kết quả end-to-end cho các scenario chưa có run riêng.
+Mười sáu kịch bản chaos (blueprint §12, ánh xạ trong `docs/report/TEST-PLAN.md`) được tiêm lỗi qua simulator (FaultInjector có seed), các adapter của gateway và điều khiển mạng lab. Bảng 3.17 ghi cơ chế tiêm và nguồn bằng chứng: C01–C05 có run thật (`docs/evidence/chaos/*.json`, runId e1943406/d04af662/04c97420/8e92ca3c/3fe99b11); C06–C16 có unit/integration + probe trong surefire/`docs/reviews/`, **không có file chaos-run riêng** (đã nêu rõ trong `docs/report/TEST-PLAN.md:45`). Không suy diễn kết quả end-to-end cho các scenario chưa có run riêng.
 
-**Bảng 3.16.** Ma trận chaos C01…C16 và ánh xạ kiểm thử.
+**Bảng 3.17.** Ma trận chaos C01…C16 và ánh xạ kiểm thử.
 
 | Mã | Kịch bản | Cơ chế tiêm | Module/test liên quan hiện có | Kết quả chính thức |
 |---|---|---|---|---|
@@ -1396,13 +1397,13 @@ Mười sáu kịch bản chaos (blueprint §12, ánh xạ trong `docs/report/TE
 | C11 | Priority burst | flood CRITICAL + INFO | PrioritySchedulerTest 13, BoundedWriterQueueTest 6, FanoutEngineTest 8 | **PASS** — flood 5000 CRITICAL + 3 tầng dưới vẫn relief đúng chu kỳ (probe review-a) |
 | C12 | Cancel offline | ALERT_CANCEL khi device offline → tombstone + SYNC | SyncService, ClientEngineTest cancelTombstone, TlsLoopback (T-16/17) | **PASS** — tombstone hủy không hồi sinh alert cũ (surefire + review-c) |
 | C13 | UDP forged | discovery response giả mạo nonce/serverId | DiscoveryTrustTest 6, DiscoveryNonceEchoTest 6, T-24 | **PASS** — nonce echo + CN==serverId + TLS pin |
-| C14 | Multicast block | probe thất bại / chặn nhóm → fallback | MulticastLoopbackTest 1, UnicastFallbackTest 2, VerifiedAlertSubscriberTest 2 | **PASS** — unicast fallback; benchmark thật 3 chế độ (Bảng 3.19) |
+| C14 | Multicast block | probe thất bại / chặn nhóm → fallback | MulticastLoopbackTest 1, UnicastFallbackTest 2, VerifiedAlertSubscriberTest 2 | **PASS** — unicast fallback; benchmark thật 3 chế độ (Bảng 3.20) |
 | C15 | SQLite contention | nhiều writer đồng thời; first-open race | DbTest 3, PeerReviewFixesTest$ConcurrentFirstOpen, busy_timeout | **PASS** — 26 bảng FK sạch, first-open mutex, probe 64 thread |
 | C16 | Slow client | client không drain socket, flood 320 × 8 KB | BoundedWriterQueueTest 6, TlsLoopback slowClientIsDisconnectedWhenQueueOverflows | **PASS** — eviction ưu tiên + SLOW_CLIENT_DISCONNECT audit (dedicated high-tolerance server) |
 
 **Preset tiêm lỗi của simulator** (`FaultProfile.preset`, mọi rate ∈ [0,1], delay theo ms):
 
-**Bảng 3.17.** Preset kịch bản lỗi của aegis-simulator.
+**Bảng 3.18.** Preset kịch bản lỗi của aegis-simulator.
 
 | Scenario | dropRate | delayBase + jitter | duplicateRate × count | disconnectRate |
 |---|---|---|---|---|
@@ -1425,7 +1426,7 @@ Mười sáu kịch bản chaos (blueprint §12, ánh xạ trong `docs/report/TE
 | C04 flaky (disconnect 0,3) | 8e92ca3c | 100% (50/50) | 0 | 0 | 21 push dedup | 599/1016/1033 | 21 disconnect → 21 reconnect, SYNC khôi phục déja-vu; NFR-007 ≤15s |
 | C05 mixed (tổng hợp) | 3fe99b11 | 100% (50/50) | 12 | 0 | 20 push + 16 ACK dedup | 1286/3506/5008 | 8 drop, 62 delay, 13 disconnect/reconnect — tất cả delivery RECEIVED |
 
-C04/C05 chứng minh reconnect + SYNC khôi phục sau fault: flaky 21 disconnect → 21 reconnect và mixed 13 reconnect, ACK_RECEIVED vẫn 100%, duplicate push/ACK bị khử trùng. Các kịch bản C06–C16 (crash/RBAC/cert/fuzz/priority/cancel/UDP/multicast/contention/slow-client) đã có test tự động phủ và peer-review probe đối kháng (Bảng 3.16) — không phải chạy chaos-run.sh riêng lẻ nhưng có bằng chứng surefire/review tương ứng.
+C04/C05 chứng minh reconnect + SYNC khôi phục sau fault: flaky 21 disconnect → 21 reconnect và mixed 13 reconnect, ACK_RECEIVED vẫn 100%, duplicate push/ACK bị khử trùng. Các kịch bản C06–C16 (crash/RBAC/cert/fuzz/priority/cancel/UDP/multicast/contention/slow-client) đã có test tự động phủ và peer-review probe đối kháng (Bảng 3.17) — không phải chạy chaos-run.sh riêng lẻ nhưng có bằng chứng surefire/review tương ứng.
 
 #### 3.5.5 Tải 100 client và độ trễ phân phối
 
@@ -1433,7 +1434,7 @@ C04/C05 chứng minh reconnect + SYNC khôi phục sau fault: flaky 21 disconnec
 
 **Bằng chứng hiện có.** `SimulatorSmokeTest` (5 test; toàn module simulator 20/20 pass trên surefire) chạy thật đội 30/12/8/100 agent trên TLS loopback (~30 s), trong đó `hundredAgentFleetSmoke` xác nhận 100 agent hoàn thành với 200 ACK chính xác và `sameSeedReproducesIdenticalFaultAccounting` xác nhận tái lập số liệu lossy. Đây là bằng chứng năng lực chịu tải ở mức smoke, **chưa phải phép đo định lượng chính thức** với đầy đủ metrics và điều kiện máy đo.
 
-**Bảng 3.18.** Chỉ số tải 100 client — số đo thật (nguồn: `docs/evidence/benchmark/276dedf5-fa83-4022-b7be-f3a47fccf591/summary.json`).
+**Bảng 3.19.** Chỉ số tải 100 client — số đo thật (nguồn: `docs/evidence/benchmark/276dedf5-fa83-4022-b7be-f3a47fccf591/summary.json`).
 
 Điều kiện đo: runId `276dedf5-fa83-4022-b7be-f3a47fccf591`, commit `c1dbab5`, máy Apple M3 Pro (12 nhân, 18 GB RAM, arm64), macOS 15.7.3, Java 24.0.1, Python 3.14.2, host Macbook-Tinh; bắt đầu 2026-11-21T13:58:01Z; fleet 100, scenario `clean`, seed 42, duration 30 s, cổng TLS 29443/WS 29444, retry maxRetries=3 base 3000 ms (3s/6s/12s). Publish FIRE_DRILL CRITICAL toàn tòa nhà (deliveryCount 100) lúc 13:58:12.029Z sau khi 100/100 thiết bị xác thực (3,36 s).
 
@@ -1458,7 +1459,7 @@ Bằng chứng kèm theo: `bench.db` (SQLite thật, 100 delivery RECEIVED), `se
 
 **Nguồn bằng chứng.** Báo cáo benchmark thật tồn tại trong repository: `target/lab-report/fanout-report.json` và `fanout-report.md`, sinh bởi `FanoutBenchmark` (lệnh `LabMain bench`) với metadata đầy đủ: thời điểm `2026-11-21T11:20:55.354251Z` (18:20:55 +07); môi trường `Mac OS X 15.7.3 (aarch64), Java 27.0.1.1, host Macbook-Tinh`; cấu hình 8 thuê bao × 200 thông điệp × payload ≈ 512 byte; nhóm 239.10.10.10:9998, TTL = 1, loop = true, interface mặc định; probe multicast **AVAILABLE** (xác minh loopback thật ở attempt 1, cổng ephemeral 49811). Ba chế độ đo cùng JVM/host bằng `System.nanoTime` (so sánh được): TCP_FANOUT chở toàn bộ nội dung (khung EBSP ALERT_PUSH) N lần; MULTICAST chở một datagram ALERT_HINT advisory cho mỗi thông điệp; UNICAST_UDP_FALLBACK chở N bản hint phi liên kết.
 
-**Bảng 3.19.** Kết quả benchmark fanout thật (nguồn: `target/lab-report/fanout-report.json`, 21/11/2026; 8 thuê bao × 200 thông điệp).
+**Bảng 3.20.** Kết quả benchmark fanout thật (nguồn: `target/lab-report/fanout-report.json`, 21/11/2026; 8 thuê bao × 200 thông điệp).
 
 | Chế độ | Gói tại nguồn | Byte tại nguồn | Bản nhận (tổng thuê bao) | Byte nhận | Latency avg (µs) | p50 (µs) | p95 (µs) | max (µs) | Wall fanout (ms) |
 |---|---|---|---|---|---|---|---|---|---|
@@ -1470,7 +1471,7 @@ Bằng chứng kèm theo: `bench.db` (SQLite thật, 100 delivery RECEIVED), `se
 
 **Các lưu ý bắt buộc khi trích dẫn số liệu (ghi rõ trong báo cáo benchmark).** Đo trên MỘT host loopback: phần nhân bản của multicast do kernel thực hiện cho các socket đã joinGroup; trên mạng thật việc nhân bản xảy ra tại switch/router theo cây multicast — số gói trên link nguồn vẫn là 1. Latency là nanoTime điểm gửi → điểm nhận trong cùng JVM, chưa gồm hàng đợi ứng dụng phía subscriber. TCP bench không bật TLS để cô lập chi phí fanout transport (kênh production có thêm handshake + record overhead mỗi kết nối). UDP không đảm bảo giao hàng: receivedCopies < N×M sẽ phản ánh mất gói thật (lần chạy này đủ 1600/1600 ở cả ba chế độ).
 
-**Provenance benchmark fanout.** Báo cáo gốc trong `target/lab-report/fanout-report.{json,md}` ghi đầy đủ môi trường (`Mac OS X 15.7.3 aarch64`, Java 27.0.1.1, host Macbook-Tinh) và timestamp `2026-11-21T11:20:55.354251Z`, nhưng **không ghi runId/commit SHA** — đây là giới hạn provenance của lần chạy đó. Kết quả đã được đối chiếu trong báo cáo này (Bảng 3.19) nhưng không tự gán runId/commit suy diễn. Hướng hoàn thiện: chạy lại benchmark trên LAN hai máy thật (Win + Mac, switch hỗ trợ multicast) bằng script có ghi runId/commit SHA/máy/timestamp, lưu vào `docs/evidence/benchmark/`; hiện chưa có lần chạy đó, không tuyên bố đã đo LAN.
+**Provenance benchmark fanout.** Báo cáo gốc trong `target/lab-report/fanout-report.{json,md}` ghi đầy đủ môi trường (`Mac OS X 15.7.3 aarch64`, Java 27.0.1.1, host Macbook-Tinh) và timestamp `2026-11-21T11:20:55.354251Z`, nhưng **không ghi runId/commit SHA** — đây là giới hạn provenance của lần chạy đó. Kết quả đã được đối chiếu trong báo cáo này (Bảng 3.20) nhưng không tự gán runId/commit suy diễn. Hướng hoàn thiện: chạy lại benchmark trên LAN hai máy thật (Win + Mac, switch hỗ trợ multicast) bằng script có ghi runId/commit SHA/máy/timestamp, lưu vào `docs/evidence/benchmark/`; hiện chưa có lần chạy đó, không tuyên bố đã đo LAN.
 
 #### 3.5.7 Dashboard digital twin và quan sát
 
@@ -1484,7 +1485,7 @@ Các chức năng dashboard đã được kiểm chứng bằng 22 test logic (m
 
 #### 3.5.8 Tổng hợp bằng chứng thực nghiệm
 
-**Bảng 3.20.** Danh mục bằng chứng: hiện trạng và hạng mục còn thiếu.
+**Bảng 3.21.** Danh mục bằng chứng: hiện trạng và hạng mục còn thiếu.
 
 | Hạng mục | Nguồn hiện có | Trạng thái |
 |---|---|---|
@@ -1493,9 +1494,10 @@ Các chức năng dashboard đã được kiểm chứng bằng 22 test logic (m
 | Video demo 12 phút | `docs/evidence/video/aegis-ebs-demo.mp4` (720,05 s, H.264/AAC, voiceover tiếng Việt từ evidence thật; metadata + khung kiểm chứng trong cùng thư mục) | Có (video thuyết trình từ evidence, không phải quay live) |
 | Peer-review độc lập 4 nhóm module | `docs/reviews/*.md` (21/11/2026) + commit khắc phục `df0241b`, `4d1bd69`, `f68f9e2` | Đã có |
 | Benchmark fanout 3 chế độ | `target/lab-report/fanout-report.{json,md}` (18:20 21/11/2026, môi trường + timestamp đầy đủ) | Có; thiếu runId/SHA + LAN thật (ghi rõ) |
-| Acceptance T-01…T-30 | `verify-347-h1h4` + benchmark + chaos + dashboard | **Đã điền Bảng 3.14** |
-| Chaos C01…C16 có seed | C01–C05 đo thật (`docs/evidence/chaos/*.json`, runId e1943406/d04af662/04c97420/8e92ca3c/3fe99b11); C06–C16 unit/integration + probe | **Đã điền Bảng 3.16** |
+| Acceptance T-01…T-30 | `verify-347-h1h4` + benchmark + chaos + dashboard | **Đã điền Bảng 3.15** |
+| Chaos C01…C16 có seed | C01–C05 đo thật (`docs/evidence/chaos/*.json`, runId e1943406/d04af662/04c97420/8e92ca3c/3fe99b11); C06–C16 unit/integration + probe | **Đã điền Bảng 3.17** |
 | Tải 100 client, p50/p95/p99, tỷ lệ ACK | `docs/evidence/benchmark/276dedf5…/summary.json` (p50=773/p95=1307/p99=1334 ms, ACK 100%) | Có clean-100; mixed/200–500 + CPU/RSS/WAL mở rộng |
+| Thử trên phần cứng thật (ESP32-S3 Zone Beacon) | `docs/evidence/hardware/2026-12-22-zone-beacon.md`: log, `/metrics` và bảng `device_acks` của server đối chiếu với quan sát trên board | Có; thử thủ công H01–H09, H10 (EMERGENCY, hết hạn, nhiều board, mất điện khi ghi flash) chưa thử |
 | Fresh install < 30 phút (T-30) | `docs/evidence/fresh-install/fresh-1795688539/report.json` — 451 s từ clone đến server ready (cold cache); `fresh-install-warm.{json,txt}` — 1,74 s warm-cache | **Đáp ứng NFR-015** (ngân sách 1800 s); toolchain có sẵn |
 | Ảnh dashboard 3D nghiệm thu | `docs/evidence/dashboard/twin-live-overview.{png,json}`: LIVE, 40 device, 4 alert, severity thật | Có overview LIVE; cutaway/explode mở rộng |
 | Thư mục bằng chứng chuẩn hóa | `docs/evidence/`: benchmark/, chaos/ (5 preset + runs), dashboard/, verify/ (51+ XML) kèm runId/commit/máy/timestamp | Đã có; mở rộng CPU/RSS + LAN thật |
@@ -1525,7 +1527,7 @@ Các chức năng dashboard đã được kiểm chứng bằng 22 test logic (m
 - **Rủi ro bảo trì do ngữ nghĩa retry (S-13, LOW).** Hành vi hiện đúng (initial + 3 retry, cửa sổ 3/6/12s) nhưng javadoc core và cách gọi server ngược quy ước index; `Math.max(1, maxRetries)` khiến cấu hình 0 vẫn retry 1 lần — cần chuẩn hóa để tránh off-by-one tương lai.
 - **Phiên operator chưa TTL tuyệt đối/renew sessionId khi đổi quyền (S-19, LOW); banner ServerMain in credential demo công khai (S-21, lab-only).** Đây là các điểm hardening đã ghi nhận, không phải lỗ hổng trong ngữ cảnh lab một server tin cậy.
 - **Bản tin CAP 1.2 [2] đã xuất được và validate bằng XSD OASIS, nhưng chưa ký XML-DSig và chưa có `geocode`/`polygon`** (khu vực chỉ mô tả bằng `areaDesc` tòa/tầng/zone); chưa đánh giá an toàn mật mã hình thức; chưa điều khiển thiết bị vật lý thật.
-- **Phạm vi bằng chứng định lượng.** Đã có kết quả thật cho T-01…T-30 (Bảng 3.14), C01–C05 (run seed thật), tải 100 client clean (p50/p95/p99, ACK 100%), fresh-install cold 451 s và ảnh dashboard LIVE. C06–C16 chỉ có unit/integration + probe, không có file run riêng; CPU/RSS/WAL chi tiết, tải mixed/200–500 và benchmark định lượng trên LAN 2 máy thật chưa đo (demo chức năng GUI trên LAN 2 máy thật (Mac ↔ Windows 10, hai chiều, 01/12/2026) đã chạy đạt). Benchmark mới chạy trên một host loopback nên chưa kết luận được độ tin cậy phân phối trên LAN thật.
+- **Phạm vi bằng chứng định lượng.** Đã có kết quả thật cho T-01…T-30 (Bảng 3.15), C01–C05 (run seed thật), tải 100 client clean (p50/p95/p99, ACK 100%), fresh-install cold 451 s và ảnh dashboard LIVE. C06–C16 chỉ có unit/integration + probe, không có file run riêng; CPU/RSS/WAL chi tiết, tải mixed/200–500 và benchmark định lượng trên LAN 2 máy thật chưa đo (demo chức năng GUI trên LAN 2 máy thật (Mac ↔ Windows 10, hai chiều, 01/12/2026) đã chạy đạt). Benchmark mới chạy trên một host loopback nên chưa kết luận được độ tin cậy phân phối trên LAN thật.
 
 ## CHƯƠNG 4. KẾT LUẬN VÀ KIẾN NGHỊ
 
@@ -1540,9 +1542,11 @@ Các chức năng dashboard đã được kiểm chứng bằng 22 test logic (m
 5. **Kết nối lại và đồng bộ — đạt.** Heartbeat 10s/suspect sau 3 lần lỡ; reconnect SYNC kèm knownRevisions; tombstone hủy/hết hạn chặn tin cũ; watchdog client theo interval đàm phán (sau khắc phục L1). Bằng chứng: ClientEngineTest reconnect/watchdog, probe tombstone C/D của review-d.
 6. **Khôi phục sau sự cố — đạt.** Công bố nguyên tử BEGIN IMMEDIATE, enqueue chỉ sau COMMIT; RecoveryScanner dựng lại lịch từ PENDING/SENT/RETRY_SCHEDULED/FAILED; không tuyên bố exactly-once. Bằng chứng: TransactionalPublisherTest 6, RecoveryScannerTest 4, TlsLoopback crashRecoveryRedeliversAfterRestart, harness review-b "enqueuer chết sau COMMIT vẫn bền vững và recover đủ".
 7. **Bảo mật và phân quyền — đạt ở mức lab.** TLS ghim chứng chỉ, RBAC năm vai trò scope từ CSDL, Argon2id, audit append-only, sanitize lỗi. Bằng chứng: TlsLoopbackIntegrationTest 10, RbacServiceTest 5, ServerSecurityFixesTest 10, Argon2idHasherTest 5, probe wire S1/S2/S6. Hạn chế demo (self-signed, Argon2 16 MiB, hostname verification) ghi trung thực ở mục 3.6 và kiến nghị nâng cấp ở 4.3. Bổ sung sau: giới hạn tần suất đăng nhập theo IP bằng token bucket, kiểm tra trước Argon2id (AuthRateLimiterTest, AuthRateLimitIntegrationTest); duyệt/thu hồi quyền là lệnh server `ADMIN_GRANT_*` chỉ SYSTEM_ADMIN, grant + audit chung một transaction (AdminCommandsIntegrationTest).
-8. **Phòng thí nghiệm UDP/multicast — đạt.** Discovery nonce + trust gate TLS; multicast ALERT_HINT advisory, hint–verify chỉ hiển thị nội dung đã xác thực; probe multicast thật + fallback unicast. Bằng chứng: 31 lượt test network-lab (DiscoveryTrustTest, MulticastLoopbackTest, UnicastFallbackTest, VerifiedAlertSubscriberTest), benchmark ba chế độ có số liệu thật (Bảng 3.19). Bổ sung sau: multicast và discovery chạy trên **luồng chính** của server (mỗi publish/update phát đúng một ALERT_HINT; client `--host auto`), mỗi hint được **ký Ed25519** và client chỉ SYNC khi chữ ký hợp lệ, còn mới trong 30 giây (HintSignerTest, MulticastWakeupTest, UdpChannelsIntegrationTest); network-lab nay có 38 test.
+8. **Phòng thí nghiệm UDP/multicast — đạt.** Discovery nonce + trust gate TLS; multicast ALERT_HINT advisory, hint–verify chỉ hiển thị nội dung đã xác thực; probe multicast thật + fallback unicast. Bằng chứng: 31 lượt test network-lab (DiscoveryTrustTest, MulticastLoopbackTest, UnicastFallbackTest, VerifiedAlertSubscriberTest), benchmark ba chế độ có số liệu thật (Bảng 3.20). Bổ sung sau: multicast và discovery chạy trên **luồng chính** của server (mỗi publish/update phát đúng một ALERT_HINT; client `--host auto`), mỗi hint được **ký Ed25519** và client chỉ SYNC khi chữ ký hợp lệ, còn mới trong 30 giây (HintSignerTest, MulticastWakeupTest, UdpChannelsIntegrationTest); network-lab nay có 38 test.
 9. **Đo lường tin cậy (100 client, p50/p95/p99, tỷ lệ ACK, chaos) — đạt ở mức lab có bằng chứng.** Hạ tầng đo (MetricsRegistry, SimStats, FaultInjector seed) đã chạy thật: tải 100 client clean ACK 100%, p50/p95/p99 = 773/1307/1334 ms (runId `276dedf5`); chaos C01–C05 (lossy/delayed/duplicate/flaky/mixed) fleet 50 chạy `failed=[]`, đo retry/ACK/reconnect; C06–C16 được kiểm chứng bằng unit/integration test + probe peer-review. Giới hạn trung thực: chưa đo tải mixed/200–500, CPU/RSS/WAL chi tiết và benchmark trên LAN 2 máy thật (mới demo chức năng 2 máy) — không kết luận vượt quá bằng chứng.
 10. **Dashboard digital twin — đạt.** Tòa nhà 10 tầng × 4 zone Three.js [7] ráp từ 12 module thật (kết cấu, kính, nội thất, an toàn, cảnh quan, ánh sáng, trạng thái, camera, HUD), feed status/1 snapshot/delta, severity chuẩn tắc, funnel đúng bản ghi delivery, replay/chaos mock/reports. Bằng chứng: 20/20 test dashboard pass (14 logic + 6 i18n); `npm run build` OK; ảnh LIVE thật `docs/evidence/dashboard/twin-live-overview.png` với server + 40 thiết bị + 4 cảnh báo. Bản cải tiến footprints 72×50 m (3.600 m², gấp 2,73 lần bản 44×30 m) làm rõ 4 zone/tầng; đồng thời gỡ toàn bộ high-rise/skyline/đường ngoài/parking/low-rise context, giảm context instances 2.738→275 và triangles 55.060→5.730 (≈90%). Camera dùng frustum-fit 8 góc nên overview/front/side luôn lấy trọn tháp. Bằng chứng LIVE mới: `docs/evidence/dashboard/twin-enlarged-live.png` + `twin-enlarged-meta.json` (241.336 triangles, 230 InstancedMesh/14.491 instance, `moduleErrors=[]`, fleet 20). Không đo FPS vì tab browser bị throttle — không suy diễn số khung hình.
+
+Ngoài mười mục tiêu trên, đồ án có thêm một **thiết bị phần cứng thật** (mục 3.3.5): board ESP32-S3 chạy client EBSP/2.0, thể hiện cảnh báo bằng đèn, còi và màn hình cảm ứng, có nút xác nhận và nút SOS. Thiết bị được thử với server thật cho các mức CRITICAL, WARNING, INFO, ACK hai tầng, SOS, hủy cảnh báo và kịch bản tắt/bật server (`docs/evidence/hardware/`); phần này kiểm chứng thủ công, chưa có test tự động.
 
 Tóm lại, đồ án đã **hoàn thành phần xây dựng và kiểm chứng chức năng của cả mười mục tiêu** với bằng chứng thực nghiệm trên máy đo (runId `verify-347-h1h4`, benchmark 100 client, chaos C01–C05, dashboard LIVE): một hệ thống client–server hoàn chỉnh bằng Java vận dụng tổng hợp kiến thức chín bài của giáo trình [1] cùng các thực hành hiện đại [2]–[7]. Đóng góp nổi bật về phương pháp là quy trình peer-review độc lập nhiều vòng với probe đối kháng chạy thật — đã phát hiện và khắc phục regression tích hợp, race trạng thái và bốn finding HIGH từ audit chuyên sâu — và benchmark multicast định lượng chứng minh trực tiếp lý thuyết cây phân phối của Bài 8. Phần còn dở dang chỉ là các phép đo mở rộng (mixed/200–500, CPU/RSS/WAL, benchmark LAN 2 máy); chúng được nêu trung thực ở mục 4.2–4.3, không làm thay đổi kết luận về các bảo đảm cốt lõi đã kiểm chứng.
 
@@ -1553,6 +1557,8 @@ Ba hạn chế kiến trúc lớn nhất, đã được thừa nhận tường m
 - **Single-node.** Một server duy nhất trong LAN là điểm lỗi đơn; khôi phục sau crash trên node (transactional outbox + RecoveryScanner) bảo đảm không mất trạng thái phân phối nhưng **không tương đương tính sẵn sàng cao** — trong thời gian server chết, cảnh báo mới không được phân phối. SQLite một writer tiếp tục là điểm nghẽn ghi khi mở rộng tải.
 - **Multicast phạm vi LAN.** Nhóm quản trị 239.10.10.10 với TTL = 1 chỉ hoạt động trong liên kết; không đi qua router/NAT, phụ thuộc cấu hình IGMP snooping/định tuyến multicast của switch; trên macOS loopback phải fallback unicast. Hệ thống không hứa hẹn multicast hoạt động trên mạng hội trường/VLAN lạ — demo có phương án dự phòng (unicast fallback, video quay từ lần chạy thật).
 - **TLS self-signed.** Chứng chỉ tự ký ghim bằng truststore là mô hình tin cậy tối giản phù hợp lab một server: không có CA, không quản lý vòng đời/thu hồi chứng chỉ, chưa bật hostname verification trên raw SSLSocket, tham số Argon2id demo dưới ngưỡng OWASP. Triển khai production đòi hỏi PKI thực và hardening đầy đủ (mục 4.3).
+
+**Thiết bị phần cứng ở mức nguyên mẫu.** Firmware ESP32 chưa có test tự động (chỉ được build trong CI và thử thủ công H01–H09); chân 5V của board không ra điện nên còi chạy ở 3V3; mỗi thiết bị cần nạp mã thiết bị và chứng chỉ server lúc biên dịch, chưa có cấp phát hàng loạt hay cập nhật từ xa.
 
 Ngoài ra, các phép đo mở rộng (tải mixed/200–500, CPU/RSS/WAL chi tiết, benchmark trên LAN 2 máy thật) chưa có tại thời điểm nộp; các minor codec và vòng đời bộ nhớ được liệt kê ở mục 3.6.2. Những hạn chế này không phá vỡ các bảo đảm cốt lõi trong phạm vi lab đã kiểm chứng, nhưng giới hạn phạm vi kết luận của đồ án.
 
@@ -1565,7 +1571,7 @@ Ngoài ra, các phép đo mở rộng (tải mixed/200–500, CPU/RSS/WAL chi ti
 5. **Mở rộng phạm vi mạng.** Cấu hình IGMP snooping/PIM cho LAN thật để multicast hoạt động đúng cây phân phối; khi đi WAN/NAT, chuyển hint sang unicast có kiểm soát hoặc push qua TLS; tuân thủ RFC 8085 [6] về giới hạn kích thước thông điệp và kiểm soát tắc nghẽn khi tăng quy mô; đo lại benchmark trên LAN hai máy thật để xác nhận nhân bản trong mạng (thay vì kernel loopback).
 6. **Hoàn thiện các issue còn mở.** Eviction AckLedger/DedupIndex theo vòng đời alert (chống phình bộ nhớ khi chạy dài ngày); chuẩn hóa quy ước RetryPolicy (`maxRetries + 1` truyền vào core, bỏ clamp hoặc tài liệu hóa); bộ đếm feed bền vững hoặc suy từ CSDL (không reset sau restart); ngân sách recovery cho delivery FAILED tường minh; inject seeded RNG + virtual clock vào simulator để kịch bản mixed tái lập tuyệt đối cả số liệu tổng kết.
 7. **Mở rộng phép đo và tự động hóa evidence (đã có nền, còn mở rộng).** `docs/evidence/` đã chuẩn hóa cho verify (51+ XML), benchmark 100 client, 5 chaos preset và ảnh dashboard LIVE, mỗi bộ kèm runId/commit SHA/máy đo. Tiếp theo: đo tải mixed/200–500, CPU/RSS/WAL chi tiết, benchmark trên LAN 2 máy thật (Win+Mac, multicast switch) và tự động hóa capture evidence trong CI để mọi con số định lượng tái lập được. Tạo mục lục tự động trong Word trước khi nộp.
-8. **Hướng nghiên cứu tiếp theo.** Ứng dụng di động/push notification thương mại cho cảnh báo ngoài LAN; tích hợp thiết bị vật lý (còi, đèn, thang máy) với chứng nhận an toàn tương ứng; quan sát mở rộng (OpenTelemetry, trace phân phối đầu-cuối); đánh giá an toàn hình thức cho máy trạng thái phân phối; mở rộng digital twin sang nhiều tòa nhà/campus.
+8. **Hướng nghiên cứu tiếp theo.** Ứng dụng di động/push notification thương mại cho cảnh báo ngoài LAN; mở rộng thiết bị vật lý (đã có nguyên mẫu ESP32 với còi, đèn, màn hình ở mục 3.3.5; hướng tiếp theo: cấp phát hàng loạt, cập nhật OTA, xoay vòng chứng chỉ, tích hợp thang máy) với chứng nhận an toàn tương ứng; quan sát mở rộng (OpenTelemetry, trace phân phối đầu-cuối); đánh giá an toàn hình thức cho máy trạng thái phân phối; mở rộng digital twin sang nhiều tòa nhà/campus.
 
 ### 4.4 Kết luận chung
 

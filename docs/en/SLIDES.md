@@ -280,6 +280,7 @@ Language: English | Vietnamese original: docs/report/SLIDES.md
 - **B5.** Demo configuration: `ServerConfig` (TLS 9443, WS 9444, heartbeat 10s/3, retry 3s/6s/12s max 3, queue 256, Argon2id 2/16384/1).
 - **B6.** Status feed contract `status/1` (WS 9444): STATUS_SNAPSHOT/DELTA, severity rules, p50/p95/p99 metrics.
 - **B7.** Full keytool truststore commands (SECURITY §6) + real `keytool -list -v` output.
+- **B9.** Real ESP32-S3 device (Zone Beacon): photo of the running board, pin map (`docs/en/ZONE-BEACON.md` section 2), buzzer/LED pattern per priority (section 3), H01–H09 results (`docs/evidence/hardware/`). Use it when the committee asks "does it run on a real device?" (Q27–Q29 in `DEFENSE-QA.md`).
 - **B8.** Video fallback recorded from a real run (labeled recording) + deterministic simulator commands.
 
 ---

@@ -68,6 +68,7 @@
 ### Slide 4 — Toàn cảnh demo flow (1:40–2:10)
 - **Sơ đồ mạch demo 12 phút** (11 phân đoạn runbook): reveal → command authority → incident launch → digital twin → fault injection → offline recovery → priority → restart → LAN lab → results → technical summary.
 - **Thông điệp:** mỗi phân đoạn chứng minh một thuộc tính hệ thống, có bằng chứng (log/report/ảnh).
+- **Phần cứng (tùy chọn):** nếu mang board ESP32, đặt cạnh máy chiếu để hội đồng thấy cùng một cảnh báo hiện trên dashboard 3D và trên thiết bị thật (còi, đèn, màn hình); chi tiết ở slide dự phòng B9.
 - **Demo:** chuyển cảnh nhanh qua các cửa sổ sẽ dùng (dashboard, client, chaos panel, audit).
 - **Ghi chú:** giúp hội đồng theo dõi mạch; không đi sâu kỹ thuật ở slide này.
 
@@ -278,6 +279,7 @@
 - **B5.** Cấu hình demo: `ServerConfig` (TLS 9443, WS 9444, heartbeat 10s/3, retry 3s/6s/12s max 3, queue 256, Argon2id 2/16384/1).
 - **B6.** Status feed contract `status/1` (WS 9444): STATUS_SNAPSHOT/DELTA, severity rules, metrics p50/p95/p99.
 - **B7.** Keytool truststore commands đầy đủ (SECURITY §6) + `keytool -list -v` output thật.
+- **B9.** Thiết bị ESP32-S3 thật (Zone Beacon): ảnh board đang chạy, bảng chân (`docs/hardware/ZONE-BEACON.md` mục 2), bảng nhịp còi/màu đèn theo mức ưu tiên (mục 3), kết quả H01–H09 (`docs/evidence/hardware/`). Dùng khi hội đồng hỏi "có chạy trên thiết bị thật không?" (Q27–Q29 trong `DEFENSE-QA.md`).
 - **B8.** Video fallback quay từ lần chạy thật (gắn nhãn recording) + lệnh simulator deterministic.
 
 ---
@@ -289,6 +291,7 @@
 - [x] Chạy `mvn -B -ntp verify` toàn reactor; lưu surefire XML trong `docs/evidence/verify/` (lần lưu trữ 347 pass; lần hiện tại 407 Java + 22 dashboard, log `verify-2026-12-01.log`).
 - [x] Chaos có seed: C01–C05 chạy thật bằng `scripts/chaos-run.sh` (`failed=[]`); C06–C16 có unit/integration + probe trong surefire/reviews.
 - [ ] Nếu có máy thứ hai: chạy lại chaos/multicast trên LAN Win+Mac thật; hiện tại đo trên máy M3 Pro single-host loopback.
+- [ ] Nếu mang board ESP32 đi bảo vệ: nạp lại firmware `zone-beacon` (chứng chỉ khớp truststore demo, `tools/gen_server_cert_h.py`), kiểm tra WiFi hội trường là 2,4 GHz; mang cáp USB cổng COM và nguồn dự phòng; thử `POST /api/publish` tới đúng tầng/zone của mã thiết bị trước giờ trình bày.
 - [ ] Chuẩn bị truststore demo (`scripts/gen-server-cert.sh`) + kiểm tra `keytool -list`; nếu demo 2 máy, sinh lại SAN với IP thật.
 - [ ] Kiểm tra multicast hội trường (`probe`); chuẩn bị fallback unicast + video nếu bị chặn.
 - [ ] Gắn nhãn SIMULATION/TRAINING trên mọi slide/demo.
