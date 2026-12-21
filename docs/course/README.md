@@ -14,4 +14,4 @@ Tài liệu học phần CMP180 Lập trình mạng máy tính (HUTECH), đưa v
 
 Bản đồ từ từng bài sang lớp, test và lệnh demo của dự án: [../report/COURSE-MAP.md](../report/COURSE-MAP.md).
 
-Quyền tác giả của giáo trình, slide và tài liệu CMP381 thuộc nhà trường và các tác giả; các file này chỉ để phục vụ học tập.
+Các file trong thư mục này **không thuộc giấy phép MIT** của repo (xem `LICENSE`). Quyền tác giả của giáo trình, slide và tài liệu CMP381 thuộc nhà trường và các tác giả; các file này chỉ để phục vụ học tập.

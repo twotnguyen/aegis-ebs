@@ -279,3 +279,7 @@ TLS self-signed + pinned truststore (không trust-all); RBAC scope kiểm ở se
 ## 9. Học thuật
 
 Đồ án CMP180 — Lập trình mạng máy tính, HUTECH. GVHD: ThS. Nguyễn Văn Cẩn. Năm học 2025–2026. Tham khảo: giáo trình CMP180 (Bài 1–9), OASIS CAP 1.2, RFC 8032 (Ed25519), RFC 8085, OWASP, SQLite WAL, Three.js. Xem `docs/report/BAO-CAO.md` mục Tài liệu tham khảo.
+
+## 10. Giấy phép
+
+Mã nguồn và tài liệu do nhóm tự viết: [MIT](LICENSE). **Ngoại lệ:** `docs/course/` (giáo trình, slide, CMP381) là tài liệu của nhà trường và các tác giả, không thuộc giấy phép MIT; ảnh sản phẩm trong `docs/hardware/parts/hinh-anh/` thuộc bên bán.

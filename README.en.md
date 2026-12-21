@@ -281,3 +281,7 @@ English parallel documentation: [`README.en.md`](README.en.md) and [`docs/en/REA
 ## 9. Academic context
 
 CMP180 project — Computer Network Programming, HUTECH. Advisor: Nguyen Van Can (ThS.). Academic year 2025–2026. References: CMP180 textbook (Lessons 1–9), OASIS CAP 1.2, RFC 8032 (Ed25519), RFC 8085, OWASP, SQLite WAL, Three.js. See the References section of `docs/report/BAO-CAO.md`.
+
+## 10. License
+
+Source code and the documents we wrote: [MIT](LICENSE). **Exceptions:** `docs/course/` (textbooks, slides, CMP381) belongs to the university and its authors and is not under the MIT licence; product photos in `docs/hardware/parts/hinh-anh/` belong to the sellers.
