@@ -16,7 +16,7 @@ import java.util.HexFormat;
 import java.util.List;
 
 /**
- * Discovery client. TWO-STAGE trust model (docs/PROTOCOL.md line 11):
+ * Discovery client. TWO-STAGE trust model (docs/design/PROTOCOL.md line 11):
  * <ol>
  *   <li>{@link #discoverUntrusted()} — UDP exchange; the nonce echo proves the reply belongs to
  *       this exchange (blocks blind replay/spoof of a <em>different</em> exchange), but UDP is

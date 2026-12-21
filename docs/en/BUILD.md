@@ -1,4 +1,4 @@
-Language: English | Vietnamese original: docs/BUILD.md
+Language: English | Vietnamese original: docs/guides/BUILD.md
 
 # BUILD — Reproducible build guide (fresh install)
 
@@ -269,8 +269,8 @@ If JavaFX UI tests are added later, choose one of two approaches:
 
 ## 6. Related documentation
 
-- [`docs/PROTOCOL.md`](PROTOCOL.md) — EBSP/2.0 wire contract (immutable).
-- [`docs/DEMO-RUNBOOK.md`](DEMO-RUNBOOK.md) — 12-minute demo script, running server/client/simulator.
-- [`docs/TEST-PLAN.md`](TEST-PLAN.md) — 30 acceptance tests + 16 chaos scenarios.
-- [`docs/SLIDES.md`](SLIDES.md) — defense outline; `[TODO]` cells point to `docs/evidence/`.
+- [`docs/design/PROTOCOL.md`](PROTOCOL.md) — EBSP/2.0 wire contract (immutable).
+- [`docs/guides/DEMO-RUNBOOK.md`](DEMO-RUNBOOK.md) — 12-minute demo script, running server/client/simulator.
+- [`docs/report/TEST-PLAN.md`](TEST-PLAN.md) — 30 acceptance tests + 16 chaos scenarios.
+- [`docs/report/SLIDES.md`](SLIDES.md) — defense outline; `[TODO]` cells point to `docs/evidence/`.
 - [`scripts/gen-server-cert.sh`](../../scripts/gen-server-cert.sh) — TLS certificates for the demo server.

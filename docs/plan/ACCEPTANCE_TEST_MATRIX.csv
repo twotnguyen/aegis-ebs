@@ -1,0 +1,31 @@
+﻿Test ID,Area,Scenario,Expected Result,Linked Requirement,Result,Evidence URL
+T-01,Framing,Socket sends header in 4 chunks,Parser reconstructs exactly one frame,FR-002,PASS,docs/evidence/verify/aegis-protocol/TEST-aegis.protocol.FrameCodecStreamTest.xml
+T-02,Framing,Two JSON frames in one TCP burst,Two parsed messages,FR-002,PASS,docs/evidence/verify/aegis-protocol/TEST-aegis.protocol.FrameCodecStreamTest.xml
+T-03,Framing,Send uint32 length >64KiB,Rejected prior to allocation,FR-002,PASS,docs/evidence/verify/aegis-protocol/TEST-aegis.protocol.FrameCodecValidationTest.xml
+T-04,Framing,Malformed UTF-8 JSON,Safe rejection and log,FR-002,PASS,docs/evidence/verify/aegis-protocol/TEST-aegis.protocol.FrameCodecValidationTest.xml
+T-05,Auth,Invalid client certificate,TLS handshake denied,FR-001,PASS,docs/evidence/verify/aegis-client/TEST-aegis.client.ClientTlsSmokeTest.xml
+T-06,Auth,Disabled device tries to login,Denied and audited,FR-003,PASS,docs/evidence/verify/aegis-server/TEST-aegis.server.TlsLoopbackIntegrationTest.xml
+T-07,RBAC,Floor 3 manager broadcasts floor 7,"Access denied, no targets",FR-006,PASS,docs/evidence/verify/aegis-core/TEST-aegis.core.ScopedRBACTest.xml;docs/evidence/verify/aegis-server/TEST-aegis.server.ServerSecurityFixesTest.xml
+T-08,Targets,Publish to floors 4-6,Exact scope snapshot,FR-009,PASS,docs/evidence/verify/aegis-core/TEST-aegis.core.TargetResolverTest.xml;docs/evidence/verify/aegis-persistence/TEST-aegis.persistence.TransactionalPublisherTest.xml
+T-09,Idempotency,Repeat same requestId,One alert only,FR-016,PASS,docs/evidence/verify/aegis-persistence/TEST-aegis.persistence.TransactionalPublisherTest.xml
+T-10,Idempotency,Same requestId different payload,Conflict,FR-016,PASS,docs/evidence/verify/aegis-persistence/TEST-aegis.persistence.PeerReviewFixesTest.xml
+T-11,Ack,Durable client inbox write fails,No ACK_RECEIVED success,FR-011,PASS,docs/evidence/verify/aegis-client/TEST-aegis.client.InboxStoreTest.xml
+T-12,Ack,User has not clicked,RECEIVED but not ACKNOWLEDGED,FR-012,PASS,docs/evidence/verify/aegis-client/TEST-aegis.client.AlertRecordTest.xml;docs/evidence/verify/aegis-client/TEST-aegis.client.InboxStoreTest.xml
+T-13,Retry,Drop first ACK,Retry with same deliveryId,FR-013,PASS,docs/evidence/verify/aegis-core/TEST-aegis.core.RetryPolicyTest.xml;docs/evidence/chaos/lossy.json
+T-14,Duplicate,Send duplicate ALERT_PUSH,One popup and ACK re-sent,FR-014,PASS,docs/evidence/verify/aegis-core/TEST-aegis.core.DedupIndexTest.xml;docs/evidence/chaos/duplicate.json
+T-15,Reconnect,Offline while alert published,Active work synchronized,FR-015,PASS,docs/evidence/verify/aegis-client/TEST-aegis.client.ClientEngineTest.xml;docs/evidence/chaos/flaky.json
+T-16,Expire,Expired alert in old retry queue,No new active popup,FR-017,PASS,docs/evidence/verify/aegis-server/TEST-aegis.server.TlsLoopbackIntegrationTest.xml;docs/evidence/verify/aegis-client/TEST-aegis.client.ClientEngineTest.xml
+T-17,Cancel,Cancel while client disconnected,Tombstone on reconnect,FR-017,PASS,docs/evidence/verify/aegis-server/TEST-aegis.server.TlsLoopbackIntegrationTest.xml;docs/evidence/verify/aegis-client/TEST-aegis.client.ClientEngineTest.xml
+T-18,Crash,Kill server after DB commit before network write,Recovery scans pending rows,FR-018,PASS,docs/evidence/verify/aegis-persistence/TEST-aegis.persistence.RecoveryScannerTest.xml;docs/evidence/verify/aegis-server/TEST-aegis.server.TlsLoopbackIntegrationTest.xml
+T-19,Crash,Kill server after socket write before ACK commit,Retry without duplicate popup,FR-018,PASS,docs/evidence/verify/aegis-persistence/TEST-aegis.persistence.RecoveryScannerTest.xml;docs/evidence/verify/aegis-server/TEST-aegis.server.TlsLoopbackIntegrationTest.xml
+T-20,Concurrency,100 concurrent authenticated clients,"Metrics captured, no unexpected outage",NFR-001,PASS,docs/evidence/benchmark/276dedf5-fa83-4022-b7be-f3a47fccf591/summary.json
+T-21,Performance,Measure server monotonic ACK latency,p95 evaluated with timeouts separately,NFR-003,PASS,docs/evidence/benchmark/276dedf5-fa83-4022-b7be-f3a47fccf591/summary.json
+T-22,Priority,INFO burst then CRITICAL,"Critical expedited, no starvation",FR-029,PASS,docs/evidence/verify/aegis-core/TEST-aegis.core.PrioritySchedulerTest.xml
+T-23,Rate limit,Slow reading client fills writer queue,Other clients remain responsive,NFR-011,PASS,docs/evidence/verify/aegis-server/TEST-aegis.server.BoundedWriterQueueTest.xml;docs/evidence/verify/aegis-server/TEST-aegis.server.TlsLoopbackIntegrationTest.xml
+T-24,UDP,Spoof fake discovery address,No trust without TLS,FR-031,PASS,docs/evidence/verify/aegis-network-lab/TEST-aegis.networklab.DiscoveryTrustTest.xml;docs/evidence/verify/aegis-network-lab/TEST-aegis.networklab.DiscoveryNonceEchoTest.xml
+T-25,Multicast,Block multicast on LAN,TCP primary unaffected,FR-032,PASS,docs/evidence/verify/aegis-network-lab/TEST-aegis.networklab.UnicastFallbackTest.xml;docs/evidence/verify/aegis-network-lab/TEST-aegis.networklab.MulticastLoopbackTest.xml;docs/evidence/benchmark/276dedf5-fa83-4022-b7be-f3a47fccf591/summary.json
+T-26,UI,Live zone map with alert,Zone counts match DB snapshot,FR-022,PASS,docs/evidence/dashboard/twin-live-overview.json;docs/evidence/dashboard/twin-live-overview.png
+T-27,Replay,Rewind incident timeline,No alert republish,FR-024,PASS,aegis-dashboard/test/logic.test.js;docs/evidence/dashboard/twin-live-overview.json
+T-28,Security,Raw credentials in logs scan,No secrets found,NFR-016,PASS,docs/evidence/verify/aegis-server/TEST-aegis.server.ServerSecurityFixesTest.xml
+T-29,Chaos,Run deterministic drop+delay profile,Reproducible fault events + report,FR-027,PASS,docs/evidence/verify/aegis-simulator/TEST-aegis.simulator.FaultInjectorTest.xml;docs/evidence/chaos/lossy.json;docs/evidence/chaos/delayed.json
+T-30,Fresh install,Run clean build from README,Documented boot succeeds,NFR-015,PASS,docs/evidence/fresh-install/fresh-1795688539/report.json

@@ -1,0 +1,365 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Zone Beacon: mô phỏng thiết bị ESP32-S3</title>
+<style>
+  :root { --bg:#0e1420; --panel:#17202f; --line:#2a3850; --text:#e6edf7; --mut:#93a4bd; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.5 system-ui, "Segoe UI", sans-serif; background:var(--bg); color:var(--text); }
+  header { padding:18px 24px 6px; }
+  h1 { margin:0 0 4px; font-size:21px; }
+  .note { margin:0; color:var(--mut); max-width:980px; }
+  .note b { color:#ffcf5a; }
+  main { display:flex; flex-wrap:wrap; gap:24px; padding:16px 24px 32px; align-items:flex-start; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:16px; }
+  h2 { margin:0 0 10px; font-size:15px; color:var(--mut); font-weight:600; letter-spacing:.04em; text-transform:uppercase; }
+
+  /* ---- thiết bị ---- */
+  .device { background:linear-gradient(160deg,#0f5a3c,#0a3f2b); border:2px solid #0b2f20; border-radius:14px; padding:18px 18px 14px; width:max-content; box-shadow:0 8px 24px #0008; }
+  .bezel { background:#05080c; padding:10px; border-radius:6px; width:max-content; }
+  canvas { display:block; width:360px; height:480px; image-rendering:pixelated; cursor:default; }
+  canvas.touch { cursor:pointer; }
+  .row { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-top:14px; }
+  .leds { display:flex; gap:14px; }
+  .led { width:26px; height:26px; border-radius:50%; border:2px solid #0006; background:#2a2a2a; }
+  .led.red.on { background:#ff2b2b; box-shadow:0 0 14px 4px #ff2b2baa; }
+  .led.yellow.on { background:#ffd21f; box-shadow:0 0 14px 4px #ffd21faa; }
+  .led.green.on { background:#34e06a; box-shadow:0 0 14px 4px #34e06aaa; }
+  .lbl { font-size:11px; color:#bfe3cf; text-align:center; margin-top:3px; }
+  .buzzer { width:54px; height:54px; border-radius:50%; background:radial-gradient(circle at 50% 50%, #111 0 12%, #222 13% 100%); border:3px solid #000; position:relative; }
+  .buzzer.on::after, .buzzer.on::before { content:""; position:absolute; inset:-9px; border:2px solid #ffe08a; border-radius:50%; opacity:.9; }
+  .buzzer.on::before { inset:-18px; opacity:.45; }
+  .buttons { display:flex; gap:12px; }
+  .btn-hw { width:70px; height:46px; border-radius:10px; border:3px solid #000; color:#fff; font-weight:700; font-size:12px; cursor:pointer; user-select:none; touch-action:none; }
+  .btn-hw.ack { background:#1f8a4c; } .btn-hw.sos { background:#c0262d; }
+  .btn-hw:active, .btn-hw.down { transform:translateY(2px); filter:brightness(.8); }
+  .pin { color:#a6d9bd; font-size:11px; text-align:center; margin-top:2px; }
+
+  /* ---- điều khiển ---- */
+  .panel { width:430px; max-width:100%; display:flex; flex-direction:column; gap:16px; }
+  .grid { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  button.ctl { background:#22304a; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:9px 10px; cursor:pointer; font:inherit; text-align:left; }
+  button.ctl:hover { background:#2b3d5c; }
+  button.crit { border-left:5px solid #d11; } button.emer { border-left:5px solid #e55a00; }
+  button.warn { border-left:5px solid #f0be00; } button.info { border-left:5px solid #1a6fd0; }
+  select { background:#22304a; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:8px; font:inherit; width:100%; }
+  label.chk { display:flex; gap:8px; align-items:center; color:var(--mut); margin-top:8px; }
+  #log { height:190px; overflow:auto; background:#0b1019; border:1px solid var(--line); border-radius:8px; padding:8px 10px; font:12px/1.55 ui-monospace, Consolas, monospace; color:#b8c7de; }
+  #log div b { color:#8fd3ff; font-weight:600; }
+  .hint { color:var(--mut); font-size:13px; margin:6px 0 0; }
+  kbd { background:#22304a; border:1px solid var(--line); border-radius:4px; padding:0 5px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Zone Beacon: mô phỏng thiết bị ESP32-S3</h1>
+  <p class="note"><b>Đây là hình minh họa bằng HTML, không phải ảnh chụp thiết bị thật.</b> Màn hình, LED và nhịp còi lấy đúng logic của firmware <code>firmware/zone-beacon</code> (<code>display.cpp</code>, <code>hw_leds.cpp</code>, <code>buzzer.cpp</code>, <code>main.cpp</code>), nên dùng để xem trước hành vi mà không cần cắm board. Kết quả thử trên board thật: <code>docs/evidence/hardware/</code>.</p>
+</header>
+<main>
+  <section class="card">
+    <h2>Thiết bị</h2>
+    <div class="device">
+      <div class="bezel"><canvas id="scr" width="240" height="320"></canvas></div>
+      <div class="row">
+        <div>
+          <div class="leds">
+            <div><div class="led red" id="ledR"></div><div class="lbl">Đỏ</div></div>
+            <div><div class="led yellow" id="ledY"></div><div class="lbl">Vàng</div></div>
+            <div><div class="led green" id="ledG"></div><div class="lbl">Xanh</div></div>
+          </div>
+          <div class="pin">GPIO 4 · 5 · 6</div>
+        </div>
+        <div style="text-align:center"><div class="buzzer" id="buz"></div><div class="pin">Còi · GPIO 15</div></div>
+        <div>
+          <div class="buttons">
+            <div><button class="btn-hw ack" id="btnAck">XÁC NHẬN</button><div class="pin">GPIO 7</div></div>
+            <div><button class="btn-hw sos" id="btnSos">SOS<br>(giữ 3 s)</button><div class="pin">GPIO 18</div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <p class="hint">Chạm vào nút xanh ở chân màn hình cũng xác nhận được, như trên thiết bị thật.</p>
+  </section>
+
+  <section class="panel">
+    <div class="card">
+      <h2>Server phát cảnh báo (tầng 5, zone A)</h2>
+      <div class="grid">
+        <button class="ctl crit" data-p="CRITICAL">CRITICAL<br><small>đỏ nháy rất nhanh, còi 5 tiếng</small></button>
+        <button class="ctl emer" data-p="EMERGENCY">EMERGENCY<br><small>đỏ nháy nhanh, còi 3 tiếng</small></button>
+        <button class="ctl warn" data-p="WARNING">WARNING<br><small>vàng nháy chậm, còi 2 tiếng</small></button>
+        <button class="ctl info" data-p="INFO">INFO<br><small>vàng nháy rất chậm, còi 1 tiếng</small></button>
+      </div>
+      <div class="grid" style="margin-top:8px">
+        <button class="ctl" id="btnCancel">Hủy cảnh báo đang hiển thị</button>
+        <button class="ctl" id="btnReset">Xóa hết, về màn hình chờ</button>
+      </div>
+    </div>
+    <div class="card">
+      <h2>Mạng của thiết bị</h2>
+      <select id="net">
+        <option value="Online">Trực tuyến (xanh sáng đứng)</option>
+        <option value="WifiConnecting">Đang nối WiFi</option>
+        <option value="Discovering">Tìm máy chủ</option>
+        <option value="TlsConnecting">Bắt tay TLS</option>
+        <option value="WifiFailed">Mất WiFi</option>
+        <option value="AuthFailed">Sai thông tin đăng nhập</option>
+      </select>
+      <p class="hint">Thử: phát cảnh báo, chuyển sang "Mất WiFi" rồi bấm xác nhận. Xác nhận được giữ lại trên thiết bị và chỉ gửi bù khi nối lại. Cảnh báo phát lúc offline sẽ đến sau khi trực tuyến.</p>
+      <label class="chk"><input type="checkbox" id="snd"> Bật âm thanh còi (cần bấm một lần để trình duyệt cho phép)</label>
+    </div>
+    <div class="card"><h2>Nhật ký</h2><div id="log"></div></div>
+  </section>
+</main>
+
+<script>
+"use strict";
+// ---------------------------------------------------------------- dữ liệu mẫu
+const SAMPLES = {
+  CRITICAL:  ["Diễn tập cháy tầng 5", "Đây là bản mô phỏng. Rời khỏi khu vực bằng cầu thang bộ, không dùng thang máy."],
+  EMERGENCY: ["Sự cố điện tầng 5", "Mất điện cục bộ. Đứng yên tại chỗ và chờ hướng dẫn từ nhân viên an ninh."],
+  WARNING:   ["Rò rỉ nước tầng 5", "Tránh khu vực sàn ướt gần phòng họp. Bộ phận kỹ thuật đang xử lý."],
+  INFO:      ["Thông báo bảo trì", "Thang máy số 2 sẽ bảo trì lúc 18:00 hôm nay."],
+};
+const RANK = { CRITICAL:4, EMERGENCY:3, WARNING:2, INFO:1 };
+
+// ---------------------------------------------------------------- trạng thái
+const S = {
+  net: "Online", alerts: [], offlineQueue: [], seq: 0,
+  confirmUntil: 0, sosDownAt: 0, sosFired: false, sosPending: false, sosConfirmedAt: 0,
+  alertKey: "", alertStart: 0, alertPat: null, one: null, ackQueued: [],
+};
+const now = () => performance.now();
+const $ = id => document.getElementById(id);
+function log(msg) {
+  const d = document.createElement("div");
+  const t = new Date().toLocaleTimeString("vi-VN");
+  d.innerHTML = `<b>${t}</b> ${msg}`;
+  $("log").prepend(d);
+}
+
+// Cảnh báo hiển thị: chưa xác nhận trước, rồi mức ưu tiên cao hơn (Inbox::current).
+function current() {
+  let best = null;
+  for (const a of S.alerts) {
+    if (a.cancelled) continue;
+    if (!best) { best = a; continue; }
+    if (a.acked !== best.acked) { if (!a.acked) best = a; continue; }
+    if (RANK[a.priority] >= RANK[best.priority]) best = a;
+  }
+  return best;
+}
+
+// ---------------------------------------------------------------- còi (buzzer.cpp)
+function patternOn(p, since) {
+  const unit = p.on + p.off; if (!unit) return false;
+  let ph = since;
+  if (p.cycle) ph %= p.cycle; else if (ph >= p.n * unit) return false;
+  const k = Math.floor(ph / unit); if (k >= p.n) return false;
+  return (ph % unit) < p.on;
+}
+function beep(on, off = 0, n = 1) { S.one = { n, on, off, cycle: 0 }; S.oneStart = now(); }
+function buzzerAlert(rank, acked, key) {
+  if (rank <= 0 || acked) { S.alertPat = null; S.alertKey = ""; return; }
+  if (S.alertPat && key === S.alertKey) return;
+  S.alertKey = key; S.alertStart = now();
+  S.alertPat = { 4:{n:5,on:120,off:120,cycle:3000}, 3:{n:3,on:220,off:220,cycle:3000},
+                 2:{n:2,on:400,off:400,cycle:8000}, 1:{n:1,on:150,off:0,cycle:0} }[rank];
+}
+function buzzerOut(t) {
+  if (S.one) {
+    const since = t - S.oneStart;
+    if (since >= S.one.n * (S.one.on + S.one.off)) S.one = null; else return patternOn(S.one, since);
+  }
+  return S.alertPat ? patternOn(S.alertPat, t - S.alertStart) : false;
+}
+
+// ---------------------------------------------------------------- LED (hw_leds.cpp)
+function ledState(t, rank, acked, sosMode, holdState) {
+  const blink = ms => Math.floor(t / ms) % 2 === 0;
+  if (holdState === 1) return [1,0,0];
+  if (holdState === 2 || sosMode === 1) return [blink(120),0,0];
+  if (sosMode === 2) return [1,0,0];
+  if (S.confirmUntil > t) return [0,0,1];
+  if (rank > 0) {
+    const red = rank >= 3;
+    if (acked) return [red, !red, 0];
+    const period = rank >= 4 ? 120 : rank === 3 ? 200 : rank === 2 ? 400 : 800;
+    const on = blink(period);
+    return [red && on, !red && on, 0];
+  }
+  switch (S.net) {
+    case "WifiConnecting": return [0, blink(250), 0];
+    case "Discovering":    return [0, blink(500), 0];
+    case "TlsConnecting":  return [0, blink(150), 0];
+    case "Online":         return [0, 0, 1];
+    case "WifiFailed":     return [blink(1000), 0, 0];
+    case "AuthFailed":     return [blink(200), 0, 0];
+  }
+  return [0,0,0];
+}
+
+// ---------------------------------------------------------------- màn hình (display.cpp)
+const cv = $("scr"), g = cv.getContext("2d");
+const W = 240, H = 320, HEAD_H = 30, NET_Y = 34, NET_H = 26, BODY_Y = 64, BODY_H = 206, FOOT_Y = 274, FOOT_H = H - FOOT_Y, MARGIN = 8;
+const rgb = (r,gg,b) => `rgb(${r},${gg},${b})`;
+const WHITE = "#fff", BLACK = "#000", NAVY = rgb(0,0,123), GREEN = rgb(0,252,0), YELLOW = rgb(255,255,0), RED = rgb(255,0,0), DGREY = rgb(123,125,123);
+const font = size => `${10*size}px "Courier New", Consolas, monospace`;   // 6x8 px mỗi ký tự × size
+const cw = size => 6 * size;
+function fold(s) { return s.normalize("NFD").replace(/[̀-ͯ]/g,"").replace(/đ/g,"d").replace(/Đ/g,"D"); }
+function txt(s, x, y, size, fg, bg) {
+  g.font = font(size); g.textBaseline = "top";
+  if (bg) { g.fillStyle = bg; g.fillRect(x, y, s.length * cw(size), 8 * size); }
+  g.fillStyle = fg; g.fillText(s, x, y);
+}
+function centered(s, cx, y, size, fg, bg) { s = fold(s); txt(s, Math.round(cx - s.length * cw(size) / 2), y, size, fg, bg); }
+function wrapped(text, x, y, w, size, maxLines, fg) {
+  const maxCh = Math.floor(w / cw(size));
+  const words = fold(text).trim().split(/\s+/); const lines = []; let line = ""; let over = false;
+  const flush = () => { if (lines.length >= maxLines) { over = true; return; } lines.push(line); line = ""; };
+  for (let wd of words) {
+    if (over) break;
+    const trial = line ? line + " " + wd : wd;
+    if (trial.length <= maxCh) { line = trial; continue; }
+    if (line) flush();
+    while (!over && wd.length > maxCh) { line = wd.slice(0, maxCh); flush(); wd = wd.slice(maxCh); }
+    line = wd;
+  }
+  if (!over && line) flush();
+  else if (over && lines.length) { let l = lines[lines.length-1]; while (l && (l + "...").length > maxCh) l = l.slice(0,-1); lines[lines.length-1] = l + "..."; }
+  lines.forEach((l, i) => txt(l, x, y + i * (8*size + 3), size, fg, BLACK));
+  return lines.length;
+}
+function netStyle(n) {
+  return { Booting:["Khoi dong",rgb(90,90,90)], WifiConnecting:["Dang noi WiFi",rgb(0,70,180)], Discovering:["Tim may chu",rgb(0,120,130)],
+           TlsConnecting:["Ket noi an toan",rgb(0,120,130)], Online:["TRUC TUYEN",rgb(0,130,50)], WifiFailed:["MAT WIFI",rgb(150,0,120)],
+           AuthFailed:["SAI THONG TIN",rgb(150,0,120)] }[n];
+}
+function prioStyle(p) {
+  if (p === "CRITICAL")  return ["KHAN CAP - CRITICAL", rgb(200,0,0), WHITE];
+  if (p === "EMERGENCY") return ["KHAN CAP", rgb(220,70,0), WHITE];
+  if (p === "WARNING")   return ["CANH BAO", rgb(240,190,0), BLACK];
+  return ["THONG TIN", rgb(0,100,200), WHITE];
+}
+let footerHasButton = false;
+function drawAll(st) {
+  g.fillStyle = BLACK; g.fillRect(0, 0, W, H);
+  g.fillStyle = NAVY; g.fillRect(0, 0, W, HEAD_H); centered("AEGIS Zone Beacon", W/2, 7, 2, WHITE, NAVY);
+  const [nl, nbg] = netStyle(S.net); g.fillStyle = nbg; g.fillRect(0, NET_Y, W, NET_H); centered(nl, W/2, NET_Y + 5, 2, WHITE, nbg);
+  const a = st.alert;
+  if (!a) {
+    centered("Khong co canh bao", W/2, BODY_Y + 40, 2, GREEN, BLACK);
+    const y = BODY_Y + 90;
+    txt("Thiet bi : DEV-A-F05-A-02", MARGIN, y, 1, DGREY, BLACK);
+    txt("May chu  : 192.168.1.10", MARGIN, y + 16, 1, DGREY, BLACK);
+    txt("IP       : 192.168.1.107", MARGIN, y + 32, 1, DGREY, BLACK);
+  } else {
+    const [label, bg, fg] = prioStyle(a.priority);
+    g.fillStyle = bg; g.fillRect(0, BODY_Y, W, 26); centered(label, W/2, BODY_Y + 5, 2, fg, bg);
+    let y = BODY_Y + 32;
+    const used = wrapped(a.title, MARGIN, y, W - 2*MARGIN, 2, 3, WHITE);
+    y += used * 19 + 4;
+    const maxLines = Math.floor((BODY_Y + BODY_H - 30 - y) / 19);
+    if (maxLines > 0) wrapped(a.instruction, MARGIN, y, W - 2*MARGIN, 2, maxLines, rgb(200,200,200));
+    const sy = BODY_Y + BODY_H - 24;
+    if (a.acked) centered("DA XAC NHAN", W/2, sy, 2, GREEN, BLACK);
+    else centered("CHO XAC NHAN" + (st.others > 0 ? ` (+${st.others})` : ""), W/2, sy, 2, YELLOW, BLACK);
+  }
+  // chân màn hình
+  footerHasButton = false;
+  const cy = FOOT_Y + Math.floor((FOOT_H - 16) / 2);
+  if (st.hold > 0 && st.sosMode === 0) {
+    const bar = Math.min(st.hold, 3000) * (W - 2*MARGIN) / 3000;
+    g.strokeStyle = RED; g.strokeRect(MARGIN + .5, FOOT_Y + 4.5, W - 2*MARGIN - 1, 13);
+    g.fillStyle = RED; g.fillRect(MARGIN, FOOT_Y + 4, bar, 14);
+    centered(st.hold >= 3000 ? "DA KICH HOAT SOS" : "GIU NUT SOS...", W/2, FOOT_Y + 24, 2, WHITE, BLACK);
+  } else if (st.sosMode === 1) {
+    g.fillStyle = rgb(220,110,0); g.fillRect(0, FOOT_Y, W, FOOT_H); centered("DANG GUI SOS...", W/2, cy, 2, WHITE, rgb(220,110,0));
+  } else if (st.sosMode === 2) {
+    g.fillStyle = rgb(200,0,0); g.fillRect(0, FOOT_Y, W, FOOT_H); centered("DA GUI SOS", W/2, cy, 2, WHITE, rgb(200,0,0));
+  } else if (a && !a.acked) {
+    g.fillStyle = rgb(0,150,60); g.fillRect(4, FOOT_Y + 2, W - 8, FOOT_H - 4); centered("CHAM DE XAC NHAN", W/2, cy, 2, WHITE, rgb(0,150,60));
+    footerHasButton = true;
+  } else {
+    centered("Giu nut SOS 3 giay = bao khan", W/2, cy + 4, 1, DGREY, BLACK);
+  }
+  cv.classList.toggle("touch", footerHasButton);
+}
+
+// ---------------------------------------------------------------- thao tác
+function ack(src) {
+  const cur = current();
+  if (!cur || cur.acked) { log(`${src}: không có gì để xác nhận`); return; }
+  cur.acked = true; S.confirmUntil = now() + 1000; beep(80);
+  if (S.net === "Online") log(`<b>${src}</b> xác nhận "${fold(cur.title)}": gửi ACK_USER, server ghi nhận`);
+  else { S.ackQueued.push(cur.title); log(`<b>${src}</b> xác nhận "${fold(cur.title)}" khi đang offline: đã lưu vào flash, chờ gửi bù`); }
+}
+function publish(p) {
+  const [title, instruction] = SAMPLES[p];
+  const a = { id: ++S.seq, priority: p, title, instruction, acked: false, cancelled: false };
+  if (S.net === "Online") { S.alerts.push(a); log(`server phát ${p}: ALERT_PUSH tới thiết bị, thiết bị lưu flash rồi gửi ACK_RECEIVED`); }
+  else { S.offlineQueue.push(a); log(`server phát ${p} nhưng thiết bị đang offline: cảnh báo sẽ đến sau khi nối lại`); }
+}
+function setNet(n) {
+  const was = S.net; S.net = n; log(`mạng: ${was} → ${n}`);
+  if (n === "Online") {
+    for (const a of S.offlineQueue) { S.alerts.push(a); log(`nối lại: nhận ${a.priority} đã chờ`); }
+    S.offlineQueue = [];
+    if (S.ackQueued.length) { log(`nối lại: <b>gửi bù ${S.ackQueued.length} ACK_USER</b>, server ghi nhận đúng một lần`); S.ackQueued = []; }
+  }
+}
+document.querySelectorAll("[data-p]").forEach(b => b.onclick = () => publish(b.dataset.p));
+$("btnCancel").onclick = () => { const c = current(); if (c) { c.cancelled = true; log(`server hủy "${fold(c.title)}": thiết bị chuyển sang cảnh báo kế tiếp hoặc về màn hình chờ`); } else log("không có cảnh báo để hủy"); };
+$("btnReset").onclick = () => { S.alerts = []; S.offlineQueue = []; S.ackQueued = []; S.alertPat = null; S.one = null; log("đã xóa hết"); };
+$("net").onchange = e => setNet(e.target.value);
+$("btnAck").onclick = () => ack("nút XÁC NHẬN");
+cv.addEventListener("click", ev => {
+  const r = cv.getBoundingClientRect();
+  const y = (ev.clientY - r.top) * H / r.height;
+  if (footerHasButton && y >= FOOT_Y) ack("chạm màn hình");
+});
+const sosBtn = $("btnSos");
+sosBtn.addEventListener("pointerdown", e => { sosBtn.setPointerCapture(e.pointerId); S.sosDownAt = now(); S.sosFired = false; sosBtn.classList.add("down"); });
+const sosUp = () => { S.sosDownAt = 0; sosBtn.classList.remove("down"); };
+sosBtn.addEventListener("pointerup", sosUp); sosBtn.addEventListener("pointercancel", sosUp);
+
+// ---------------------------------------------------------------- âm thanh (tùy chọn)
+let actx = null, osc = null, gain = null;
+function audio(on) {
+  if (!$("snd").checked) { if (gain) gain.gain.value = 0; return; }
+  if (!actx) { actx = new (window.AudioContext || window.webkitAudioContext)(); osc = actx.createOscillator(); gain = actx.createGain();
+    osc.type = "square"; osc.frequency.value = 2400; gain.gain.value = 0; osc.connect(gain).connect(actx.destination); osc.start(); }
+  if (actx.state === "suspended") actx.resume();
+  gain.gain.value = on ? 0.04 : 0;
+}
+
+// ---------------------------------------------------------------- vòng lặp (main.cpp: updateOutputs)
+let drawKey = "";
+function frame() {
+  const t = now(), cur = current();
+  if (S.sosDownAt && !S.sosFired && t - S.sosDownAt >= 3000) {
+    S.sosFired = true; beep(120, 120, 5); S.sosPending = true; log("<b>SOS</b> giữ đủ 3 giây: gửi DEVICE_SOS, chờ server xác nhận");
+    setTimeout(() => { S.sosPending = false; S.sosConfirmedAt = now(); beep(400); log("server xác nhận SOS (ghi nhận tầng 5, zone A)"); }, 1500);
+  }
+  const rank = cur ? RANK[cur.priority] : 0, acked = cur ? cur.acked : false;
+  const sosMode = S.sosPending ? 1 : (S.sosConfirmedAt && t - S.sosConfirmedAt < 3000) ? 2 : 0;
+  const holdState = !S.sosDownAt ? 0 : S.sosFired ? 2 : 1;
+  const [r, y, gr] = ledState(t, rank, acked, sosMode, holdState);
+  $("ledR").classList.toggle("on", !!r); $("ledY").classList.toggle("on", !!y); $("ledG").classList.toggle("on", !!gr);
+  buzzerAlert(rank, acked, cur ? cur.id + ":1" : "");
+  const out = buzzerOut(t);
+  $("buz").classList.toggle("on", out); audio(out);
+
+  let others = 0; for (const a of S.alerts) if (a !== cur && !a.cancelled && !a.acked) others++;
+  const hold = S.sosDownAt ? Math.max(t - S.sosDownAt, 1) : 0;
+  const key = [S.net, cur ? cur.id + (cur.acked ? "a" : "u") : "n", others, sosMode, hold ? Math.min(Math.floor(hold/150), 20) + 1 : 0].join("|");
+  if (key !== drawKey) { drawKey = key; drawAll({ alert: cur, others, sosMode, hold }); }
+  requestAnimationFrame(frame);
+}
+log("thiết bị khởi động, đang trực tuyến");
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

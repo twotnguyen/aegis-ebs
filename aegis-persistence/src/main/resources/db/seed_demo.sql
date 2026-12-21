@@ -25,7 +25,7 @@
 --   MODE 2 (offline dataset): scripts/initdb.sh <file> then apply this file
 --     to inspect the demo world (ERD/dashboard mock/SQL). Hashes are
 --     PLACEHOLDERS: authentication fails until they are replaced with
---     PasswordHasher (Argon2id) output. See docs/BUILD.md for the verified
+--     PasswordHasher (Argon2id) output. See docs/guides/BUILD.md for the verified
 --     hash-generation recipe (jshell) and simulator fleet registration.
 --
 -- Apply ONCE after 001_base_schema.sql + 002_showcase_expansion.sql.

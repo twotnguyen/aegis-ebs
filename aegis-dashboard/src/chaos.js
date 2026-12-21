@@ -4,7 +4,7 @@
 // status/1 has no chaos opcode, so commands are executed against the local
 // mock simulation (src/ws.js mock feed) and logged as INCIDENT_EVENT frames
 // with eventKind CHAOS_COMMAND (actor "operator", correlationId = command id).
-// Scenarios mirror docs/TEST-PLAN.md: C01 drop ACK · C02 delay ACK ·
+// Scenarios mirror docs/report/TEST-PLAN.md: C01 drop ACK · C02 delay ACK ·
 // C04 disconnect a share of devices.
 //
 // transformDelta(prev, delta) post-processes each mock STATUS_DELTA:

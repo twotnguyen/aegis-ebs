@@ -1,4 +1,4 @@
-Language: English | Vietnamese original: docs/SECURITY-ASSESSMENT.md
+Language: English | Vietnamese original: docs/design/SECURITY-ASSESSMENT.md
 
 # INDEPENDENT SECURITY ASSESSMENT — AEGIS-EBS
 

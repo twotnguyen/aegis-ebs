@@ -50,7 +50,7 @@ class RetryPolicyTest {
 
     @Test
     void exponentialBackoffMatchesProtocolDemo() {
-        // docs/PROTOCOL.md: retry demo 3s/6s/12s + jitter, max 3 retries then FAILED.
+        // docs/design/PROTOCOL.md: retry demo 3s/6s/12s + jitter, max 3 retries then FAILED.
         RetryPolicy policy = new RetryPolicy(4, 3000, ZERO_JITTER);
         assertEquals(3000, policy.delayMs(0));
         assertEquals(6000, policy.delayMs(1));

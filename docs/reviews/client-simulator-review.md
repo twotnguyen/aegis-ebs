@@ -5,7 +5,7 @@
 | **Ngày review** | 2026-11-21 18:54 (UTC+07) |
 | **Reviewer** | Independent peer review — agent `review-d` (KHÔNG phải tác giả module) |
 | **Commit được review** | `251b2a8` — *feat(server): TLS gateway+RBAC+fanout+ACK/retry+recovery+WS status (52 tests); feat(client+simulator): JavaFX durable inbox + 100-agent fault-injection fleet (56 tests)* |
-| **Phạm vi** | `aegis-client/src/main` (AlertClientEngine, InboxStore, AlertRecord, ClientConfig, TlsSupport, ClientApp, ClientListener) + `aegis-simulator/src/main` (SimAgent, FaultInjector, FaultProfile, FaultDecision, SimStats, SimulatorConfig, SimulatorMain, TlsSupport) + toàn bộ test suite 2 module; đối chiếu `docs/PROTOCOL.md`, `aegis-core` (DedupIndex, RetryPolicy) và wire contract của aegis-server |
+| **Phạm vi** | `aegis-client/src/main` (AlertClientEngine, InboxStore, AlertRecord, ClientConfig, TlsSupport, ClientApp, ClientListener) + `aegis-simulator/src/main` (SimAgent, FaultInjector, FaultProfile, FaultDecision, SimStats, SimulatorConfig, SimulatorMain, TlsSupport) + toàn bộ test suite 2 module; đối chiếu `docs/design/PROTOCOL.md`, `aegis-core` (DedupIndex, RetryPolicy) và wire contract của aegis-server |
 | **Phương pháp** | (1) chạy lại `mvn -q -pl aegis-client,aegis-simulator test`, đối chiếu **surefire XML** (không dựa stdout `-q`); (2) audit đọc từng dòng source chính + test; (3) **6 probe đối kháng độc lập** chạy thật trong scratch (không sửa source); (4) kiểm tra nhãn SIMULATION của JavaFX shell |
 | **Ràng buộc** | CHỈ đọc + chạy + báo cáo. Không sửa source, không git commit. Xác nhận `git diff --stat -- aegis-client aegis-simulator` **rỗng** trước và sau review. Scratch: `/Users/twot/.hermes/profiles/cmp180-tutor/cache/scratch/review-d` |
 | **Môi trường** | macOS 15.7.3 · Apache Maven 3.10.1 · Homebrew OpenJDK 27.0.1.1 (pom `release=24`) · sqlite-jdbc 3.46.1.0 · jackson 2.17.2 |
@@ -75,7 +75,7 @@ Lệnh: `cd /Users/twot/Documents/CODE/LTM/CMP180/aegis-ebs && mvn -q -pl aegis-
 
 ### 2.5 Reconnect: SYNC + pending-ACK resend — ✅ ĐẠT
 - `runLoop` (`AlertClientEngine.java:188-235`): reconnect (connectedOnce) → `sendSyncRequest()` mang `knownRevisions` từ inbox (205, 396-402) → `resendPendingAcks()` (206) — ACK_RECEIVED pending trước, ACK_USER pending sau.
-- Backoff: `RetryPolicy` (aegis-core) exponential + jitter; default `retryMaxAttempts=4, base=3000` (`ClientConfig.java:21`) → 3s/6s/12s + jitter, 3 retry rồi FAILED — đúng `docs/PROTOCOL.md` dòng 9. Test `retryExhaustionUsesDeterministicExponentialBackoff` so khớp từng delay với reference seeded.
+- Backoff: `RetryPolicy` (aegis-core) exponential + jitter; default `retryMaxAttempts=4, base=3000` (`ClientConfig.java:21`) → 3s/6s/12s + jitter, 3 retry rồi FAILED — đúng `docs/design/PROTOCOL.md` dòng 9. Test `retryExhaustionUsesDeterministicExponentialBackoff` so khớp từng delay với reference seeded.
 - AUTH_RESULT ok=false → `AuthRejectedException` → **FAILED vĩnh viễn, không retry** (`AlertClientEngine.java:208-213, 256-261`; test `authRejectionFailsFastWithoutRetry` assert đúng 1 connection).
 - Wire contract đúng server: AUTH_DEVICE `{deviceCode, credential}` (+ alias deviceId/secret bị server bỏ qua) (`AlertClientEngine.java:246-253`; SimAgent.java:123-128).
 

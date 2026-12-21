@@ -53,7 +53,7 @@ Dự án này được xây dựng bởi một **orchestrator** (agent `cmp180-t
 | `aegis-ebs-client-simulator` | Contract client/simulator, lệnh chạy, pitfall |
 | `aegis-network-lab` | UDP/multicast/TLS lab, benchmark, pitfall macOS |
 | `aegis-dashboard` | View, contract status/1, build, pitfall |
-| `aegis-ebs-report` | Viết/sửa báo cáo docs/BAO-CAO.md |
+| `aegis-ebs-report` | Viết/sửa báo cáo docs/report/BAO-CAO.md |
 
 ## 6. Pitfall đã gặp (quan trọng)
 
@@ -67,7 +67,7 @@ Dự án này được xây dựng bởi một **orchestrator** (agent `cmp180-t
 
 ## 7. Cách mở rộng bằng agent
 
-1. Đọc skill liên quan + `docs/PROTOCOL.md` + `docs/ARCHITECTURE.md`.
+1. Đọc skill liên quan + `docs/design/PROTOCOL.md` + `docs/design/ARCHITECTURE.md`.
 2. Xác định module sở hữu; **không** đụng module khác/contract.
 3. TDD: thêm test FAIL → implement → PASS (`mvn -q -pl <module> test`, đếm surefire).
 4. Nếu đổi API module nền (protocol/persistence/core), install lại jar và chạy lại module phụ thuộc.

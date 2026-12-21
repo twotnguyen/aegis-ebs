@@ -7,7 +7,7 @@
 | **Commit được review** | `5bf5feb` — *feat(persistence): SQLite WAL + migration + transactional publish + recovery (35 tests)* |
 | **HEAD tại thời điểm review** | `1f6777d` (docs skeleton; không thay đổi source persistence) |
 | **Phạm vi** | `aegis-persistence/src/main` (Db, MigrationRunner, TransactionalPublisher, RecoveryScanner, 6 repos, Sql, records/enums) + `db/001_base_schema.sql`, `db/002_showcase_expansion.sql` + test suite |
-| **Phương pháp** | (1) chạy lại `mvn -q -pl aegis-persistence test` ×2, đối chiếu surefire XML; (2) đọc/audit toàn bộ source chính + schema; (3) 27 kiểm thử đối kháng độc lập (harness `ReviewB`/`ReviewB2`) trên SQLite scratch; (4) đối chiếu ngữ nghĩa với `docs/PROTOCOL.md` |
+| **Phương pháp** | (1) chạy lại `mvn -q -pl aegis-persistence test` ×2, đối chiếu surefire XML; (2) đọc/audit toàn bộ source chính + schema; (3) 27 kiểm thử đối kháng độc lập (harness `ReviewB`/`ReviewB2`) trên SQLite scratch; (4) đối chiếu ngữ nghĩa với `docs/design/PROTOCOL.md` |
 | **Ràng buộc** | CHỈ đọc + chạy + báo cáo. Không sửa source module, không git commit. Scratch: `/Users/twot/.hermes/profiles/cmp180-tutor/cache/scratch/review-b` |
 | **Môi trường** | macOS 15.7.3 · Maven 3.10.1 (Homebrew JDK 27.0.1.1, `release=24`) · harness: JDK 24.0.1 · sqlite-jdbc 3.46.1.0 |
 

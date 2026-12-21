@@ -1,0 +1,25 @@
+# Verify lại 2026-12-22 (Windows 11 Pro 10.0.22631, JDK 24.0.1, Maven 3.9.9, offline)
+# Lệnh: mvn -o test ; cd aegis-dashboard && npm test ; python scripts/test-admin-bridge.py ; python scripts/test-task2.py
+
+Tests run: 57, Failures: 0, Errors: 0, Skipped: 0
+Tests run: 76, Failures: 0, Errors: 0, Skipped: 0
+Tests run: 59, Failures: 0, Errors: 0, Skipped: 0
+Tests run: 43, Failures: 0, Errors: 0, Skipped: 1
+Tests run: 97, Failures: 0, Errors: 0, Skipped: 0
+Tests run: 56, Failures: 0, Errors: 0, Skipped: 0
+Tests run: 20, Failures: 0, Errors: 0, Skipped: 0
+Reactor Summary for AEGIS Emergency Broadcast System 1.0.0:
+AEGIS Emergency Broadcast System ................... SUCCESS [  0.003 s]
+aegis-protocol ..................................... SUCCESS [  2.740 s]
+aegis-core ......................................... SUCCESS [  2.485 s]
+aegis-persistence .................................. SUCCESS [  5.052 s]
+aegis-network-lab .................................. SUCCESS [ 11.425 s]
+aegis-server ....................................... SUCCESS [ 46.546 s]
+aegis-client ....................................... SUCCESS [ 13.291 s]
+aegis-simulator .................................... SUCCESS [ 36.692 s]
+BUILD SUCCESS
+
+# dashboard (node --test): tests 23, pass 23, fail 0, skipped 0
+# scripts/test-admin-bridge.py: Ran 10 tests ... OK
+# scripts/test-task2.py: Ran 9 tests ... OK
+# Test bỏ qua: UnicastFallbackTest.macOsLoopbackForcesFallbackAndStillDeliversVerifiedContent (Assumptions: không có giao diện lo0 trên Windows)

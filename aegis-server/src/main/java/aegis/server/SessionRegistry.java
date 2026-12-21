@@ -11,7 +11,7 @@ import java.util.concurrent.ConcurrentHashMap;
 /**
  * Live session registry + heartbeat accounting. A session is suspect after
  * {@code maxMissed} consecutive missed heartbeat intervals (10s / 3 misses by
- * default, docs/PROTOCOL.md). The sweep is pure logic over an injected Clock so
+ * default, docs/design/PROTOCOL.md). The sweep is pure logic over an injected Clock so
  * tests can advance time deterministically; callers audit + close suspects.
  */
 public final class SessionRegistry {

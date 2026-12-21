@@ -1,12 +1,19 @@
-// AEGIS Zone Beacon - stage 2: Wi-Fi -> UDP discovery -> pinned TLS -> EBSP/2.0 device login
-// -> heartbeats. Network state is shown on the onboard RGB LED.
+// AEGIS Zone Beacon - Wi-Fi -> UDP discovery -> pinned TLS -> EBSP/2.0 device login
+// -> heartbeats -> alerts with two-tier ACK + SOS.
+// Output: onboard RGB LED (network/alert), 3 discrete LEDs, buzzer, TFT screen.
+// Input: ACK button (GPIO 7) or touch, SOS button (GPIO 18, hold 3 s), BOOT button as backup.
 #include <Arduino.h>
 #include <WiFi.h>
+#include "button.h"
+#include "buzzer.h"
 #include "clock_utc.h"
 #include "config.h"
 #include "discovery.h"
+#include "display.h"
 #include "ebsp_client.h"
+#include "hw_leds.h"
 #include "inbox.h"
+#include "pins.h"
 #include "secrets.h"
 #include "status_led.h"
 
@@ -23,6 +30,8 @@ static uint32_t backoffMs = 1000;
 static int tlsFails = 0;
 static ServerInfo server;
 static EbspClient ebsp;
+static Button btnAck(PIN_BTN_ACK), btnSos(PIN_BTN_SOS);
+static bool sosFired = false;  // SOS button held >= 3 s in the current press
 
 static void enter(NetState s) {
   if (s == state) return;
@@ -69,10 +78,13 @@ static void onShortPress(InboxAlert* cur) {
     return;
   }
   ledFlashConfirm();
+  hwLedsConfirm();
+  buzzerBeep(80);
   ebsp.userAcknowledge(*cur);
 }
 static void onLongPress() {
   ledFlashConfirm();
+  buzzerBeep(120, 120, 5);
   ebsp.requestSos();
 }
 static void handleButton(InboxAlert* cur) {
@@ -92,11 +104,60 @@ static void handleButton(InboxAlert* cur) {
   }
 }
 
+// Panel buttons: ACK (short press or touch the on-screen button), SOS (hold 3 s).
+static void handlePanel(InboxAlert* cur) {
+  if (btnAck.update() && btnAck.pressed()) onShortPress(cur);
+  if (displayTouchedAck()) onShortPress(cur);
+  if (btnSos.update() && btnSos.pressed()) sosFired = false;
+  if (btnSos.pressed() && !sosFired && btnSos.heldMs() >= LONG_PRESS_MS) {
+    sosFired = true;
+    onLongPress();
+  }
+}
+
+static void updateOutputs(InboxAlert* cur) {
+  static uint32_t seenSosConfirm = 0;
+  int rank = cur ? priorityRank(cur->priority) : 0;
+  bool acked = cur ? cur->userAcked : false;
+  uint32_t sosAt = ebsp.sosConfirmedAt();
+  int sosMode = ebsp.sosPending() ? 1 : (sosAt && millis() - sosAt < 3000) ? 2 : 0;
+  if (sosAt && sosAt != seenSosConfirm) {  // server confirmed the SOS: one long beep
+    seenSosConfirm = sosAt;
+    buzzerBeep(400);
+  }
+  int holdState = !btnSos.pressed() ? 0 : sosFired ? 2 : 1;
+
+  ledAlert(rank, acked);
+  ledSos(sosMode);
+  hwLedsUpdate(state, rank, acked, sosMode, holdState);
+  buzzerAlert(rank, acked, cur ? cur->alertId + ":" + cur->revision : String());
+  buzzerTick();
+
+  DisplayState ds;
+  ds.net = state;
+  ds.host = server.host;
+  ds.ip = WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString() : String();
+  ds.alert = cur;
+  for (int i = 0; i < inbox.count(); i++) {
+    InboxAlert& a = inbox.at(i);
+    if (&a != cur && inbox.isActive(a) && !a.userAcked) ds.otherUnacked++;
+  }
+  ds.sosMode = sosMode;
+  ds.sosHoldMs = btnSos.pressed() ? max<uint32_t>(btnSos.heldMs(), 1) : 0;
+  displayUpdate(ds);
+}
+
 void setup() {
   Serial.begin(115200);
   delay(300);
   pinMode(PIN_BOOT_BTN, INPUT_PULLUP);
   ledBegin();
+  hwLedsBegin();
+  buzzerBegin();
+  btnAck.begin();
+  btnSos.begin();
+  displayBegin();
+  buzzerBeep(100);
   inbox.begin();
   Serial.println("\n=== AEGIS Zone Beacon - stage 3 (alerts + two-tier ACK) ===");
   Serial.printf("device %s\n", AEGIS_DEVICE_CODE);
@@ -186,12 +247,10 @@ void loop() {
       break;  // needs a config fix + reset; LED blinks magenta fast
   }
 
-  // Alert display: the most urgent active alert drives the LED.
+  // The most urgent active alert drives every output (RGB LED, 3 LEDs, buzzer, screen).
   InboxAlert* cur = inbox.current();
-  ledAlert(cur ? priorityRank(cur->priority) : 0, cur ? cur->userAcked : false);
-  uint32_t sosAt = ebsp.sosConfirmedAt();
-  ledSos(ebsp.sosPending() ? 1 : (sosAt && millis() - sosAt < 3000) ? 2 : 0);
-
   handleButton(cur);
+  handlePanel(cur);
+  updateOutputs(cur);
   delay(5);
 }

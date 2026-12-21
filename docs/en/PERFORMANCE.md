@@ -1,4 +1,4 @@
-Language: English | Vietnamese original: docs/PERFORMANCE.md
+Language: English | Vietnamese original: docs/design/PERFORMANCE.md
 
 # PERFORMANCE — Performance analysis & optimization proposals for AEGIS-EBS
 
@@ -6,7 +6,7 @@ Language: English | Vietnamese original: docs/PERFORMANCE.md
 > Method: **static source-code analysis** (reading code, reasoning about structure). This document **contains no measured figures**;
 > every number given is (a) a default configuration value quoted from code, (b) a static estimate derived from code structure (explicitly labeled),
 > or (c) an empty result cell in the benchmark plan. Section §6 defines how to measure in order to fill those cells with real numbers.
-> Citations use `file:line`. No proposal may break the accepted safety invariants (S-01, S-02, S-05, S-07, S-09, S-10 — see `docs/SECURITY.md`, `docs/reviews/`).
+> Citations use `file:line`. No proposal may break the accepted safety invariants (S-01, S-02, S-05, S-07, S-09, S-10 — see `docs/design/SECURITY.md`, `docs/reviews/`).
 
 ---
 
@@ -385,6 +385,6 @@ WHERE a.ack_kind = 'RECEIVED'
 - `aegis-protocol`: `FrameCodecImpl`.
 - `aegis-simulator`: `SimulatorMain`, `SimAgent`, `SimulatorConfig`, `FaultProfile`, `SimStats`.
 - `aegis-dashboard`: `src/main.js`, `src/three/{CONTRACT.md, config, materials, structure, facade, interior, safety, environment, lighting, statusViz, camera}.js`.
-- `pom.xml` (Java release 24, sqlite-jdbc 3.46.1.0); `scripts/initdb.sh`, `scripts/gen-server-cert.sh`; `docs/DEMO-RUNBOOK.md`, `docs/SECURITY.md`.
+- `pom.xml` (Java release 24, sqlite-jdbc 3.46.1.0); `scripts/initdb.sh`, `scripts/gen-server-cert.sh`; `docs/guides/DEMO-RUNBOOK.md`, `docs/design/SECURITY.md`.
 
 *This document only analyzes and proposes; it does not modify source code, run builds/tests, or commit. All real performance figures will be filled into §6.5 after executing the benchmark plan.*

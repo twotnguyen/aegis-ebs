@@ -1,8 +1,8 @@
-Language: English | Vietnamese original: docs/DEMO-3ROLES.md
+Language: English | Vietnamese original: docs/guides/DEMO-3ROLES.md
 
 # THREE-ROLE DEMO MODEL — AEGIS-EBS
 
-> 🌐 [Vietnamese version](../DEMO-3ROLES.md) · [Language guide](../I18N.md)
+> 🌐 [Vietnamese version](../guides/DEMO-3ROLES.md) · [Language guide](../design/I18N.md)
 
 > SIMULATION/TRAINING ONLY. This is an academic prototype; it does not replace certified fire alarm or evacuation public-address systems. Run all commands from the repository root `aegis-ebs/`.
 
@@ -42,5 +42,5 @@ Note: PUBLISH grants and the audit log use the two existing tables `role_grants`
 
 ## 5. Links
 
-- Vietnamese version: [`docs/DEMO-3ROLES.md`](../DEMO-3ROLES.md)
+- Vietnamese version: [`docs/guides/DEMO-3ROLES.md`](../guides/DEMO-3ROLES.md)
 - Operation guide: [`docs/en/USER-GUIDE.md`](USER-GUIDE.md) - 12-minute script: [`docs/en/DEMO-RUNBOOK.md`](DEMO-RUNBOOK.md)

@@ -18,7 +18,7 @@
  *       {@code ALERT_HINT {alertId,revision,serverId}} — never trusted commands. Subscribers
  *       {@code joinGroup}, then fetch authoritative content over authenticated TLS
  *       ({@link aegis.networklab.VerifiedAlertSubscriber}); only TLS-verified content reaches the
- *       display sink (docs/PROTOCOL.md: "Multicast/UDP = advisory hint only").</li>
+ *       display sink (docs/design/PROTOCOL.md: "Multicast/UDP = advisory hint only").</li>
  *   <li><b>Unicast fallback</b>: when multicast is unavailable (e.g. macOS lo0 has no multicast
  *       route — send succeeds but nothing is delivered), {@link aegis.networklab.MulticastSupport}
  *       detects it with a real send/receive probe and {@link aegis.networklab.FallbackHintBus}

@@ -1,4 +1,4 @@
-Language: English | Vietnamese original: docs/DEFENSE-QA.md
+Language: English | Vietnamese original: docs/report/DEFENSE-QA.md
 
 # PROJECT DEFENSE QUESTIONS — AEGIS-EBS (with answers grounded in source code)
 
@@ -70,7 +70,7 @@ Accept loop + one reader per connection + one bounded writer thread per session;
 
 ## C. Questions about the additions (Lesson 6, Lesson 9, beyond-curriculum techniques)
 
-Full Lesson 1–9 → class → test → demo table: `docs/COURSE-MAP.md`.
+Full Lesson 1–9 → class → test → demo table: `docs/report/COURSE-MAP.md`.
 
 **Q21. Where is Lesson 6 (object serialization)? Why does the main channel use JSON?**
 `AlertArchive` (aegis-network-lab): the server calls `ObjectOutputStream.writeObject(ArrayList<AlertContent>)`, the client `ObjectInputStream.readObject()` with an `ObjectInputFilter` that only allows `ArrayList`, `AlertContent`, `java.lang.*` and bounds depth/bytes. `AlertArchiveTest` proves the round trip and that foreign classes are rejected (`InvalidClassException`). The main channel uses JSON because Python and the browser must read it, and deserializing Java objects from the network is the classic gadget-chain hole. Demo: `LabMain archive-serve` then `archive-fetch`.
@@ -89,3 +89,14 @@ The OASIS standard for exchanging emergency alerts, used by FEMA IPAWS and Googl
 
 **Q26. How is the system monitored?**
 `GET /metrics` in Prometheus text format 0.0.4: `_total` counters (published, ACK, retry, failed, slow client, signed hints), gauges (devices online, open sessions), a p50/p95/p99 latency summary. `GET /healthz` returns 200/503 by database reachability, for orchestrators. Plus RMI (`./run rmi`) and the WebSocket feed for the dashboard. Test: `HttpApiIntegrationTest`.
+
+## D. Hardware device (ESP32-S3 Zone Beacon)
+
+**Q27. Is the ESP32 a real client of the system or just a decorative model?**
+It is a full EBSP/2.0 client running C++ firmware in `firmware/zone-beacon`: it finds the server with `DISCOVER_EBS` (UDP 9999), does the TLS handshake, `AUTH_DEVICE`, heartbeats, receives `ALERT_PUSH`/`CANCEL_PUSH`, and sends `SYNC_REQUEST` after reconnecting. The server treats it like any other device: `device_acks` holds `RECEIVED` and `USER` rows for the board and the log shows `SOS from device … floor 5 zone F05-A` (see `docs/evidence/hardware/`, Vietnamese).
+
+**Q28. A microcontroller has no root certificate store. How does it know it is talking to the right server?**
+The firmware trusts exactly one certificate, embedded at build time by `tools/gen_server_cert_h.py` (the same idea as the pinned truststore of the JavaFX client). The board dials the discovered IP but verifies the name written in the certificate; an X.509 failure is `BadCert` and the board refuses, never downgrading to an unencrypted connection. A forged UDP reply cannot redirect the device. Limitation: replacing the server certificate means reflashing the firmware.
+
+**Q29. What if the network drops exactly when the user presses acknowledge?**
+`ACK_USER` is written to flash (NVS) **before** it is sent; if sending fails the "unsent" flag stays and `resendPending()` resends after reconnecting, and the server dedups by `deliveryId`. Tested for real: stop the server, press acknowledge on the board, restart the server; the database holds exactly one `USER` row timestamped after the restart (`docs/evidence/hardware/2026-12-22-zone-beacon.md`, H09).

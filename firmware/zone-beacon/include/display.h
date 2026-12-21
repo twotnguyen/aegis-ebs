@@ -1,0 +1,22 @@
+#pragma once
+#include <Arduino.h>
+#include "inbox.h"
+#include "status_led.h"
+
+// Màn hình TFT 2.4" (ILI9341) + cảm ứng. Font có sẵn không có dấu tiếng Việt, nên chữ được bỏ dấu
+// trước khi vẽ ("Cháy" -> "Chay").
+struct DisplayState {
+  NetState net = NetState::Booting;
+  String host;               // địa chỉ máy chủ đã tìm thấy (rỗng nếu chưa)
+  String ip;                 // IP của beacon (rỗng nếu chưa có)
+  InboxAlert* alert = nullptr;  // cảnh báo đang hiển thị (nullptr = không có)
+  int otherUnacked = 0;      // số cảnh báo khác còn chờ xác nhận
+  int sosMode = 0;           // 0 không, 1 đang gửi, 2 đã được server xác nhận
+  uint32_t sosHoldMs = 0;    // thời gian đang giữ nút SOS (0 = không giữ)
+};
+
+void displayBegin();
+// Gọi từ loop(): chỉ vẽ lại phần nào thay đổi.
+void displayUpdate(const DisplayState& s);
+// true đúng một lần mỗi khi người dùng chạm vào nút "CHẠM ĐỂ XÁC NHẬN" ở chân màn hình.
+bool displayTouchedAck();

@@ -188,7 +188,7 @@ the timeline/replay UI is the **Incidents** tab.
 - Live `INCIDENT_EVENT` frames are appended to the timeline as-is (`src/ws.js`
   routes them to `onEvent`).
 - In MOCK mode the timeline is seeded with a deterministic scripted incident
-  (`makeMockIncident`, FIRE_DRILL floor 5 per `docs/DEMO-RUNBOOK.md`), and every
+  (`makeMockIncident`, FIRE_DRILL floor 5 per `docs/guides/DEMO-RUNBOOK.md`), and every
   `STATUS_DELTA` additionally derives events from counter/alert changes
   (`eventsFromDelta`): failed↑ ⇒ `RETRY_SCHEDULED` (3×) + `DELIVERY_FAILED`,
   acknowledged↑ ⇒ `ACK_RECEIVED`, received↑ ⇒ `DELIVERY_SENT`, online↓/↑ ⇒
@@ -206,7 +206,7 @@ the local mock simulation and logs them as `INCIDENT_EVENT` frames with
 `eventKind: "CHAOS_COMMAND"`, `incidentId: "INC-CHAOS"`, `actorId: "operator"`,
 `correlationId: <command id>`; the mock "server" acknowledges each command
 (`status: sent → acknowledged`, result `OK (mock)`). Scenarios mirror
-`docs/TEST-PLAN.md`:
+`docs/report/TEST-PLAN.md`:
 
 | Command      | Scenario | Effect on mock deltas                                        |
 | ------------ | -------- | ------------------------------------------------------------ |

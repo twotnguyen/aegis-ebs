@@ -9,7 +9,7 @@ import java.util.random.RandomGenerator;
  * <p>{@code maxAttempts} counts total attempts including the first one;
  * {@link #shouldRetry(int)} is {@code true} while {@code attemptsSoFar < maxAttempts}.
  * {@link #delayMs(int)} returns {@code baseDelayMs * 2^attemptsSoFar + jitter} with
- * jitter uniform in {@code [0, baseDelayMs)} — matching docs/PROTOCOL.md's
+ * jitter uniform in {@code [0, baseDelayMs)} — matching docs/design/PROTOCOL.md's
  * "3s/6s/12s + jitter" demo for {@code baseDelayMs=3000}. Delays saturate instead of
  * overflowing for large attempt counts.
  *
