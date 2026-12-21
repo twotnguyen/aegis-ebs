@@ -232,6 +232,7 @@ TLS self-signed + pinned truststore (không trust-all); RBAC scope kiểm ở se
 | `docs/SLIDES.md` | Dàn ý slide bảo vệ 12 phút + Q&A |
 | `docs/BUILD.md` | Build tái lập, fresh-install <30 phút |
 | `docs/DEMO-RUNBOOK.md` | Kịch bản demo 12 phút |
+| `docs/linh-kien/` | Phần cứng Zone Beacon: danh mục linh kiện + link mua, sơ đồ nối chân, hướng dẫn lắp breadboard từng bước (`huong-dan-lap-rap.html`) |
 | `docs/ZONE-BEACON.md` | Thiết bị thật ESP32-S3: linh kiện, sơ đồ chân, hành vi theo mức ưu tiên, nạp firmware, kết quả thử |
 | `docs/DEMO-3ROLES.md` | Mô hình demo 3 vai trò (3D twin / zone client JavaFX / admin console) + luồng 5 bước + Tailscale |
 | `Agents.md` | Quy trình điều phối đa agent + peer-review đã dùng để xây dự án |

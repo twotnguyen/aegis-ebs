@@ -232,6 +232,7 @@ Self-signed TLS + pinned truststore (no trust-all); server-side scoped RBAC; Arg
 | `docs/SLIDES.md` | 12-minute defense slide outline + Q&A |
 | `docs/BUILD.md` | Reproducible build, fresh install < 30 minutes |
 | `docs/DEMO-RUNBOOK.md` | 12-minute demo script |
+| `docs/linh-kien/` | Zone Beacon hardware: parts list with shop links, wiring diagram, step-by-step breadboard assembly guide (`huong-dan-lap-rap.html`) — Vietnamese |
 | `docs/ZONE-BEACON.md` | Real ESP32-S3 device: parts, pin map, behaviour per priority, flashing, hardware test results (Vietnamese) |
 | `docs/en/DEMO-3ROLES.md` | Three-role demo model (3D twin / JavaFX zone client / admin console) + 5-step flow + Tailscale |
 | `Agents.md` | Multi-agent orchestration + peer-review process used to build the project |

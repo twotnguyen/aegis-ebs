@@ -1,6 +1,6 @@
 #pragma once
 // Bảng chân dùng chung cho mọi bài thử.
-// Bản sao của hw-test/include/pins.h. Phải khớp với CMP180/docs/linh-kien/so-do-noi-day.md.
+// Bản sao của hw-test/include/pins.h. Phải khớp với docs/linh-kien/so-do-noi-day.md.
 
 // 3 đèn LED, mỗi đèn qua điện trở 220 ohm xuống GND. Mức HIGH = sáng.
 constexpr int PIN_LED_RED = 4;
