@@ -1,4 +1,4 @@
-Language: English | Vietnamese original: docs/ADR.md
+Language: English | Vietnamese original: docs/design/ADR.md
 
 # AEGIS-EBS — Architecture Decision Records (ADR)
 
@@ -8,7 +8,7 @@ Language: English | Vietnamese original: docs/ADR.md
 
 > ⚠️ **SIMULATION / TRAINING.** The system is an academic simulation platform, not a certified fire alarm / evacuation system, and does not replace life-safety devices. All demo parameters are recorded honestly; no industrial-grade certification is claimed without verification evidence.
 
-**Status convention:** `Accepted` — the decision has been implemented in source code and tested. This document records decisions only; for the wire contract see [`docs/PROTOCOL.md`](PROTOCOL.md), for overall architecture see [`docs/ARCHITECTURE.md`](ARCHITECTURE.md), for the security model see [`docs/SECURITY.md`](SECURITY.md).
+**Status convention:** `Accepted` — the decision has been implemented in source code and tested. This document records decisions only; for the wire contract see [`docs/design/PROTOCOL.md`](PROTOCOL.md), for overall architecture see [`docs/design/ARCHITECTURE.md`](ARCHITECTURE.md), for the security model see [`docs/design/SECURITY.md`](SECURITY.md).
 
 **Decision sources:** `Plan/AEGIS_MASTER_BLUEPRINT.md` (blueprint v2.0) §0, §5–§10, §16; source code of modules `aegis-protocol`, `aegis-core`, `aegis-persistence`, `aegis-server`, `aegis-client`, `aegis-network-lab`, `aegis-simulator`, `aegis-dashboard`.
 
@@ -38,7 +38,7 @@ Language: English | Vietnamese original: docs/ADR.md
 
 The CMP180 assessment focus is **self-building an application-layer protocol over TCP/UDP** with `Socket`/`ServerSocket`, `DatagramSocket`, `MulticastSocket` (blueprint §0, §17 "Course-derived"). An emergency alert distribution platform additionally requires a transport with **authentication, reliability, ordered delivery and defined receive semantics**. Common industry options — MQTT brokers, Firebase Cloud Messaging, or message brokers in general — provide reliability out of the box but **hide the socket mechanisms** the course requires students to implement themselves, and add a dependency on a third-party infrastructure component.
 
-The system runs on an **isolated demo LAN with a single server node** (`docs/ARCHITECTURE.md` §1, §3). There is no requirement for cloud push integration or wide-area networking.
+The system runs on an **isolated demo LAN with a single server node** (`docs/design/ARCHITECTURE.md` §1, §3). There is no requirement for cloud push integration or wide-area networking.
 
 ### Decision
 
@@ -57,13 +57,13 @@ No MQTT broker, Firebase, or any other message broker is used as the primary tra
 **Positive:**
 - The team self-implements all framing, authentication, ACK, retry, dedup and recovery mechanisms → directly satisfying learning goals and the grading criterion "Java Socket/TCP/UDP fundamentals demonstrably self-implemented" (blueprint §15).
 - Full control over reliability semantics: two-layer ACK (ADR-004), bounded retry, transactional outbox (ADR-003) — things a broker's defaults do not expose in the exact business model.
-- TLS provides server authentication + channel security; a pinned truststore prevents LAN spoofing (ADR-005, `docs/SECURITY.md` §3.1).
+- TLS provides server authentication + channel security; a pinned truststore prevents LAN spoofing (ADR-005, `docs/design/SECURITY.md` §3.1).
 - Virtual threads allow thousands of concurrent connections without a large platform-thread pool.
 
 **Negative / trade-offs:**
 - Reliability (retry, dedup, recovery) must be built and tested ourselves — more work and higher risk of bugs than using a broker.
-- **Single point of failure** explicitly acknowledged: crash recovery on one node **is not high availability** (blueprint §0.2; `docs/ARCHITECTURE.md` §1 principle 2).
-- TLS handshake cost and management of self-signed certificates (see ADR-005, `docs/SECURITY.md` §6.5).
+- **Single point of failure** explicitly acknowledged: crash recovery on one node **is not high availability** (blueprint §0.2; `docs/design/ARCHITECTURE.md` §1 principle 2).
+- TLS handshake cost and management of self-signed certificates (see ADR-005, `docs/design/SECURITY.md` §6.5).
 
 ### Alternatives
 
@@ -79,7 +79,7 @@ No MQTT broker, Firebase, or any other message broker is used as the primary tra
 <a id="adr-002"></a>
 ## ADR-002 — JSON length-prefix instead of Java Serializable
 
-**Status:** Accepted · **Related:** blueprint §7.1; `docs/PROTOCOL.md`; ADR-001.
+**Status:** Accepted · **Related:** blueprint §7.1; `docs/design/PROTOCOL.md`; ADR-001.
 
 ### Context
 
@@ -96,19 +96,19 @@ Define framing **`uint32 BE length L` + `L bytes strict UTF-8 JSON`**, with `L �
 - `readFully` for header and body → handles partial reads; coalesced frames are consumed correctly with no over-read (`FrameCodecImpl.java:64-73`).
 - **Strict UTF-8:** `CharsetDecoder.onMalformedInput(REPORT).onUnmappableCharacter(REPORT)` (`FrameCodecImpl.java:105-106`).
 - **Strict JSON:** objects only, trailing tokens forbidden (`FrameCodecImpl.java:120`); `version` must be an integer == 2 (`:128-131`); `type` must belong to the `MessageType` enum.
-- Envelope: `{version:2, type, messageId, correlationId, sentAt(UTC ISO-8601), payload}` (`docs/PROTOCOL.md:5`).
+- Envelope: `{version:2, type, messageId, correlationId, sentAt(UTC ISO-8601), payload}` (`docs/design/PROTOCOL.md:5`).
 
 ### Consequences
 
 **Positive:**
 - Language-independent: the Node/JS dashboard reads the same contract (`aegis-dashboard/src/data.js`).
-- Explicit validation at every layer (length → UTF-8 → JSON → version → type → role) → resists malformed frames (threat T6, `docs/SECURITY.md` §3.5).
+- Explicit validation at every layer (length → UTF-8 → JSON → version → type → role) → resists malformed frames (threat T6, `docs/design/SECURITY.md` §3.5).
 - Bounded memory: oversized frames are never allocated (NFR-010).
 - Manual framing demonstrates exactly the byte-stream I/O skill taught in the course.
 
 **Negative / trade-offs:**
 - Text JSON uses more bandwidth than binary (Protobuf); parsing costs more than binary deserialization.
-- The current JSON depth limit relies on Jackson's default `StreamReadConstraints` (maxNestingDepth=1000) + the hard 64 KiB cap; **no stricter explicit configuration yet** — recorded as a 🟡 gap (`docs/SECURITY.md` §3.5, §8 item 4).
+- The current JSON depth limit relies on Jackson's default `StreamReadConstraints` (maxNestingDepth=1000) + the hard 64 KiB cap; **no stricter explicit configuration yet** — recorded as a 🟡 gap (`docs/design/SECURITY.md` §3.5, §8 item 4).
 - Partial/coalesced reads and strict UTF-8 must be handled ourselves (implemented and tested via `FrameCodecStreamTest`, `FrameCodecValidationTest`).
 
 ### Alternatives
@@ -127,7 +127,7 @@ Define framing **`uint32 BE length L` + `L bytes strict UTF-8 JSON`**, with `L �
 <a id="adr-003"></a>
 ## ADR-003 — SQLite WAL + transactional outbox
 
-**Status:** Accepted · **Related:** blueprint §8.1, §8.3, §16 (question "Why SQLite?"); ADR-004; `docs/ERD.md`.
+**Status:** Accepted · **Related:** blueprint §8.1, §8.3, §16 (question "Why SQLite?"); ADR-004; `docs/design/ERD.md`.
 
 ### Context
 
@@ -151,14 +151,14 @@ SQLite is an embedded DB with no server process and ACID transactions; **WAL** m
 ### Consequences
 
 **Positive:**
-- No committed alert lost on crash; an enqueuer failure after commit is repaired by recovery (`docs/ARCHITECTURE.md` §6.1).
+- No committed alert lost on crash; an enqueuer failure after commit is repaired by recovery (`docs/design/ARCHITECTURE.md` §6.1).
 - Simple, no external DB server dependency; ACID transactions reliable at demo load.
 - Outbox integrated into `deliveries` → no extra poller component/table.
 - Recovery includes `FAILED` but FAILED is terminal for the retry budget: a FAILED delivery is untracked without consuming a new attempt (`FanoutEngine.settled`, `aegis-server/src/main/java/aegis/server/FanoutEngine.java:230-236`, note S-10).
 
 **Negative / trade-offs:**
-- **One writer commits at a time** → write bottleneck; mitigated with short transactions, `busy_timeout`, no network I/O in transactions (`docs/ARCHITECTURE.md` §5.5).
-- No HA; one DB file on one host (`docs/SECURITY.md` §1.2).
+- **One writer commits at a time** → write bottleneck; mitigated with short transactions, `busy_timeout`, no network I/O in transactions (`docs/design/ARCHITECTURE.md` §5.5).
+- No HA; one DB file on one host (`docs/design/SECURITY.md` §1.2).
 - WAL creates auxiliary files (`-wal`, `-shm`); checkpointing needed on close (the client's `InboxStore` checkpoints WAL).
 - Timestamps need fixed-width 9-digit nanoseconds for correct TEXT `ORDER BY` (`aegis-persistence/src/main/java/aegis/persistence/Sql.java:20`; `aegis-server/src/main/java/aegis/server/Json.java:22-23`).
 
@@ -176,7 +176,7 @@ SQLite is an embedded DB with no server process and ACID transactions; **WAL** m
 <a id="adr-004"></a>
 ## ADR-004 — Two-layer ACK RECEIVED / USER
 
-**Status:** Accepted · **Related:** blueprint §5, §7.5, §16 (question "Why TCP if application ACK is needed?"); ADR-003; `docs/PROTOCOL.md:7`.
+**Status:** Accepted · **Related:** blueprint §5, §7.5, §16 (question "Why TCP if application ACK is needed?"); ADR-003; `docs/design/PROTOCOL.md:7`.
 
 ### Context
 
@@ -223,11 +223,11 @@ Define two distinct ACK kinds (`aegis-persistence/src/main/java/aegis/persistenc
 <a id="adr-005"></a>
 ## ADR-005 — Multicast advisory hint + TLS verification
 
-**Status:** Accepted · **Related:** blueprint §7.7, §16 (question "Why multicast only hints?"); `docs/SECURITY.md` T1, §3.1; ADR-001.
+**Status:** Accepted · **Related:** blueprint §7.7, §16 (question "Why multicast only hints?"); `docs/design/SECURITY.md` T1, §3.1; ADR-001.
 
 ### Context
 
-The course requires practising `MulticastSocket`/`DatagramSocket` (Lessons 7–8). Multicast can "wake up" many clients with one datagram — attractive for emergency alerts. However **UDP multicast is unreliable, unauthenticated and unsuitable for wide area** (RFC 8085); on the demo LAN an attacker could forge `ALERT_HINT`/`DISCOVER_EBS` to redirect clients to a fake server or display fake alerts (threat T1, `docs/SECURITY.md` §2).
+The course requires practising `MulticastSocket`/`DatagramSocket` (Lessons 7–8). Multicast can "wake up" many clients with one datagram — attractive for emergency alerts. However **UDP multicast is unreliable, unauthenticated and unsuitable for wide area** (RFC 8085); on the demo LAN an attacker could forge `ALERT_HINT`/`DISCOVER_EBS` to redirect clients to a fake server or display fake alerts (threat T1, `docs/design/SECURITY.md` §2).
 
 We must reconcile: demonstrating the course's multicast technique **and** keeping the invariant "the client never trusts multicast/UDP as an operator command" (blueprint §5).
 
@@ -240,7 +240,7 @@ Multicast/UDP is an **advisory hint** only; authoritative content always comes o
 3. **Hint is a trigger, not content:** `VerifiedAlertSubscriber.onHint` receives a hint → **fetches authoritative content over a verified TLS session** → the sink only sees the real revision from the server, **ignoring the revision in the hint**; stale/duplicate hints (≤ last verified) are skipped without fetch (`aegis-network-lab/src/main/java/aegis/networklab/VerifiedAlertSubscriber.java:44-82`).
 4. **Discovery must be re-verified:** `DiscoveryClient.discoverUntrusted` checks nonce echo (`DiscoveryClient.java:93-99`); `discoverTrusted` opens TLS with a **pinned truststore**, requires `CN == serverId`, and echoes the nonce correctly in `HELLO/SERVER_HELLO` **over that same TLS session** (`DiscoveryClient.java:105-112`).
 5. **Client authenticates the server, never trust-all:** `TlsSupport.clientContext` loads `KeyStore` → `TrustManagerFactory` → `SSLContext("TLS")`, trusting only the certificate in the truststore (`aegis-client/src/main/java/aegis/client/TlsSupport.java:19-27`).
-6. On a single macOS host, multicast may fail → unicast fallback (`UnicastHintPublisher`/`UnicastHintSubscriber`, `docs/ARCHITECTURE.md` §3.3).
+6. On a single macOS host, multicast may fail → unicast fallback (`UnicastHintPublisher`/`UnicastHintSubscriber`, `docs/design/ARCHITECTURE.md` §3.3).
 7. **Addition 2026-12 (main path):** `ServerMain` enables discovery + multicast by default; each publish/update sends exactly one hint, **Ed25519-signed** (`HintSigner`, RFC 8032) over `ALERT_HINT|alertId|revision|serverId|issuedAt`. The public key travels only in `AUTH_RESULT` over TLS; the client's `MulticastWakeup` drops unsigned/foreign-key/tampered/>30 s skewed hints before `SYNC_REQUEST`. The "hint is only a trigger" decision stands: a valid hint still carries no content.
 
 ### Consequences
@@ -252,10 +252,10 @@ Multicast/UDP is an **advisory hint** only; authoritative content always comes o
 
 **Negative / trade-offs:**
 - An extra TLS fetch round-trip after a hint → higher display latency than "trusting the hint directly".
-- Multicast needs a supporting real LAN (TTL/interface, rate limit); tunnels like Tailscale usually fail (`docs/ARCHITECTURE.md` §3.3).
+- Multicast needs a supporting real LAN (TTL/interface, rate limit); tunnels like Tailscale usually fail (`docs/design/ARCHITECTURE.md` §3.3).
 - A forged hint with a high revision can **block a genuine hint with the same revision number** afterwards (limitation explicitly recorded at `VerifiedAlertSubscriber.java:51-52`) — but cannot create fake content.
 - On the main path the Ed25519 signature rejects forged hints before processing, so the limitation above only applies to the unsigned lab bus (`VerifiedAlertSubscriber`). The signing key is regenerated at each server start; clients fetch the new key on reconnect.
-- Self-signed truststore is not a public CA, no OCSP/CRL (`docs/SECURITY.md` §6.5).
+- Self-signed truststore is not a public CA, no OCSP/CRL (`docs/design/SECURITY.md` §6.5).
 
 ### Alternatives
 
@@ -271,7 +271,7 @@ Multicast/UDP is an **advisory hint** only; authoritative content always comes o
 <a id="adr-006"></a>
 ## ADR-006 — Modular monolith
 
-**Status:** Accepted · **Related:** blueprint §6.3, §6.4; `docs/ARCHITECTURE.md` §1.1, §4.
+**Status:** Accepted · **Related:** blueprint §6.3, §6.4; `docs/design/ARCHITECTURE.md` §1.1, §4.
 
 ### Context
 
@@ -284,9 +284,9 @@ Blueprint §6.3 proposes a reference package tree; some proposed modules are mer
 Build a **modular monolith**: one Maven reactor with 7 Java modules + an independent Node dashboard, running in **one server process** (`AegisServer`):
 
 - Modules declared: `aegis-protocol`, `aegis-core`, `aegis-persistence`, `aegis-server`, `aegis-client`, `aegis-simulator`, `aegis-network-lab` (`pom.xml:10-16`); compiler release 24 (`pom.xml:19`).
-- Dependency relations: `protocol ← core ← {persistence, server, client, simulator}`; `server ← {protocol, core, persistence}`; `network-lab ← protocol`; dashboard independent, communicating only via WebSocket `status/1` (`docs/ARCHITECTURE.md` §1.1).
+- Dependency relations: `protocol ← core ← {persistence, server, client, simulator}`; `server ← {protocol, core, persistence}`; `network-lab ← protocol`; dashboard independent, communicating only via WebSocket `status/1` (`docs/design/ARCHITECTURE.md` §1.1).
 - `AegisServer` wires everything: migrate → seedWorld → RecoveryScanner → WS feed + TLS gateway + timers (`aegis-server/src/main/java/aegis/server/AegisServer.java:57-125`).
-- **Immutable shared contracts:** `aegis-protocol` (EBSP/2.0) and the 26-table schema are common ground; changing the wire contract requires a version bump, changing the schema requires an additive migration (`docs/ARCHITECTURE.md` §1 principle 6, §4.2).
+- **Immutable shared contracts:** `aegis-protocol` (EBSP/2.0) and the 26-table schema are common ground; changing the wire contract requires a version bump, changing the schema requires an additive migration (`docs/design/ARCHITECTURE.md` §1 principle 6, §4.2).
 - Pure I/O-free logic lives in `aegis-core` (`ScopedRBAC`, `PriorityScheduler`, `RetryPolicy`, `DedupIndex`, `TargetResolver`, `AckLedger`, `Grants`) → deterministic tests, shared by both sides.
 
 ### Consequences
@@ -315,7 +315,7 @@ Build a **modular monolith**: one Maven reactor with 7 Java modules + an indepen
 <a id="adr-007"></a>
 ## ADR-007 — Argon2id for credential storage
 
-**Status:** Accepted · **Related:** blueprint §9; `docs/SECURITY.md` §3.3, §7.3 (OWASP Password Storage); ADR-001.
+**Status:** Accepted · **Related:** blueprint §9; `docs/design/SECURITY.md` §3.3, §7.3 (OWASP Password Storage); ADR-001.
 
 ### Context
 
@@ -333,9 +333,9 @@ Use **Argon2id** via `de.mkammerer:argon2-jvm:2.11` (native libs bundled includi
 - **Memory wipe:** `hash()`/`verify()` use `char[]` and `argon2.wipeArray(chars)` in `finally` (`Argon2idHasher.java:28-33`, `:38-48`).
 - **Safe verify:** accepts only strings starting with `$argon2id$`; malformed/null hash → `false`, authentication does not crash (`Argon2idHasher.java:39`).
 - **Disabled accounts:** `AuthService` checks `enabled()` before verify; `enabled=0` never authenticates (`aegis-server/src/main/java/aegis/server/AuthService.java:28-39`).
-- SHA-256 is used **only** for idempotency `payload_hash`, never for passwords (`docs/SECURITY.md` §3.3).
+- SHA-256 is used **only** for idempotency `payload_hash`, never for passwords (`docs/design/SECURITY.md` §3.3).
 
-**Honest 🟡 note:** the 16 MiB demo default is **below** the OWASP 19 MiB threshold; production must raise `memoryKib ≥ 19456` (parameters are injectable, so no code change is needed). Demo credentials (`*-demo-secret`, fleet-shared `device-demo-secret`) are public in source code → **lab only** (`aegis-server/src/main/java/aegis/server/ServerStore.java:631-637`, `:697-700`; `docs/SECURITY.md` §6.5).
+**Honest 🟡 note:** the 16 MiB demo default is **below** the OWASP 19 MiB threshold; production must raise `memoryKib ≥ 19456` (parameters are injectable, so no code change is needed). Demo credentials (`*-demo-secret`, fleet-shared `device-demo-secret`) are public in source code → **lab only** (`aegis-server/src/main/java/aegis/server/ServerStore.java:631-637`, `:697-700`; `docs/design/SECURITY.md` §6.5).
 
 ### Consequences
 
@@ -347,9 +347,9 @@ Use **Argon2id** via `de.mkammerer:argon2-jvm:2.11` (native libs bundled includi
 
 **Negative / trade-offs:**
 - Demo parameters below the OWASP threshold (speed trade-off for the lab, recorded 🟡).
-- Shared device secret breaks per-device identity (T2) — lab only; production must issue per-device credentials + rotation (`docs/SECURITY.md` §6.5 item 7).
+- Shared device secret breaks per-device identity (T2) — lab only; production must issue per-device credentials + rotation (`docs/design/SECURITY.md` §6.5 item 7).
 - CPU/RAM cost per verify is higher than SHA → parameters need consideration under heavy load.
-- Pepper (defense-in-depth) is not used (`docs/SECURITY.md` §7.3 P8).
+- Pepper (defense-in-depth) is not used (`docs/design/SECURITY.md` §7.3 P8).
 
 ### Alternatives
 
@@ -366,7 +366,7 @@ Use **Argon2id** via `de.mkammerer:argon2-jvm:2.11` (native libs bundled includi
 <a id="adr-008"></a>
 ## ADR-008 — Three.js 3D digital twin
 
-**Status:** Accepted · **Related:** blueprint §10 (Digital Twin UI), §1.2; `docs/ARCHITECTURE.md` §7; `aegis-dashboard/docs/status-contract.md`.
+**Status:** Accepted · **Related:** blueprint §10 (Digital Twin UI), §1.2; `docs/design/ARCHITECTURE.md` §7; `aegis-dashboard/docs/status-contract.md`.
 
 ### Context
 
@@ -413,10 +413,10 @@ Build the dashboard with **Vite + Three.js** (web), rendering the 3D twin from t
 ## References
 
 1. `Plan/AEGIS_MASTER_BLUEPRINT.md` — AEGIS EBS Command Center / Showcase Edition, CMP180 Capstone Blueprint v2.0 (§0, §5–§10, §15–§17).
-2. `docs/PROTOCOL.md` — EBSP/2.0 wire contract.
-3. `docs/ARCHITECTURE.md` — AEGIS-EBS System Architecture.
-4. `docs/SECURITY.md` — Security & Privacy Model.
-5. `docs/ERD.md` — 26-table schema relationship specification.
+2. `docs/design/PROTOCOL.md` — EBSP/2.0 wire contract.
+3. `docs/design/ARCHITECTURE.md` — AEGIS-EBS System Architecture.
+4. `docs/design/SECURITY.md` — Security & Privacy Model.
+5. `docs/design/ERD.md` — 26-table schema relationship specification.
 6. `aegis-dashboard/docs/status-contract.md` — `status/1` feed contract.
 7. OWASP Cheat Sheet Series (Authorization, Session Management, Password Storage); IETF RFC 9106 (Argon2), RFC 8085 (UDP Usage Guidelines); SQLite WAL (sqlite.org/wal.html); OASIS CAP 1.2.
 8. Cross-checked source code: `.java`/`.js`/`.sql` files cited as `path:line` in each ADR.

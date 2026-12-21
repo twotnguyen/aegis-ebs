@@ -1,4 +1,4 @@
-Language: English | Vietnamese original: docs/CHAOS-DESIGN.md
+Language: English | Vietnamese original: docs/design/CHAOS-DESIGN.md
 
 # EXTENDED CHAOS DESIGN — AEGIS-EBS (C17+)
 

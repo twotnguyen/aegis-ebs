@@ -87,7 +87,7 @@ Cần Python và PlatformIO (`python -m pip install platformio`). Chạy trong `
 4. **Xem log.** `python -m platformio device monitor` (115200 baud).
 5. **Hiệu chỉnh cảm ứng (một lần).** Nạp `firmware/hw-test` bằng `python -m platformio run -e buoc7-man-hinh -t upload`, ấn lần lượt 4 mũi tên trên màn hình, rồi nạp lại `zone-beacon`. Kết quả lưu trong NVS (namespace `hwtest`, khóa `touchcal`) và `zone-beacon` dùng lại; chưa hiệu chỉnh thì dùng giá trị mặc định, có thể lệch.
 
-Các bài thử lắp ráp trong `firmware/hw-test`, chạy theo thứ tự để dò lỗi dây từng bộ phận: `buoc4-led`, `buoc5-nut`, `buoc6-coi`, `buoc7-man-hinh`, `tong-hop`. Hướng dẫn cắm từng lỗ breadboard cho người không chuyên điện tử: [linh-kien/huong-dan-lap-rap.md](linh-kien/huong-dan-lap-rap.md) (bản có hình, bấm từng bước: [linh-kien/huong-dan-lap-rap.html](linh-kien/huong-dan-lap-rap.html)); sơ đồ chân và lý do chọn: [linh-kien/so-do-noi-day.md](linh-kien/so-do-noi-day.md); danh mục linh kiện và link mua: [linh-kien/INDEX.md](linh-kien/INDEX.md).
+Các bài thử lắp ráp trong `firmware/hw-test`, chạy theo thứ tự để dò lỗi dây từng bộ phận: `buoc4-led`, `buoc5-nut`, `buoc6-coi`, `buoc7-man-hinh`, `tong-hop`. Hướng dẫn cắm từng lỗ breadboard cho người không chuyên điện tử: [linh-kien/huong-dan-lap-rap.md](parts/huong-dan-lap-rap.md) (bản có hình, bấm từng bước: [linh-kien/huong-dan-lap-rap.html](parts/huong-dan-lap-rap.html)); sơ đồ chân và lý do chọn: [linh-kien/so-do-noi-day.md](parts/so-do-noi-day.md); danh mục linh kiện và link mua: [linh-kien/INDEX.md](parts/INDEX.md).
 
 ## 5. Chạy thử với server
 

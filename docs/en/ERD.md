@@ -1,4 +1,4 @@
-Language: English | Vietnamese original: docs/ERD.md
+Language: English | Vietnamese original: docs/design/ERD.md
 
 # Entity-Relationship Diagram (ERD) — AEGIS-EBS
 
@@ -464,7 +464,7 @@ Composite primary keys: `zone_devices(zone_id, device_id)`, `incident_alerts(inc
 
 ## 7. Design notes
 
-1. **Transactional outbox without a separate table:** `deliveries` IS the durable dispatch queue; `TransactionalPublisher` writes alert + revision + snapshot + deliveries + operation in one `BEGIN IMMEDIATE`, enqueues to the network only after COMMIT; `RecoveryScanner` rebuilds history from `PENDING / SENT / RETRY_SCHEDULED / FAILED` states after restart (see `docs/ARCHITECTURE.md` §6).
+1. **Transactional outbox without a separate table:** `deliveries` IS the durable dispatch queue; `TransactionalPublisher` writes alert + revision + snapshot + deliveries + operation in one `BEGIN IMMEDIATE`, enqueues to the network only after COMMIT; `RecoveryScanner` rebuilds history from `PENDING / SENT / RETRY_SCHEDULED / FAILED` states after restart (see `docs/design/ARCHITECTURE.md` §6).
 2. **Immutable snapshot:** `alert_targets` is fixed at activation time; the `zone_devices` mapping may change later but does not retroactively change the target of an issued alert. Aggregate screens use the snapshot, not the number of currently online clients as the ACK denominator.
 3. **Content immutable per revision:** `alert_revisions` stores title/body/metadata for each revision; `alerts.current_revision` is only a pointer. An update creates a new revision; it never edits an old row.
 4. **Append-only audit and event log:** `audit_events`, `incident_events` are never modified/deleted in business flows; replay is read-only.
@@ -478,5 +478,5 @@ Composite primary keys: `zone_devices(zone_id, device_id)`, `incident_alerts(inc
 1. `aegis-persistence/src/main/resources/db/001_base_schema.sql` — 12 base v1 tables.
 2. `aegis-persistence/src/main/resources/db/002_showcase_expansion.sql` — 14 v2 extension tables.
 3. `Plan/AEGIS_MASTER_BLUEPRINT.md` §8 — Database architecture v2 (design source; table names in this document follow the real schema).
-4. `docs/ARCHITECTURE.md` — four-plane architecture, concurrency and the publish → fanout → ACK → retry → recovery flow.
+4. `docs/design/ARCHITECTURE.md` — four-plane architecture, concurrency and the publish → fanout → ACK → retry → recovery flow.
 5. Reference source code: `Db`, `MigrationRunner`, `TransactionalPublisher`, `RecoveryScanner`, `DeliveryRepo` (package `aegis.persistence`).

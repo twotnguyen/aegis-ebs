@@ -1,5 +1,5 @@
 # AEGIS-EBS CI — full Maven reactor verify (all module tests) + dashboard build.
-# Local equivalent: see docs/BUILD.md. Fresh-install budget: NFR-015 (<30 min),
+# Local equivalent: see docs/guides/BUILD.md. Fresh-install budget: NFR-015 (<30 min),
 # enforced here via timeout-minutes: 30.
 name: CI
 

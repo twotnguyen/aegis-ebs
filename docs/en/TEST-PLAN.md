@@ -1,4 +1,4 @@
-Language: English | Vietnamese original: docs/TEST-PLAN.md
+Language: English | Vietnamese original: docs/report/TEST-PLAN.md
 
 # TEST PLAN — mapping acceptance & chaos tests to modules/commands
 Run unit tests: `mvn -q test` (whole reactor). Surefire XML in target/surefire-reports provides the exact figures.

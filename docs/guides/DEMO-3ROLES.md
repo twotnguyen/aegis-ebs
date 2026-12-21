@@ -1,12 +1,12 @@
 # MÔ HÌNH DEMO 3 VAI TRÒ — AEGIS-EBS
 
-> 🌐 [English version](en/DEMO-3ROLES.md) · [Hướng dẫn song ngữ](I18N.md)
+> 🌐 [English version](../en/DEMO-3ROLES.md) · [Hướng dẫn song ngữ](../design/I18N.md)
 
 > SIMULATION/TRAINING ONLY. Đây là nguyên mẫu học thuật, không thay thế hệ thống báo cháy hay phát thanh sơ tán đã được chứng nhận. Mọi lệnh chạy từ gốc repo `aegis-ebs/`.
 
 ## 1. Tổng quan
 
-Demo được chiếu đồng thời trên ba màn hình, mỗi màn hình một vai trò, để phân biệt rõ ai quan sát, ai nhận cảnh báo, ai điều hành. Ba vai trò dùng chung một server TLS (`9443`), một status feed (`ws://localhost:9444`) và một HTTP bridge (`http://localhost:9445`); khởi động bằng `bash scripts/demo-web.sh` hoặc các lệnh thủ công trong `docs/USER-GUIDE.md`.
+Demo được chiếu đồng thời trên ba màn hình, mỗi màn hình một vai trò, để phân biệt rõ ai quan sát, ai nhận cảnh báo, ai điều hành. Ba vai trò dùng chung một server TLS (`9443`), một status feed (`ws://localhost:9444`) và một HTTP bridge (`http://localhost:9445`); khởi động bằng `bash scripts/demo-web.sh` hoặc các lệnh thủ công trong `docs/guides/USER-GUIDE.md`.
 
 Số liệu hiện tại (không suy diễn thêm): 407 test Java + 22 test dashboard, CI (`.github/workflows/ci.yml`), benchmark 100 client, chaos C01–C05, digital twin footprints 72×50 m, i18n 299 key. Không đưa số liệu mới vào luồng demo.
 
@@ -18,7 +18,7 @@ Số liệu hiện tại (không suy diễn thêm): 407 test Java + 22 test dash
 | **Zone client** | JavaFX desktop, ví dụ thiết bị `DEV-A-F05-B-01` | Nhận `ALERT_PUSH` đúng zone đích; lưu durable inbox (SQLite WAL) rồi gửi `ACK_RECEIVED`; popup + beep; người bấm **Acknowledge** gửi `ACK_USER` kèm `userId`. | Không nhận alert của zone khác; không tự suy `ACK_USER` từ `ACK_RECEIVED`; không publish. |
 | **Admin console** | Tab **Admin** trên dashboard (HTTP bridge mở rộng `http://localhost:9445`) | Giám sát fleet/trạng thái; duyệt hoặc thu hồi grant `PUBLISH` bằng lệnh server `ADMIN_GRANT_APPROVE`/`ADMIN_GRANT_REVOKE` (chỉ `SYSTEM_ADMIN`; grant + audit trong một transaction); đọc log `audit_events` (actor, action, scope, outcome, correlationId) qua bridge mở rộng. | Không sửa bản tin đang phân phối; scope luôn lấy từ DB, không tin payload client. |
 
-Ghi chú: grant `PUBLISH` và log audit dùng đúng hai bảng có sẵn `role_grants` và `audit_events` (xem `docs/ERD.md`). Duyệt/thu hồi grant là lệnh EBSP do server thực thi; bridge chỉ chuyển tiếp qua phiên TLS của admin, không ghi thẳng SQLite. Không có bảng hay cột mới. Mọi mutation Admin bắt buộc có `operator` là `SYSTEM_ADMIN` đang bật; `actor_id` trong audit là ID người thật, không phải chuỗi do client tự khai. Bridge mặc định chỉ bind loopback; nếu mở rộng ra Tailscale phải giới hạn bằng ACL và chuyển sang API có xác thực đầy đủ trước khi dùng ngoài lab.
+Ghi chú: grant `PUBLISH` và log audit dùng đúng hai bảng có sẵn `role_grants` và `audit_events` (xem `docs/design/ERD.md`). Duyệt/thu hồi grant là lệnh EBSP do server thực thi; bridge chỉ chuyển tiếp qua phiên TLS của admin, không ghi thẳng SQLite. Không có bảng hay cột mới. Mọi mutation Admin bắt buộc có `operator` là `SYSTEM_ADMIN` đang bật; `actor_id` trong audit là ID người thật, không phải chuỗi do client tự khai. Bridge mặc định chỉ bind loopback; nếu mở rộng ra Tailscale phải giới hạn bằng ACL và chuyển sang API có xác thực đầy đủ trước khi dùng ngoài lab.
 
 ## 3. Luồng demo 5 bước
 
@@ -36,9 +36,9 @@ Ghi chú: grant `PUBLISH` và log audit dùng đúng hai bảng có sẵn `role_
 
 - **Dùng được:** Tailscale là overlay L3 với địa chỉ `100.x`. Mọi kênh TCP/TLS/HTTP/WS đi qua overlay bình thường: TLS `9443`, status WS `9444`, bridge `9445`, Vite `5173`. Từ máy khác trong tailnet có thể mở `http://100.x.y.z:5173` hoặc cho client JavaFX kết nối tới `100.x.y.z:9443` (vẫn dùng đúng truststore của cert self-signed).
 - **Không dùng được:** multicast Bài 8 (`239.10.10.10:9998`, TTL=1). TTL=1 giữ gói trong một đoạn LAN; overlay L3 của Tailscale không chuyển tiếp multicast giữa các máy. Không chạy lab multicast qua tailnet.
-- **Cách thay thế:** dùng LAN vật lý (từ 2 máy) cho demo multicast thật; trên một host, dùng fallback unicast (`UnicastHintPublisher` / `UnicastHintSubscriber`) — network-lab tự fallback khi multicast không khả dụng (xem `docs/USER-GUIDE.md` mục 9 và `docs/ARCHITECTURE.md`).
+- **Cách thay thế:** dùng LAN vật lý (từ 2 máy) cho demo multicast thật; trên một host, dùng fallback unicast (`UnicastHintPublisher` / `UnicastHintSubscriber`) — network-lab tự fallback khi multicast không khả dụng (xem `docs/guides/USER-GUIDE.md` mục 9 và `docs/design/ARCHITECTURE.md`).
 
 ## 5. Liên kết
 
-- Bản tiếng Anh: [`docs/en/DEMO-3ROLES.md`](en/DEMO-3ROLES.md)
-- Hướng dẫn vận hành: [`docs/USER-GUIDE.md`](USER-GUIDE.md) · Kịch bản 12 phút: [`docs/DEMO-RUNBOOK.md`](DEMO-RUNBOOK.md)
+- Bản tiếng Anh: [`docs/en/DEMO-3ROLES.md`](../en/DEMO-3ROLES.md)
+- Hướng dẫn vận hành: [`docs/guides/USER-GUIDE.md`](USER-GUIDE.md) · Kịch bản 12 phút: [`docs/guides/DEMO-RUNBOOK.md`](DEMO-RUNBOOK.md)

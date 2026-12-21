@@ -1,0 +1,15 @@
+# Chuẩn hóa xuống dòng: shell script phải là LF kể cả khi clone trên Windows.
+* text=auto
+*.sh text eol=lf
+run text eol=lf
+*.cmd text eol=crlf
+*.bat text eol=crlf
+
+# Tệp nhị phân
+*.pdf binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.p12 binary
+*.jar binary

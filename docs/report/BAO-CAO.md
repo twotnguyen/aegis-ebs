@@ -1,7 +1,7 @@
 # BÁO CÁO ĐỒ ÁN HỌC PHẦN — CMP180 Lập trình mạng máy tính
 ## HỆ THỐNG THÔNG BÁO KHẨN CẤP CHO TÒA NHÀ VĂN PHÒNG (AEGIS — EMERGENCY BROADCAST SYSTEM)
 Giảng viên hướng dẫn: ThS. Nguyễn Văn Cẩn · Nhóm: AEGIS-EBS · Thành viên/MSSV: Nguyễn Ngọc Tình – 2380614851; Bùi Thanh Long Ẩn – 2380600103; Nguyễn Hoàng Tùng – 2380602485; Võ Thành Đông – 2380600518 · Lớp/Khóa: SE 2023–2027 · Năm học 2025–2026
-> 🌐 [English summary](en/BAO-CAO-SUMMARY.md) — condensed, not a full translation; bản tiếng Việt này là tài liệu chính thức.
+> 🌐 [English summary](../en/BAO-CAO-SUMMARY.md) — condensed, not a full translation; bản tiếng Việt này là tài liệu chính thức.
 > SIMULATION/TRAINING — không thay thế hệ thống báo cháy/sơ tán chứng nhận.
 
 ## LỜI CAM ĐOAN
@@ -162,7 +162,7 @@ Trong các tòa nhà văn phòng, nhu cầu truyền thông tin khẩn cấp —
 
 Đồ án học phần CMP180 “Lập trình mạng máy tính” xây dựng hệ thống **AEGIS-EBS (Emergency Broadcast System)** theo hướng tiếp cận trên. Hệ thống là một ứng dụng client–server hoàn chỉnh bằng Java, vận dụng tổng hợp kiến thức của chín bài trong giáo trình [1]: mô hình phân tầng OSI/TCP-IP và các giao thức vận chuyển (Bài 1); luồng nhập/xuất (Bài 2); lập trình đa tuyến (Bài 3); quản lý địa chỉ kết nối với `InetAddress`/`URL` (Bài 4); lập trình socket TCP với `Socket`/`ServerSocket` (Bài 5); kỹ thuật server đa client và tuần tự hóa đối tượng (Bài 6); lập trình UDP với `DatagramSocket` (Bài 7); lập trình multicast với `MulticastSocket` (Bài 8); và mô hình phân tán đối tượng RMI (Bài 9, dùng cho giao diện quản trị chỉ đọc `EbsStatsService`). Trên nền các kỹ thuật đó, đồ án bổ sung những nội dung thực hành hiện đại không có trong giáo trình như bảo mật kênh truyền TLS [3], kiểm soát truy cập theo vai trò RBAC và bảo mật ứng dụng [5], hướng dẫn sử dụng UDP an toàn theo RFC 8085 [6], lưu trữ bền vững với SQLite WAL [4], xuất bản tin theo chuẩn cảnh báo CAP 1.2 của OASIS [2] (kèm feed Atom), ký số Ed25519 (RFC 8032) cho gói multicast, giới hạn tần suất đăng nhập bằng token bucket, và điểm giám sát theo định dạng Prometheus.
 
-Về mặt tổ chức, hệ thống gồm: máy chủ trung tâm (cổng TLS 9443) quản lý cảnh báo, thiết bị, người dùng và phân phối tin; ứng dụng client JavaFX cho máy trạm; bộ mô phỏng client headless phục vụ kiểm thử tải; phòng thí nghiệm mạng (`aegis-network-lab`) minh họa UDP discovery và multicast hint; và dashboard web “digital twin” dựng tòa nhà 3D bằng Three.js [7], nhận trạng thái thời gian thực qua WebSocket (cổng 9444). Các thành phần giao tiếp bằng giao thức ứng dụng riêng **EBSP/2.0** — khung truyền JSON mã hóa UTF-8 chặt với tiền tố độ dài 4 byte — được đặc tả trong `docs/PROTOCOL.md`.
+Về mặt tổ chức, hệ thống gồm: máy chủ trung tâm (cổng TLS 9443) quản lý cảnh báo, thiết bị, người dùng và phân phối tin; ứng dụng client JavaFX cho máy trạm; bộ mô phỏng client headless phục vụ kiểm thử tải; phòng thí nghiệm mạng (`aegis-network-lab`) minh họa UDP discovery và multicast hint; và dashboard web “digital twin” dựng tòa nhà 3D bằng Three.js [7], nhận trạng thái thời gian thực qua WebSocket (cổng 9444). Các thành phần giao tiếp bằng giao thức ứng dụng riêng **EBSP/2.0** — khung truyền JSON mã hóa UTF-8 chặt với tiền tố độ dài 4 byte — được đặc tả trong `docs/design/PROTOCOL.md`.
 
 **Lưu ý phạm vi sử dụng:** AEGIS-EBS là hệ thống **SIMULATION/TRAINING** phục vụ học tập và diễn tập; không thay thế hệ thống báo cháy, cảnh báo sơ tán hay bất kỳ thiết bị an toàn nào đã được chứng nhận theo quy định.
 
@@ -181,7 +181,7 @@ Vì vậy, cần một hệ thống được thiết kế bài bản ngay từ t
 
 #### 1.2.2 Ý nghĩa khoa học và thực tiễn
 
-**Ý nghĩa khoa học.** Đồ án hệ thống hóa toàn bộ kiến thức lập trình mạng Java của giáo trình [1] thành một kiến trúc ứng dụng thống nhất, trong đó mỗi kỹ thuật (luồng I/O, đa tuyến, socket TCP/UDP, multicast, địa chỉ mạng) giữ một vai trò xác định. Trên nền đó, đồ án giải quyết các bài toán kinh điển của hệ phân tán ở quy mô LAN: đóng khung thông điệp trên dòng byte (framing length-prefix), định danh và chống trùng (messageId/requestId/deliveryId), máy trạng thái phân phối chỉ tiến (ACK only advances state), lập lịch ưu tiên có chống bỏ đói (starvation), và công bố nguyên tử gắn với khôi phục sau sự cố (transactional publish + recovery trên SQLite WAL [4]). Đồ án cũng xây dựng khung thực nghiệm định lượng có thể lặp lại: ma trận 30 bài kiểm thử chấp nhận (T-01…T-30) và 16 kịch bản gây lỗi có chủ đích (chaos C01…C16, seed xác định) được ánh xạ tới từng module trong `docs/TEST-PLAN.md`, làm cơ sở đo độ trễ phân phối (p50/p95/p99), tỷ lệ ACK và hành vi hệ thống dưới lỗi.
+**Ý nghĩa khoa học.** Đồ án hệ thống hóa toàn bộ kiến thức lập trình mạng Java của giáo trình [1] thành một kiến trúc ứng dụng thống nhất, trong đó mỗi kỹ thuật (luồng I/O, đa tuyến, socket TCP/UDP, multicast, địa chỉ mạng) giữ một vai trò xác định. Trên nền đó, đồ án giải quyết các bài toán kinh điển của hệ phân tán ở quy mô LAN: đóng khung thông điệp trên dòng byte (framing length-prefix), định danh và chống trùng (messageId/requestId/deliveryId), máy trạng thái phân phối chỉ tiến (ACK only advances state), lập lịch ưu tiên có chống bỏ đói (starvation), và công bố nguyên tử gắn với khôi phục sau sự cố (transactional publish + recovery trên SQLite WAL [4]). Đồ án cũng xây dựng khung thực nghiệm định lượng có thể lặp lại: ma trận 30 bài kiểm thử chấp nhận (T-01…T-30) và 16 kịch bản gây lỗi có chủ đích (chaos C01…C16, seed xác định) được ánh xạ tới từng module trong `docs/report/TEST-PLAN.md`, làm cơ sở đo độ trễ phân phối (p50/p95/p99), tỷ lệ ACK và hành vi hệ thống dưới lỗi.
 
 **Ý nghĩa thực tiễn.** Sản phẩm là một hệ thống mô phỏng/đào tạo trực quan: dashboard 3D phản ánh trạng thái từng tầng/khu vực theo thời gian thực [7], cho phép người học quan sát trọn vẹn vòng đời một cảnh báo — từ lúc người có thẩm quyền phát lệnh, phân phối tới client, xác nhận, thử lại khi mất ACK, cho tới đồng bộ lại sau mất kết nối và khôi phục sau khi server khởi động lại. Kiến trúc “hint qua multicast/UDP, nội dung xác thực qua TLS” của phòng thí nghiệm mạng là một mẫu hình tham khảo có giá trị cho các ứng dụng LAN một-nhiều, nơi phải đồng thời bảo đảm tốc độ lan truyền và tính xác thực. Toàn bộ giới hạn của hệ thống (một nút, chứng chỉ tự ký, multicast phạm vi LAN) được nêu trung thực, kèm định hướng phát triển, giúp kết quả đồ án có thể tái sử dụng làm nền tảng học tập và nghiên cứu tiếp.
 
@@ -348,7 +348,7 @@ Thứ tự kiểm tra khi nhận (cài đặt trong `FrameCodecImpl.readFrame`):
 
 **Bền vững và khôi phục.** Trạng thái phân phối được lưu trong SQLite 26 bảng với WAL [4]: mỗi lần mở kết nối bật `foreign_keys`, đặt `busy_timeout`; lệnh phát cảnh báo chạy trong một giao dịch BEGIN IMMEDIATE — ghi alert + revision + target snapshot + deliveries + operations (requestId UNIQUE, hash payload) rồi COMMIT; chỉ **sau commit** mới xếp hàng gửi. Nhờ đó server gặp sự cố giữa chừng không để lại trạng thái nửa vời, và `RecoveryScanner` xây dựng lại hàng đợi gửi từ các delivery chưa hoàn tất sau khi khởi động lại — hiện thực nguyên tắc “không tuyên bố exactly-once, chỉ at-least-once + khử trùng phía nhận”.
 
-**Liên hệ với AEGIS-EBS.** Toàn bộ mục này là đặc tả trực tiếp của module `aegis-protocol` (`FrameCodec`, `FrameCodecImpl`, `Envelope`, `Protocol`, `MessageType`) và `aegis-persistence` (`TransactionalPublisher`, `RecoveryScanner`, `DeliveryRepo`), được kiểm thử bằng các bộ test framing fragment/coalesce/oversize/invalid (T-01…T-04) và idempotency/recovery (T-09, T-10, T-18, T-19) trong `docs/TEST-PLAN.md`.
+**Liên hệ với AEGIS-EBS.** Toàn bộ mục này là đặc tả trực tiếp của module `aegis-protocol` (`FrameCodec`, `FrameCodecImpl`, `Envelope`, `Protocol`, `MessageType`) và `aegis-persistence` (`TransactionalPublisher`, `RecoveryScanner`, `DeliveryRepo`), được kiểm thử bằng các bộ test framing fragment/coalesce/oversize/invalid (T-01…T-04) và idempotency/recovery (T-09, T-10, T-18, T-19) trong `docs/report/TEST-PLAN.md`.
 
 ### 2.6 UDP và lập trình DatagramSocket
 
@@ -458,7 +458,7 @@ Các nguồn ngoài giáo trình: [3] (ExecutorService, JSSE/TLS) → 2.3, 2.8; 
 
 ## CHƯƠNG 3. KẾT QUẢ THỰC NGHIỆM
 
-Chương này trình bày kết quả thực nghiệm của đồ án theo trình tự: yêu cầu hệ thống (3.1), phân tích và thiết kế (3.2), cài đặt (3.3), hướng dẫn biên dịch/chạy (3.4), kiểm thử và số liệu đo (3.5), cuối cùng là ưu điểm và hạn chế (3.6). Toàn bộ mô tả thiết kế và cài đặt được đối chiếu trực tiếp với mã nguồn của repository `aegis-ebs` tại commit `9f0dad2` (ngày 21/11/2026) và các tài liệu đặc tả `docs/ARCHITECTURE.md`, `docs/ERD.md`, `docs/PROTOCOL.md`, `docs/TEST-PLAN.md`, `docs/SECURITY.md`.
+Chương này trình bày kết quả thực nghiệm của đồ án theo trình tự: yêu cầu hệ thống (3.1), phân tích và thiết kế (3.2), cài đặt (3.3), hướng dẫn biên dịch/chạy (3.4), kiểm thử và số liệu đo (3.5), cuối cùng là ưu điểm và hạn chế (3.6). Toàn bộ mô tả thiết kế và cài đặt được đối chiếu trực tiếp với mã nguồn của repository `aegis-ebs` tại commit `9f0dad2` (ngày 21/11/2026) và các tài liệu đặc tả `docs/design/ARCHITECTURE.md`, `docs/design/ERD.md`, `docs/design/PROTOCOL.md`, `docs/report/TEST-PLAN.md`, `docs/design/SECURITY.md`.
 
 **Nguyên tắc trung thực số liệu (NFR-018).** Mọi số liệu đo đạc trình bày trong chương này đều phải là kết quả của lần chạy thật, kèm điều kiện đo (runId, commit SHA, cấu hình máy, thời điểm). Những hạng mục đã có bằng chứng thật (kiểm kê test từ mã nguồn, kết quả peer-review trong `docs/reviews/`, báo cáo benchmark và chaos trong `docs/evidence/`, lần chạy test dashboard được xác minh lại) được trích dẫn đúng nguồn. Các lần chạy đã ghi nhận: **tải 100 client clean** (p50=773/p95=1307/p99=1334 ms, ACK_RECEIVED 100%, runId `276dedf5`, mục 3.5.5), **chaos C01–C05** (lossy/delayed/duplicate/flaky/mixed fleet 50, mục 3.5.4), **verify toàn reactor** (lần lưu trữ `verify-347-h1h4`: 347 Java/14 dashboard; lần hiện tại: 407 Java/0 skipped + 22 dashboard + 19 Python, mục 3.5.1), **fresh install cold** (451 s, runId `fresh-1795688539`) và **dashboard LIVE** (`docs/evidence/dashboard/`). Bằng chứng lưu trong `docs/evidence/` (benchmark + chaos + verify + dashboard, kèm DB/log/audit/XML thật). Những hạng mục chưa đo được — CPU/RSS/WAL chi tiết, tải mixed/200–500, benchmark định lượng trên LAN 2 máy thật — vẫn ghi rõ là giới hạn (demo chức năng GUI trên LAN 2 máy thật (Mac ↔ Windows 10, hai chiều, 01/12/2026) đã chạy đạt nhưng chưa có lần đo lưu trong `docs/evidence/`), không suy diễn. Hệ thống là **SIMULATION/TRAINING**, không thay thế hệ thống báo cháy/sơ tán đã chứng nhận.
 
@@ -466,7 +466,7 @@ Chương này trình bày kết quả thực nghiệm của đồ án theo trìn
 
 #### 3.1.1 Yêu cầu chức năng (FR)
 
-Yêu cầu chức năng được tổng hợp từ mục tiêu cụ thể của đồ án (mục 1.2.3), đặc tả giao thức `docs/PROTOCOL.md` và ma trận kiểm soát bảo mật `docs/SECURITY.md`. Bảng 3.1 đánh số FR-01…FR-14 theo quy ước của báo cáo; cột cuối cùng ghi mã yêu cầu gốc được tham chiếu trong tài liệu thiết kế (FR-001…FR-033) và bài kiểm thử tương ứng trong `docs/TEST-PLAN.md`, bảo đảm truy vết hai chiều.
+Yêu cầu chức năng được tổng hợp từ mục tiêu cụ thể của đồ án (mục 1.2.3), đặc tả giao thức `docs/design/PROTOCOL.md` và ma trận kiểm soát bảo mật `docs/design/SECURITY.md`. Bảng 3.1 đánh số FR-01…FR-14 theo quy ước của báo cáo; cột cuối cùng ghi mã yêu cầu gốc được tham chiếu trong tài liệu thiết kế (FR-001…FR-033) và bài kiểm thử tương ứng trong `docs/report/TEST-PLAN.md`, bảo đảm truy vết hai chiều.
 
 **Bảng 3.1.** Yêu cầu chức năng của hệ thống AEGIS-EBS.
 
@@ -489,7 +489,7 @@ Yêu cầu chức năng được tổng hợp từ mục tiêu cụ thể của 
 
 #### 3.1.2 Yêu cầu phi chức năng (NFR)
 
-Các yêu cầu phi chức năng ràng buộc chất lượng vận hành và tính kiểm chứng của hệ thống. Bảng 3.2 nêu tiêu chí đo được và cách kiểm chứng; các mã NFR-007…NFR-018 là mã gốc được tham chiếu trong `docs/ARCHITECTURE.md` và `docs/SECURITY.md`.
+Các yêu cầu phi chức năng ràng buộc chất lượng vận hành và tính kiểm chứng của hệ thống. Bảng 3.2 nêu tiêu chí đo được và cách kiểm chứng; các mã NFR-007…NFR-018 là mã gốc được tham chiếu trong `docs/design/ARCHITECTURE.md` và `docs/design/SECURITY.md`.
 
 **Bảng 3.2.** Yêu cầu phi chức năng của hệ thống AEGIS-EBS.
 
@@ -539,7 +539,7 @@ AEGIS-EBS được tổ chức theo kiểu **modular monolith** bằng Java: m�
   Chaos lab + simulator ┄┄► tiêm lỗi có seed vào delivery plane
 ```
 
-**Hình 3.1.** Kiến trúc bốn mặt phẳng của AEGIS-EBS (vẽ lại theo `docs/ARCHITECTURE.md` §2; nét đứt là kênh không tin cậy).
+**Hình 3.1.** Kiến trúc bốn mặt phẳng của AEGIS-EBS (vẽ lại theo `docs/design/ARCHITECTURE.md` §2; nét đứt là kênh không tin cậy).
 
 Bản đồ module hiện hành gồm bảy module Java trong Maven reactor và một dashboard Node độc lập (Bảng 3.3). Quan hệ phụ thuộc: `protocol ← core ← {persistence, server, client, simulator}`; `server ← {protocol, core, persistence}`; `network-lab ← protocol`; dashboard chỉ giao tiếp qua WebSocket `status/1`, không phải backend thứ hai.
 
@@ -570,7 +570,7 @@ Mô hình triển khai vật lý là một LAN demo cô lập (Hình 3.2): một
   Floor agents ◄┄┄ Multicast ALERT_HINT 239.10.10.10:9998 ┄┄┄┄┘
 ```
 
-**Hình 3.2.** Mô hình triển khai trong LAN (theo `docs/ARCHITECTURE.md` §3).
+**Hình 3.2.** Mô hình triển khai trong LAN (theo `docs/design/ARCHITECTURE.md` §3).
 
 **Bảng 3.4.** Cổng và kênh truyền của hệ thống.
 
@@ -625,7 +625,7 @@ Mô hình triển khai vật lý là một LAN demo cô lập (Hình 3.2): một
 
 #### 3.2.3 Thiết kế cơ sở dữ liệu — ERD 26 bảng
 
-Nguồn sự thật của schema là hai script migration trong `aegis-persistence/src/main/resources/db/`: `001_base_schema.sql` (12 bảng nền v1) và `002_showcase_expansion.sql` (14 bảng mở rộng v2, additive), áp dụng tuần tự bởi `MigrationRunner.migrate()` — tổng cộng **26 bảng**, idempotent nhờ bảng sentinel (`buildings`, `demo_scenarios`), không có bảng bookkeeping. Đặc tả đầy đủ (tên bảng, cột, khóa, ràng buộc) nằm trong `docs/ERD.md`; báo cáo này tóm tắt các quyết định thiết kế chính.
+Nguồn sự thật của schema là hai script migration trong `aegis-persistence/src/main/resources/db/`: `001_base_schema.sql` (12 bảng nền v1) và `002_showcase_expansion.sql` (14 bảng mở rộng v2, additive), áp dụng tuần tự bởi `MigrationRunner.migrate()` — tổng cộng **26 bảng**, idempotent nhờ bảng sentinel (`buildings`, `demo_scenarios`), không có bảng bookkeeping. Đặc tả đầy đủ (tên bảng, cột, khóa, ràng buộc) nằm trong `docs/design/ERD.md`; báo cáo này tóm tắt các quyết định thiết kế chính.
 
 **Quy ước chung.** Khóa chính/khóa ngoại kiểu `TEXT` chứa UUID; timestamp `TEXT` chuẩn UTC ISO-8601 (độ rộng cố định sau khắc phục lỗi sắp xếp lexicographic phát hiện qua peer-review); cờ boolean `INTEGER` với `CHECK (x IN (0,1))`; enum diễn đạt bằng `CHECK` ngay trong schema; `PRAGMA foreign_keys=ON` trên mỗi kết nối. Bất biến chéo building/zone và trình tự thời gian do tầng ứng dụng thực thi (SQLite không diễn đạt được bằng FK đơn thuần).
 
@@ -641,7 +641,7 @@ Nguồn sự thật của schema là hai script migration trong `aegis-persisten
 | Chaos / Metrics (thực nghiệm và đo lường) | `network_fault_runs`, `network_fault_events`, `metrics_samples`, `demo_scenarios` | 4 |
 | **Tổng** | | **26** |
 
-Chuỗi topology `Building → Floor → Zone → ZoneDevice → Device`; `devices` thuộc nhóm Identity vì mang `credential_hash`/`enrolled_at`, đồng thời tham chiếu `floors` và được gán vào zone qua bảng nối `zone_devices`. Hình 3.4 vẽ ERD rút gọn của chuỗi cảnh báo – phân phối (quan hệ đầy đủ của cả 26 bảng xem `docs/ERD.md`).
+Chuỗi topology `Building → Floor → Zone → ZoneDevice → Device`; `devices` thuộc nhóm Identity vì mang `credential_hash`/`enrolled_at`, đồng thời tham chiếu `floors` và được gán vào zone qua bảng nối `zone_devices`. Hình 3.4 vẽ ERD rút gọn của chuỗi cảnh báo – phân phối (quan hệ đầy đủ của cả 26 bảng xem `docs/design/ERD.md`).
 
 ```
   buildings ──< floors ──< zones ──< zone_devices >── devices ──< role_grants >── users
@@ -662,7 +662,7 @@ Chuỗi topology `Building → Floor → Zone → ZoneDevice → Device`; `devic
 
 **Hình 3.4.** ERD rút gọn: chuỗi topology, alert–delivery và operation–audit (ký hiệu `──<` là quan hệ một–nhiều).
 
-Schema có **36 ràng buộc khóa ngoại** và **9 chỉ mục** phục vụ các truy vấn nóng: quét retry/recovery theo `deliveries(state, next_retry_at)`, sync theo thiết bị `deliveries(device_id, state)`, audit theo thời gian, timeline incident, receipt chưa ACK, dòng sự kiện fault run, chuỗi thời gian metrics (danh sách đầy đủ trong `docs/ERD.md` §3, §6). Các khóa duy nhất mang bất biến cốt lõi được tóm tắt trong Bảng 3.6.
+Schema có **36 ràng buộc khóa ngoại** và **9 chỉ mục** phục vụ các truy vấn nóng: quét retry/recovery theo `deliveries(state, next_retry_at)`, sync theo thiết bị `deliveries(device_id, state)`, audit theo thời gian, timeline incident, receipt chưa ACK, dòng sự kiện fault run, chuỗi thời gian metrics (danh sách đầy đủ trong `docs/design/ERD.md` §3, §6). Các khóa duy nhất mang bất biến cốt lõi được tóm tắt trong Bảng 3.6.
 
 **Bảng 3.6.** Khóa duy nhất và bất biến cốt lõi của schema.
 
@@ -698,9 +698,9 @@ Schema có **36 ràng buộc khóa ngoại** và **9 chỉ mục** phục vụ c
 
 **Định danh và idempotency.** Lệnh CREATE mang `requestId` duy nhất (cột `request_id UNIQUE` của `alert_operations`; công bố trùng requestId bị rollback tất định, payload khác fingerprint trả kết quả duplicate/conflict tùy ngữ nghĩa operation). Mỗi delivery có `deliveryId` + `alertId` + `revision` ổn định qua mọi lần thử; mỗi lần thử vận chuyển dùng `messageId` mới để phân biệt attempt (ghi vào `delivery_attempts`). Client khử trùng theo bộ định danh này và lưu hộp thư bền vững, nên `ACK_RECEIVED` (máy đã nhận, đã lưu) tách biệt với `ACK_USER` (thao tác xác nhận của con người, kèm `userId` để quy trách nhiệm). ACK chỉ làm trạng thái tiến lên; hủy/hết hạn để lại tombstone ngăn hiển thị lại tin cũ sau SYNC.
 
-**Mã lỗi typed.** Đáp ứng lỗi dùng mã tường minh kèm correlationId để truy vết mà không lộ nội bộ (NFR-017): router hiện dùng `NOT_AUTHENTICATED`, `FORBIDDEN`, `NOT_FOUND`, `BAD_PAYLOAD`, `UNKNOWN_TYPE`, `UNSUPPORTED`, `INTERNAL` (đã sanitize sau peer-review), `RATE_LIMITED` (kèm `retryAfterSeconds`, khi đăng nhập sai quá ngưỡng) và `BAD_REQUEST` (lệnh admin vi phạm quy tắc grant); đặc tả thiết kế đầy đủ trong `docs/SECURITY.md` gồm `AUTH_REQUIRED`, `ACCESS_DENIED`, `INVALID_SCOPE`, `INVALID_FRAME`, `INVALID_VERSION`, `MESSAGE_TOO_LARGE`, `RATE_LIMITED`, `CONFLICT`, `EXPIRED`, `SERVER_BUSY`, `INTERNAL_ERROR`.
+**Mã lỗi typed.** Đáp ứng lỗi dùng mã tường minh kèm correlationId để truy vết mà không lộ nội bộ (NFR-017): router hiện dùng `NOT_AUTHENTICATED`, `FORBIDDEN`, `NOT_FOUND`, `BAD_PAYLOAD`, `UNKNOWN_TYPE`, `UNSUPPORTED`, `INTERNAL` (đã sanitize sau peer-review), `RATE_LIMITED` (kèm `retryAfterSeconds`, khi đăng nhập sai quá ngưỡng) và `BAD_REQUEST` (lệnh admin vi phạm quy tắc grant); đặc tả thiết kế đầy đủ trong `docs/design/SECURITY.md` gồm `AUTH_REQUIRED`, `ACCESS_DENIED`, `INVALID_SCOPE`, `INVALID_FRAME`, `INVALID_VERSION`, `MESSAGE_TOO_LARGE`, `RATE_LIMITED`, `CONFLICT`, `EXPIRED`, `SERVER_BUSY`, `INTERNAL_ERROR`.
 
-**Bảng 3.8.** Tham số giao thức và cấu hình mặc định (nguồn: `docs/PROTOCOL.md`, `ServerConfig`, `LabDefaults`, `MetricsRegistry`, `StatusFeedServer`).
+**Bảng 3.8.** Tham số giao thức và cấu hình mặc định (nguồn: `docs/design/PROTOCOL.md`, `ServerConfig`, `LabDefaults`, `MetricsRegistry`, `StatusFeedServer`).
 
 | Tham số | Giá trị | Ghi chú |
 |---|---|---|
@@ -778,9 +778,9 @@ Schema có **36 ràng buộc khóa ngoại** và **9 chỉ mục** phục vụ c
 
 **Hình 3.6.** Máy trạng thái delivery với các nhánh retry và tombstone.
 
-**Bất biến trọng yếu** (theo `docs/ARCHITECTURE.md` §6.8, đã được kiểm thử và peer-review xác nhận): mỗi thiết bị trong snapshot có nhiều nhất một dòng deliveries cho `(alertId, revision, deviceId)`; mỗi lần gửi có messageId riêng, dùng lại deliveryId ổn định; ACK chỉ được chấp nhận đúng thiết bị đã xác thực + alert + revision + deliveryId và chỉ tiến trạng thái; `ACK_USER` không suy ra từ `ACK_RECEIVED`; requestId duy nhất toàn cục theo operation, fingerprint payload chặn reuse xung đột; client không bao giờ tin multicast/UDP như lệnh operator; alert expired/cancelled/superseded không tái hiển thị như alert active mới sau sync; mỗi hàng đợi writer bị chặn có chính sách slow-client, một client chậm không làm đình trệ các client khác; priority của alert và CAP severity/urgency/certainty là các ngữ nghĩa tách biệt [2].
+**Bất biến trọng yếu** (theo `docs/design/ARCHITECTURE.md` §6.8, đã được kiểm thử và peer-review xác nhận): mỗi thiết bị trong snapshot có nhiều nhất một dòng deliveries cho `(alertId, revision, deviceId)`; mỗi lần gửi có messageId riêng, dùng lại deliveryId ổn định; ACK chỉ được chấp nhận đúng thiết bị đã xác thực + alert + revision + deliveryId và chỉ tiến trạng thái; `ACK_USER` không suy ra từ `ACK_RECEIVED`; requestId duy nhất toàn cục theo operation, fingerprint payload chặn reuse xung đột; client không bao giờ tin multicast/UDP như lệnh operator; alert expired/cancelled/superseded không tái hiển thị như alert active mới sau sync; mỗi hàng đợi writer bị chặn có chính sách slow-client, một client chậm không làm đình trệ các client khác; priority của alert và CAP severity/urgency/certainty là các ngữ nghĩa tách biệt [2].
 
-**Luồng tổng hợp publish → fanout → ACK → retry → recovery** được vẽ trong Hình 3.7 (dạng tuần tự rút gọn; sơ đồ mermaid đầy đủ trong `docs/ARCHITECTURE.md` §6.7).
+**Luồng tổng hợp publish → fanout → ACK → retry → recovery** được vẽ trong Hình 3.7 (dạng tuần tự rút gọn; sơ đồ mermaid đầy đủ trong `docs/design/ARCHITECTURE.md` §6.7).
 
 ```
   Operator        Server(RBAC)      TransactionalPublisher     SQLite        FanoutEngine      Device
@@ -993,7 +993,7 @@ Phương thức `synchronized` bảo đảm tại một thời điểm chỉ m�
     }
 ```
 
-Với `baseDelayMs = 3000`, chuỗi delay cho các lần thử lại kế tiếp là 3s/6s/12s cộng jitter đều trong `[0, base)` — đúng lịch demo của `docs/PROTOCOL.md`. `DELAY_CAP = Long.MAX_VALUE/2` cùng guard `total < 0` bảo đảm không tràn số với số attempt lớn (đã được peer-review kiểm chứng bằng probe tràn số). `RandomGenerator` tiêm được giúp test tất định. Lưu ý quy ước index: `delayMs` nhận số lần thử đã thực hiện (0-based); `FanoutEngine.windowMs(attempt)` gọi với `attempt − 1` nên hành vi thực tế đúng initial + 3 retry rồi FAILED (peer-review server đã đo kiểm cửa sổ retry và xác nhận khớp PROTOCOL; ngữ nghĩa javadoc của core và cách gọi của server là điểm cần chuẩn hóa khi bảo trì — mục 3.6).
+Với `baseDelayMs = 3000`, chuỗi delay cho các lần thử lại kế tiếp là 3s/6s/12s cộng jitter đều trong `[0, base)` — đúng lịch demo của `docs/design/PROTOCOL.md`. `DELAY_CAP = Long.MAX_VALUE/2` cùng guard `total < 0` bảo đảm không tràn số với số attempt lớn (đã được peer-review kiểm chứng bằng probe tràn số). `RandomGenerator` tiêm được giúp test tất định. Lưu ý quy ước index: `delayMs` nhận số lần thử đã thực hiện (0-based); `FanoutEngine.windowMs(attempt)` gọi với `attempt − 1` nên hành vi thực tế đúng initial + 3 retry rồi FAILED (peer-review server đã đo kiểm cửa sổ retry và xác nhận khớp PROTOCOL; ngữ nghĩa javadoc của core và cách gọi của server là điểm cần chuẩn hóa khi bảo trì — mục 3.6).
 
 **Đoạn mã 3.5 — Hàng đợi writer bị chặn với chính sách slow-client tất định** (`aegis-server/src/main/java/aegis/server/BoundedWriterQueue.java`):
 
@@ -1165,11 +1165,11 @@ Ngoài client JavaFX, đồ án có một client **phần cứng thật** để 
 
 **Kết quả thử trên thiết bị thật (22/12/2026).** Với server `./run` chạy trên máy phát triển và board ở zone F05-A: cảnh báo CRITICAL mô phỏng tới đúng board (server báo `deliveryCount` 12 cho cả zone), còi, LED và màn hình hoạt động đúng; xác nhận bằng nút cứng và bằng chạm màn hình đều được server ghi nhận (`aegis_ack_received_total` và `aegis_ack_user_total` tăng, bảng `device_acks` có bản ghi `RECEIVED` và `USER`); giữ nút SOS 3 giây khiến server ghi `SOS from device … floor 5 zone F05-A` và board hiển thị "DA GUI SOS"; hủy cảnh báo làm board chuyển về cảnh báo còn hiệu lực kế tiếp rồi về màn hình chờ. **Kịch bản mất kết nối:** tắt tiến trình server khi cảnh báo WARNING chưa được xác nhận, người dùng bấm xác nhận lúc server tắt (board vẫn hiện cảnh báo và ghi nhận), bật lại server: board tự tìm lại server, nối TLS và gửi `ACK_USER`; cơ sở dữ liệu có đúng một bản ghi `USER` cho thiết bị, trạng thái giao nhận `ACKNOWLEDGED`. Các thiết bị còn lại của zone là thiết bị mô phỏng nên ở trạng thái `FAILED`, đúng kỳ vọng.
 
-**Hạn chế.** Chân 5V của board không ra điện khi cấp nguồn qua cổng COM (đã dò bằng LED thử) nên còi được cấp từ chân 3V3 (chạy được, tiếng nhỏ hơn); thiết bị cần hiệu chỉnh cảm ứng một lần; mã thiết bị và chứng chỉ được nhúng lúc biên dịch nên chưa có cấp phát hàng loạt. Chi tiết, sơ đồ nối dây và hướng dẫn nạp firmware: `docs/ZONE-BEACON.md`; danh mục linh kiện kèm link mua và hướng dẫn lắp từng bước trên breadboard: `docs/linh-kien/`.
+**Hạn chế.** Chân 5V của board không ra điện khi cấp nguồn qua cổng COM (đã dò bằng LED thử) nên còi được cấp từ chân 3V3 (chạy được, tiếng nhỏ hơn); thiết bị cần hiệu chỉnh cảm ứng một lần; mã thiết bị và chứng chỉ được nhúng lúc biên dịch nên chưa có cấp phát hàng loạt. Chi tiết, sơ đồ nối dây và hướng dẫn nạp firmware: `docs/hardware/ZONE-BEACON.md`; danh mục linh kiện kèm link mua và hướng dẫn lắp từng bước trên breadboard: `docs/hardware/parts/`.
 
 ### 3.4 Hướng dẫn biên dịch và chạy
 
-Trình tự dưới đây tái lập được từ máy sạch (chi tiết đầy đủ trong `docs/BUILD.md`; CI chạy đúng các lệnh này trên ubuntu-latest). Mọi lệnh chạy từ thư mục gốc repository.
+Trình tự dưới đây tái lập được từ máy sạch (chi tiết đầy đủ trong `docs/guides/BUILD.md`; CI chạy đúng các lệnh này trên ubuntu-latest). Mọi lệnh chạy từ thư mục gốc repository.
 
 **Bước 1 — Cài môi trường.** macOS (Homebrew): `brew install maven` (kéo theo OpenJDK), tùy chọn `brew install --cask temurin@24` để đúng JDK 24 như CI, `brew install node` (Node 26.x); sqlite3 có sẵn. Linux (Ubuntu/Debian): `sudo apt-get update && sudo apt-get install -y maven sqlite3 git`, cài Temurin 24 (adoptium.net) và Node 26 (nodejs.org hoặc nvm). Kiểm tra: `mvn -version` phải thấy JDK ≥ 24 (Maven có thể chạy trên JDK khác `java -version`).
 
@@ -1259,7 +1259,7 @@ Chưa có server thì dashboard chạy MOCK FEED (badge hiển thị rõ); có s
 
 **Chạy test từng module và đếm số liệu.** Từ gốc repo, dùng `-am` để Maven tự build module thượng nguồn: `mvn -B -ntp -pl aegis-protocol test`, `mvn -B -ntp -pl aegis-core -am test`, … (tương tự cho persistence/server/client/simulator/network-lab). Đếm chính xác từ surefire XML: `grep -h "tests=" <module>/target/surefire-reports/*.xml`. Lưu ý quy trình: chạy `-pl` không `-am` sẽ resolve module phụ thuộc từ jar đã install trong `~/.m2` — kết quả có thể lệch nếu jar cũ; nghiệm thu nên chạy toàn reactor hoặc `-am` (khuyến nghị R0 của peer-review server).
 
-**Ngân sách fresh install (NFR-015).** Bảng 3.12 là ngân sách tham khảo trên máy sạch, mạng bình thường (theo `docs/BUILD.md`) — đây là **ước tính lập kế hoạch**, không phải số đo; phép đo fresh install thật (T-30) ghi nhận ở mục 3.5.2.
+**Ngân sách fresh install (NFR-015).** Bảng 3.12 là ngân sách tham khảo trên máy sạch, mạng bình thường (theo `docs/guides/BUILD.md`) — đây là **ước tính lập kế hoạch**, không phải số đo; phép đo fresh install thật (T-30) ghi nhận ở mục 3.5.2.
 
 **Bảng 3.12.** Ngân sách thời gian fresh install (ước tính tham khảo, không phải số đo).
 
@@ -1272,11 +1272,11 @@ Chưa có server thì dashboard chạy MOCK FEED (badge hiển thị rõ); có s
 
 CI đặt `timeout-minutes: 30` để bám NFR-015; các lần build sau nhanh hơn nhờ cache Maven `~/.m2` và npm `~/.npm`.
 
-**Xử lý sự cố thường gặp** (theo `docs/BUILD.md` §5): `invalid target release: 24` → JDK < 24, cài Temurin 24+ và kiểm tra `mvn -version`; `npm ci` lỗi EUSAGE/lockfile → chạy `npm install` đồng bộ lockfile; cảnh báo `native access` của sqlite-jdbc trên JDK mới là benign; cảnh báo chunk > 500 kB khi vite build là benign (Three.js bundle lớn); file `aegis.db-wal`/`aegis.db-shm` là sidecar WAL, đã gitignore, không commit; test persistence chạy song song phải dùng `@TempDir` DB riêng, không trỏ chung một file.
+**Xử lý sự cố thường gặp** (theo `docs/guides/BUILD.md` §5): `invalid target release: 24` → JDK < 24, cài Temurin 24+ và kiểm tra `mvn -version`; `npm ci` lỗi EUSAGE/lockfile → chạy `npm install` đồng bộ lockfile; cảnh báo `native access` của sqlite-jdbc trên JDK mới là benign; cảnh báo chunk > 500 kB khi vite build là benign (Three.js bundle lớn); file `aegis.db-wal`/`aegis.db-shm` là sidecar WAL, đã gitignore, không commit; test persistence chạy song song phải dùng `@TempDir` DB riêng, không trỏ chung một file.
 
 ### 3.5 Kiểm thử và kết quả thực nghiệm
 
-Chiến lược kiểm thử của đồ án gồm năm tầng: (i) unit test logic thuần (core, protocol) viết theo TDD với Clock/RNG tiêm được; (ii) integration test persistence trên SQLite thật (`@TempDir` DB riêng mỗi test) và server trên TLS loopback thật; (iii) ma trận 30 bài kiểm thử chấp nhận T-01…T-30 ánh xạ tới module/lệnh trong `docs/TEST-PLAN.md`; (iv) 16 kịch bản chaos C01…C16 tiêm lỗi có seed tái lập được; (v) peer-review độc lập từng module kèm probe đối kháng chạy thật. Mọi kết quả định lượng trình bày trong báo cáo đều kèm runId/commit SHA/máy đo (`docs/evidence/`); các phép đo mở rộng chưa thực hiện được nêu rõ là hướng phát triển, không suy diễn.
+Chiến lược kiểm thử của đồ án gồm năm tầng: (i) unit test logic thuần (core, protocol) viết theo TDD với Clock/RNG tiêm được; (ii) integration test persistence trên SQLite thật (`@TempDir` DB riêng mỗi test) và server trên TLS loopback thật; (iii) ma trận 30 bài kiểm thử chấp nhận T-01…T-30 ánh xạ tới module/lệnh trong `docs/report/TEST-PLAN.md`; (iv) 16 kịch bản chaos C01…C16 tiêm lỗi có seed tái lập được; (v) peer-review độc lập từng module kèm probe đối kháng chạy thật. Mọi kết quả định lượng trình bày trong báo cáo đều kèm runId/commit SHA/máy đo (`docs/evidence/`); các phép đo mở rộng chưa thực hiện được nêu rõ là hướng phát triển, không suy diễn.
 
 #### 3.5.1 Kiểm kê test và kết quả unit/integration
 
@@ -1326,9 +1326,9 @@ Lần chạy này xác nhận đủ 347 lượt test Java trên đĩa (kể cả
 
 #### 3.5.2 Kiểm thử chấp nhận T-01…T-30
 
-Ma trận acceptance trong `docs/TEST-PLAN.md` ánh xạ 30 bài kiểm thử chấp nhận vào module phụ trách và lệnh/verify (Bảng 3.14). Nhiều kịch bản đã được phủ bởi test tự động hiện có (ví dụ: T-01…T-04 bởi 57 lượt test protocol; T-07 bởi ScopedRBACTest 13 test; T-09/T-10 bởi TransactionalPublisherTest 6 test; T-18/T-19 bởi RecoveryScannerTest 4 test và TlsLoopbackIntegrationTest crash-recovery; T-22 bởi PrioritySchedulerTest 13 test; T-23 bởi BoundedWriterQueueTest 6 test và integration slow-client; T-24/T-25 bởi DiscoveryTrustTest/MulticastLoopbackTest/UnicastFallbackTest). Cột "Kết quả chính thức" trong Bảng 3.14 đã được điền từ bằng chứng thật (surefire XML, `docs/evidence/`, peer-review); các scenario không có file run riêng ghi rõ nguồn đối chiếu tương ứng.
+Ma trận acceptance trong `docs/report/TEST-PLAN.md` ánh xạ 30 bài kiểm thử chấp nhận vào module phụ trách và lệnh/verify (Bảng 3.14). Nhiều kịch bản đã được phủ bởi test tự động hiện có (ví dụ: T-01…T-04 bởi 57 lượt test protocol; T-07 bởi ScopedRBACTest 13 test; T-09/T-10 bởi TransactionalPublisherTest 6 test; T-18/T-19 bởi RecoveryScannerTest 4 test và TlsLoopbackIntegrationTest crash-recovery; T-22 bởi PrioritySchedulerTest 13 test; T-23 bởi BoundedWriterQueueTest 6 test và integration slow-client; T-24/T-25 bởi DiscoveryTrustTest/MulticastLoopbackTest/UnicastFallbackTest). Cột "Kết quả chính thức" trong Bảng 3.14 đã được điền từ bằng chứng thật (surefire XML, `docs/evidence/`, peer-review); các scenario không có file run riêng ghi rõ nguồn đối chiếu tương ứng.
 
-**Bảng 3.14.** Ma trận kiểm thử chấp nhận T-01…T-30 (theo `docs/TEST-PLAN.md`).
+**Bảng 3.14.** Ma trận kiểm thử chấp nhận T-01…T-30 (theo `docs/report/TEST-PLAN.md`).
 
 | Test | Kịch bản | Module phụ trách | Lệnh/verify | Kết quả chính thức |
 |---|---|---|---|---|
@@ -1377,7 +1377,7 @@ Sau khắc phục, kiểm kê test tăng tương ứng: server 52 → 63 (thêm 
 
 #### 3.5.4 Kiểm thử chaos C01…C16
 
-Mười sáu kịch bản chaos (blueprint §12, ánh xạ trong `docs/TEST-PLAN.md`) được tiêm lỗi qua simulator (FaultInjector có seed), các adapter của gateway và điều khiển mạng lab. Bảng 3.16 ghi cơ chế tiêm và nguồn bằng chứng: C01–C05 có run thật (`docs/evidence/chaos/*.json`, runId e1943406/d04af662/04c97420/8e92ca3c/3fe99b11); C06–C16 có unit/integration + probe trong surefire/`docs/reviews/`, **không có file chaos-run riêng** (đã nêu rõ trong `docs/TEST-PLAN.md:45`). Không suy diễn kết quả end-to-end cho các scenario chưa có run riêng.
+Mười sáu kịch bản chaos (blueprint §12, ánh xạ trong `docs/report/TEST-PLAN.md`) được tiêm lỗi qua simulator (FaultInjector có seed), các adapter của gateway và điều khiển mạng lab. Bảng 3.16 ghi cơ chế tiêm và nguồn bằng chứng: C01–C05 có run thật (`docs/evidence/chaos/*.json`, runId e1943406/d04af662/04c97420/8e92ca3c/3fe99b11); C06–C16 có unit/integration + probe trong surefire/`docs/reviews/`, **không có file chaos-run riêng** (đã nêu rõ trong `docs/report/TEST-PLAN.md:45`). Không suy diễn kết quả end-to-end cho các scenario chưa có run riêng.
 
 **Bảng 3.16.** Ma trận chaos C01…C16 và ánh xạ kiểm thử.
 
@@ -1478,7 +1478,7 @@ Các chức năng dashboard đã được kiểm chứng bằng 22 test logic (m
 
 **Hình 3.8.** Dashboard digital twin 3D ở trạng thái **LIVE** (ảnh chụp thật từ lần chạy server + simulator fleet, không phải mock).
 
-![AEGIS-EBS digital twin LIVE](evidence/dashboard/twin-live-overview.png)
+![AEGIS-EBS digital twin LIVE](../evidence/dashboard/twin-live-overview.png)
 
 Điều kiện chụp: commit `9dfede1`, máy Apple M3 Pro (12 nhân, 18 GB, macOS 15.7.3, Java 24.0.1), 2026-11-21T21:32 (+07); server thật `target/live-demo.db` building AEGIS-BLD-A (TLS 9443/WS 9444), fleet simulator 40 thiết bị scenario `mixed` seed 7 (**Connected 40**), feed `live-ws://localhost:9444`. Bốn cảnh báo active driving severity zone: **F05 CRITICAL FIRE_DRILL (đỏ)**, **F04 WARNING HAZMAT (vàng)**, **F07 EMERGENCY SECURITY (đỏ)**, **F02 INFO ANNOUNCEMENT (xanh)**; Zone Status 28 online / 1 critical / 11 offline (tổng 40), metrics p95/p99 ≈ 42,8 s (do fault mixed + retry), Retries 6. Tòa nhà 3D dựng từ 12 module thật (kết cấu bê tông/thép, curtain-wall kính, nội thất 40 zone, mái HVAC, cảnh quan đô thị, ánh sáng ngày/đêm), HUD floor selector + OVERVIEW/CUTAWAY/EXPLODE/NIGHT + legend + active alerts. Metadata đầy đủ: `docs/evidence/dashboard/twin-live-overview.json`. Nhãn SIMULATION/TRAINING hiển thị xuyên suốt.
 
@@ -1714,4 +1714,4 @@ uiApi?.setStatus?.(s); // HUD legend counts + per-floor severity dots
 ```
 `statusViz.js` quét `userData.zoneCode` của 40 zone plate do `interior.js` tạo, tô màu theo severity chuẩn tắc; camera.js cung cấp fly-to-floor/cutaway/explode; lighting.js điều khiển ngày/đêm. Ảnh nghiệm thu LIVE: Hình 3.8.
 
-Các module còn lại (server `FanoutEngine`, `MessageRouter`, `StatusFeedService`; client `AlertClientEngine`; simulator `SimAgent`; network-lab `MulticastHintPublisher`; persistence repos) được liệt kê đầy đủ trong `Agents.md` và `docs/ARCHITECTURE.md`. Mã nguồn không sao chép toàn bộ vào báo cáo để tránh trùng lặp; người đọc có thể đối chiếu trực tiếp repository kèm commit SHA ghi trong từng phần evidence.
+Các module còn lại (server `FanoutEngine`, `MessageRouter`, `StatusFeedService`; client `AlertClientEngine`; simulator `SimAgent`; network-lab `MulticastHintPublisher`; persistence repos) được liệt kê đầy đủ trong `Agents.md` và `docs/design/ARCHITECTURE.md`. Mã nguồn không sao chép toàn bộ vào báo cáo để tránh trùng lặp; người đọc có thể đối chiếu trực tiếp repository kèm commit SHA ghi trong từng phần evidence.

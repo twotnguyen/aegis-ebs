@@ -21,7 +21,7 @@ quảng cáo, (4) `SERVER_HELLO` echo đúng nonce discovery qua phiên TLS đó
 → `VerifiedAlertSubscriber` fetch qua TLS → sink chỉ thấy nội dung authoritative (revision thật
 từ server, không phải revision trong hint).
 
-`DISCOVER_EBS`/`ALERT_HINT` không nằm trong enum `MessageType` (đóng băng theo docs/PROTOCOL.md),
+`DISCOVER_EBS`/`ALERT_HINT` không nằm trong enum `MessageType` (đóng băng theo docs/design/PROTOCOL.md),
 nên datagram lab dùng codec JSON riêng: 1 object UTF-8 nghiêm ngặt/datagram, ≤1024 byte
 (dưới MTU 1500 → không phân mảnh IP, Bài 7.1.1), có trường `type`. Kênh TLS tái dùng EBSP/2.0.
 

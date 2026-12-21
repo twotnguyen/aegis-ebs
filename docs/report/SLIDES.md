@@ -2,7 +2,7 @@
 
 **Học phần:** CMP180 — Lập trình mạng máy tính · **Đồ án:** AEGIS Emergency Broadcast System (Showcase Edition)
 **Thời lượng trình bày:** 12 phút (720 giây) · **Vấn đáp:** sau trình bày (mục §4).
-**Căn cứ:** Blueprint `Plan/AEGIS_MASTER_BLUEPRINT.md` §14 (Demo runbook 12 phút), §15 (rubric), §16 (Q&A); `docs/DEMO-RUNBOOK.md`; `docs/TEST-PLAN.md`; `docs/PROTOCOL.md`; `docs/SECURITY.md`.
+**Căn cứ:** Blueprint `Plan/AEGIS_MASTER_BLUEPRINT.md` §14 (Demo runbook 12 phút), §15 (rubric), §16 (Q&A); `docs/guides/DEMO-RUNBOOK.md`; `docs/report/TEST-PLAN.md`; `docs/design/PROTOCOL.md`; `docs/design/SECURITY.md`.
 
 > ⚠️ **SIMULATION / TRAINING.** Mọi slide và demo phải gắn nhãn mô phỏng. **Không điền số liệu đo đạc giả định**: các ô `[TODO: số thật]` phải được thay bằng bằng chứng thật kèm **runId, commit SHA, cấu hình máy, timestamp** (NFR-018). Số liệu chỉ hợp lệ khi capture từ test chạy được.
 
@@ -107,7 +107,7 @@
 - **Ghi chú:** nêu bất biến §5; đây là trọng số reliability 25%.
 
 ### Slide 9 — Bằng chứng reliability (số thật) (5:20–6:20)
-- **Acceptance targets so với kết quả đo (runId `276dedf5`):** NFR-003 p95 dispatch→ACK_RECEIVED ≤ 2s → **đo 1,307s (đạt)**; NFR-004 > 99% ACK_RECEIVED trong 10s → **đo 100% (đạt)**; NFR-005 đúng 1 popup → **0 duplicate push/ACK**; NFR-006 không mất row đã commit → **100 delivery bền vững, FK sạch**. (Các ngưỡng NFR lấy từ docs/BAO-CAO.md §3.1.)
+- **Acceptance targets so với kết quả đo (runId `276dedf5`):** NFR-003 p95 dispatch→ACK_RECEIVED ≤ 2s → **đo 1,307s (đạt)**; NFR-004 > 99% ACK_RECEIVED trong 10s → **đo 100% (đạt)**; NFR-005 đúng 1 popup → **0 duplicate push/ACK**; NFR-006 không mất row đã commit → **100 delivery bền vững, FK sạch**. (Các ngưỡng NFR lấy từ docs/report/BAO-CAO.md §3.1.)
 - **Bảng kết quả thật** (runId/SHA/máy nêu ở tiêu đề bảng):
 
 | Chỉ số | Định nghĩa | Kết quả thật (runId `276dedf5`, commit `c1dbab5`, M3 Pro) |
@@ -149,7 +149,7 @@
 - **Ghi chú:** mỗi scenario phải có seed + lệnh chạy + evidence; không tuyên bố "đã pass" khi chưa chạy thật.
 
 ### Slide 11 — Bảo mật: threat model & controls (7:30–8:30)
-- **8 mối đe dọa chính** (docs/SECURITY.md §2): rogue LAN spoof discovery · stolen device credential · session replay · role escalation · out-of-scope broadcast · malformed frame · slow-client exhaustion · log exposure.
+- **8 mối đe dọa chính** (docs/design/SECURITY.md §2): rogue LAN spoof discovery · stolen device credential · session replay · role escalation · out-of-scope broadcast · malformed frame · slow-client exhaustion · log exposure.
 - **Controls tiêu biểu:**
   - TLS truststore verify (pinned, no trust-all) + lab `CN==serverId` + nonce echo;
   - Argon2id (memory-hard, salt, wipe) — tham số demo 16 MiB, khuyến nghị OWASP ≥ 19 MiB;
@@ -199,7 +199,7 @@
   - Bài 5–6 (Socket/ServerSocket, multi-client, serialization): gateway TLS, `ClientSession`, JSON framing; `AlertArchive` gửi `ArrayList<AlertContent>` bằng `ObjectOutputStream`, bên nhận có `ObjectInputFilter`.
   - Bài 7 (UDP DatagramSocket, broadcast): client `--host auto` broadcast `DISCOVER_EBS` lên 9999; lab datagram codec ≤ 1024 byte.
   - Bài 8 (MulticastSocket): hint group 239.10.10.10:9998, joinGroup, TTL 1, có chữ ký Ed25519; dòng "Fast channel" trên client.
-  - Bài 9 (RMI): `EbsStatsService` chỉ đọc qua `LocateRegistry` loopback 9446, demo `./run rmi`. Bảng đầy đủ: `docs/COURSE-MAP.md`.
+  - Bài 9 (RMI): `EbsStatsService` chỉ đọc qua `LocateRegistry` loopback 9446, demo `./run rmi`. Bảng đầy đủ: `docs/report/COURSE-MAP.md`.
 - **Disclaimer nhắc lại:** SIMULATION/TRAINING.
 - **Dẫn vào vấn đáp:** "Nhóm em sẵn sàng trả lời câu hỏi." (chuẩn bị mục §4).
 - **Ghi chú:** chỉ rõ *tự cài đặt* Socket/Stream/Thread/UDP/Multicast/Serialization/RMI — đủ Bài 1–9.
@@ -301,7 +301,7 @@
 ## 7. Tài liệu tham khảo cho slide
 
 1. `Plan/AEGIS_MASTER_BLUEPRINT.md` — blueprint giáo trình bên ngoài repository (không nằm trong repo này); §14 (runbook), §15 (rubric), §16 (Q&A), §11 (observability), §12 (chaos).
-2. `docs/DEMO-RUNBOOK.md`, `docs/TEST-PLAN.md`, `docs/PROTOCOL.md`, `docs/SECURITY.md`, `docs/BAO-CAO.md`.
+2. `docs/guides/DEMO-RUNBOOK.md`, `docs/report/TEST-PLAN.md`, `docs/design/PROTOCOL.md`, `docs/design/SECURITY.md`, `docs/report/BAO-CAO.md`.
 3. `aegis-network-lab/src/main/resources/lab-guide.md` (UDP/multicast lab + benchmark).
 4. `aegis-dashboard/docs/status-contract.md` (status feed `status/1`).
 5. Giáo trình CMP180 Bài 1–9 (TCP/IP, I/O, Thread, Socket, UDP, Multicast, RMI).

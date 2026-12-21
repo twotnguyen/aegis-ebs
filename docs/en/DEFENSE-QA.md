@@ -1,4 +1,4 @@
-Language: English | Vietnamese original: docs/DEFENSE-QA.md
+Language: English | Vietnamese original: docs/report/DEFENSE-QA.md
 
 # PROJECT DEFENSE QUESTIONS — AEGIS-EBS (with answers grounded in source code)
 
@@ -70,7 +70,7 @@ Accept loop + one reader per connection + one bounded writer thread per session;
 
 ## C. Questions about the additions (Lesson 6, Lesson 9, beyond-curriculum techniques)
 
-Full Lesson 1–9 → class → test → demo table: `docs/COURSE-MAP.md`.
+Full Lesson 1–9 → class → test → demo table: `docs/report/COURSE-MAP.md`.
 
 **Q21. Where is Lesson 6 (object serialization)? Why does the main channel use JSON?**
 `AlertArchive` (aegis-network-lab): the server calls `ObjectOutputStream.writeObject(ArrayList<AlertContent>)`, the client `ObjectInputStream.readObject()` with an `ObjectInputFilter` that only allows `ArrayList`, `AlertContent`, `java.lang.*` and bounds depth/bytes. `AlertArchiveTest` proves the round trip and that foreign classes are rejected (`InvalidClassException`). The main channel uses JSON because Python and the browser must read it, and deserializing Java objects from the network is the classic gadget-chain hole. Demo: `LabMain archive-serve` then `archive-fetch`.

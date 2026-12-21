@@ -4,7 +4,7 @@ AEGIS-EBS · CMP180 capstone · **SIMULATION/TRAINING only**
 
 Tài liệu này mô tả cách build lại toàn bộ hệ thống từ một máy sạch: Maven reactor
 7 module (Java 24) + dashboard `aegis-dashboard` (Node/Vite/Three.js) + SQLite 26 bảng.
-CI chạy `mvn verify`, tạo cert + classpath, chạy test Python bridge rồi `npm ci && npm test && npm run build`; Bước 4 (DB) và Bước 6 (smoke server) ở dưới là hướng dẫn chạy tay — xem [`.github/workflows/ci.yml`](../.github/workflows/ci.yml).
+CI chạy `mvn verify`, tạo cert + classpath, chạy test Python bridge rồi `npm ci && npm test && npm run build`; Bước 4 (DB) và Bước 6 (smoke server) ở dưới là hướng dẫn chạy tay — xem [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml).
 
 **NFR-015: fresh install < 30 phút.** Ngân sách tham khảo (máy sạch, mạng bình thường):
 
@@ -230,7 +230,7 @@ grep -h "tests=" aegis-persistence/target/surefire-reports/*.xml | head
 ```
 
 Chạy thử dashboard: `npm run dev` (Vite dev server, cổng 5173) hoặc `npm run preview` sau khi build;
-contract WS: [`aegis-dashboard/docs/status-contract.md`](../aegis-dashboard/docs/status-contract.md).
+contract WS: [`aegis-dashboard/docs/status-contract.md`](../../aegis-dashboard/docs/status-contract.md).
 
 ## 4. JavaFX và môi trường headless (CI)
 
@@ -269,8 +269,8 @@ Nếu sau này thêm test UI JavaFX, chọn 1 trong 2 cách:
 
 ## 6. Tài liệu liên quan
 
-- [`docs/PROTOCOL.md`](PROTOCOL.md) — contract wire EBSP/2.0 (bất biến).
-- [`docs/DEMO-RUNBOOK.md`](DEMO-RUNBOOK.md) — kịch bản demo 12 phút, chạy server/client/simulator.
-- [`docs/TEST-PLAN.md`](TEST-PLAN.md) — 30 acceptance + 16 chaos.
-- [`docs/SLIDES.md`](SLIDES.md) — dàn ý bảo vệ; ô `[TODO]` trỏ tới `docs/evidence/`.
-- [`scripts/gen-server-cert.sh`](../scripts/gen-server-cert.sh) — cert TLS cho server demo.
+- [`docs/design/PROTOCOL.md`](../design/PROTOCOL.md) — contract wire EBSP/2.0 (bất biến).
+- [`docs/guides/DEMO-RUNBOOK.md`](DEMO-RUNBOOK.md) — kịch bản demo 12 phút, chạy server/client/simulator.
+- [`docs/report/TEST-PLAN.md`](../report/TEST-PLAN.md) — 30 acceptance + 16 chaos.
+- [`docs/report/SLIDES.md`](../report/SLIDES.md) — dàn ý bảo vệ; ô `[TODO]` trỏ tới `docs/evidence/`.
+- [`scripts/gen-server-cert.sh`](../../scripts/gen-server-cert.sh) — cert TLS cho server demo.

@@ -219,7 +219,7 @@ function mulberry32(seed) {
 }
 
 /**
- * FIRE_DRILL on floor 5 (mirrors docs/DEMO-RUNBOOK.md "Incident launch").
+ * FIRE_DRILL on floor 5 (mirrors docs/guides/DEMO-RUNBOOK.md "Incident launch").
  * Counters in payloads are monotonic where EBSP requires it (acknowledged /
  * failed / received never decrease), so replay paints a coherent twin.
  */

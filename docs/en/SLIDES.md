@@ -1,10 +1,10 @@
-Language: English | Vietnamese original: docs/SLIDES.md
+Language: English | Vietnamese original: docs/report/SLIDES.md
 
 # AEGIS-EBS — Defense slide outline (12 minutes)
 
 **Course:** CMP180 — Computer Network Programming · **Project:** AEGIS Emergency Broadcast System (Showcase Edition)
 **Presentation duration:** 12 minutes (720 seconds) · **Q&A:** after the presentation (section §4).
-**Basis:** Blueprint `Plan/AEGIS_MASTER_BLUEPRINT.md` §14 (12-minute demo runbook), §15 (rubric), §16 (Q&A); `docs/DEMO-RUNBOOK.md`; `docs/TEST-PLAN.md`; `docs/PROTOCOL.md`; `docs/SECURITY.md`.
+**Basis:** Blueprint `Plan/AEGIS_MASTER_BLUEPRINT.md` §14 (12-minute demo runbook), §15 (rubric), §16 (Q&A); `docs/guides/DEMO-RUNBOOK.md`; `docs/report/TEST-PLAN.md`; `docs/design/PROTOCOL.md`; `docs/design/SECURITY.md`.
 
 > ⚠️ **SIMULATION / TRAINING.** Every slide and demo must carry the simulation label. **Do not fill in assumed measurements**: `[TODO: real figures]` cells must be replaced with real evidence including **runId, commit SHA, machine configuration, timestamp** (NFR-018). Figures are valid only when captured from a runnable test.
 
@@ -109,7 +109,7 @@ Language: English | Vietnamese original: docs/SLIDES.md
 - **Note:** state the §5 invariants; this is the 25% reliability weight.
 
 ### Slide 9 — Reliability evidence (real figures) (5:20–6:20)
-- **Acceptance targets vs measured results (runId `276dedf5`):** NFR-003 p95 dispatch→ACK_RECEIVED ≤ 2s → **measured 1,307s (pass)**; NFR-004 > 99% ACK_RECEIVED within 10s → **measured 100% (pass)**; NFR-005 exactly 1 popup → **0 duplicate push/ACK**; NFR-006 no committed row lost → **100 durable deliveries, FK clean**. (NFR thresholds from docs/BAO-CAO.md §3.1.)
+- **Acceptance targets vs measured results (runId `276dedf5`):** NFR-003 p95 dispatch→ACK_RECEIVED ≤ 2s → **measured 1,307s (pass)**; NFR-004 > 99% ACK_RECEIVED within 10s → **measured 100% (pass)**; NFR-005 exactly 1 popup → **0 duplicate push/ACK**; NFR-006 no committed row lost → **100 durable deliveries, FK clean**. (NFR thresholds from docs/report/BAO-CAO.md §3.1.)
 - **Table of real results** (runId/SHA/machine stated in the table header):
 
 | Metric | Definition | Real result (runId `276dedf5`, commit `c1dbab5`, M3 Pro) |
@@ -151,7 +151,7 @@ Language: English | Vietnamese original: docs/SLIDES.md
 - **Note:** every scenario must have seed + run command + evidence; never claim "passed" without a real run.
 
 ### Slide 11 — Security: threat model & controls (7:30–8:30)
-- **8 main threats** (docs/SECURITY.md §2): rogue LAN spoof discovery · stolen device credential · session replay · role escalation · out-of-scope broadcast · malformed frame · slow-client exhaustion · log exposure.
+- **8 main threats** (docs/design/SECURITY.md §2): rogue LAN spoof discovery · stolen device credential · session replay · role escalation · out-of-scope broadcast · malformed frame · slow-client exhaustion · log exposure.
 - **Representative controls:**
   - TLS truststore verification (pinned, no trust-all) + lab `CN==serverId` + nonce echo;
   - Argon2id (memory-hard, salt, wipe) — demo parameters 16 MiB, OWASP recommendation ≥ 19 MiB;
@@ -201,7 +201,7 @@ Language: English | Vietnamese original: docs/SLIDES.md
   - Lessons 5–6 (Socket/ServerSocket, multi-client, serialization): TLS gateway, `ClientSession`, JSON framing; `AlertArchive` sends `ArrayList<AlertContent>` via `ObjectOutputStream`, receiver uses an `ObjectInputFilter`.
   - Lesson 7 (UDP DatagramSocket, broadcast): client `--host auto` broadcasts `DISCOVER_EBS` to 9999; lab datagram codec ≤ 1024 bytes.
   - Lesson 8 (MulticastSocket): hint group 239.10.10.10:9998, joinGroup, TTL 1, Ed25519-signed; "Fast channel" line on the client.
-  - Lesson 9 (RMI): read-only `EbsStatsService` via loopback `LocateRegistry` 9446, demo `./run rmi`. Full table: `docs/COURSE-MAP.md`.
+  - Lesson 9 (RMI): read-only `EbsStatsService` via loopback `LocateRegistry` 9446, demo `./run rmi`. Full table: `docs/report/COURSE-MAP.md`.
 - **Repeat disclaimer:** SIMULATION/TRAINING.
 - **Lead-in to Q&A:** "Our team is ready to answer your questions." (prepare section §4).
 - **Note:** point out the *self-implemented* Socket/Stream/Thread/UDP/Multicast/Serialization/RMI — all of Lessons 1–9.
@@ -303,7 +303,7 @@ Language: English | Vietnamese original: docs/SLIDES.md
 ## 7. Slide references
 
 1. `Plan/AEGIS_MASTER_BLUEPRINT.md` — external course blueprint (not part of this repository); §14 (runbook), §15 (rubric), §16 (Q&A), §11 (observability), §12 (chaos).
-2. `docs/DEMO-RUNBOOK.md`, `docs/TEST-PLAN.md`, `docs/PROTOCOL.md`, `docs/SECURITY.md`, `docs/BAO-CAO.md`.
+2. `docs/guides/DEMO-RUNBOOK.md`, `docs/report/TEST-PLAN.md`, `docs/design/PROTOCOL.md`, `docs/design/SECURITY.md`, `docs/report/BAO-CAO.md`.
 3. `aegis-network-lab/src/main/resources/lab-guide.md` (UDP/multicast lab + benchmark).
 4. `aegis-dashboard/docs/status-contract.md` (status feed `status/1`).
 5. CMP180 textbook Lessons 1–9 (TCP/IP, I/O, Thread, Socket, UDP, Multicast, RMI).

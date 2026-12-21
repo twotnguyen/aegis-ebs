@@ -68,7 +68,7 @@ Accept loop + reader mỗi kết nối + bounded writer thread/session; `Executo
 
 ## C. Câu hỏi về phần bổ sung (Bài 6, Bài 9, kỹ thuật ngoài giáo trình)
 
-Bảng đối chiếu đầy đủ Bài 1–9 → class → test → demo: `docs/COURSE-MAP.md`.
+Bảng đối chiếu đầy đủ Bài 1–9 → class → test → demo: `docs/report/COURSE-MAP.md`.
 
 **Q21. Bài 6 (tuần tự hóa đối tượng) nằm ở đâu? Sao kênh chính lại dùng JSON?**
 `AlertArchive` (aegis-network-lab): server `ObjectOutputStream.writeObject(ArrayList<AlertContent>)`, client `ObjectInputStream.readObject()` có `ObjectInputFilter` chỉ cho `ArrayList`, `AlertContent`, `java.lang.*`, giới hạn độ sâu/byte. `AlertArchiveTest` chứng minh vòng đi–về và chặn class lạ (`InvalidClassException`). Kênh chính dùng JSON vì phải đọc được từ Python/trình duyệt, và deserialize object Java nhận từ mạng là lỗ hổng gadget chain kinh điển. Demo: `LabMain archive-serve` rồi `archive-fetch`.

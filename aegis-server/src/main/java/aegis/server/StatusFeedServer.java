@@ -24,7 +24,7 @@ import java.util.concurrent.Executor;
  *
  * <p><b>Trust model (S-05):</b> this is a trusted-LAN read plane for the
  * dashboard — it carries building status only (no credentials, no command
- * capability) and is documented as such in docs/SECURITY.md. Role/scope-gated
+ * capability) and is documented as such in docs/design/SECURITY.md. Role/scope-gated
  * reads go through TLS STATUS_SUBSCRIBE instead. To bound resource use the
  * feed caps concurrent subscribers ({@value #MAX_SUBSCRIBERS}); excess
  * connections are rejected with HTTP 503 before the upgrade.

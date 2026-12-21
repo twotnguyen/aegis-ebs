@@ -4,7 +4,7 @@
 > Phương pháp: **phân tích tĩnh mã nguồn** (đọc code, suy luận cấu trúc). Tài liệu này **không chứa số liệu đã đo**;
 > mọi con số nêu ra là (a) giá trị cấu hình mặc định trích từ mã, (b) ước tính tĩnh theo cấu trúc mã (được ghi nhãn rõ),
 > hoặc (c) ô kết quả trống trong kế hoạch benchmark. Mục §6 định nghĩa cách đo để lấp đầy các ô đó bằng số thật.
-> Trích dẫn dạng `file:dòng`. Không đề xuất nào được phép phá vỡ các bất biến an toàn đã nghiệm thu (S-01, S-02, S-05, S-07, S-09, S-10 — xem `docs/SECURITY.md`, `docs/reviews/`).
+> Trích dẫn dạng `file:dòng`. Không đề xuất nào được phép phá vỡ các bất biến an toàn đã nghiệm thu (S-01, S-02, S-05, S-07, S-09, S-10 — xem `docs/design/SECURITY.md`, `docs/reviews/`).
 
 ---
 
@@ -383,6 +383,6 @@ WHERE a.ack_kind = 'RECEIVED'
 - `aegis-protocol`: `FrameCodecImpl`.
 - `aegis-simulator`: `SimulatorMain`, `SimAgent`, `SimulatorConfig`, `FaultProfile`, `SimStats`.
 - `aegis-dashboard`: `src/main.js`, `src/three/{CONTRACT.md, config, materials, structure, facade, interior, safety, environment, lighting, statusViz, camera}.js`.
-- `pom.xml` (Java release 24, sqlite-jdbc 3.46.1.0); `scripts/initdb.sh`, `scripts/gen-server-cert.sh`; `docs/DEMO-RUNBOOK.md`, `docs/SECURITY.md`.
+- `pom.xml` (Java release 24, sqlite-jdbc 3.46.1.0); `scripts/initdb.sh`, `scripts/gen-server-cert.sh`; `docs/guides/DEMO-RUNBOOK.md`, `docs/design/SECURITY.md`.
 
 *Tài liệu này chỉ phân tích và đề xuất; không sửa mã nguồn, không chạy build/test, không commit. Mọi số liệu hiệu năng thật sẽ được điền vào §6.5 sau khi thực thi kế hoạch benchmark.*

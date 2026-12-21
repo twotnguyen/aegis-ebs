@@ -30,7 +30,7 @@ A command center broadcasts emergency alerts to hundreds of clients on a LAN, **
 - **Ed25519-signed multicast:** every `ALERT_HINT` is signed by the server; the public key reaches devices only over TLS (`AUTH_RESULT`); clients drop forged, tampered or >30 s old hints before syncing.
 - **CAP 1.2 + Prometheus:** `http://localhost:9447/cap/active` (Atom feed) and `/cap/{id}.xml` publish OASIS CAP 1.2 alerts (drills = `Exercise`, validated against the official XSD); `/metrics` in Prometheus format, `/healthz` for orchestrators.
 - **Password-guessing throttle:** per-IP token bucket for failed logins (10 attempts, then 1 per 3 s), checked before Argon2id.
-- **Course map:** `docs/COURSE-MAP.md` maps Lessons 1–9 and each beyond-curriculum technique to classes, tests and demo commands.
+- **Course map:** `docs/report/COURSE-MAP.md` maps Lessons 1–9 and each beyond-curriculum technique to classes, tests and demo commands.
 - **Multicast lab:** TCP fanout vs multicast comparison (measured: multicast reduces ~87.5% of packets / ~97.8% of bytes on the source link).
 
 ## 2. Architecture
@@ -48,7 +48,7 @@ Java modular monolith with 4 planes: **command** (dashboard/operator) · **deliv
 | `aegis-network-lab` | UDP discovery + trust gate, multicast ALERT_HINT, TCP vs multicast benchmark | 41 |
 | `aegis-dashboard` | Web Vite + Three.js 3D twin, timeline/chaos/reports/funnel, VI/EN i18n (Node) | 22 (16 logic + 6 i18n) |
 
-**Current total: 407 Java tests (0 failures/errors) + 22 dashboard tests = 429** (from the latest surefire XML and `npm test`; the archived `docs/evidence/verify/` capture recorded 347 Java / 20 dashboard from an earlier run — see `docs/BUILD.md`). Ports: TLS `9443` · status WS `9444` · Operator bridge `9445` · RMI stats `9446` (loopback) · HTTP CAP/metrics `9447` · UDP discovery `9999` · multicast `239.10.10.10:9998` · Vite `5173`.
+**Current total: 407 Java tests (0 failures/errors) + 22 dashboard tests = 429** (from the latest surefire XML and `npm test`; the archived `docs/evidence/verify/` capture recorded 347 Java / 20 dashboard from an earlier run — see `docs/guides/BUILD.md`). Ports: TLS `9443` · status WS `9444` · Operator bridge `9445` · RMI stats `9446` (loopback) · HTTP CAP/metrics `9447` · UDP discovery `9999` · multicast `239.10.10.10:9998` · Vite `5173`.
 
 ## 3. Technology
 
@@ -65,10 +65,15 @@ aegis-ebs/
 ├── aegis-dashboard/         # Node + Vite + Three.js (3D twin)
 ├── firmware/                # zone-beacon (real ESP32-S3 device) + hw-test (bring-up tests)
 ├── scripts/                 # dev.sh, test.sh, initdb.sh, gen-server-cert.sh, demo-web.sh
-├── docs/                    # PROTOCOL, ARCHITECTURE, ERD, SECURITY, SLIDES, BUILD,
-│   ├── BAO-CAO.md           #   report in the HUTECH MauBCMH template
-│   ├── TEST-PLAN.md  DEMO-RUNBOOK.md
-│   └── reviews/             #   independent peer-review reports per module
+├── docs/                    # index: docs/README.md (Vietnamese)
+│   ├── design/              #   architecture, protocol, ERD, security, performance, ADR
+│   ├── guides/              #   build, operation, demo scripts
+│   ├── report/              #   report (BAO-CAO), slides, defense Q&A, test plan
+│   ├── hardware/            #   Zone Beacon ESP32-S3 + parts/ (parts, wiring, assembly)
+│   ├── evidence/  reviews/  #   measured evidence · per-module peer reviews
+│   ├── course/              #   CMP180/CMP381 textbooks and slides
+│   └── en/                  #   English edition of the main documents
+├── certs/                   # locally generated demo TLS material (not committed)
 └── .github/workflows/ci.yml
 ```
 
@@ -86,7 +91,7 @@ On cmd/PowerShell type `run.cmd`. The wrapper calls `scripts/demo-web.sh`, so th
 
 - Open `http://localhost:5173` → **Operator** tab (the sixth tab; HTTP bridge at `http://localhost:9445`).
 - **Fleet Start (20)** → **Publish FIRE_DRILL F05** (red zone + ACKs on the LIVE dashboard) → **Retry demo** (1 silent device, `FAILED` after 3s/6s/12s) → **Cancel**.
-- Press `Ctrl+C` to stop. The manual setup commands below are only needed for a real studio/chaos setup; see `docs/USER-GUIDE.md` section 0 for details.
+- Press `Ctrl+C` to stop. The manual setup commands below are only needed for a real studio/chaos setup; see `docs/guides/USER-GUIDE.md` section 0 for details.
 
 ### Two-machine demo (Mac as server, PC as client) on the same LAN
 
@@ -99,7 +104,7 @@ On first run Windows asks for a Java firewall rule: choose **Private network**. 
 
 ### Zone Beacon: a real ESP32-S3 device
 
-An ESP32-S3 board with a touch screen, 3 LEDs, a buzzer and 2 buttons acts as an EBSP/2.0 client for one zone: alerts arrive over pinned TLS and the buzzer, LEDs and screen present them by priority until a human acknowledges (button or touching the screen, sending `ACK_USER`); holding the SOS button for 3 s sends `DEVICE_SOS`. An acknowledgement made while offline is kept and sent after reconnect. Pin map, behaviour table, flashing steps and real test results: `docs/ZONE-BEACON.md` (Vietnamese).
+An ESP32-S3 board with a touch screen, 3 LEDs, a buzzer and 2 buttons acts as an EBSP/2.0 client for one zone: alerts arrive over pinned TLS and the buzzer, LEDs and screen present them by priority until a human acknowledges (button or touching the screen, sending `ACK_USER`); holding the SOS button for 3 s sends `DEVICE_SOS`. An acknowledgement made while offline is kept and sent after reconnect. Pin map, behaviour table, flashing steps and real test results: `docs/hardware/ZONE-BEACON.md` (Vietnamese).
 
 ```bash
 cd firmware/zone-beacon
@@ -133,7 +138,7 @@ bash scripts/test.sh           # mvn test  (407 Java tests)
 bash scripts/initdb.sh         # creates aegis.db: 26 tables, clean foreign_key_check
 ```
 
-**Demo data — 2 modes, NEVER mix them in the same DB** (details: `docs/BUILD.md`):
+**Demo data — 2 modes, NEVER mix them in the same DB** (details: `docs/guides/BUILD.md`):
 - **Mode 1 — real demo (recommended):** only run `initdb.sh`, then start the server. `ServerStore.seedWorld` automatically loads the demo world with real Argon2id hashes: building `AEGIS-BLD-A` (code A), 10 floors x 4 zones x 12 devices = **480 devices** `DEV-A-F01-A-01`…`DEV-A-F10-D-12`. **Do NOT** load `seed_demo.sql` into this DB (seedWorld will skip because the building already exists, and the placeholder hashes in that file will block every login).
 - **Mode 2 — offline dataset (for viewing ERD/SQL/dashboard mock):** use a separate DB file:
 ```bash
@@ -141,7 +146,7 @@ bash scripts/initdb.sh demo.db
 sqlite3 demo.db < aegis-persistence/src/main/resources/db/seed_demo.sql
 sqlite3 demo.db 'PRAGMA foreign_key_check;'   # must be clean (no output)
 ```
-`seed_demo.sql` is synchronized with the **actual server world** (same building/device codes/users/grants) but its hashes are intentionally PLACEHOLDER values — to log in on this DB you must replace them with PasswordHasher output (recipe in `docs/BUILD.md`).
+`seed_demo.sql` is synchronized with the **actual server world** (same building/device codes/users/grants) but its hashes are intentionally PLACEHOLDER values — to log in on this DB you must replace them with PasswordHasher output (recipe in `docs/guides/BUILD.md`).
 
 ### Demo TLS certificate (self-signed, LAB ONLY)
 ```bash
@@ -189,7 +194,7 @@ mvn -pl aegis-simulator org.codehaus.mojo:exec-maven-plugin:3.2.0:exec \
 > the server only authenticates devices already present in the `devices` table (no auto-enroll). The `SIM-DEV-*`
 > fleet is **NOT** in the server seed → running immediately produces `auth rejections (permanent)`.
 > Register the fleet with the Argon2id hash of `device-demo-secret` — verified recipe
-> (jshell + SQL, 2/2 successful consecutively) in `docs/BUILD.md`, section "Simulator fleet".
+> (jshell + SQL, 2/2 successful consecutively) in `docs/guides/BUILD.md`, section "Simulator fleet".
 
 ### Run the 3D dashboard
 ```bash
@@ -207,7 +212,7 @@ mvn -q -pl aegis-network-lab compile exec:java \
 ## 6. Testing & evidence
 
 - `mvn verify` runs the whole reactor; exact figures come from `target/surefire-reports/*.xml`.
-- Test plan: `docs/TEST-PLAN.md` (30 acceptance tests + 16 chaos scenarios C01–C16).
+- Test plan: `docs/report/TEST-PLAN.md` (30 acceptance tests + 16 chaos scenarios C01–C16).
 - Independent per-module peer reviews: `docs/reviews/` (verdict + issues + recommendations).
 - Measured metrics (server monotonic p50/p95/p99, timeouts separated); multicast benchmark measured 2026-11-21 (8 subscribers x 200 messages, macOS loopback): **−87.5% publisher writes/datagrams / −97.8% publisher bytes** — application-level counters (hints carry advisory metadata only, excluding the TLS fetch), not a packet capture — `target/lab-report/fanout-report.{json,md}`.
 - Measurement evidence is stored in `docs/evidence/`: `verify/` (archived capture: 347 Java tests in 52 XML files; current counts in §2), `benchmark/` (100 clients), `chaos/` (5 presets C01–C05 + runs), `dashboard/` (LIVE screenshots + `web-only-demo-live.png` and metadata for the 100% web-based demo flow), `fresh-install/fresh-1795688539/` (T-30: clone-to-ready 451 s), `simulator/sim150-1795689017/` (150-agent fleet, seed 42), `video/aegis-ebs-demo.mp4` (12-minute presentation video, 720,05 s). Benchmark/chaos/verify sets include runId/commit SHA/measurement machine; the video set has only generation metadata. `scripts/make-demo-video.py` regenerates the video from real evidence.
@@ -216,30 +221,30 @@ mvn -q -pl aegis-network-lab compile exec:java \
 
 ## 7. Security (demo)
 
-Self-signed TLS + pinned truststore (no trust-all); server-side scoped RBAC; Argon2id; 64 KiB frame cap; bounded writer queue of 256 + slow-client eviction; requestId idempotency; append-only audit; no secrets in logs; Ed25519-signed multicast hints; per-IP `RATE_LIMITED` on failed logins; admin grant commands executed by the server; filtered Java deserialization (Lessons 6/9). **Limitations:** self-signed certificate (not a public CA), public demo passwords, single-node (no HA). Details: `docs/SECURITY.md` (threat model + RBAC matrix + OWASP checklist).
+Self-signed TLS + pinned truststore (no trust-all); server-side scoped RBAC; Argon2id; 64 KiB frame cap; bounded writer queue of 256 + slow-client eviction; requestId idempotency; append-only audit; no secrets in logs; Ed25519-signed multicast hints; per-IP `RATE_LIMITED` on failed logins; admin grant commands executed by the server; filtered Java deserialization (Lessons 6/9). **Limitations:** self-signed certificate (not a public CA), public demo passwords, single-node (no HA). Details: `docs/design/SECURITY.md` (threat model + RBAC matrix + OWASP checklist).
 
 ## 8. Documentation
 
 | File | Contents |
 |---|---|
-| `docs/COURSE-MAP.md` | **Course map**: Lessons 1–9 + beyond-curriculum techniques → class → test → demo (Vietnamese) |
+| `docs/report/COURSE-MAP.md` | **Course map**: Lessons 1–9 + beyond-curriculum techniques → class → test → demo (Vietnamese) |
 | `docs/en/DEFENSE-QA.md` | Defense questions with source-grounded answers (Q1–Q26) |
-| `docs/PROTOCOL.md` | EBSP/2.0 wire contract (framing, envelope, message catalog, ACK/retry) |
-| `docs/ARCHITECTURE.md` | 4-plane diagrams + deployment + concurrency (mermaid) |
-| `docs/ERD.md` | ERD with 26 tables + 36 FK relationships |
-| `docs/SECURITY.md` | Threat model, controls, RBAC matrix, truststore guide, OWASP |
-| `docs/BAO-CAO.md` | Project report in the HUTECH MauBCMH template (4 chapters) |
-| `docs/SLIDES.md` | 12-minute defense slide outline + Q&A |
-| `docs/BUILD.md` | Reproducible build, fresh install < 30 minutes |
-| `docs/DEMO-RUNBOOK.md` | 12-minute demo script |
-| `docs/giao-trinh/` | CMP180 course textbook (PDF + text version + figures), Lesson 1–4 slides, the CMP381 textbook, a lookup index and Lesson 1–4 notes, for cross-checking `COURSE-MAP.md` (Vietnamese) |
-| `docs/linh-kien/` | Zone Beacon hardware: parts list with shop links, wiring diagram, step-by-step breadboard assembly guide (`huong-dan-lap-rap.html`) — Vietnamese |
-| `docs/ZONE-BEACON.md` | Real ESP32-S3 device: parts, pin map, behaviour per priority, flashing, hardware test results (Vietnamese) |
+| `docs/design/PROTOCOL.md` | EBSP/2.0 wire contract (framing, envelope, message catalog, ACK/retry) |
+| `docs/design/ARCHITECTURE.md` | 4-plane diagrams + deployment + concurrency (mermaid) |
+| `docs/design/ERD.md` | ERD with 26 tables + 36 FK relationships |
+| `docs/design/SECURITY.md` | Threat model, controls, RBAC matrix, truststore guide, OWASP |
+| `docs/report/BAO-CAO.md` | Project report in the HUTECH MauBCMH template (4 chapters) |
+| `docs/report/SLIDES.md` | 12-minute defense slide outline + Q&A |
+| `docs/guides/BUILD.md` | Reproducible build, fresh install < 30 minutes |
+| `docs/guides/DEMO-RUNBOOK.md` | 12-minute demo script |
+| `docs/course/` | CMP180 course textbook (PDF + text version + figures), Lesson 1–4 slides, the CMP381 textbook, a lookup index and Lesson 1–4 notes, for cross-checking `COURSE-MAP.md` (Vietnamese) |
+| `docs/hardware/parts/` | Zone Beacon hardware: parts list with shop links, wiring diagram, step-by-step breadboard assembly guide (`huong-dan-lap-rap.html`) — Vietnamese |
+| `docs/hardware/ZONE-BEACON.md` | Real ESP32-S3 device: parts, pin map, behaviour per priority, flashing, hardware test results (Vietnamese) |
 | `docs/en/DEMO-3ROLES.md` | Three-role demo model (3D twin / JavaFX zone client / admin console) + 5-step flow + Tailscale |
 | `Agents.md` | Multi-agent orchestration + peer-review process used to build the project |
 
-English parallel documentation: [`README.en.md`](README.en.md) and [`docs/en/README.md`](docs/en/README.md); language switching is described in [`docs/I18N.md`](docs/I18N.md).
+English parallel documentation: [`README.en.md`](README.en.md) and [`docs/en/README.md`](docs/en/README.md); language switching is described in [`docs/design/I18N.md`](docs/design/I18N.md).
 
 ## 9. Academic context
 
-CMP180 project — Computer Network Programming, HUTECH. Advisor: Nguyen Van Can (ThS.). Academic year 2025–2026. References: CMP180 textbook (Lessons 1–9), OASIS CAP 1.2, RFC 8032 (Ed25519), RFC 8085, OWASP, SQLite WAL, Three.js. See the References section of `docs/BAO-CAO.md`.
+CMP180 project — Computer Network Programming, HUTECH. Advisor: Nguyen Van Can (ThS.). Academic year 2025–2026. References: CMP180 textbook (Lessons 1–9), OASIS CAP 1.2, RFC 8032 (Ed25519), RFC 8085, OWASP, SQLite WAL, Three.js. See the References section of `docs/report/BAO-CAO.md`.

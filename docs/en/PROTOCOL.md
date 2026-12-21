@@ -1,4 +1,4 @@
-Language: English | Vietnamese original: docs/PROTOCOL.md
+Language: English | Vietnamese original: docs/design/PROTOCOL.md
 
 # EBSP/2.0 wire contract (shared — do not change without a version bump)
 

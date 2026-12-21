@@ -462,7 +462,7 @@ Khóa chính tổ hợp: `zone_devices(zone_id, device_id)`, `incident_alerts(in
 
 ## 7. Ghi chú thiết kế
 
-1. **Transactional outbox không bảng riêng:** `deliveries` chính là hàng đợi dispatch bền vững; `TransactionalPublisher` ghi alert + revision + snapshot + deliveries + operation trong một `BEGIN IMMEDIATE`, chỉ enqueue mạng sau COMMIT; `RecoveryScanner` dựng lại lịch từ các trạng thái `PENDING / SENT / RETRY_SCHEDULED / FAILED` sau restart (xem `docs/ARCHITECTURE.md` §6).
+1. **Transactional outbox không bảng riêng:** `deliveries` chính là hàng đợi dispatch bền vững; `TransactionalPublisher` ghi alert + revision + snapshot + deliveries + operation trong một `BEGIN IMMEDIATE`, chỉ enqueue mạng sau COMMIT; `RecoveryScanner` dựng lại lịch từ các trạng thái `PENDING / SENT / RETRY_SCHEDULED / FAILED` sau restart (xem `docs/design/ARCHITECTURE.md` §6).
 2. **Snapshot bất biến:** `alert_targets` cố định tại thời điểm activation; mapping `zone_devices` có thể thay đổi về sau nhưng không hồi tố target của alert đã phát. Màn hình aggregate dùng snapshot, không dùng số client online làm mẫu số ACK.
 3. **Nội dung bất biến theo revision:** `alert_revisions` lưu title/body/metadata cho từng revision; `alerts.current_revision` chỉ là con trỏ. Update tạo revision mới, không sửa dòng cũ.
 4. **Audit và event log append-only:** `audit_events`, `incident_events` không bị sửa/xóa trong luồng nghiệp vụ; replay chỉ đọc.
@@ -476,5 +476,5 @@ Khóa chính tổ hợp: `zone_devices(zone_id, device_id)`, `incident_alerts(in
 1. `aegis-persistence/src/main/resources/db/001_base_schema.sql` — 12 bảng nền v1.
 2. `aegis-persistence/src/main/resources/db/002_showcase_expansion.sql` — 14 bảng mở rộng v2.
 3. `Plan/AEGIS_MASTER_BLUEPRINT.md` §8 — Database architecture v2 (nguồn thiết kế; tên bảng trong tài liệu này lấy theo schema thật).
-4. `docs/ARCHITECTURE.md` — kiến trúc 4 mặt phẳng, concurrency và luồng publish → fanout → ACK → retry → recovery.
+4. `docs/design/ARCHITECTURE.md` — kiến trúc 4 mặt phẳng, concurrency và luồng publish → fanout → ACK → retry → recovery.
 5. Mã nguồn tham chiếu: `Db`, `MigrationRunner`, `TransactionalPublisher`, `RecoveryScanner`, `DeliveryRepo` (package `aegis.persistence`).

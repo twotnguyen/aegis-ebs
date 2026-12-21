@@ -4,7 +4,7 @@ import java.nio.file.Path;
 import java.util.Objects;
 
 /**
- * Immutable server configuration. Defaults follow docs/PROTOCOL.md and the
+ * Immutable server configuration. Defaults follow docs/design/PROTOCOL.md and the
  * dashboard status contract: TLS 9443, WS 9444, heartbeat 10s / suspect after
  * 3 missed, retries 3s/6s/12s max 3, bounded writer queue 256.
  *

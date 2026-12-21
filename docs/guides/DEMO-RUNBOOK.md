@@ -10,5 +10,5 @@ Chuẩn bị: LAN 2 máy Win+Mac (multicast thật); hoặc 1 máy + simulator (
 8:15 Server restart: khôi phục delivery từ DB, không claim exactly-once.
 9:15 LAN lab + chuẩn ngoài: so sánh TCP reliable vs multicast hint; mở `http://localhost:9447/cap/active` (CAP 1.2 `Exercise`) và `/metrics`; `./run rmi` (Bài 9).
 10:15 Results: p50/p95/p99, retry, throughput, CPU (số thật).
-11:15 Technical summary: chỉ rõ Socket/Stream/Thread/UDP/Multicast/Serialization/RMI trong CMP180 (`docs/COURSE-MAP.md`) + disclaimer.
+11:15 Technical summary: chỉ rõ Socket/Stream/Thread/UDP/Multicast/Serialization/RMI trong CMP180 (`docs/report/COURSE-MAP.md`) + disclaimer.
 Fallback: video quay từ lần chạy thật + simulator deterministic nếu mạng hội trường chặn multicast.

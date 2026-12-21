@@ -142,7 +142,7 @@ def main():
     video = OUT / "aegis-ebs-demo.mp4"
     subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0",
         "-i", str(concat), "-c", "copy", str(video)], check=True)
-    meta = {"generatedFrom": "docs/DEMO-VIDEO-SCRIPT.md + docs/evidence/",
+    meta = {"generatedFrom": "docs/guides/DEMO-VIDEO-SCRIPT.md + docs/evidence/",
             "voice": "macOS say -v Linh (vi_VN)", "resolution": f"{W}x{H}", "fps": FPS,
             "durationSeconds": 720, "realEvidenceSlides": [8],
             "note": "Video dựng từ evidence thật (ảnh dashboard LIVE, số đo benchmark/chaos/verify) + voiceover TTS; KHÔNG phải bản quay màn hình live 12 phút. Dùng làm video nộp/bảo vệ có caption + số liệu đã kiểm chứng."}

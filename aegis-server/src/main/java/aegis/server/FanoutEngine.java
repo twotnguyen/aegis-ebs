@@ -492,7 +492,7 @@ public final class FanoutEngine implements DeliveryEnqueuer {
     return buildPush(t.alert(), t.revision(), d, messageId, session);
   }
 
-  /** Builds the ALERT_PUSH envelope (fixture shape, docs/PROTOCOL.md). */
+  /** Builds the ALERT_PUSH envelope (fixture shape, docs/design/PROTOCOL.md). */
   public Envelope buildPush(Alert alert, AlertRevision revision, Delivery d,
                             String messageId, ClientSession session) {
     ObjectNode payload = Json.obj();

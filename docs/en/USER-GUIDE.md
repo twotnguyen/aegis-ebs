@@ -1,4 +1,4 @@
-Language: English | Vietnamese original: docs/USER-GUIDE.md
+Language: English | Vietnamese original: docs/guides/USER-GUIDE.md
 
 # OPERATION GUIDE — AEGIS-EBS
 

@@ -6,7 +6,7 @@
 
 > ⚠️ **SIMULATION / TRAINING.** Hệ thống là nền tảng mô phỏng học thuật, không phải hệ thống báo cháy/sơ tán được chứng nhận, không thay thế thiết bị an toàn sinh mạng. Mọi tham số demo được ghi nhận trung thực; không tuyên bố đạt chuẩn công nghiệp khi chưa có bằng chứng kiểm định.
 
-**Quy ước trạng thái:** `Chấp nhận (Accepted)` — quyết định đã được hiện thực trong mã nguồn và kiểm thử. Tài liệu này chỉ mô tả quyết định; đặc tả wire contract xem [`docs/PROTOCOL.md`](PROTOCOL.md), kiến trúc tổng thể xem [`docs/ARCHITECTURE.md`](ARCHITECTURE.md), mô hình bảo mật xem [`docs/SECURITY.md`](SECURITY.md).
+**Quy ước trạng thái:** `Chấp nhận (Accepted)` — quyết định đã được hiện thực trong mã nguồn và kiểm thử. Tài liệu này chỉ mô tả quyết định; đặc tả wire contract xem [`docs/design/PROTOCOL.md`](PROTOCOL.md), kiến trúc tổng thể xem [`docs/design/ARCHITECTURE.md`](ARCHITECTURE.md), mô hình bảo mật xem [`docs/design/SECURITY.md`](SECURITY.md).
 
 **Nguồn quyết định:** `Plan/AEGIS_MASTER_BLUEPRINT.md` (blueprint v2.0) §0, §5–§10, §16; mã nguồn các module `aegis-protocol`, `aegis-core`, `aegis-persistence`, `aegis-server`, `aegis-client`, `aegis-network-lab`, `aegis-simulator`, `aegis-dashboard`.
 
@@ -36,7 +36,7 @@
 
 Trục đánh giá của học phần CMP180 là **tự xây dựng giao thức tầng ứng dụng trên TCP/UDP** bằng `Socket`/`ServerSocket`, `DatagramSocket`, `MulticastSocket` (blueprint §0, §17 "Course-derived"). Một nền tảng phân phối cảnh báo khẩn cấp đồng thời đòi hỏi kênh truyền **có xác thực, tin cậy, kiểm soát được thứ tự và ngữ nghĩa nhận**. Các lựa chọn phổ biến trong công nghiệp — MQTT broker, Firebase Cloud Messaging, hay message broker nói chung — cung cấp sẵn độ tin cậy nhưng **che khuất cơ chế socket** mà môn học yêu cầu sinh viên tự hiện thực, đồng thời tạo phụ thuộc vào một thành phần hạ tầng thứ ba.
 
-Hệ thống chạy trên **LAN demo cô lập, một node server duy nhất** (`docs/ARCHITECTURE.md` §1, §3). Không có yêu cầu tích hợp cloud push hay liên mạng diện rộng.
+Hệ thống chạy trên **LAN demo cô lập, một node server duy nhất** (`docs/design/ARCHITECTURE.md` §1, §3). Không có yêu cầu tích hợp cloud push hay liên mạng diện rộng.
 
 ### Quyết định (Decision)
 
@@ -55,13 +55,13 @@ Không sử dụng MQTT broker, Firebase, hay bất kỳ message broker nào là
 **Tích cực:**
 - Toàn bộ cơ chế framing, xác thực, ACK, retry, dedup, recovery do nhóm tự hiện thực → đáp ứng trực tiếp mục tiêu học tập và tiêu chí chấm "Java Socket/TCP/UDP fundamentals demonstrably self-implemented" (blueprint §15).
 - Kiểm soát trọn vẹn ngữ nghĩa độ tin cậy: ACK hai tầng (ADR-004), retry có giới hạn, transactional outbox (ADR-003) — những thứ broker mặc định không bộc lộ theo đúng mô hình nghiệp vụ.
-- TLS cung cấp xác thực server + bảo mật kênh; truststore pinned chống giả mạo LAN (ADR-005, `docs/SECURITY.md` §3.1).
+- TLS cung cấp xác thực server + bảo mật kênh; truststore pinned chống giả mạo LAN (ADR-005, `docs/design/SECURITY.md` §3.1).
 - Virtual thread cho phép hàng nghìn kết nối đồng thời mà không cần pool luồng nền tảng lớn.
 
 **Tiêu cực / đánh đổi:**
 - Phải tự xây dựng và kiểm thử độ tin cậy (retry, dedup, recovery) — khối lượng công việc và rủi ro sai sót cao hơn dùng broker.
-- **Single point of failure** được thừa nhận tường minh: crash recovery trên một node **không tương đương high availability** (blueprint §0.2; `docs/ARCHITECTURE.md` §1 nguyên tắc 2).
-- Chi phí handshake TLS và quản lý chứng chỉ self-signed (xem ADR-005, `docs/SECURITY.md` §6.5).
+- **Single point of failure** được thừa nhận tường minh: crash recovery trên một node **không tương đương high availability** (blueprint §0.2; `docs/design/ARCHITECTURE.md` §1 nguyên tắc 2).
+- Chi phí handshake TLS và quản lý chứng chỉ self-signed (xem ADR-005, `docs/design/SECURITY.md` §6.5).
 
 ### Phương án thay thế (Alternatives)
 
@@ -77,7 +77,7 @@ Không sử dụng MQTT broker, Firebase, hay bất kỳ message broker nào là
 <a id="adr-002"></a>
 ## ADR-002 — JSON length-prefix thay vì Java Serializable
 
-**Trạng thái:** Chấp nhận · **Liên quan:** blueprint §7.1; `docs/PROTOCOL.md`; ADR-001.
+**Trạng thái:** Chấp nhận · **Liên quan:** blueprint §7.1; `docs/design/PROTOCOL.md`; ADR-001.
 
 ### Bối cảnh (Context)
 
@@ -94,19 +94,19 @@ Môn học yêu cầu hiểu **I/O byte stream** và framing thủ công (`DataI
 - `readFully` cho header và body → xử lý partial read; coalesced frames được tiêu thụ đúng, không over-read (`FrameCodecImpl.java:64-73`).
 - **Strict UTF-8:** `CharsetDecoder.onMalformedInput(REPORT).onUnmappableCharacter(REPORT)` (`FrameCodecImpl.java:105-106`).
 - **JSON chặt:** chỉ chấp nhận object, cấm trailing tokens (`FrameCodecImpl.java:120`); `version` phải là integer == 2 (`:128-131`); `type` thuộc enum `MessageType`.
-- Envelope: `{version:2, type, messageId, correlationId, sentAt(UTC ISO-8601), payload}` (`docs/PROTOCOL.md:5`).
+- Envelope: `{version:2, type, messageId, correlationId, sentAt(UTC ISO-8601), payload}` (`docs/design/PROTOCOL.md:5`).
 
 ### Hệ quả (Consequences)
 
 **Tích cực:**
 - Độc lập ngôn ngữ: dashboard Node/JS đọc được cùng contract (`aegis-dashboard/src/data.js`).
-- Validate tường minh từng tầng (length → UTF-8 → JSON → version → type → role) → chống malformed frame (threat T6, `docs/SECURITY.md` §3.5).
+- Validate tường minh từng tầng (length → UTF-8 → JSON → version → type → role) → chống malformed frame (threat T6, `docs/design/SECURITY.md` §3.5).
 - Bộ nhớ bị chặn: frame quá khổ không bao giờ được cấp phát (NFR-010).
 - Framing thủ công minh họa đúng kỹ năng I/O byte stream của môn học.
 
 **Tiêu cực / đánh đổi:**
 - JSON text tốn băng thông hơn binary (Protobuf); chi phí parse cao hơn deserialize nhị phân.
-- Giới hạn độ sâu JSON hiện dựa vào mặc định Jackson `StreamReadConstraints` (maxNestingDepth=1000) + hard cap 64 KiB; **chưa cấu hình tường minh chặt hơn** — ghi nhận là khoảng trống 🟡 (`docs/SECURITY.md` §3.5, §8 mục 4).
+- Giới hạn độ sâu JSON hiện dựa vào mặc định Jackson `StreamReadConstraints` (maxNestingDepth=1000) + hard cap 64 KiB; **chưa cấu hình tường minh chặt hơn** — ghi nhận là khoảng trống 🟡 (`docs/design/SECURITY.md` §3.5, §8 mục 4).
 - Phải tự xử lý partial/coalesced read và strict UTF-8 (đã hiện thực + kiểm thử `FrameCodecStreamTest`, `FrameCodecValidationTest`).
 
 ### Phương án thay thế (Alternatives)
@@ -125,7 +125,7 @@ Môn học yêu cầu hiểu **I/O byte stream** và framing thủ công (`DataI
 <a id="adr-003"></a>
 ## ADR-003 — SQLite WAL + transactional outbox
 
-**Trạng thái:** Chấp nhận · **Liên quan:** blueprint §8.1, §8.3, §16 (câu "Why SQLite?"); ADR-004; `docs/ERD.md`.
+**Trạng thái:** Chấp nhận · **Liên quan:** blueprint §8.1, §8.3, §16 (câu "Why SQLite?"); ADR-004; `docs/design/ERD.md`.
 
 ### Bối cảnh (Context)
 
@@ -149,14 +149,14 @@ SQLite là DB nhúng, không cần tiến trình server, hỗ trợ transaction 
 ### Hệ quả (Consequences)
 
 **Tích cực:**
-- Không mất alert đã commit khi crash; enqueuer lỗi sau commit vẫn được recovery dựng lại (`docs/ARCHITECTURE.md` §6.1).
+- Không mất alert đã commit khi crash; enqueuer lỗi sau commit vẫn được recovery dựng lại (`docs/design/ARCHITECTURE.md` §6.1).
 - Đơn giản, không phụ thuộc DB server ngoài; transaction ACID đáng tin ở tải demo.
 - Outbox tích hợp vào `deliveries` → không thêm thành phần poller/bảng riêng.
 - Recovery bao gồm cả `FAILED` nhưng `FAILED` là terminal cho retry budget: delivery FAILED được untrack không tốn attempt mới (`FanoutEngine.settled`, `aegis-server/src/main/java/aegis/server/FanoutEngine.java:230-236`, ghi chú S-10).
 
 **Tiêu cực / đánh đổi:**
-- **Một writer commit tại một thời điểm** → điểm nghẽn ghi; giảm thiểu bằng giao dịch ngắn, `busy_timeout`, không I/O mạng trong transaction (`docs/ARCHITECTURE.md` §5.5).
-- Không HA; một file DB trên một host (`docs/SECURITY.md` §1.2).
+- **Một writer commit tại một thời điểm** → điểm nghẽn ghi; giảm thiểu bằng giao dịch ngắn, `busy_timeout`, không I/O mạng trong transaction (`docs/design/ARCHITECTURE.md` §5.5).
+- Không HA; một file DB trên một host (`docs/design/SECURITY.md` §1.2).
 - WAL sinh file phụ (`-wal`, `-shm`); cần checkpoint khi đóng (`InboxStore` phía client checkpoint WAL).
 - Timestamp phải fixed-width 9 chữ số nano để `ORDER BY` TEXT đúng thứ tự thời gian (`aegis-persistence/src/main/java/aegis/persistence/Sql.java:20`; `aegis-server/src/main/java/aegis/server/Json.java:22-23`).
 
@@ -174,7 +174,7 @@ SQLite là DB nhúng, không cần tiến trình server, hỗ trợ transaction 
 <a id="adr-004"></a>
 ## ADR-004 — ACK hai tầng RECEIVED / USER
 
-**Trạng thái:** Chấp nhận · **Liên quan:** blueprint §5, §7.5, §16 (câu "Why TCP if application ACK is needed?"); ADR-003; `docs/PROTOCOL.md:7`.
+**Trạng thái:** Chấp nhận · **Liên quan:** blueprint §5, §7.5, §16 (câu "Why TCP if application ACK is needed?"); ADR-003; `docs/design/PROTOCOL.md:7`.
 
 ### Bối cảnh (Context)
 
@@ -221,11 +221,11 @@ Retry theo mô hình at-least-once khiến ACK có thể được gửi lại nh
 <a id="adr-005"></a>
 ## ADR-005 — Multicast advisory hint + xác minh TLS
 
-**Trạng thái:** Chấp nhận · **Liên quan:** blueprint §7.7, §16 (câu "Why multicast only hints?"); `docs/SECURITY.md` T1, §3.1; ADR-001.
+**Trạng thái:** Chấp nhận · **Liên quan:** blueprint §7.7, §16 (câu "Why multicast only hints?"); `docs/design/SECURITY.md` T1, §3.1; ADR-001.
 
 ### Bối cảnh (Context)
 
-Môn học yêu cầu thực hành `MulticastSocket`/`DatagramSocket` (Bài 7–8). Multicast cho phép "đánh thức" nhiều client cùng lúc bằng một datagram — hấp dẫn cho cảnh báo khẩn cấp. Tuy nhiên **UDP multicast không tin cậy, không xác thực, không phù hợp diện rộng** (RFC 8085); trong LAN demo, kẻ xấu có thể giả mạo `ALERT_HINT`/`DISCOVER_EBS` để chuyển hướng client tới server giả hoặc hiển thị cảnh báo giả (threat T1, `docs/SECURITY.md` §2).
+Môn học yêu cầu thực hành `MulticastSocket`/`DatagramSocket` (Bài 7–8). Multicast cho phép "đánh thức" nhiều client cùng lúc bằng một datagram — hấp dẫn cho cảnh báo khẩn cấp. Tuy nhiên **UDP multicast không tin cậy, không xác thực, không phù hợp diện rộng** (RFC 8085); trong LAN demo, kẻ xấu có thể giả mạo `ALERT_HINT`/`DISCOVER_EBS` để chuyển hướng client tới server giả hoặc hiển thị cảnh báo giả (threat T1, `docs/design/SECURITY.md` §2).
 
 Cần dung hòa: minh họa kỹ thuật multicast của môn học **và** giữ bất biến "client không bao giờ tin multicast/UDP như lệnh operator" (blueprint §5).
 
@@ -238,7 +238,7 @@ Multicast/UDP chỉ là **advisory hint**, nội dung authoritative luôn lấy 
 3. **Hint chỉ là trigger, không phải content:** `VerifiedAlertSubscriber.onHint` nhận hint → **fetch nội dung authoritative qua phiên TLS đã xác minh** → sink chỉ thấy revision thật từ server, **bỏ qua revision trong hint**; hint stale/duplicate (≤ last verified) bị bỏ qua không fetch (`aegis-network-lab/src/main/java/aegis/networklab/VerifiedAlertSubscriber.java:44-82`).
 4. **Discovery phải xác minh lại:** `DiscoveryClient.discoverUntrusted` kiểm nonce echo (`DiscoveryClient.java:93-99`); `discoverTrusted` mở TLS với **truststore pinned**, yêu cầu `CN == serverId`, và `HELLO/SERVER_HELLO` echo đúng nonce **qua chính phiên TLS đó** (`DiscoveryClient.java:105-112`).
 5. **Client xác thực server, không trust-all:** `TlsSupport.clientContext` nạp `KeyStore` → `TrustManagerFactory` → `SSLContext("TLS")`, chỉ tin đúng cert trong truststore (`aegis-client/src/main/java/aegis/client/TlsSupport.java:19-27`).
-6. Trên một host macOS, multicast có thể thất bại → fallback unicast (`UnicastHintPublisher`/`UnicastHintSubscriber`, `docs/ARCHITECTURE.md` §3.3).
+6. Trên một host macOS, multicast có thể thất bại → fallback unicast (`UnicastHintPublisher`/`UnicastHintSubscriber`, `docs/design/ARCHITECTURE.md` §3.3).
 7. **Bổ sung 2026-12 (luồng chính):** `ServerMain` bật discovery + multicast mặc định; mỗi publish/update phát đúng 1 hint, được **ký Ed25519** (`HintSigner`, RFC 8032) trên `ALERT_HINT|alertId|revision|serverId|issuedAt`. Public key chỉ gửi trong `AUTH_RESULT` qua TLS; `MulticastWakeup` của client bỏ hint không ký/sai khóa/bị sửa/lệch >30 s trước khi `SYNC_REQUEST`. Quyết định "hint chỉ là trigger" giữ nguyên: hint hợp lệ vẫn không mang nội dung.
 
 ### Hệ quả (Consequences)
@@ -250,10 +250,10 @@ Multicast/UDP chỉ là **advisory hint**, nội dung authoritative luôn lấy 
 
 **Tiêu cực / đánh đổi:**
 - Thêm một round-trip fetch qua TLS sau hint → tăng latency hiển thị so với "tin thẳng hint".
-- Multicast cần LAN thật hỗ trợ (TTL/interface, rate limit); qua tunnel kiểu Tailscale thường thất bại (`docs/ARCHITECTURE.md` §3.3).
+- Multicast cần LAN thật hỗ trợ (TTL/interface, rate limit); qua tunnel kiểu Tailscale thường thất bại (`docs/design/ARCHITECTURE.md` §3.3).
 - Một hint giả mạo revision cao có thể **chặn một hint thật cùng số revision** sau đó (giới hạn được ghi nhận tường minh tại `VerifiedAlertSubscriber.java:51-52`) — nhưng không tạo nội dung giả.
 - Trên luồng chính, chữ ký Ed25519 loại bỏ hint giả trước khi xử lý, nên giới hạn trên chỉ còn áp dụng cho bus lab không ký (`VerifiedAlertSubscriber`). Khóa ký sinh lại mỗi lần khởi động server; client lấy khóa mới khi kết nối lại.
-- Self-signed truststore không phải CA công cộng, không OCSP/CRL (`docs/SECURITY.md` §6.5).
+- Self-signed truststore không phải CA công cộng, không OCSP/CRL (`docs/design/SECURITY.md` §6.5).
 
 ### Phương án thay thế (Alternatives)
 
@@ -269,7 +269,7 @@ Multicast/UDP chỉ là **advisory hint**, nội dung authoritative luôn lấy 
 <a id="adr-006"></a>
 ## ADR-006 — Modular monolith
 
-**Trạng thái:** Chấp nhận · **Liên quan:** blueprint §6.3, §6.4; `docs/ARCHITECTURE.md` §1.1, §4.
+**Trạng thái:** Chấp nhận · **Liên quan:** blueprint §6.3, §6.4; `docs/design/ARCHITECTURE.md` §1.1, §4.
 
 ### Bối cảnh (Context)
 
@@ -282,9 +282,9 @@ Blueprint §6.3 đề xuất cây package tham chiếu; một số module đề 
 Xây dựng **modular monolith**: một Maven reactor gồm 7 module Java + dashboard Node độc lập, chạy trong **một tiến trình server** (`AegisServer`):
 
 - Khai báo module: `aegis-protocol`, `aegis-core`, `aegis-persistence`, `aegis-server`, `aegis-client`, `aegis-simulator`, `aegis-network-lab` (`pom.xml:10-16`); compiler release 24 (`pom.xml:19`).
-- Quan hệ phụ thuộc: `protocol ← core ← {persistence, server, client, simulator}`; `server ← {protocol, core, persistence}`; `network-lab ← protocol`; dashboard độc lập, chỉ giao tiếp qua WebSocket `status/1` (`docs/ARCHITECTURE.md` §1.1).
+- Quan hệ phụ thuộc: `protocol ← core ← {persistence, server, client, simulator}`; `server ← {protocol, core, persistence}`; `network-lab ← protocol`; dashboard độc lập, chỉ giao tiếp qua WebSocket `status/1` (`docs/design/ARCHITECTURE.md` §1.1).
 - `AegisServer` wires tất cả: migrate → seedWorld → RecoveryScanner → WS feed + TLS gateway + timers (`aegis-server/src/main/java/aegis/server/AegisServer.java:57-125`).
-- **Hợp đồng dùng chung bất biến:** `aegis-protocol` (EBSP/2.0) và schema 26 bảng là nền tảng chung; đổi wire contract phải version bump, đổi schema phải migration additive (`docs/ARCHITECTURE.md` §1 nguyên tắc 6, §4.2).
+- **Hợp đồng dùng chung bất biến:** `aegis-protocol` (EBSP/2.0) và schema 26 bảng là nền tảng chung; đổi wire contract phải version bump, đổi schema phải migration additive (`docs/design/ARCHITECTURE.md` §1 nguyên tắc 6, §4.2).
 - Logic thuần không I/O tách vào `aegis-core` (`ScopedRBAC`, `PriorityScheduler`, `RetryPolicy`, `DedupIndex`, `TargetResolver`, `AckLedger`, `Grants`) → kiểm thử deterministic, dùng chung hai phía.
 
 ### Hệ quả (Consequences)
@@ -313,7 +313,7 @@ Xây dựng **modular monolith**: một Maven reactor gồm 7 module Java + dash
 <a id="adr-007"></a>
 ## ADR-007 — Argon2id cho lưu trữ credential
 
-**Trạng thái:** Chấp nhận · **Liên quan:** blueprint §9; `docs/SECURITY.md` §3.3, §7.3 (OWASP Password Storage); ADR-001.
+**Trạng thái:** Chấp nhận · **Liên quan:** blueprint §9; `docs/design/SECURITY.md` §3.3, §7.3 (OWASP Password Storage); ADR-001.
 
 ### Bối cảnh (Context)
 
@@ -331,9 +331,9 @@ Dùng **Argon2id** qua `de.mkammerer:argon2-jvm:2.11` (native libs bundled kể 
 - **Wipe bộ nhớ:** `hash()`/`verify()` dùng `char[]` và `argon2.wipeArray(chars)` trong `finally` (`Argon2idHasher.java:28-33`, `:38-48`).
 - **Verify an toàn:** chỉ chấp nhận chuỗi bắt đầu `$argon2id$`; hash malformed/null → `false`, không crash auth (`Argon2idHasher.java:39`).
 - **Tài khoản vô hiệu hóa:** `AuthService` kiểm `enabled()` trước khi verify; `enabled=0` không bao giờ xác thực (`aegis-server/src/main/java/aegis/server/AuthService.java:28-39`).
-- SHA-256 **chỉ** dùng cho `payload_hash` idempotency, không cho mật khẩu (`docs/SECURITY.md` §3.3).
+- SHA-256 **chỉ** dùng cho `payload_hash` idempotency, không cho mật khẩu (`docs/design/SECURITY.md` §3.3).
 
-**Ghi nhận trung thực 🟡:** mặc định demo 16 MiB **thấp hơn** ngưỡng OWASP 19 MiB; khi production phải nâng `memoryKib ≥ 19456` (tham số injectable nên không cần sửa mã). Credential demo (`*-demo-secret`, `device-demo-secret` dùng chung fleet) công khai trong mã nguồn → **chỉ cho lab** (`aegis-server/src/main/java/aegis/server/ServerStore.java:631-637`, `:697-700`; `docs/SECURITY.md` §6.5).
+**Ghi nhận trung thực 🟡:** mặc định demo 16 MiB **thấp hơn** ngưỡng OWASP 19 MiB; khi production phải nâng `memoryKib ≥ 19456` (tham số injectable nên không cần sửa mã). Credential demo (`*-demo-secret`, `device-demo-secret` dùng chung fleet) công khai trong mã nguồn → **chỉ cho lab** (`aegis-server/src/main/java/aegis/server/ServerStore.java:631-637`, `:697-700`; `docs/design/SECURITY.md` §6.5).
 
 ### Hệ quả (Consequences)
 
@@ -345,9 +345,9 @@ Dùng **Argon2id** qua `de.mkammerer:argon2-jvm:2.11` (native libs bundled kể 
 
 **Tiêu cực / đánh đổi:**
 - Tham số demo dưới ngưỡng OWASP (đánh đổi tốc độ cho lab, ghi nhận 🟡).
-- Shared device secret phá vỡ danh tính riêng từng thiết bị (T2) — chỉ lab; production phải cấp credential riêng + rotate (`docs/SECURITY.md` §6.5 mục 7).
+- Shared device secret phá vỡ danh tính riêng từng thiết bị (T2) — chỉ lab; production phải cấp credential riêng + rotate (`docs/design/SECURITY.md` §6.5 mục 7).
 - Chi phí CPU/RAM mỗi lần verify cao hơn SHA → cần cân nhắc tham số dưới tải lớn.
-- Pepper (defense-in-depth) chưa dùng (`docs/SECURITY.md` §7.3 P8).
+- Pepper (defense-in-depth) chưa dùng (`docs/design/SECURITY.md` §7.3 P8).
 
 ### Phương án thay thế (Alternatives)
 
@@ -364,7 +364,7 @@ Dùng **Argon2id** qua `de.mkammerer:argon2-jvm:2.11` (native libs bundled kể 
 <a id="adr-008"></a>
 ## ADR-008 — Three.js 3D digital twin
 
-**Trạng thái:** Chấp nhận · **Liên quan:** blueprint §10 (Digital Twin UI), §1.2; `docs/ARCHITECTURE.md` §7; `aegis-dashboard/docs/status-contract.md`.
+**Trạng thái:** Chấp nhận · **Liên quan:** blueprint §10 (Digital Twin UI), §1.2; `docs/design/ARCHITECTURE.md` §7; `aegis-dashboard/docs/status-contract.md`.
 
 ### Bối cảnh (Context)
 
@@ -411,10 +411,10 @@ Xây dashboard bằng **Vite + Three.js** (web), render 3D twin từ feed `statu
 ## Tài liệu tham khảo
 
 1. `Plan/AEGIS_MASTER_BLUEPRINT.md` — AEGIS EBS Command Center / Showcase Edition, CMP180 Capstone Blueprint v2.0 (§0, §5–§10, §15–§17).
-2. `docs/PROTOCOL.md` — EBSP/2.0 wire contract.
-3. `docs/ARCHITECTURE.md` — Kiến trúc hệ thống AEGIS-EBS.
-4. `docs/SECURITY.md` — Mô hình bảo mật & quyền riêng tư.
-5. `docs/ERD.md` — Đặc tả quan hệ schema 26 bảng.
+2. `docs/design/PROTOCOL.md` — EBSP/2.0 wire contract.
+3. `docs/design/ARCHITECTURE.md` — Kiến trúc hệ thống AEGIS-EBS.
+4. `docs/design/SECURITY.md` — Mô hình bảo mật & quyền riêng tư.
+5. `docs/design/ERD.md` — Đặc tả quan hệ schema 26 bảng.
 6. `aegis-dashboard/docs/status-contract.md` — Hợp đồng feed `status/1`.
 7. OWASP Cheat Sheet Series (Authorization, Session Management, Password Storage); IETF RFC 9106 (Argon2), RFC 8085 (UDP Usage Guidelines); SQLite WAL (sqlite.org/wal.html); OASIS CAP 1.2.
 8. Mã nguồn đối chiếu: các file `.java`/`.js`/`.sql` được trích dẫn theo `đường/dẫn:dòng` trong từng ADR.

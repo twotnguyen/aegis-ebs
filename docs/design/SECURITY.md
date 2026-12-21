@@ -2,7 +2,7 @@
 
 **Học phần:** CMP180 — Lập trình mạng máy tính · **Đồ án:** AEGIS Emergency Broadcast System (Showcase Edition)
 **Loại tài liệu:** Thiết kế bảo mật + ánh xạ hiện thực + checklist OWASP.
-**Nguồn:** Blueprint `Plan/AEGIS_MASTER_BLUEPRINT.md` §9 (Security & privacy), §7 (EBSP/2.0), §3 (NFR); `docs/PROTOCOL.md` (EBSP/2.0 wire contract); OWASP Cheat Sheet Series (Authorization, Session Management, Password Storage).
+**Nguồn:** Blueprint `Plan/AEGIS_MASTER_BLUEPRINT.md` §9 (Security & privacy), §7 (EBSP/2.0), §3 (NFR); `docs/design/PROTOCOL.md` (EBSP/2.0 wire contract); OWASP Cheat Sheet Series (Authorization, Session Management, Password Storage).
 
 > ⚠️ **SIMULATION / TRAINING.** Tài liệu này mô tả thiết kế bảo mật cho một hệ thống **mô phỏng học thuật**, không phải hệ thống báo cháy/sơ tán được chứng nhận, không thay thế thiết bị an toàn sinh mạng. Mọi số liệu kiểm thử phải là **bằng chứng thật** (runId, commit SHA, cấu hình máy, timestamp) theo NFR-018; tài liệu này **không** điền số liệu đo đạc giả định.
 
@@ -422,7 +422,7 @@ Trạng thái: **Đạt** ✅ · **Một phần/demo** 🟡 · **Thiết kế (c
 ## 9. Tài liệu tham khảo
 
 1. `Plan/AEGIS_MASTER_BLUEPRINT.md` — §9 (Security & privacy), §7 (EBSP/2.0), §3 (NFR-008..018), §5 (invariants), §6 (architecture), §12 (chaos), §16 (Q&A).
-2. `docs/PROTOCOL.md` — EBSP/2.0 wire contract (framing, envelope, idempotency, message catalog, TLS primary / multicast advisory).
+2. `docs/design/PROTOCOL.md` — EBSP/2.0 wire contract (framing, envelope, idempotency, message catalog, TLS primary / multicast advisory).
 3. OWASP **Authorization** Cheat Sheet — https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html
 4. OWASP **Session Management** Cheat Sheet — https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html
 5. OWASP **Password Storage** Cheat Sheet — https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html

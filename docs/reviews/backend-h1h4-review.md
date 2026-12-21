@@ -26,7 +26,7 @@ Reviewer tuân thủ nghiêm ngặt quyền hạn: chỉ đọc mã nguồn; ch�
 git rev-parse --short HEAD   -> 17ea534
 git status --short           -> M: DeliveryRepo.java, FanoutEngine.java, MessageRouter.java,
                                 WsConnection.java, ServerSecurityFixesTest.java,
-                                docs/BAO-CAO.md, 55 evidence XML, verify-summary.json
+                                docs/report/BAO-CAO.md, 55 evidence XML, verify-summary.json
                               ?? DeliveryRankGuardTest.java, DeliveryRankGuardTest.xml,
                                 docs/reviews/backend-depth-audit-fixes.md
 ```

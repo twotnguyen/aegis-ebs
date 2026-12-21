@@ -2,7 +2,7 @@
 
 **Hệ thống thông báo khẩn cấp cho tòa nhà văn phòng (Emergency Broadcast System)** — đồ án học phần **CMP180 · Lập trình mạng máy tính** (HUTECH).
 
-> 🌐 **Ngôn ngữ / Language:** **Tiếng Việt** (bản này) · [English](README.en.md) · [Hướng dẫn song ngữ](docs/I18N.md) · [Tất cả tài liệu Anh ngữ](docs/en/README.md)
+> 🌐 **Ngôn ngữ / Language:** **Tiếng Việt** (bản này) · [English](README.en.md) · [Hướng dẫn song ngữ](docs/design/I18N.md) · [Tất cả tài liệu Anh ngữ](docs/en/README.md)
 
 > ⚠️ **SIMULATION / TRAINING ONLY.** Đây là nguyên mẫu học thuật, **không** thay thế hệ thống báo cháy, phát thanh sơ tán hay thiết bị cảnh báo an toàn sinh mạng đã được chứng nhận. Không phát cảnh báo giả tới người không tham gia demo.
 
@@ -30,7 +30,7 @@ Một trung tâm chỉ huy phát cảnh báo khẩn cấp tới hàng trăm clie
 - **Ký số Ed25519 cho multicast:** mỗi `ALERT_HINT` được server ký, public key chỉ đến thiết bị qua TLS (`AUTH_RESULT`); client bỏ hint giả, bị sửa hoặc cũ hơn 30 giây trước khi SYNC.
 - **CAP 1.2 + Prometheus:** `http://localhost:9447/cap/active` (feed Atom) và `/cap/{id}.xml` xuất bản tin chuẩn OASIS CAP 1.2 (diễn tập = `Exercise`, validate bằng XSD chính thức); `/metrics` theo định dạng Prometheus, `/healthz` cho orchestrator.
 - **Chống dò mật khẩu:** token bucket theo IP cho các lần đăng nhập sai (10 lần rồi 1 lần/3 giây), kiểm tra trước Argon2id.
-- **Bản đồ học phần:** `docs/COURSE-MAP.md` đối chiếu Bài 1–9 và từng kỹ thuật ngoài giáo trình với class, test và lệnh demo.
+- **Bản đồ học phần:** `docs/report/COURSE-MAP.md` đối chiếu Bài 1–9 và từng kỹ thuật ngoài giáo trình với class, test và lệnh demo.
 - **Multicast lab:** so sánh TCP fanout vs multicast (đo thật: multicast giảm ~87.5% gói / ~97.8% byte trên link nguồn).
 
 ## 2. Kiến trúc
@@ -48,7 +48,7 @@ Modular monolith Java, 4 plane: **command** (dashboard/operator) · **delivery**
 | `aegis-network-lab` | UDP discovery + trust gate, multicast ALERT_HINT, benchmark TCP vs multicast | 41 |
 | `aegis-dashboard` | Web Vite + Three.js 3D twin, timeline/chaos/reports/funnel (Node) | 22 |
 
-**Tổng hiện tại: 407 test Java (0 failure/error) + 22 test dashboard = 429** (surefire XML + `node --test` sau lần verify cuối; bản evidence lưu trữ `docs/evidence/verify/` ghi 347 Java/20 dashboard của lần chạy cũ — xem `docs/BUILD.md`). Cổng: TLS `9443` · WS status `9444` · bridge Operator `9445` · RMI stats `9446` (loopback) · HTTP CAP/metrics `9447` · UDP discovery `9999` · multicast `239.10.10.10:9998` · Vite `5173`.
+**Tổng hiện tại: 407 test Java (0 failure/error) + 22 test dashboard = 429** (surefire XML + `node --test` sau lần verify cuối; bản evidence lưu trữ `docs/evidence/verify/` ghi 347 Java/20 dashboard của lần chạy cũ — xem `docs/guides/BUILD.md`). Cổng: TLS `9443` · WS status `9444` · bridge Operator `9445` · RMI stats `9446` (loopback) · HTTP CAP/metrics `9447` · UDP discovery `9999` · multicast `239.10.10.10:9998` · Vite `5173`.
 
 ## 3. Công nghệ
 
@@ -65,10 +65,15 @@ aegis-ebs/
 ├── aegis-dashboard/         # Node + Vite + Three.js (3D twin)
 ├── firmware/                # zone-beacon (ESP32-S3 thiết bị thật) + hw-test (bài thử lắp ráp)
 ├── scripts/                 # dev.sh, test.sh, initdb.sh, gen-server-cert.sh, demo-web.sh
-├── docs/                    # PROTOCOL, ARCHITECTURE, ERD, SECURITY, SLIDES, BUILD,
-│   ├── BAO-CAO.md           #   báo cáo theo mẫu HUTECH MauBCMH
-│   ├── TEST-PLAN.md  DEMO-RUNBOOK.md
-│   └── reviews/             # báo cáo peer-review độc lập từng module
+├── docs/                    # mục lục: docs/README.md
+│   ├── design/              #   kiến trúc, giao thức, ERD, bảo mật, hiệu năng, ADR
+│   ├── guides/              #   build, vận hành, kịch bản demo
+│   ├── report/              #   báo cáo (BAO-CAO), slide, hỏi đáp bảo vệ, kế hoạch test
+│   ├── hardware/            #   Zone Beacon ESP32-S3 + parts/ (linh kiện, nối dây, lắp ráp)
+│   ├── evidence/  reviews/  #   bằng chứng đo thật · peer-review từng module
+│   ├── course/              #   giáo trình CMP180/CMP381 và slide
+│   └── en/                  #   bản tiếng Anh các tài liệu chính
+├── certs/                   # chứng chỉ TLS demo sinh cục bộ (không commit)
 └── .github/workflows/ci.yml
 ```
 
@@ -86,7 +91,7 @@ Trên cmd/PowerShell gõ `run.cmd`. Wrapper gọi `scripts/demo-web.sh` nên kh�
 
 - Mở `http://localhost:5173` → tab **Operator** (tab thứ sáu; bridge HTTP `http://localhost:9445`).
 - **Fleet Start (20)** → **Publish FIRE_DRILL F05** (zone đỏ + ACK trên dashboard LIVE) → **Retry demo** (1 device im lặng, `FAILED` sau 3s/6s/12s) → **Cancel**.
-- `Ctrl+C` để dừng. Các lệnh thiết lập thủ công bên dưới chỉ cần khi muốn studio/chaos thật; chi tiết xem `docs/USER-GUIDE.md` mục 0.
+- `Ctrl+C` để dừng. Các lệnh thiết lập thủ công bên dưới chỉ cần khi muốn studio/chaos thật; chi tiết xem `docs/guides/USER-GUIDE.md` mục 0.
 
 ### Demo 2 máy (Mac làm server, PC làm client) trên cùng LAN
 
@@ -99,7 +104,7 @@ Lần đầu Windows hỏi tường lửa cho Java: chọn **Private network**. 
 
 ### Zone Beacon: thiết bị thật trên ESP32-S3
 
-Một board ESP32-S3 với màn hình cảm ứng, 3 LED, còi và 2 nút đóng vai client EBSP/2.0 trong một zone: cảnh báo đến qua TLS thì còi, LED và màn hình thể hiện theo mức ưu tiên cho tới khi có người xác nhận (nút hoặc chạm màn hình, gửi `ACK_USER`); giữ nút SOS 3 giây gửi `DEVICE_SOS`. Xác nhận lúc mất mạng được lưu lại và gửi bù khi nối lại. Sơ đồ chân, bảng hành vi, cách nạp firmware và kết quả thử thật: `docs/ZONE-BEACON.md`.
+Một board ESP32-S3 với màn hình cảm ứng, 3 LED, còi và 2 nút đóng vai client EBSP/2.0 trong một zone: cảnh báo đến qua TLS thì còi, LED và màn hình thể hiện theo mức ưu tiên cho tới khi có người xác nhận (nút hoặc chạm màn hình, gửi `ACK_USER`); giữ nút SOS 3 giây gửi `DEVICE_SOS`. Xác nhận lúc mất mạng được lưu lại và gửi bù khi nối lại. Sơ đồ chân, bảng hành vi, cách nạp firmware và kết quả thử thật: `docs/hardware/ZONE-BEACON.md`.
 
 ```bash
 cd firmware/zone-beacon
@@ -110,7 +115,7 @@ python -m platformio run -t upload --upload-port COM4  # cổng USB có nhãn CO
 
 ### Mô hình demo 3 vai trò
 
-Demo được chiếu bằng ba vai trò phân biệt (chi tiết: `docs/DEMO-3ROLES.md`):
+Demo được chiếu bằng ba vai trò phân biệt (chi tiết: `docs/guides/DEMO-3ROLES.md`):
 
 | Vai trò | Màn hình | Hành động trong demo |
 |---|---|---|
@@ -133,7 +138,7 @@ bash scripts/test.sh           # mvn test  (407 test Java)
 bash scripts/initdb.sh         # tạo aegis.db: 26 bảng, foreign_key_check sạch
 ```
 
-**Dữ liệu demo — 2 chế độ, KHÔNG trộn trên cùng 1 DB** (chi tiết: `docs/BUILD.md`):
+**Dữ liệu demo — 2 chế độ, KHÔNG trộn trên cùng 1 DB** (chi tiết: `docs/guides/BUILD.md`):
 - **Chế độ 1 — demo thật (khuyến nghị):** chỉ cần `initdb.sh` rồi chạy server. `ServerStore.seedWorld` tự nạp thế giới demo với hash Argon2id thật: building `AEGIS-BLD-A` (code A), 10 tầng × 4 zone × 12 device = **480 device** `DEV-A-F01-A-01`…`DEV-A-F10-D-12`. **Không** nạp `seed_demo.sql` vào DB này (seedWorld sẽ bỏ qua vì building đã tồn tại, và hash placeholder trong file sẽ chặn mọi đăng nhập).
 - **Chế độ 2 — dataset offline (xem ERD/SQL/dashboard mock):** dùng file DB riêng:
 ```bash
@@ -141,7 +146,7 @@ bash scripts/initdb.sh demo.db
 sqlite3 demo.db < aegis-persistence/src/main/resources/db/seed_demo.sql
 sqlite3 demo.db 'PRAGMA foreign_key_check;'   # phải sạch (không output)
 ```
-`seed_demo.sql` đã đồng bộ **đúng thế giới server** (cùng building/device code/user/grant) nhưng hash là PLACEHOLDER có chủ đích — muốn đăng nhập trên DB này phải thay hash bằng output PasswordHasher (recipe trong `docs/BUILD.md`).
+`seed_demo.sql` đã đồng bộ **đúng thế giới server** (cùng building/device code/user/grant) nhưng hash là PLACEHOLDER có chủ đích — muốn đăng nhập trên DB này phải thay hash bằng output PasswordHasher (recipe trong `docs/guides/BUILD.md`).
 
 ### Chứng chỉ TLS demo (self-signed, LAB ONLY)
 ```bash
@@ -189,7 +194,7 @@ mvn -pl aegis-simulator org.codehaus.mojo:exec-maven-plugin:3.2.0:exec \
 > server chỉ xác thực device đã có trong bảng `devices` (không auto-enroll). Fleet `SIM-DEV-*`
 > KHÔNG nằm trong server seed → chạy ngay sẽ bị `auth rejections (permanent)`.
 > Đăng ký fleet bằng hash Argon2id của `device-demo-secret` — recipe đã kiểm chứng
-> (jshell + SQL, kết quả nối tiếp 2/2 thành công) trong `docs/BUILD.md` mục "Simulator fleet".
+> (jshell + SQL, kết quả nối tiếp 2/2 thành công) trong `docs/guides/BUILD.md` mục "Simulator fleet".
 
 ### Chạy dashboard 3D
 ```bash
@@ -207,7 +212,7 @@ mvn -q -pl aegis-network-lab compile exec:java \
 ## 6. Kiểm thử & bằng chứng
 
 - `mvn verify` chạy toàn reactor; số liệu chính xác từ `target/surefire-reports/*.xml`.
-- Test plan: `docs/TEST-PLAN.md` (30 acceptance + 16 chaos scenario C01–C16).
+- Test plan: `docs/report/TEST-PLAN.md` (30 acceptance + 16 chaos scenario C01–C16).
 - Peer-review độc lập từng module: `docs/reviews/` (verdict + issues + khuyến nghị).
 - Metrics đo thật (server monotonic p50/p95/p99, tách timeout); benchmark multicast đo thật 2026-11-21 (8 subscriber × 200 message, macOS loopback): **−87.5% số lượt ghi/gói datagram ở phía publisher / −97.8% byte ở link nguồn** — đây là số liệu application-level (hint chỉ chứa metadata, chưa tính TLS fetch), không phải pcap — `target/lab-report/fanout-report.{json,md}`.
 - Bằng chứng đo đạc lưu tại `docs/evidence/`: `verify/` (bản lưu trữ 347 test Java / 52 XML của lần chạy cũ; số hiện tại xem bảng §2), `benchmark/` (100 client), `chaos/` (5 preset C01–C05 + runs), `dashboard/` (ảnh LIVE + `web-only-demo-live.png` và metadata luồng demo 100% trên web), `fresh-install/fresh-1795688539/` (T-30: clone→ready 451 s), `simulator/sim150-1795689017/` (fleet 150, seed 42), `video/aegis-ebs-demo.mp4` (video thuyết trình 12 phút, 720,05 s). Mỗi bộ kèm runId/commit SHA/máy đo; `scripts/make-demo-video.py` tái tạo video từ evidence thật.
@@ -216,28 +221,28 @@ mvn -q -pl aegis-network-lab compile exec:java \
 
 ## 7. Bảo mật (demo)
 
-TLS self-signed + pinned truststore (không trust-all); RBAC scope kiểm ở server; Argon2id; frame giới hạn 64 KiB; bounded writer queue 256 + slow-client eviction; requestId idempotency; audit append-only; không log secret; hint multicast ký Ed25519; `RATE_LIMITED` theo IP cho đăng nhập sai; lệnh duyệt/thu hồi grant do server thực thi; deserialize Java có filter (Bài 6/9). **Giới hạn:** chứng chỉ tự ký (không phải CA công cộng), mật khẩu demo công khai, single-node (không HA). Chi tiết: `docs/SECURITY.md` (threat model + RBAC matrix + OWASP checklist).
+TLS self-signed + pinned truststore (không trust-all); RBAC scope kiểm ở server; Argon2id; frame giới hạn 64 KiB; bounded writer queue 256 + slow-client eviction; requestId idempotency; audit append-only; không log secret; hint multicast ký Ed25519; `RATE_LIMITED` theo IP cho đăng nhập sai; lệnh duyệt/thu hồi grant do server thực thi; deserialize Java có filter (Bài 6/9). **Giới hạn:** chứng chỉ tự ký (không phải CA công cộng), mật khẩu demo công khai, single-node (không HA). Chi tiết: `docs/design/SECURITY.md` (threat model + RBAC matrix + OWASP checklist).
 
 ## 8. Tài liệu
 
 | File | Nội dung |
 |---|---|
-| `docs/COURSE-MAP.md` | **Bản đồ học phần**: Bài 1–9 + kỹ thuật ngoài giáo trình → class → test → demo |
-| `docs/DEFENSE-QA.md` | Câu hỏi bảo vệ kèm trả lời bám mã nguồn (Q1–Q26) |
-| `docs/PROTOCOL.md` | EBSP/2.0 wire contract (framing, envelope, message catalog, ACK/retry) |
-| `docs/ARCHITECTURE.md` | Sơ đồ 4 plane + deployment + concurrency (mermaid) |
-| `docs/ERD.md` | ERD 26 bảng + 36 quan hệ FK |
-| `docs/SECURITY.md` | Threat model, controls, RBAC matrix, truststore guide, OWASP |
-| `docs/BAO-CAO.md` | Báo cáo đồ án theo mẫu HUTECH MauBCMH (4 chương) |
-| `docs/SLIDES.md` | Dàn ý slide bảo vệ 12 phút + Q&A |
-| `docs/BUILD.md` | Build tái lập, fresh-install <30 phút |
-| `docs/DEMO-RUNBOOK.md` | Kịch bản demo 12 phút |
-| `docs/giao-trinh/` | Giáo trình CMP180 (PDF + bản văn bản + ảnh), slide Bài 1–4, giáo trình CMP381, mục lục tra cứu và ghi chú Bài 1–4, dùng đối chiếu với `COURSE-MAP.md` |
-| `docs/linh-kien/` | Phần cứng Zone Beacon: danh mục linh kiện + link mua, sơ đồ nối chân, hướng dẫn lắp breadboard từng bước (`huong-dan-lap-rap.html`) |
-| `docs/ZONE-BEACON.md` | Thiết bị thật ESP32-S3: linh kiện, sơ đồ chân, hành vi theo mức ưu tiên, nạp firmware, kết quả thử |
-| `docs/DEMO-3ROLES.md` | Mô hình demo 3 vai trò (3D twin / zone client JavaFX / admin console) + luồng 5 bước + Tailscale |
+| `docs/report/COURSE-MAP.md` | **Bản đồ học phần**: Bài 1–9 + kỹ thuật ngoài giáo trình → class → test → demo |
+| `docs/report/DEFENSE-QA.md` | Câu hỏi bảo vệ kèm trả lời bám mã nguồn (Q1–Q26) |
+| `docs/design/PROTOCOL.md` | EBSP/2.0 wire contract (framing, envelope, message catalog, ACK/retry) |
+| `docs/design/ARCHITECTURE.md` | Sơ đồ 4 plane + deployment + concurrency (mermaid) |
+| `docs/design/ERD.md` | ERD 26 bảng + 36 quan hệ FK |
+| `docs/design/SECURITY.md` | Threat model, controls, RBAC matrix, truststore guide, OWASP |
+| `docs/report/BAO-CAO.md` | Báo cáo đồ án theo mẫu HUTECH MauBCMH (4 chương) |
+| `docs/report/SLIDES.md` | Dàn ý slide bảo vệ 12 phút + Q&A |
+| `docs/guides/BUILD.md` | Build tái lập, fresh-install <30 phút |
+| `docs/guides/DEMO-RUNBOOK.md` | Kịch bản demo 12 phút |
+| `docs/course/` | Giáo trình CMP180 (PDF + bản văn bản + ảnh), slide Bài 1–4, giáo trình CMP381, mục lục tra cứu và ghi chú Bài 1–4, dùng đối chiếu với `COURSE-MAP.md` |
+| `docs/hardware/parts/` | Phần cứng Zone Beacon: danh mục linh kiện + link mua, sơ đồ nối chân, hướng dẫn lắp breadboard từng bước (`huong-dan-lap-rap.html`) |
+| `docs/hardware/ZONE-BEACON.md` | Thiết bị thật ESP32-S3: linh kiện, sơ đồ chân, hành vi theo mức ưu tiên, nạp firmware, kết quả thử |
+| `docs/guides/DEMO-3ROLES.md` | Mô hình demo 3 vai trò (3D twin / zone client JavaFX / admin console) + luồng 5 bước + Tailscale |
 | `Agents.md` | Quy trình điều phối đa agent + peer-review đã dùng để xây dự án |
 
 ## 9. Học thuật
 
-Đồ án CMP180 — Lập trình mạng máy tính, HUTECH. GVHD: ThS. Nguyễn Văn Cẩn. Năm học 2025–2026. Tham khảo: giáo trình CMP180 (Bài 1–9), OASIS CAP 1.2, RFC 8032 (Ed25519), RFC 8085, OWASP, SQLite WAL, Three.js. Xem `docs/BAO-CAO.md` mục Tài liệu tham khảo.
+Đồ án CMP180 — Lập trình mạng máy tính, HUTECH. GVHD: ThS. Nguyễn Văn Cẩn. Năm học 2025–2026. Tham khảo: giáo trình CMP180 (Bài 1–9), OASIS CAP 1.2, RFC 8032 (Ed25519), RFC 8085, OWASP, SQLite WAL, Three.js. Xem `docs/report/BAO-CAO.md` mục Tài liệu tham khảo.

@@ -1,8 +1,8 @@
-Language: English | Vietnamese original: docs/BAO-CAO.md
+Language: English | Vietnamese original: docs/report/BAO-CAO.md
 
 # Condensed English summary — CMP180 Capstone Project Report: AEGIS Emergency Broadcast System
 
-**Condensed English summary, not a full translation; authoritative full report is docs/BAO-CAO.md (Vietnamese).**
+**Condensed English summary, not a full translation; authoritative full report is docs/report/BAO-CAO.md (Vietnamese).**
 
 Course: CMP180 — Computer Network Programming, HUTECH. Advisor: Nguyen Van Can (ThS.). Group: AEGIS-EBS. Members / student IDs: Nguyen Ngoc Tinh – 2380614851; Bui Thanh Long An – 2380600103; Nguyen Hoang Tung – 2380602485; Vo Thanh Dong – 2380600518. Class/Cohort: SE 2023–2027. Academic year 2025–2026.
 > SIMULATION/TRAINING — does not replace certified fire alarm/evacuation systems.
@@ -40,10 +40,10 @@ Four planes (command, delivery, persistence/observability, discovery/experiment)
 ### 3.3 Implementation
 Java 24 (Maven 3.10), sqlite-jdbc, Jackson, Argon2id, JavaFX 24, Three.js + Vite (Node 26), JUnit 5. Demo world: building `AEGIS-BLD-A`, 10 floors x 4 zones x 12 devices = 480 devices `DEV-A-F01-A-01`…`DEV-A-F10-D-12`; ports TLS 9443 / WS 9444 / Operator bridge 9445 / RMI stats 9446 (loopback) / HTTP CAP+metrics 9447 / UDP discovery 9999 / multicast 239.10.10.10:9998 / Vite 5173. The 3D twin is assembled from **12 real modules** (structure, facade, interior, safety, environment, lighting, statusViz, camera, HUD, and related modules); the enlarged footprint is **72x50 m (3.600 m², 2.73x the 44x30 m version)**, making the 4 zones per floor legible. Context instances fell 2.738→275 and triangles 55.060→5.730 (≈90%); frustum-fit of 8 corners keeps the whole tower in view. Latest LIVE evidence: `docs/evidence/dashboard/twin-enlarged-live.png` + `twin-enlarged-meta.json` (241.336 triangles, 230 InstancedMesh / 14.491 instances, `moduleErrors=[]`, fleet 20). FPS was not measured because browser tabs are throttled — no frame-rate claim.
 
-**Additions (2026-12):** Lesson 7/8 channels on the main path (UDP discovery `--host auto`; one Ed25519-signed multicast `ALERT_HINT` per publish/update that wakes clients to SYNC over TLS); Lesson 6 `AlertArchive` (`ObjectOutputStream` + `ObjectInputFilter`); Lesson 9 read-only RMI `EbsStatsService`; server-side `ADMIN_GRANT_APPROVE/REVOKE`; per-IP `RATE_LIMITED` on failed logins; CAP 1.2/Atom export and Prometheus `/metrics` + `/healthz` on HTTP 9447. Lesson-by-lesson mapping: `docs/COURSE-MAP.md`.
+**Additions (2026-12):** Lesson 7/8 channels on the main path (UDP discovery `--host auto`; one Ed25519-signed multicast `ALERT_HINT` per publish/update that wakes clients to SYNC over TLS); Lesson 6 `AlertArchive` (`ObjectOutputStream` + `ObjectInputFilter`); Lesson 9 read-only RMI `EbsStatsService`; server-side `ADMIN_GRANT_APPROVE/REVOKE`; per-IP `RATE_LIMITED` on failed logins; CAP 1.2/Atom export and Prometheus `/metrics` + `/healthz` on HTTP 9447. Lesson-by-lesson mapping: `docs/report/COURSE-MAP.md`.
 
 ### 3.4 Build and run
-`./scripts/dev.sh`, `./scripts/test.sh`, `./scripts/initdb.sh`, `./scripts/gen-server-cert.sh`, `bash scripts/demo-web.sh`; fresh-install budget < 30 minutes; full commands in `docs/BUILD.md` and `docs/USER-GUIDE.md`.
+`./scripts/dev.sh`, `./scripts/test.sh`, `./scripts/initdb.sh`, `./scripts/gen-server-cert.sh`, `bash scripts/demo-web.sh`; fresh-install budget < 30 minutes; full commands in `docs/guides/BUILD.md` and `docs/guides/USER-GUIDE.md`.
 
 ### 3.5 Testing and experimental results
 - **Test inventory:** latest local reactor verify (2026-12-01, `docs/evidence/verify/verify-2026-12-01.log`): **407 Java tests (0 failures/errors) + 22 dashboard tests** (16 logic + 6 i18n); archived official run `verify-347-h1h4` on Apple M3 Pro (2026-11-21) recorded 347 Java + 14 dashboard. Per current module: protocol 57, core 76, persistence 59, server 96, client 56, simulator 20, network-lab 43 = 407. Offline script tests: 19 (`test-task2.py` 9 + `test-admin-bridge.py` 10). Historical baseline: 338 Java / 14 dashboard.
@@ -82,4 +82,4 @@ All ten objectives were built and functionally verified with real evidence (`ver
 Within the verified lab scope, the project delivers a complete Java client–server system using the nine CMP180 lessons plus modern practices [2]–[7], with a reliable core whose guarantees are backed by real measurements rather than claims. Outstanding extended measurements and group identity details do not change the conclusion about the verified core, but limit the scope of the claims.
 
 ## References and authoritative source
-The full Vietnamese report `docs/BAO-CAO.md` is authoritative for the complete bibliography [1]–[7], all tables/figures, code excerpts and the exact wording of every claim. This summary preserves the four-chapter structure, conclusions, limitations and the measured figures (archived run: 347 Java tests; current local verify: 361 Java tests (1 skipped) + 22 dashboard; 773/1307/1334 ms, chaos C01–C05, 12-module 3D twin, 72x50 m) without inventing any measurement.
+The full Vietnamese report `docs/report/BAO-CAO.md` is authoritative for the complete bibliography [1]–[7], all tables/figures, code excerpts and the exact wording of every claim. This summary preserves the four-chapter structure, conclusions, limitations and the measured figures (archived run: 347 Java tests; current local verify: 361 Java tests (1 skipped) + 22 dashboard; 773/1307/1334 ms, chaos C01–C05, 12-module 3D twin, 72x50 m) without inventing any measurement.

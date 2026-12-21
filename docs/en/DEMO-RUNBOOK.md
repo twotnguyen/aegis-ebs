@@ -1,4 +1,4 @@
-Language: English | Vietnamese original: docs/DEMO-RUNBOOK.md
+Language: English | Vietnamese original: docs/guides/DEMO-RUNBOOK.md
 
 # DEMO RUNBOOK — 12 minutes (blueprint §14)
 Preparation: 2-machine LAN Win+Mac (real multicast); or 1 machine + simulator (unicast fallback). Label everything SIMULATION.
@@ -12,5 +12,5 @@ Preparation: 2-machine LAN Win+Mac (real multicast); or 1 machine + simulator (u
 8:15 Server restart: recover deliveries from DB; no exactly-once claim.
 9:15 LAN lab + external standards: compare reliable TCP vs multicast hint; open `http://localhost:9447/cap/active` (CAP 1.2 `Exercise`) and `/metrics`; `./run rmi` (Lesson 9).
 10:15 Results: p50/p95/p99, retries, throughput, CPU (real numbers).
-11:15 Technical summary: identify Socket/Stream/Thread/UDP/Multicast/Serialization/RMI in CMP180 (`docs/COURSE-MAP.md`) + disclaimer.
+11:15 Technical summary: identify Socket/Stream/Thread/UDP/Multicast/Serialization/RMI in CMP180 (`docs/report/COURSE-MAP.md`) + disclaimer.
 Fallback: video recorded from a real run + deterministic simulator if the venue network blocks multicast.
