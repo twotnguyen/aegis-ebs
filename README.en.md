@@ -63,6 +63,7 @@ aegis-ebs/
 ├── aegis-protocol/  aegis-core/  aegis-persistence/  aegis-server/
 ├── aegis-client/    aegis-simulator/  aegis-network-lab/
 ├── aegis-dashboard/         # Node + Vite + Three.js (3D twin)
+├── firmware/                # zone-beacon (real ESP32-S3 device) + hw-test (bring-up tests)
 ├── scripts/                 # dev.sh, test.sh, initdb.sh, gen-server-cert.sh, demo-web.sh
 ├── docs/                    # PROTOCOL, ARCHITECTURE, ERD, SECURITY, SLIDES, BUILD,
 │   ├── BAO-CAO.md           #   report in the HUTECH MauBCMH template
@@ -95,6 +96,17 @@ On cmd/PowerShell type `run.cmd`. The wrapper calls `scripts/demo-web.sh`, so th
 4. Publish on the dashboard. The popup appears (press **Acknowledge** right on it to send `ACK_USER`) and the **Fast channel** line on the PC increments `signed hints`. `SYNC woken` usually stays at 0 because the TLS push arrives before the hint; it only grows when a push is delayed or lost, which is the multicast wake-up's job.
 
 On first run Windows asks for a Java firewall rule: choose **Private network**. If the Wi-Fi blocks multicast or broadcast, use `run.cmd client DEV-A-F05-B-01 <Mac-IP>`; alerts still arrive via TLS push. Disable the two UDP channels on the server with `--no-multicast` / `--no-discovery`; force a NIC with `--multicast-if en0`.
+
+### Zone Beacon: a real ESP32-S3 device
+
+An ESP32-S3 board with a touch screen, 3 LEDs, a buzzer and 2 buttons acts as an EBSP/2.0 client for one zone: alerts arrive over pinned TLS and the buzzer, LEDs and screen present them by priority until a human acknowledges (button or touching the screen, sending `ACK_USER`); holding the SOS button for 3 s sends `DEVICE_SOS`. An acknowledgement made while offline is kept and sent after reconnect. Pin map, behaviour table, flashing steps and real test results: `docs/ZONE-BEACON.md` (Vietnamese).
+
+```bash
+cd firmware/zone-beacon
+cp include/secrets.example.h include/secrets.h        # fill in 2.4 GHz WiFi + device code
+python tools/gen_server_cert_h.py ../../certs/aegis-server.crt
+python -m platformio run -t upload --upload-port COM4  # the USB port labelled COM
+```
 
 ### Three-role demo model
 
@@ -220,6 +232,7 @@ Self-signed TLS + pinned truststore (no trust-all); server-side scoped RBAC; Arg
 | `docs/SLIDES.md` | 12-minute defense slide outline + Q&A |
 | `docs/BUILD.md` | Reproducible build, fresh install < 30 minutes |
 | `docs/DEMO-RUNBOOK.md` | 12-minute demo script |
+| `docs/ZONE-BEACON.md` | Real ESP32-S3 device: parts, pin map, behaviour per priority, flashing, hardware test results (Vietnamese) |
 | `docs/en/DEMO-3ROLES.md` | Three-role demo model (3D twin / JavaFX zone client / admin console) + 5-step flow + Tailscale |
 | `Agents.md` | Multi-agent orchestration + peer-review process used to build the project |
 

@@ -63,6 +63,7 @@ aegis-ebs/
 ├── aegis-protocol/  aegis-core/  aegis-persistence/  aegis-server/
 ├── aegis-client/    aegis-simulator/  aegis-network-lab/
 ├── aegis-dashboard/         # Node + Vite + Three.js (3D twin)
+├── firmware/                # zone-beacon (ESP32-S3 thiết bị thật) + hw-test (bài thử lắp ráp)
 ├── scripts/                 # dev.sh, test.sh, initdb.sh, gen-server-cert.sh, demo-web.sh
 ├── docs/                    # PROTOCOL, ARCHITECTURE, ERD, SECURITY, SLIDES, BUILD,
 │   ├── BAO-CAO.md           #   báo cáo theo mẫu HUTECH MauBCMH
@@ -95,6 +96,17 @@ Trên cmd/PowerShell gõ `run.cmd`. Wrapper gọi `scripts/demo-web.sh` nên kh�
 4. Publish trên dashboard. Popup hiện ra (bấm **Acknowledge** ngay trên popup để gửi `ACK_USER`), dòng **Fast channel** trên PC tăng `signed hints`. `SYNC woken` thường đứng ở 0 vì TLS push tới trước hint; nó chỉ tăng khi push bị trễ hoặc mất, đúng vai trò "đánh thức" của multicast.
 
 Lần đầu Windows hỏi tường lửa cho Java: chọn **Private network**. Wi-Fi chặn multicast hoặc broadcast thì dùng `run.cmd client DEV-A-F05-B-01 <IP-Mac>`; cảnh báo vẫn đến qua TLS push. Tắt hai kênh UDP ở server: `--no-multicast` / `--no-discovery`; ép NIC: `--multicast-if en0`.
+
+### Zone Beacon: thiết bị thật trên ESP32-S3
+
+Một board ESP32-S3 với màn hình cảm ứng, 3 LED, còi và 2 nút đóng vai client EBSP/2.0 trong một zone: cảnh báo đến qua TLS thì còi, LED và màn hình thể hiện theo mức ưu tiên cho tới khi có người xác nhận (nút hoặc chạm màn hình, gửi `ACK_USER`); giữ nút SOS 3 giây gửi `DEVICE_SOS`. Xác nhận lúc mất mạng được lưu lại và gửi bù khi nối lại. Sơ đồ chân, bảng hành vi, cách nạp firmware và kết quả thử thật: `docs/ZONE-BEACON.md`.
+
+```bash
+cd firmware/zone-beacon
+cp include/secrets.example.h include/secrets.h        # điền WiFi 2,4 GHz + mã thiết bị
+python tools/gen_server_cert_h.py ../../certs/aegis-server.crt
+python -m platformio run -t upload --upload-port COM4  # cổng USB có nhãn COM
+```
 
 ### Mô hình demo 3 vai trò
 
@@ -220,6 +232,7 @@ TLS self-signed + pinned truststore (không trust-all); RBAC scope kiểm ở se
 | `docs/SLIDES.md` | Dàn ý slide bảo vệ 12 phút + Q&A |
 | `docs/BUILD.md` | Build tái lập, fresh-install <30 phút |
 | `docs/DEMO-RUNBOOK.md` | Kịch bản demo 12 phút |
+| `docs/ZONE-BEACON.md` | Thiết bị thật ESP32-S3: linh kiện, sơ đồ chân, hành vi theo mức ưu tiên, nạp firmware, kết quả thử |
 | `docs/DEMO-3ROLES.md` | Mô hình demo 3 vai trò (3D twin / zone client JavaFX / admin console) + luồng 5 bước + Tailscale |
 | `Agents.md` | Quy trình điều phối đa agent + peer-review đã dùng để xây dự án |
 

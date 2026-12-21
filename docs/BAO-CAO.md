@@ -42,7 +42,7 @@ Khung mục lục tĩnh của báo cáo:
 - CHƯƠNG 3. KẾT QUẢ THỰC NGHIỆM
   - 3.1 Yêu cầu hệ thống (3.1.1 Yêu cầu chức năng; 3.1.2 Yêu cầu phi chức năng)
   - 3.2 Phân tích và thiết kế (3.2.1 Kiến trúc bốn mặt phẳng; 3.2.2 Thiết kế lớp và mô hình đồng thời; 3.2.3 ERD 26 bảng; 3.2.4 Giao thức EBSP/2.0; 3.2.5 Máy trạng thái incident/alert/delivery; 3.2.6 Quan sát và dashboard)
-  - 3.3 Cài đặt (3.3.1 Môi trường; 3.3.2 Cấu trúc thư mục; 3.3.3 Mã nguồn tiêu biểu; 3.3.4 Dashboard digital twin)
+  - 3.3 Cài đặt (3.3.1 Môi trường; 3.3.2 Cấu trúc thư mục; 3.3.3 Mã nguồn tiêu biểu; 3.3.4 Dashboard digital twin; 3.3.5 Thiết bị Zone Beacon trên ESP32-S3)
   - 3.4 Hướng dẫn biên dịch và chạy
   - 3.5 Kiểm thử và kết quả thực nghiệm (3.5.1 Kiểm kê test; 3.5.2 Acceptance T-01…T-30; 3.5.3 Peer-review; 3.5.4 Chaos C01…C16; 3.5.5 Tải 100 client; 3.5.6 Benchmark fanout; 3.5.7 Dashboard; 3.5.8 Tổng hợp bằng chứng)
   - 3.6 Ưu điểm và hạn chế
@@ -1145,6 +1145,27 @@ UPDATE ràng buộc đủ bộ khóa sở hữu `(id, device_id, alert_id, revis
 #### 3.3.4 Dashboard digital twin
 
 Dashboard là ứng dụng web độc lập (Vite 8 + Three.js 0.187 [7]), không mở backend riêng: `src/data.js` giữ hợp đồng `status/1` và quy tắc severity chuẩn tắc (phản chiếu `ZoneStatus.deriveSeverity` của server), `src/ws.js` quản lý kết nối WebSocket với backoff reconnect 1s → 15s + jitter và chế độ MOCK sau 3 lần kết nối thất bại (badge `MOCK FEED`, tự chuyển về LIVE khi nối lại server); `src/three/` dựng tòa nhà 10 tầng × 4 zone bằng Three.js, tô màu zone theo severity và trạng thái thiết bị/phân phối; `src/funnel.js` đếm targeted/written/received/user-ack từ bản ghi delivery thật (không double-count sau retry); `src/replay.js` phát lại timeline incident chỉ đọc; `src/chaos.js` cung cấp ba lệnh chaos trên mock feed (DROP_ACK, DELAY_ACK, DISCONNECT) phục vụ trình diễn khi chưa có server thật; `src/reports.js` xuất báo cáo/CSV; `src/events.js` quản lý event store có seq và giới hạn kích thước. Kiểm chứng logic bằng `node --test test/logic.test.js` (14 test, mục 3.5.1); build production bằng `npm run build` ra `dist/`.
+
+#### 3.3.5 Thiết bị Zone Beacon trên ESP32-S3
+
+Ngoài client JavaFX, đồ án có một client **phần cứng thật** để cảnh báo đến được người trong zone bằng đèn, còi và màn hình. Thiết bị dùng vi điều khiển ESP32-S3 (WiFi, 16 MB flash) chạy firmware C++ (Arduino/PlatformIO, `firmware/zone-beacon`), tự cài đặt phía client của EBSP/2.0 trên `NetworkClientSecure`: tìm server bằng UDP broadcast `DISCOVER_EBS` (cổng 9999), bắt tay TLS với chứng chỉ server được nhúng làm trust anchor duy nhất (không bao giờ hạ xuống kết nối không xác thực), đăng nhập `AUTH_DEVICE`, gửi heartbeat và xử lý `ALERT_PUSH`/`CANCEL_PUSH` và `SYNC_RESULT`. Thiết bị tuân theo cùng nguyên tắc durable-first như `AlertClientEngine`: cảnh báo được ghi vào NVS flash **trước** khi gửi `ACK_RECEIVED`; `ACK_USER` do người bấm nút được lưu bền vững trước rồi mới gửi, và được gửi lại sau khi nối lại cho tới khi server trả `COMMAND_RESULT` thành công. Kết nối lỗi được thử lại theo backoff lũy tiến có jitter ±25%, và sau 3 lần thất bại liên tiếp thiết bị tìm lại server (phòng khi server đổi địa chỉ).
+
+**Bảng 3.x. Linh kiện và chân nối của Zone Beacon**
+
+| Thiết bị | Chân ESP32-S3 | Vai trò |
+|---|---|---|
+| LED đỏ / vàng / xanh (mỗi LED qua 220 Ω) | GPIO 4 / 5 / 6 | Mức ưu tiên và trạng thái mạng |
+| Nút XÁC NHẬN | GPIO 7 | `ACK_USER` |
+| Nút SOS | GPIO 18 | Giữ 3 giây gửi `DEVICE_SOS` |
+| Còi chủ động 2316, đóng ngắt bằng S8050 qua 1 kΩ | GPIO 15 | Âm báo theo mức ưu tiên |
+| Màn hình TFT ILI9341 240×320 (SPI) | CS 10, DC 9, RST 8, SCK 12, MOSI 11, MISO 13 | Hiển thị nội dung cảnh báo |
+| Cảm ứng điện trở XPT2046 (chung bus SPI) | CS 16, IRQ 17 | Nút xác nhận trên màn hình |
+
+**Thể hiện cảnh báo.** Thiết bị luôn hiển thị một cảnh báo: cảnh báo chưa xác nhận trước, trong nhóm đó mức ưu tiên cao hơn trước. CRITICAL làm LED đỏ nháy nhanh và còi kêu 5 tiếng ngắn lặp mỗi 3 giây; EMERGENCY: đỏ nháy, 3 tiếng; WARNING: vàng nháy, 2 tiếng chậm lặp mỗi 8 giây; INFO: vàng nháy chậm, một tiếng không lặp. Còi im ngay khi có xác nhận; sau đó đèn mức tương ứng sáng đứng cho tới khi cảnh báo bị hủy hoặc hết hạn. Font của màn hình không có dấu tiếng Việt nên tiêu đề và hướng dẫn được bỏ dấu khi vẽ; dữ liệu gốc trong inbox giữ nguyên.
+
+**Kết quả thử trên thiết bị thật (22/12/2026).** Với server `./run` chạy trên máy phát triển và board ở zone F05-A: cảnh báo CRITICAL mô phỏng tới đúng board (server báo `deliveryCount` 12 cho cả zone), còi, LED và màn hình hoạt động đúng; xác nhận bằng nút cứng và bằng chạm màn hình đều được server ghi nhận (`aegis_ack_received_total` và `aegis_ack_user_total` tăng, bảng `device_acks` có bản ghi `RECEIVED` và `USER`); giữ nút SOS 3 giây khiến server ghi `SOS from device … floor 5 zone F05-A` và board hiển thị "DA GUI SOS"; hủy cảnh báo làm board chuyển về cảnh báo còn hiệu lực kế tiếp rồi về màn hình chờ. **Kịch bản mất kết nối:** tắt tiến trình server khi cảnh báo WARNING chưa được xác nhận, người dùng bấm xác nhận lúc server tắt (board vẫn hiện cảnh báo và ghi nhận), bật lại server: board tự tìm lại server, nối TLS và gửi `ACK_USER`; cơ sở dữ liệu có đúng một bản ghi `USER` cho thiết bị, trạng thái giao nhận `ACKNOWLEDGED`. Các thiết bị còn lại của zone là thiết bị mô phỏng nên ở trạng thái `FAILED`, đúng kỳ vọng.
+
+**Hạn chế.** Chân 5V của board không ra điện khi cấp nguồn qua cổng COM (đã dò bằng LED thử) nên còi được cấp từ chân 3V3 (chạy được, tiếng nhỏ hơn); thiết bị cần hiệu chỉnh cảm ứng một lần; mã thiết bị và chứng chỉ được nhúng lúc biên dịch nên chưa có cấp phát hàng loạt. Chi tiết, sơ đồ nối dây và hướng dẫn nạp firmware: `docs/ZONE-BEACON.md`.
 
 ### 3.4 Hướng dẫn biên dịch và chạy
 
