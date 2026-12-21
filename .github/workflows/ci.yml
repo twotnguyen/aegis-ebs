@@ -1,4 +1,5 @@
-# AEGIS-EBS CI — full Maven reactor verify (all module tests) + dashboard build.
+# AEGIS-EBS CI — full Maven reactor verify (all module tests) + dashboard build,
+# plus a compile-only build of the ESP32-S3 firmware (zone-beacon + hw-test).
 # Local equivalent: see docs/guides/BUILD.md. Fresh-install budget: NFR-015 (<30 min),
 # enforced here via timeout-minutes: 30.
 name: CI
@@ -77,3 +78,49 @@ jobs:
           path: '**/target/surefire-reports/*.xml'
           if-no-files-found: ignore
           retention-days: 7
+
+  firmware-build:
+    name: ESP32-S3 firmware build (PlatformIO)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # keytool (from the JDK) generates the demo TLS certificate the firmware pins.
+      - name: Set up JDK 24 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '24'
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Cache PlatformIO packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-${{ hashFiles('firmware/*/platformio.ini') }}
+
+      - name: Install PlatformIO
+        run: python -m pip install platformio
+
+      # secrets.h (Wi-Fi + device identity) and server_cert.h are git-ignored, so a clean
+      # checkout has neither. The example secrets are enough to compile; nothing is flashed.
+      - name: Prepare firmware inputs
+        run: |
+          bash scripts/gen-server-cert.sh
+          cp firmware/zone-beacon/include/secrets.example.h firmware/zone-beacon/include/secrets.h
+          python firmware/zone-beacon/tools/gen_server_cert_h.py certs/aegis-server.crt
+
+      - name: Build zone-beacon firmware
+        working-directory: firmware/zone-beacon
+        run: python -m platformio run
+
+      # Builds every env: buoc4-led, buoc5-nut, buoc6-coi, buoc7-man-hinh, tong-hop.
+      - name: Build hw-test bring-up firmware
+        working-directory: firmware/hw-test
+        run: python -m platformio run
