@@ -4,6 +4,10 @@
 
 The Zone Beacon is a real device placed in a building zone. It is an EBSP/2.0 client running on an ESP32-S3 microcontroller and speaks the same protocol as `aegis-client` (JavaFX): it finds the server over UDP, does a TLS handshake with a pinned certificate, logs in with `AUTH_DEVICE`, receives `ALERT_PUSH`, commits the alert to flash **before** sending `ACK_RECEIVED`, and sends `ACK_USER` when a person presses a button. Unlike the JavaFX client it presents alerts with lights, a buzzer and a screen, and has a physical SOS button.
 
+**Preview without the board:** open [`zone-beacon-simulator.html`](../hardware/zone-beacon-simulator.html) in a browser (an illustration, not a photo of the real device). It uses the same display, LED and buzzer logic as the firmware: try every priority, acknowledge by button or touch, hold SOS for 3 s, drop the network and watch the resend.
+
+![Zone Beacon simulator](../hardware/zone-beacon-simulator.png)
+
 Source: `firmware/zone-beacon/` (main firmware), `firmware/hw-test/` (step-by-step assembly tests).
 
 This is the English edition of [`docs/hardware/ZONE-BEACON.md`](../hardware/ZONE-BEACON.md) (Vietnamese is authoritative). The assembly guide and parts notes under `docs/hardware/parts/` are Vietnamese only.

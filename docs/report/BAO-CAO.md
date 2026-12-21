@@ -152,6 +152,7 @@ Khung mục lục tĩnh của báo cáo:
 - Hình 3.6. Máy trạng thái delivery
 - Hình 3.7. Tuần tự publish → fanout → ACK → retry → recovery
 - Hình 3.8. Ảnh dashboard 3D nghiệm thu (LIVE thật, `docs/evidence/dashboard/twin-live-overview.png`)
+- Hình 3.9. Mô phỏng giao diện thiết bị Zone Beacon bằng HTML (hình minh họa, không phải ảnh thiết bị thật)
 
 ## CHƯƠNG 1. TỔNG QUAN
 
@@ -1150,6 +1151,10 @@ Dashboard là ứng dụng web độc lập (Vite 8 + Three.js 0.187 [7]), khôn
 #### 3.3.5 Thiết bị Zone Beacon trên ESP32-S3
 
 Ngoài client JavaFX, đồ án có một client **phần cứng thật** để cảnh báo đến được người trong zone bằng đèn, còi và màn hình. Thiết bị dùng vi điều khiển ESP32-S3 (WiFi, 16 MB flash) chạy firmware C++ (Arduino/PlatformIO, `firmware/zone-beacon`), tự cài đặt phía client của EBSP/2.0 trên `NetworkClientSecure`: tìm server bằng UDP broadcast `DISCOVER_EBS` (cổng 9999), bắt tay TLS với chứng chỉ server được nhúng làm trust anchor duy nhất (không bao giờ hạ xuống kết nối không xác thực), đăng nhập `AUTH_DEVICE`, gửi heartbeat và xử lý `ALERT_PUSH`/`CANCEL_PUSH` và `SYNC_RESULT`. Thiết bị tuân theo cùng nguyên tắc durable-first như `AlertClientEngine`: cảnh báo được ghi vào NVS flash **trước** khi gửi `ACK_RECEIVED`; `ACK_USER` do người bấm nút được lưu bền vững trước rồi mới gửi, và được gửi lại sau khi nối lại cho tới khi server trả `COMMAND_RESULT` thành công. Kết nối lỗi được thử lại theo backoff lũy tiến có jitter ±25%, và sau 3 lần thất bại liên tiếp thiết bị tìm lại server (phòng khi server đổi địa chỉ).
+
+**Hình 3.9.** Mô phỏng giao diện thiết bị Zone Beacon bằng HTML (`docs/hardware/zone-beacon-simulator.html`; hình minh họa dựng theo logic firmware, **không phải ảnh chụp thiết bị thật**).
+
+![Mô phỏng Zone Beacon](../hardware/zone-beacon-simulator.png)
 
 **Bảng 3.12.** Linh kiện và chân nối của Zone Beacon (ESP32-S3).
 

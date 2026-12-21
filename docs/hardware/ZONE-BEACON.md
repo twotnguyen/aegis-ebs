@@ -4,6 +4,10 @@
 
 Zone Beacon là một thiết bị thật đặt trong zone của tòa nhà. Nó là một client EBSP/2.0 chạy trên vi điều khiển ESP32-S3, nói cùng giao thức với `aegis-client` (JavaFX): tự tìm server qua UDP, bắt tay TLS với chứng chỉ ghim, đăng nhập bằng `AUTH_DEVICE`, nhận `ALERT_PUSH`, lưu cảnh báo vào flash trước rồi mới gửi `ACK_RECEIVED`, và gửi `ACK_USER` khi có người bấm nút. Khác với client JavaFX, nó trình bày cảnh báo bằng đèn, còi và màn hình, và có nút SOS vật lý.
 
+**Xem trước không cần board:** mở [`zone-beacon-simulator.html`](zone-beacon-simulator.html) bằng trình duyệt (hình minh họa, không phải ảnh thiết bị thật). Mô phỏng này dùng cùng logic hiển thị, đèn, nhịp còi với firmware; thử được các mức ưu tiên, xác nhận bằng nút hoặc chạm, giữ SOS 3 giây, mất mạng và gửi bù.
+
+![Mô phỏng Zone Beacon](zone-beacon-simulator.png)
+
 Mã nguồn: `firmware/zone-beacon/` (firmware chính), `firmware/hw-test/` (các bài thử lắp ráp từng bước).
 
 ## 1. Linh kiện

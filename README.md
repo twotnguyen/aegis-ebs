@@ -137,6 +137,10 @@ Lần đầu Windows hỏi tường lửa cho Java: chọn **Private network**. 
 
 ### Zone Beacon: thiết bị thật trên ESP32-S3
 
+![Mô phỏng thiết bị Zone Beacon](docs/hardware/zone-beacon-simulator.png)
+
+*Hình minh họa bằng HTML (không phải ảnh chụp thiết bị): mở [`docs/hardware/zone-beacon-simulator.html`](docs/hardware/zone-beacon-simulator.html) bằng trình duyệt để tự phát cảnh báo, bấm xác nhận, giữ SOS, ngắt mạng và xem màn hình, LED, còi phản ứng như firmware thật.*
+
 Một board ESP32-S3 với màn hình cảm ứng, 3 LED, còi và 2 nút đóng vai client EBSP/2.0 trong một zone: cảnh báo đến qua TLS thì còi, LED và màn hình thể hiện theo mức ưu tiên cho tới khi có người xác nhận (nút hoặc chạm màn hình, gửi `ACK_USER`); giữ nút SOS 3 giây gửi `DEVICE_SOS`. Xác nhận lúc mất mạng được lưu lại và gửi bù khi nối lại. Sơ đồ chân, bảng hành vi, cách nạp firmware và kết quả thử thật: `docs/hardware/ZONE-BEACON.md`.
 
 ```bash
