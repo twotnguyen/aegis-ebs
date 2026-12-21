@@ -2,7 +2,7 @@
 
 Tài liệu này dùng khi chấm và khi bảo vệ. Mỗi bài trong giáo trình được chỉ ra **class nào hiện thực**, **test nào chứng minh** và **lệnh demo** tương ứng. Phần thứ hai liệt kê các kỹ thuật ngoài giáo trình mà hệ thống cảnh báo thật đang dùng, kèm lý do chọn.
 
-Kiểm chứng mọi dòng bên dưới bằng `mvn -o test` (407 test Java), `npm test` trong `aegis-dashboard` (22 test), và `python3 scripts/test-admin-bridge.py` / `scripts/test-task2.py`.
+Kiểm chứng mọi dòng bên dưới bằng `mvn -o test` (408 test Java chạy, 1 bỏ qua trên Windows; chạy lại 2026-12-22), `npm test` trong `aegis-dashboard` (23 test), và `python3 scripts/test-admin-bridge.py` / `scripts/test-task2.py`.
 
 ## 1. Kiến thức cơ bản của giáo trình (phần 70%)
 
@@ -35,6 +35,7 @@ Kiểm chứng mọi dòng bên dưới bằng `mvn -o test` (407 test Java), `n
 | **Virtual threads (Java 21+)** | `AegisServer`, `HttpApiServer`, simulator | Cách hiện đại thay cho thread-per-connection tốn bộ nhớ trong giáo trình | `SimulatorSmokeTest` (100 agent) |
 | **SQLite WAL + khôi phục sau sự cố** | `aegis-persistence`, `RecoveryScanner` | Lưu bền và đọc song song; server khởi động lại vẫn tiếp tục retry dở dang | `RecoveryScannerTest`, `TransactionalPublisherTest` |
 | **WebSocket tự cài đặt (RFC 6455)** | `StatusFeedServer`, `WsConnection` | Đẩy trạng thái thời gian thực xuống dashboard 3D | `TlsLoopbackIntegrationTest` (client WS thật `TestWsClient`), `ZoneStatusTest` |
+| **Thiết bị nhúng thật ESP32-S3 (Zone Beacon)** | `firmware/zone-beacon` (`EbspClient`, `Inbox` lưu NVS, `display`, `buzzer`, `hw_leds`) | Client EBSP/2.0 chạy trên vi điều khiển có WiFi: cùng giao thức, cùng quy tắc durable-first và ACK 2 tầng như client JavaFX; cảnh báo hiện ra bằng đèn, còi, màn hình cảm ứng, nút SOS vật lý | Thử thủ công H01–H10 (`docs/report/TEST-PLAN.md`), bằng chứng `docs/evidence/hardware/` |
 | **Chaos / fault injection** | `aegis-simulator` (`FaultInjector`) | Rớt gói, trễ, trùng ACK, rớt kết nối, có seed để tái lập | `FaultInjectorTest`, `SimulatorSmokeTest` |
 
 ## 3. Kịch bản demo gợi ý (khoảng 7 phút)

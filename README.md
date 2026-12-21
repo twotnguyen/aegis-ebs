@@ -10,6 +10,37 @@ Một trung tâm chỉ huy phát cảnh báo khẩn cấp tới hàng trăm clie
 
 ---
 
+## Đề tài và cách đối chiếu tiêu chí
+
+> **Đề tài:** *Hệ thống thông báo khẩn cấp cho tòa nhà văn phòng (Emergency Broadcast System).* Xây dựng hệ thống server phát thông báo khẩn cấp đến nhiều client trong mạng, hỗ trợ mức độ ưu tiên, xác nhận đã nhận, gửi lại khi thất bại, ghi nhật ký và phân quyền người được phép phát thông báo.
+>
+> **Chấm 2 mức:** nền tảng môn Lập trình mạng máy tính **70%**; mức độ hoàn thiện, chuyên nghiệp (giao diện và chức năng) **30%**. Được kết hợp kiến thức, kỹ thuật ngoài môn để có sản phẩm hoàn thiện.
+
+| Yêu cầu của đề tài | Hiện thực | Xem thêm |
+|---|---|---|
+| Server phát đến nhiều client trong mạng | Server TLS fanout theo tòa nhà / tầng / zone tới client JavaFX, simulator 100–1000 agent, dashboard 3D và thiết bị ESP32 thật | `docs/design/ARCHITECTURE.md` |
+| Mức độ ưu tiên | 4 mức `CRITICAL > EMERGENCY > WARNING > INFO`, lập lịch chống starvation; mỗi mức có nhịp còi và màu đèn riêng trên thiết bị | `docs/design/PROTOCOL.md` |
+| Xác nhận đã nhận | ACK 2 tầng: `ACK_RECEIVED` (máy đã lưu bền vững) tách khỏi `ACK_USER` (người đã bấm) | `docs/report/TEST-PLAN.md` |
+| Gửi lại khi thất bại | Retry idempotent 3s/6s/12s + jitter, `deliveryId` ổn định, khử trùng, khôi phục sau sự cố | `docs/design/CHAOS-DESIGN.md` |
+| Ghi nhật ký | Audit append-only trong cùng transaction với lệnh, metrics p50/p95/p99, Prometheus | `docs/design/SECURITY.md` |
+| Phân quyền người phát | RBAC theo phạm vi (tòa nhà / tầng), kiểm ở server mỗi lệnh; lệnh duyệt/thu hồi grant do server thực thi | `docs/design/SECURITY.md` |
+
+| Tiêu chí | Cách đáp ứng | Tài liệu |
+|---|---|---|
+| **Nền tảng LTM (70%)** | Bài 1–9: TCP/UDP, luồng I/O, đa luồng, `InetAddress`, `Socket`/`ServerSocket`, đa client và tuần tự hóa đối tượng, `DatagramSocket`, `MulticastSocket`, RMI. Giao thức ứng dụng EBSP/2.0 tự cài đặt trên Java Socket, không dùng broker | `docs/report/COURSE-MAP.md` (bài, class, test, lệnh demo) |
+| **Hoàn thiện, chuyên nghiệp (30%)** | Giao diện: dashboard 3D digital twin, client JavaFX, admin console, màn hình cảm ứng trên thiết bị thật. Chức năng đủ vòng đời cảnh báo (publish, sửa, hủy, hết hạn, sync). Chất lượng: hơn 450 test tự động, CI, bằng chứng đo thật, tài liệu song ngữ, hardening bảo mật | `docs/evidence/`, `docs/report/BAO-CAO.md` |
+| **Kỹ thuật ngoài môn** | TLS ghim chứng chỉ, Ed25519, CAP 1.2, Prometheus, Argon2id, WebSocket tự cài đặt, SQLite WAL, virtual threads, chaos lab, vi điều khiển ESP32-S3 | `docs/report/COURSE-MAP.md` mục 2 |
+
+### Hình ảnh
+
+| Digital twin 3D (LIVE) | Admin console |
+|---|---|
+| ![Digital twin 3D theo trạng thái thật](docs/evidence/dashboard/twin-live-overview.png) | ![Admin console](docs/evidence/dashboard/admin-console-live.png) |
+
+Video demo 12 phút: [`docs/evidence/video/aegis-ebs-demo.mp4`](docs/evidence/video/aegis-ebs-demo.mp4). Mục lục toàn bộ tài liệu: [`docs/README.md`](docs/README.md).
+
+---
+
 ## 1. Tính năng
 
 **Lõi tin cậy (P0):**
@@ -31,6 +62,7 @@ Một trung tâm chỉ huy phát cảnh báo khẩn cấp tới hàng trăm clie
 - **CAP 1.2 + Prometheus:** `http://localhost:9447/cap/active` (feed Atom) và `/cap/{id}.xml` xuất bản tin chuẩn OASIS CAP 1.2 (diễn tập = `Exercise`, validate bằng XSD chính thức); `/metrics` theo định dạng Prometheus, `/healthz` cho orchestrator.
 - **Chống dò mật khẩu:** token bucket theo IP cho các lần đăng nhập sai (10 lần rồi 1 lần/3 giây), kiểm tra trước Argon2id.
 - **Bản đồ học phần:** `docs/report/COURSE-MAP.md` đối chiếu Bài 1–9 và từng kỹ thuật ngoài giáo trình với class, test và lệnh demo.
+- **Thiết bị thật Zone Beacon (ESP32-S3):** client EBSP/2.0 chạy trên vi điều khiển, có màn hình cảm ứng, 3 LED, còi và nút SOS. Cảnh báo hiện theo mức ưu tiên (nhịp còi, màu đèn) cho tới khi có người xác nhận; xác nhận lúc mất mạng được lưu và gửi bù. Đã thử với server thật (CRITICAL/WARNING/INFO, ACK, SOS, hủy, tắt rồi bật server): `docs/hardware/ZONE-BEACON.md`.
 - **Multicast lab:** so sánh TCP fanout vs multicast (đo thật: multicast giảm ~87.5% gói / ~97.8% byte trên link nguồn).
 
 ## 2. Kiến trúc
@@ -42,17 +74,18 @@ Modular monolith Java, 4 plane: **command** (dashboard/operator) · **delivery**
 | `aegis-protocol` | EBSP/2.0: framing length-prefix + DTO + validation | 57 |
 | `aegis-core` | AckLedger, RetryPolicy, DedupIndex, ScopedRBAC, TargetResolver, PriorityScheduler | 76 |
 | `aegis-persistence` | SQLite WAL, migration 26 bảng, transactional publish (outbox), recovery | 59 |
-| `aegis-server` | TLS gateway, auth/RBAC, incident/alert, fanout, ACK/retry, sync, recovery, audit/metrics, WS status | 95 |
+| `aegis-server` | TLS gateway, auth/RBAC, incident/alert, fanout, ACK/retry, sync, recovery, audit/metrics, WS status | 97 |
 | `aegis-client` | JavaFX desktop, durable inbox, ACK 2 tầng, reconnect, popup | 56 |
 | `aegis-simulator` | Headless 100-agent smoke (200 alert), fault injection; chấp nhận 1–1000 agent | 20 |
-| `aegis-network-lab` | UDP discovery + trust gate, multicast ALERT_HINT, benchmark TCP vs multicast | 41 |
-| `aegis-dashboard` | Web Vite + Three.js 3D twin, timeline/chaos/reports/funnel (Node) | 22 |
+| `aegis-network-lab` | UDP discovery + trust gate, multicast ALERT_HINT, benchmark TCP vs multicast | 43 |
+| `aegis-dashboard` | Web Vite + Three.js 3D twin, timeline/chaos/reports/funnel (Node) | 23 |
+| `firmware/zone-beacon` | Thiết bị ESP32-S3 (C++/PlatformIO): client EBSP/2.0, inbox NVS, màn hình, còi, LED, nút. Thử thủ công H01–H10 (`docs/report/TEST-PLAN.md`), chưa có test tự động | — |
 
-**Tổng hiện tại: 407 test Java (0 failure/error) + 22 test dashboard = 429** (surefire XML + `node --test` sau lần verify cuối; bản evidence lưu trữ `docs/evidence/verify/` ghi 347 Java/20 dashboard của lần chạy cũ — xem `docs/guides/BUILD.md`). Cổng: TLS `9443` · WS status `9444` · bridge Operator `9445` · RMI stats `9446` (loopback) · HTTP CAP/metrics `9447` · UDP discovery `9999` · multicast `239.10.10.10:9998` · Vite `5173`.
+**Chạy lại ngày 2026-12-22 (Windows 11, JDK 24):** 408 test Java chạy, 0 failure/error, 1 bị bỏ qua (test chỉ chạy trên macOS) + 23 test dashboard + 19 test Python (`scripts/test-*.py`). Lần verify có lưu log: 2026-12-01, 407 Java + 22 dashboard (`docs/evidence/verify/`, xem `docs/guides/BUILD.md`). Cổng: TLS `9443` · WS status `9444` · bridge Operator `9445` · RMI stats `9446` (loopback) · HTTP CAP/metrics `9447` · UDP discovery `9999` · multicast `239.10.10.10:9998` · Vite `5173`.
 
 ## 3. Công nghệ
 
-Java 24 (Maven 3.10) · `Socket`/`ServerSocket`/`SSLSocket`/`SSLServerSocket` · `DatagramSocket`/`MulticastSocket` · `ObjectOutputStream`/`ObjectInputFilter` · Java RMI · `ExecutorService`/virtual threads · Ed25519 (JDK) · JDK `HttpServer` · SQLite WAL (`sqlite-jdbc`) · Jackson (JSON) · Argon2id (`argon2-jvm`) · JavaFX 24 · Three.js + Vite (Node 26) · JUnit 5.
+Java 24 (Maven 3.10) · `Socket`/`ServerSocket`/`SSLSocket`/`SSLServerSocket` · `DatagramSocket`/`MulticastSocket` · `ObjectOutputStream`/`ObjectInputFilter` · Java RMI · `ExecutorService`/virtual threads · Ed25519 (JDK) · JDK `HttpServer` · SQLite WAL (`sqlite-jdbc`) · Jackson (JSON) · Argon2id (`argon2-jvm`) · JavaFX 24 · Three.js + Vite (Node 26) · JUnit 5 · ESP32-S3 (Arduino/PlatformIO, LovyanGFX, mbedTLS).
 
 ## 4. Cấu trúc thư mục
 
@@ -134,7 +167,7 @@ brew install maven          # Java 24+ (Temurin), Maven 3.10
 ### Build + test + DB
 ```bash
 bash scripts/dev.sh            # mvn -DskipTests package
-bash scripts/test.sh           # mvn test  (407 test Java)
+bash scripts/test.sh           # mvn test  (408 test Java, 1 bỏ qua trên Windows)
 bash scripts/initdb.sh         # tạo aegis.db: 26 bảng, foreign_key_check sạch
 ```
 
@@ -228,7 +261,7 @@ TLS self-signed + pinned truststore (không trust-all); RBAC scope kiểm ở se
 | File | Nội dung |
 |---|---|
 | `docs/report/COURSE-MAP.md` | **Bản đồ học phần**: Bài 1–9 + kỹ thuật ngoài giáo trình → class → test → demo |
-| `docs/report/DEFENSE-QA.md` | Câu hỏi bảo vệ kèm trả lời bám mã nguồn (Q1–Q26) |
+| `docs/report/DEFENSE-QA.md` | Câu hỏi bảo vệ kèm trả lời bám mã nguồn (Q1–Q29) |
 | `docs/design/PROTOCOL.md` | EBSP/2.0 wire contract (framing, envelope, message catalog, ACK/retry) |
 | `docs/design/ARCHITECTURE.md` | Sơ đồ 4 plane + deployment + concurrency (mermaid) |
 | `docs/design/ERD.md` | ERD 26 bảng + 36 quan hệ FK |

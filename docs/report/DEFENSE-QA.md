@@ -87,3 +87,14 @@ Chuẩn OASIS để trao đổi cảnh báo khẩn cấp, được FEMA IPAWS v�
 
 **Q26. Giám sát hệ thống thế nào?**
 `GET /metrics` theo định dạng Prometheus text 0.0.4: counter `_total` (published, ACK, retry, failed, slow client, hint đã ký), gauge (thiết bị online, phiên mở), summary độ trễ p50/p95/p99. `GET /healthz` trả 200/503 theo khả năng truy cập CSDL, dùng cho orchestrator. Ngoài ra còn RMI (`./run rmi`) và WebSocket feed cho dashboard. Test: `HttpApiIntegrationTest`.
+
+## D. Thiết bị phần cứng (ESP32-S3 Zone Beacon)
+
+**Q27. Thiết bị ESP32 có thật sự là client của hệ thống hay chỉ là mô hình trang trí?**
+Là client EBSP/2.0 đầy đủ, chạy firmware C++ trong `firmware/zone-beacon`: tìm server bằng `DISCOVER_EBS` (UDP 9999), bắt tay TLS, `AUTH_DEVICE`, heartbeat, nhận `ALERT_PUSH`/`CANCEL_PUSH`, `SYNC_REQUEST` khi nối lại. Server đối xử với nó như mọi thiết bị khác: bảng `device_acks` có bản ghi `RECEIVED` và `USER` của board, log có `SOS from device … floor 5 zone F05-A` (xem `docs/evidence/hardware/`).
+
+**Q28. Vi điều khiển không có kho chứng chỉ gốc, làm sao bảo đảm nó nói chuyện với đúng server?**
+Firmware chỉ tin đúng một chứng chỉ, nhúng lúc biên dịch bằng `tools/gen_server_cert_h.py` (cùng ý tưởng truststore ghim của client JavaFX). Board nối tới IP vừa tìm thấy nhưng kiểm tra tên ghi trong chứng chỉ; lỗi xác thực X.509 là `BadCert` và board từ chối, không bao giờ hạ xuống kết nối không mã hóa. Phản hồi UDP giả không chuyển hướng được thiết bị. Hạn chế: đổi chứng chỉ server phải nạp lại firmware.
+
+**Q29. Mất mạng đúng lúc người dùng bấm xác nhận thì sao?**
+`ACK_USER` được ghi vào flash (NVS) **trước** khi gửi; gửi lỗi thì để cờ "chưa gửi" và `resendPending()` gửi lại sau khi nối lại, server khử trùng theo `deliveryId`. Đã thử thật: tắt server, bấm xác nhận trên board, bật server; cơ sở dữ liệu có đúng một bản ghi `USER` với thời điểm sau khi server bật lại (`docs/evidence/hardware/2026-12-22-zone-beacon.md`, H09).

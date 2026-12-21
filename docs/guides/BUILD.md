@@ -219,7 +219,7 @@ khi jar `~/.m2` cũ** — kết quả sẽ âm thầm lệch working tree.
 | aegis-client | `mvn -B -ntp -pl aegis-client -am test` | 56 (AlertRecord, ClientConfig, InboxStore, AlertClientEngine, TLS smoke, MulticastWakeup chữ ký) |
 | aegis-simulator | `mvn -B -ntp -pl aegis-simulator -am test` | 20 (SimulatorConfig, FaultInjector deterministic, SimAgent, stats) |
 | aegis-network-lab | `mvn -B -ntp -pl aegis-network-lab -am test` | 43 (UDP discovery trust gate, multicast hint, benchmark, HintSigner Ed25519, AlertArchive) |
-| **Toàn reactor** | `mvn -B -ntp verify` (hoặc `bash scripts/test.sh`) | **407** (log: `docs/evidence/verify/verify-2026-12-01.log`; bản lưu trữ cũ: 347) |
+| **Toàn reactor** | `mvn -B -ntp verify` (hoặc `bash scripts/test.sh`) | **407** (log: `docs/evidence/verify/verify-2026-12-01.log`; bản lưu trữ cũ: 347). Chạy lại 2026-12-22 trên Windows 11 (`mvn -o test`): 408 chạy, 0 lỗi, 1 bỏ qua (test chỉ chạy trên macOS) |
 | aegis-dashboard | `cd aegis-dashboard && npm test` | 22 (`node --test test/logic.test.js test/i18n.test.js`) |
 | scripts (offline) | `python3 scripts/test-task2.py && python3 scripts/test-admin-bridge.py` | 17 (7 script + 10 bridge) |
 

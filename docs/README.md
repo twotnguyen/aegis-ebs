@@ -51,7 +51,7 @@ Mục lục tài liệu, sắp theo việc bạn đang muốn làm. Bản tiến
 
 | Thư mục | Nội dung |
 |---|---|
-| [evidence/](evidence/) | Kết quả đo thật: verify, benchmark, chaos, simulator, fresh-install, dashboard, video |
+| [evidence/](evidence/) | Kết quả đo thật: verify, benchmark, chaos, simulator, fresh-install, dashboard, video, [thử phần cứng](evidence/hardware/2026-12-22-zone-beacon.md) |
 | [reviews/](reviews/) | Báo cáo peer-review độc lập từng module |
 
 ## Tài liệu học phần

@@ -31,6 +31,23 @@ Chạy unit: `mvn -q test` (toàn reactor). Surefire XML trong target/surefire-r
 | Chống dò mật khẩu | `AuthRateLimiterTest`, `AuthRateLimitIntegrationTest` | Lần sai thứ 11 trả `RATE_LIMITED` kể cả đúng mật khẩu; đăng nhập đúng không tốn token |
 | CAP 1.2 + HTTP | `CapXmlTest`, `HttpApiIntegrationTest` | XML `Alert`/`Update`/`Cancel` hợp lệ theo `CAP-v1.2.xsd` chính thức; `/cap/*`, `/metrics`, `/healthz`, 405 cho POST |
 | Bridge chuyển lệnh admin | `scripts/test-admin-bridge.py` | Bridge gửi `ADMIN_GRANT_*` qua phiên TLS, xử lý lỗi server/mất kết nối |
+## Kiểm thử phần cứng: ESP32-S3 Zone Beacon (thử thủ công, 2026-12)
+
+Firmware `firmware/zone-beacon` chạy trên board thật, không có test tự động. Mỗi hạng mục dưới đây được người thử quan sát trên board và đối chiếu với log, `/metrics` và `device_acks` của server. Dữ liệu chi tiết: [`docs/evidence/hardware/2026-12-22-zone-beacon.md`](../evidence/hardware/2026-12-22-zone-beacon.md).
+
+| Mã | Hạng mục | Kết quả |
+|---|---|---|
+| H01 | Discovery UDP, TLS ghim chứng chỉ, `AUTH_DEVICE`, heartbeat | Đạt |
+| H02 | CRITICAL: LED, còi, màn hình theo mức ưu tiên | Đạt |
+| H03 | `ACK_RECEIVED` + `ACK_USER` bằng nút cứng, server ghi nhận | Đạt |
+| H04 | `ACK_USER` bằng chạm màn hình | Đạt |
+| H05 | Giữ SOS 3 giây gửi `DEVICE_SOS`, server báo đúng tầng/zone | Đạt |
+| H06 | WARNING | Đạt |
+| H07 | INFO (còi một tiếng không lặp) | Đạt |
+| H08 | Hủy cảnh báo, chuyển sang cảnh báo kế tiếp, về màn hình chờ | Đạt |
+| H09 | Tắt server, xác nhận lúc offline, bật lại: tự nối lại và gửi bù `ACK_USER` đúng một lần | Đạt |
+| H10 | EMERGENCY, hết hạn tự động, nhiều board, mất điện lúc ghi flash | Chưa thử |
+
 ## Chaos C01–C16 (blueprint §12)
 C01 drop ACK · C02 delay ACK · C03 duplicate · C04 disconnect 20% · C05 reconnect · C06 kill sau commit · C07 kill sau write · C08 unauthorized · C09 cert giả · C10 oversize fuzz · C11 priority burst · C12 cancel offline · C13 UDP forged · C14 multicast block · C15 SQLite contention · C16 slow client.
 

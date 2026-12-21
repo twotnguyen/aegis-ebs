@@ -89,3 +89,14 @@ The OASIS standard for exchanging emergency alerts, used by FEMA IPAWS and Googl
 
 **Q26. How is the system monitored?**
 `GET /metrics` in Prometheus text format 0.0.4: `_total` counters (published, ACK, retry, failed, slow client, signed hints), gauges (devices online, open sessions), a p50/p95/p99 latency summary. `GET /healthz` returns 200/503 by database reachability, for orchestrators. Plus RMI (`./run rmi`) and the WebSocket feed for the dashboard. Test: `HttpApiIntegrationTest`.
+
+## D. Hardware device (ESP32-S3 Zone Beacon)
+
+**Q27. Is the ESP32 a real client of the system or just a decorative model?**
+It is a full EBSP/2.0 client running C++ firmware in `firmware/zone-beacon`: it finds the server with `DISCOVER_EBS` (UDP 9999), does the TLS handshake, `AUTH_DEVICE`, heartbeats, receives `ALERT_PUSH`/`CANCEL_PUSH`, and sends `SYNC_REQUEST` after reconnecting. The server treats it like any other device: `device_acks` holds `RECEIVED` and `USER` rows for the board and the log shows `SOS from device … floor 5 zone F05-A` (see `docs/evidence/hardware/`, Vietnamese).
+
+**Q28. A microcontroller has no root certificate store. How does it know it is talking to the right server?**
+The firmware trusts exactly one certificate, embedded at build time by `tools/gen_server_cert_h.py` (the same idea as the pinned truststore of the JavaFX client). The board dials the discovered IP but verifies the name written in the certificate; an X.509 failure is `BadCert` and the board refuses, never downgrading to an unencrypted connection. A forged UDP reply cannot redirect the device. Limitation: replacing the server certificate means reflashing the firmware.
+
+**Q29. What if the network drops exactly when the user presses acknowledge?**
+`ACK_USER` is written to flash (NVS) **before** it is sent; if sending fails the "unsent" flag stays and `resendPending()` resends after reconnecting, and the server dedups by `deliveryId`. Tested for real: stop the server, press acknowledge on the board, restart the server; the database holds exactly one `USER` row timestamped after the restart (`docs/evidence/hardware/2026-12-22-zone-beacon.md`, H09).

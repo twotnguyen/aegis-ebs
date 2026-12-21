@@ -10,6 +10,37 @@ A command center broadcasts emergency alerts to hundreds of clients on a LAN, **
 
 ---
 
+## Assignment and how it maps to the grading criteria
+
+> **Assignment:** *Emergency Broadcast System for an office building.* Build a server that broadcasts emergency notices to many clients on the network, supporting priority levels, receipt acknowledgement, retry on failure, logging, and permissions for who may broadcast.
+>
+> **Two-level grading:** networking-course fundamentals **70%**; completeness and professionalism (interface and functionality) **30%**. Combining knowledge and techniques from outside the course is encouraged.
+
+| Assignment requirement | Implementation | See |
+|---|---|---|
+| Server broadcasts to many clients on the network | TLS fan-out by building / floor / zone to JavaFX clients, a 100–1000 agent simulator, the 3D dashboard and a real ESP32 device | `docs/en/ARCHITECTURE.md` |
+| Priority levels | 4 levels `CRITICAL > EMERGENCY > WARNING > INFO`, starvation-free scheduling; each level has its own buzzer pattern and light colour on the device | `docs/en/PROTOCOL.md` |
+| Receipt acknowledgement | Two-layer ACK: `ACK_RECEIVED` (device persisted it) kept separate from `ACK_USER` (a person pressed) | `docs/en/TEST-PLAN.md` |
+| Retry on failure | Idempotent retry 3s/6s/12s + jitter, stable `deliveryId`, dedup, crash recovery | `docs/en/CHAOS-DESIGN.md` |
+| Logging | Append-only audit in the same transaction as the command, p50/p95/p99 metrics, Prometheus | `docs/en/SECURITY.md` |
+| Permissions for who may broadcast | Scoped RBAC (building / floor) checked server-side on every command; grant approve/revoke executed by the server | `docs/en/SECURITY.md` |
+
+| Criterion | How it is met | Docs |
+|---|---|---|
+| **Networking fundamentals (70%)** | Lessons 1–9: TCP/UDP, I/O streams, threads, `InetAddress`, `Socket`/`ServerSocket`, multi-client and object serialization, `DatagramSocket`, `MulticastSocket`, RMI. The EBSP/2.0 application protocol is hand-built on Java sockets, no broker | `docs/report/COURSE-MAP.md` (Vietnamese: lesson, class, test, demo command) |
+| **Completeness and professionalism (30%)** | Interface: 3D digital-twin dashboard, JavaFX client, admin console, touch screen on the real device. Functionality across the whole alert lifecycle (publish, update, cancel, expire, sync). Quality: 450+ automated tests, CI, measured evidence, bilingual docs, security hardening | `docs/evidence/`, `docs/en/BAO-CAO-SUMMARY.md` |
+| **Techniques beyond the course** | Pinned-certificate TLS, Ed25519, CAP 1.2, Prometheus, Argon2id, hand-written WebSocket, SQLite WAL, virtual threads, chaos lab, ESP32-S3 microcontroller | `docs/report/COURSE-MAP.md` section 2 |
+
+### Screenshots
+
+| 3D digital twin (LIVE) | Admin console |
+|---|---|
+| ![3D digital twin driven by real status](docs/evidence/dashboard/twin-live-overview.png) | ![Admin console](docs/evidence/dashboard/admin-console-live.png) |
+
+12-minute demo video: [`docs/evidence/video/aegis-ebs-demo.mp4`](docs/evidence/video/aegis-ebs-demo.mp4). Documentation index: [`docs/README.md`](docs/README.md) (Vietnamese) and [`docs/en/README.md`](docs/en/README.md).
+
+---
+
 ## 1. Features
 
 **Reliability core (P0):**
@@ -31,6 +62,7 @@ A command center broadcasts emergency alerts to hundreds of clients on a LAN, **
 - **CAP 1.2 + Prometheus:** `http://localhost:9447/cap/active` (Atom feed) and `/cap/{id}.xml` publish OASIS CAP 1.2 alerts (drills = `Exercise`, validated against the official XSD); `/metrics` in Prometheus format, `/healthz` for orchestrators.
 - **Password-guessing throttle:** per-IP token bucket for failed logins (10 attempts, then 1 per 3 s), checked before Argon2id.
 - **Course map:** `docs/report/COURSE-MAP.md` maps Lessons 1–9 and each beyond-curriculum technique to classes, tests and demo commands.
+- **Real Zone Beacon device (ESP32-S3):** an EBSP/2.0 client on a microcontroller with a touch screen, 3 LEDs, a buzzer and an SOS button. Alerts are shown by priority (buzzer pattern, light colour) until a person acknowledges; an acknowledgement made while offline is kept and sent after reconnect. Tested against the real server (CRITICAL/WARNING/INFO, ACK, SOS, cancel, server stop/restart): `docs/en/ZONE-BEACON.md`.
 - **Multicast lab:** TCP fanout vs multicast comparison (measured: multicast reduces ~87.5% of packets / ~97.8% of bytes on the source link).
 
 ## 2. Architecture
@@ -42,17 +74,18 @@ Java modular monolith with 4 planes: **command** (dashboard/operator) · **deliv
 | `aegis-protocol` | EBSP/2.0: length-prefix framing + DTO + validation | 57 |
 | `aegis-core` | AckLedger, RetryPolicy, DedupIndex, ScopedRBAC, TargetResolver, PriorityScheduler | 76 |
 | `aegis-persistence` | SQLite WAL, 26-table migration, transactional publish (outbox), recovery | 59 |
-| `aegis-server` | TLS gateway, auth/RBAC, incident/alert, fanout, ACK/retry, sync, recovery, audit/metrics, WS status | 95 |
+| `aegis-server` | TLS gateway, auth/RBAC, incident/alert, fanout, ACK/retry, sync, recovery, audit/metrics, WS status | 97 |
 | `aegis-client` | JavaFX desktop, durable inbox, two-layer ACK, reconnect, popup | 56 |
 | `aegis-simulator` | Headless 100-agent smoke (200 alerts), accepts 1–1000 agents | 20 |
-| `aegis-network-lab` | UDP discovery + trust gate, multicast ALERT_HINT, TCP vs multicast benchmark | 41 |
-| `aegis-dashboard` | Web Vite + Three.js 3D twin, timeline/chaos/reports/funnel, VI/EN i18n (Node) | 22 (16 logic + 6 i18n) |
+| `aegis-network-lab` | UDP discovery + trust gate, multicast ALERT_HINT, TCP vs multicast benchmark | 43 |
+| `aegis-dashboard` | Web Vite + Three.js 3D twin, timeline/chaos/reports/funnel, VI/EN i18n (Node) | 23 |
+| `firmware/zone-beacon` | ESP32-S3 device (C++/PlatformIO): EBSP/2.0 client, NVS inbox, screen, buzzer, LEDs, buttons. Tested by hand H01–H10 (`docs/en/TEST-PLAN.md`), no automated tests yet | — |
 
-**Current total: 407 Java tests (0 failures/errors) + 22 dashboard tests = 429** (from the latest surefire XML and `npm test`; the archived `docs/evidence/verify/` capture recorded 347 Java / 20 dashboard from an earlier run — see `docs/guides/BUILD.md`). Ports: TLS `9443` · status WS `9444` · Operator bridge `9445` · RMI stats `9446` (loopback) · HTTP CAP/metrics `9447` · UDP discovery `9999` · multicast `239.10.10.10:9998` · Vite `5173`.
+**Re-run on 2026-12-22 (Windows 11, JDK 24): 408 Java tests run, 0 failures/errors, 1 skipped (a macOS-only test) + 23 dashboard tests + 19 Python tests (`scripts/test-*.py`).** The earlier logged verify run (2026-12-01, 407 Java + 22 dashboard) is archived in `docs/evidence/verify/`; see `docs/guides/BUILD.md`. Ports: TLS `9443` · status WS `9444` · Operator bridge `9445` · RMI stats `9446` (loopback) · HTTP CAP/metrics `9447` · UDP discovery `9999` · multicast `239.10.10.10:9998` · Vite `5173`.
 
 ## 3. Technology
 
-Java 24 (Maven 3.10) · `Socket`/`ServerSocket`/`SSLSocket`/`SSLServerSocket` · `DatagramSocket`/`MulticastSocket` · `ObjectOutputStream`/`ObjectInputFilter` · Java RMI · `ExecutorService`/virtual threads · Ed25519 (JDK) · JDK `HttpServer` · SQLite WAL (`sqlite-jdbc`) · Jackson (JSON) · Argon2id (`argon2-jvm`) · JavaFX 24 · Three.js + Vite (Node 26) · JUnit 5.
+Java 24 (Maven 3.10) · `Socket`/`ServerSocket`/`SSLSocket`/`SSLServerSocket` · `DatagramSocket`/`MulticastSocket` · `ObjectOutputStream`/`ObjectInputFilter` · Java RMI · `ExecutorService`/virtual threads · Ed25519 (JDK) · JDK `HttpServer` · SQLite WAL (`sqlite-jdbc`) · Jackson (JSON) · Argon2id (`argon2-jvm`) · JavaFX 24 · Three.js + Vite (Node 26) · JUnit 5 · ESP32-S3 (Arduino/PlatformIO, LovyanGFX, mbedTLS).
 
 ## 4. Directory structure
 
@@ -134,7 +167,7 @@ brew install maven          # Java 24+ (Temurin), Maven 3.10
 ### Build + test + DB
 ```bash
 bash scripts/dev.sh            # mvn -DskipTests package
-bash scripts/test.sh           # mvn test  (407 Java tests)
+bash scripts/test.sh           # mvn test  (408 Java tests, 1 skipped on Windows)
 bash scripts/initdb.sh         # creates aegis.db: 26 tables, clean foreign_key_check
 ```
 
@@ -228,7 +261,7 @@ Self-signed TLS + pinned truststore (no trust-all); server-side scoped RBAC; Arg
 | File | Contents |
 |---|---|
 | `docs/report/COURSE-MAP.md` | **Course map**: Lessons 1–9 + beyond-curriculum techniques → class → test → demo (Vietnamese) |
-| `docs/en/DEFENSE-QA.md` | Defense questions with source-grounded answers (Q1–Q26) |
+| `docs/en/DEFENSE-QA.md` | Defense questions with source-grounded answers (Q1–Q29) |
 | `docs/design/PROTOCOL.md` | EBSP/2.0 wire contract (framing, envelope, message catalog, ACK/retry) |
 | `docs/design/ARCHITECTURE.md` | 4-plane diagrams + deployment + concurrency (mermaid) |
 | `docs/design/ERD.md` | ERD with 26 tables + 36 FK relationships |
