@@ -2,6 +2,7 @@
 #include <NetworkClientSecure.h>
 #include "clock_utc.h"
 #include "config.h"
+#include "hint_listener.h"
 #include "secrets.h"
 #include "server_cert.h"
 
@@ -82,13 +83,16 @@ LinkResult EbspClient::connect(const String& host, uint16_t port) {
     return LinkResult::AuthRejected;
   }
   captureHeartbeat(p);
+  // New key on every server start; it only ever arrives inside the verified TLS session.
+  hasHintKey_ = hintDecodeKey(p["hintPublicKey"] | "", hintKey_);
+  if (!hasHintKey_) Serial.println("[mcast] no usable hintPublicKey, multicast hints ignored");
   deviceId_ = (const char*)(p["deviceId"] | AEGIS_DEVICE_CODE);
   online_ = true;
   lastFrameAt_ = lastSentHb_ = millis();
   Serial.printf("[ebsp] ONLINE as %s (uuid %s), heartbeat %lu ms\n", AEGIS_DEVICE_CODE,
                 deviceId_.c_str(), (unsigned long)heartbeatMs_);
   for (int k = 0; k < MAX_PENDING; k++) pendingMsg_[k] = "";
-  sendSyncRequest();  // authoritative state on first connect and on every reconnect
+  requestSync();  // authoritative state on first connect and on every reconnect
   resendPending();
   if (sosPending_) sendSos();
   return LinkResult::Ok;
@@ -343,11 +347,12 @@ void EbspClient::userAcknowledge(InboxAlert& a) {
   if (online_) sendUserAck(a);
 }
 
-void EbspClient::sendSyncRequest() {
+bool EbspClient::requestSync() {
+  if (!online_) return false;
   JsonDocument p;
   p["deviceId"] = deviceId_;
   inbox.knownRevisions(p["knownRevisions"].to<JsonObject>());
-  sendFrame("SYNC_REQUEST", nullptr, p);
+  return sendFrame("SYNC_REQUEST", nullptr, p);
 }
 
 void EbspClient::resendPending() {

@@ -39,6 +39,34 @@ Kết quả H09 trong cơ sở dữ liệu (alert `602bcb0f-3ef4-4e86-a241-7feab
 
 Trạng thái giao nhận của alert này: 1 `ACKNOWLEDGED` (board thật) và 11 `FAILED` (11 thiết bị mô phỏng còn lại của zone, không có máy chạy, đúng kỳ vọng). Bản ghi `USER` mang thời điểm sau khi server được bật lại, tức xác nhận bấm lúc offline đã được lưu trên board và gửi bù khi nối lại, đúng một bản ghi.
 
+## Multicast `ALERT_HINT` (H11, H12, thử tối 22/12/2026)
+
+Server `./run` gửi hint trên `239.10.10.10:9998` qua card mạng dây của PC. Board nối WiFi cùng mạng LAN.
+
+| Cách gửi từ PC | Tới board |
+|---|---|
+| Unicast cổng 9998 | 3/3 |
+| Broadcast trong LAN | 60/100 |
+| Multicast `224.0.0.1` | 67/100 |
+| Multicast `239.10.10.10` | 0/100, và 0/50 ngay sau khi board vào nhóm |
+
+**H12 lúc đầu không đạt:** board vào nhóm thành công nhưng không nhận gói `239.10.10.10` khi router đặt Multicast Mode = Snooping.
+
+**H12 đạt sau khi đổi router sang Multicast Mode = Disable** (chỉ đổi cài đặt này, firmware giữ nguyên): 50/50 gói thử tới board. Hint thật do server phát bằng multicast khiến board gửi `SYNC_REQUEST`; gói phát lại, sửa revision, chữ ký giả, không ký, trường lạ, không phải JSON, quá cỡ và quá 30 giây đều bị bỏ. Lần gửi đầu có 2 gói giả không thấy trong log (multicast trên WiFi không có gửi lại); gửi lại mỗi loại 3 lần thì cả 6 gói đều bị từ chối.
+
+**H11 đạt** (hint thật được PC nghe rồi chuyển tiếp bằng unicast), trích log Serial:
+
+```
+[mcast] hint OK 2bd44681-...#1: unknown here -> SYNC_REQUEST
+[mcast] duplicate/replayed hint bcc94189-...#1 ignored
+[mcast] REJECTED hint from <PC>: signature does not verify     (sửa revision; chữ ký ngẫu nhiên)
+[mcast] REJECTED hint from <PC>: unsigned
+[mcast] REJECTED hint from <PC>: not an ALERT_HINT            (thêm trường lạ)
+[mcast] REJECTED hint from <PC>: not a JSON object
+[mcast] REJECTED hint from <PC>: oversize datagram
+[mcast] REJECTED hint from <PC>: stale (outside the 30 s window)
+```
+
 ## 3. Chưa thử
 
 - Mức EMERGENCY trên board (hành vi định nghĩa trong code, chưa kiểm chứng riêng).

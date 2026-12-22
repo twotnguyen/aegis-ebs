@@ -27,6 +27,11 @@ class EbspClient {
   // millis() when the server last confirmed an SOS (0 = never), for the LED confirmation.
   uint32_t sosConfirmedAt() const { return sosConfirmedAt_; }
 
+  // Ask the server for anything we are missing (on connect, and when a multicast hint says so).
+  bool requestSync();
+  // Ed25519 key that verifies multicast hints; nullptr until AUTH_RESULT delivered one.
+  const uint8_t* hintKey() const { return hasHintKey_ ? hintKey_ : nullptr; }
+
   const String& deviceId() const { return deviceId_; }
   uint32_t heartbeatMs() const { return heartbeatMs_; }
   uint32_t retryAfterMs() const { return retryAfterMs_; }
@@ -38,7 +43,6 @@ class EbspClient {
   void handleCancel(JsonVariantConst p, const char* pushMsgId);
   void sendAckReceived(const InboxAlert& a);
   bool sendUserAck(const InboxAlert& a);
-  void sendSyncRequest();
   void resendPending();
   bool readFrameBlocking(JsonDocument& out, uint32_t timeoutMs);
   bool pumpFrame(JsonDocument& out);  // non-blocking; true when a full frame is decoded
@@ -47,6 +51,8 @@ class EbspClient {
   void captureHeartbeat(JsonVariantConst payload);
 
   bool online_ = false;
+  bool hasHintKey_ = false;
+  uint8_t hintKey_[32];
   String deviceId_;            // canonical UUID from AUTH_RESULT
   uint32_t heartbeatMs_ = 10000;
   uint32_t retryAfterMs_ = 0;
