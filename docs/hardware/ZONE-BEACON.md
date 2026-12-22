@@ -76,6 +76,8 @@ Khi không có cảnh báo, LED rời thể hiện trạng thái mạng:
 
 **SOS.** Giữ nút SOS 3 giây: LED đỏ sáng đứng khi đang giữ, thanh tiến trình đỏ chạy trên màn hình; đủ 3 giây thì còi kêu 5 tiếng, LED đỏ nháy nhanh, firmware gửi `DEVICE_SOS`. Màn hình hiện "DANG GUI SOS..." cho tới khi server xác nhận, rồi "DA GUI SOS" và còi kêu một tiếng dài. Server gộp các lần gửi lặp thành một báo cáo.
 
+**Tín hiệu multicast (Bài 8).** Board vào nhóm `239.10.10.10:9998` và nghe `ALERT_HINT`. Gói này không mang nội dung: nếu chữ ký Ed25519 đúng (khóa công khai nhận trong `AUTH_RESULT` qua TLS), lệch giờ không quá 30 giây và board chưa có phiên bản cảnh báo đó, board gửi `SYNC_REQUEST` qua TLS để lấy cảnh báo. Gói không ký, chữ ký sai, quá hạn, sai định dạng hoặc phát lại đều bị bỏ (log `[mcast]`). Mạng chặn multicast thì cảnh báo vẫn tới qua `ALERT_PUSH`. Board tắt chế độ tiết kiệm điện WiFi để không rớt gói nhóm.
+
 **Tiếng Việt trên màn hình.** Font tích hợp của màn hình không có dấu tiếng Việt, nên mọi chuỗi từ server được bỏ dấu trước khi vẽ ("Diễn tập cháy" thành "Dien tap chay"). Nội dung gốc vẫn lưu nguyên vẹn trong inbox; dashboard và client JavaFX hiển thị có dấu.
 
 ## 4. Nạp firmware
@@ -128,9 +130,12 @@ Hủy cảnh báo: `POST /api/cancel` với `username`, `password`, `alertId`. K
 | Cảnh báo INFO: dải xanh dương, LED vàng nháy chậm, còi một tiếng không lặp lại, LED vàng sáng đứng sau khi xác nhận | đạt |
 | Hủy cảnh báo: board chuyển sang cảnh báo còn hiệu lực rồi về màn hình chờ | đạt |
 | Tắt server khi cảnh báo chưa xác nhận: cảnh báo vẫn hiện; xác nhận lúc offline được gửi lại sau khi nối lại, server ghi `ACK_USER` đúng một lần | đạt |
+| Kiểm `ALERT_HINT` trên board, hint thật của server được PC chuyển tiếp bằng unicast: hợp lệ thì `SYNC_REQUEST`; phát lại, sửa nội dung, chữ ký giả, không ký, trường lạ, không phải JSON, quá cỡ, quá 30 giây đều bị bỏ | đạt |
+| Nhận multicast `239.10.10.10` trực tiếp (PC cắm dây, board dùng WiFi), router đặt Multicast Mode = Disable: 50/50 gói thử tới board; hint thật của server và các gói giả được xử lý đúng | đạt |
 
 ## 7. Giới hạn đã biết
 
+- Router có thể chặn multicast. Trên router đã thử, Multicast Mode = Snooping làm gói `239.10.10.10` từ PC cắm dây không tới board WiFi (0/100); đổi sang Disable (menu Internet → Multicast) thì tới được (50/50). Đổi mạng demo thì phải thử lại. Cảnh báo vẫn tới đủ qua TLS dù multicast bị chặn.
 - Chân 5V của board không ra điện khi cấp nguồn qua cổng COM, nên còi dùng 3V3 (tiếng nhỏ hơn).
 - Cổng đọc ID màn hình qua MISO trả `00 00 00 00` thay vì `93 41` trong bài thử `buoc7-man-hinh`; hiển thị và cảm ứng vẫn hoạt động bình thường.
 - Cảm ứng là loại điện trở nên phải ấn chắc tay; thiết bị phải hiệu chỉnh một lần.

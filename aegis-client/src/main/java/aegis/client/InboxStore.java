@@ -274,13 +274,26 @@ public final class InboxStore implements AutoCloseable {
         "SELECT payload_json, message_id, received_at, cancelled FROM inbox WHERE alert_id=?")) {
       ps.setString(1, alertId);
       try (ResultSet rs = ps.executeQuery()) {
-        if (!rs.next()) return Optional.empty();
-        AlertRecord a = AlertRecord.fromPayload(MAPPER.readTree(rs.getString(1)),
-            rs.getString(2), null, null, rs.getString(3));
-        return rs.getInt(4) == 1 ? Optional.empty() : Optional.of(a);
+        // Check the flag first: a tombstone-only row (cancel for an alert never seen) has "{}" as payload.
+        if (!rs.next() || rs.getInt(4) == 1) return Optional.empty();
+        return Optional.of(AlertRecord.fromPayload(MAPPER.readTree(rs.getString(1)),
+            rs.getString(2), null, null, rs.getString(3)));
       }
     } catch (SQLException | IOException ex) {
       throw new IllegalStateException("find failed for " + alertId, ex);
+    }
+  }
+
+  /** Stored delivery of an alert, cancelled or not; empty when the alert was never received. */
+  public synchronized Optional<String> deliveryId(String alertId) {
+    try (Connection c = open(); PreparedStatement ps = c.prepareStatement(
+        "SELECT delivery_id FROM inbox WHERE alert_id=?")) {
+      ps.setString(1, alertId);
+      try (ResultSet rs = ps.executeQuery()) {
+        return rs.next() ? Optional.ofNullable(rs.getString(1)) : Optional.empty();
+      }
+    } catch (SQLException ex) {
+      throw new IllegalStateException("deliveryId query failed for " + alertId, ex);
     }
   }
 

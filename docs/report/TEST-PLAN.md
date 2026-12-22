@@ -47,6 +47,8 @@ Firmware `firmware/zone-beacon` chạy trên board thật, không có test tự 
 | H08 | Hủy cảnh báo, chuyển sang cảnh báo kế tiếp, về màn hình chờ | Đạt |
 | H09 | Tắt server, xác nhận lúc offline, bật lại: tự nối lại và gửi bù `ACK_USER` đúng một lần | Đạt |
 | H10 | EMERGENCY, hết hạn tự động, nhiều board, mất điện lúc ghi flash | Chưa thử |
+| H11 | Kiểm `ALERT_HINT` (Ed25519, 30 giây, chống phát lại, gói hỏng), hint chuyển tiếp bằng unicast | Đạt |
+| H12 | Nhận multicast `239.10.10.10` trực tiếp qua router mạng thử | Đạt sau khi đổi router sang Multicast Mode = Disable (với Snooping: không đạt) |
 
 ## Chaos C01–C16 (blueprint §12)
 C01 drop ACK · C02 delay ACK · C03 duplicate · C04 disconnect 20% · C05 reconnect · C06 kill sau commit · C07 kill sau write · C08 unauthorized · C09 cert giả · C10 oversize fuzz · C11 priority burst · C12 cancel offline · C13 UDP forged · C14 multicast block · C15 SQLite contention · C16 slow client.

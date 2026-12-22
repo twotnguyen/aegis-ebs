@@ -300,6 +300,41 @@ class ClientEngineTest {
     assertTrue(inbox.isCancelled("ALT-S"));
   }
 
+  @Test void secondSyncStillAppliesCancelsListedAfterAnUnknownTombstone() throws Exception {
+    JsonNode alert = alertPayload("ALT-S", 1, "DLV-S", "SIMULATION — synced");
+    server = new TestServer((idx, s) -> {
+      s.handshake(true);
+      s.pushAlert(alert, "push-0-0");
+      for (int syncs = 0; syncs < 3; ) {
+        Envelope e = s.read();
+        server.frames.add(e);
+        if (!"SYNC_REQUEST".equals(e.type())) continue;
+        // Same shape as aegis-server SyncService: tombstones carry no deliveryId.
+        ObjectNode p = TestServer.MAPPER.createObjectNode();
+        var tombstones = p.putArray("tombstones");
+        tombstones.addObject().put("alertId", "ALT-GHOST").put("revision", 1).put("state", "CANCELLED");
+        if (++syncs >= 2) {
+          tombstones.addObject().put("alertId", "ALT-S").put("revision", 1).put("state", "CANCELLED");
+        }
+        s.write("SYNC_RESULT", e.messageId(), p);
+      }
+      s.recordLoop(List.of(), false);
+    });
+    startEngine(server);
+    await("alert shown", 10_000, () -> listener.fresh.size() == 1);
+    assertTrue(engine.requestSync());
+    await("unknown tombstone stored", 10_000, () -> inbox.isCancelled("ALT-GHOST"));
+    assertTrue(engine.requestSync());
+    await("cancel behind it applied", 5_000, () -> inbox.isCancelled("ALT-S"));
+    assertTrue(engine.requestSync()); // the server repeats tombstones on every sync
+    await("cancel acked again", 5_000, () -> server.framesOfType("ACK_CANCEL").size() >= 2);
+    // The server rejects ACK_CANCEL without a deliveryId: none for an alert never received,
+    // and the stored one again once the row is already cancelled.
+    for (Envelope ack : server.framesOfType("ACK_CANCEL")) {
+      assertEquals("DLV-S", ack.payload().path("deliveryId").asText(), ack.payload().toString());
+    }
+  }
+
   @Test void heartbeatIsAnswered() throws Exception {
     server = new TestServer((idx, s) -> {
       s.handshake(true);

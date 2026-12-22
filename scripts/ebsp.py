@@ -15,6 +15,7 @@ import json
 import os
 import platform
 import re
+import select
 import signal
 import socket
 import sqlite3
@@ -74,11 +75,15 @@ def install_signal_handlers() -> None:
 # framing + TLS connection
 # ---------------------------------------------------------------------------
 
-def _send_frame(sock: socket.socket, envelope: dict[str, Any]) -> None:
+def _encode_frame(envelope: dict[str, Any]) -> bytes:
     body = json.dumps(envelope, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     if not 1 <= len(body) <= MAX_FRAME:
         raise ValueError("frame length out of range")
-    sock.sendall(struct.pack(">I", len(body)) + body)
+    return struct.pack(">I", len(body)) + body
+
+
+def _send_frame(sock: socket.socket, envelope: dict[str, Any]) -> None:
+    sock.sendall(_encode_frame(envelope))
 
 
 def _recv_exact(sock: socket.socket, count: int) -> bytes:
@@ -91,11 +96,20 @@ def _recv_exact(sock: socket.socket, count: int) -> bytes:
     return bytes(buf)
 
 
-def _recv_frame(sock: socket.socket) -> dict[str, Any]:
-    length = struct.unpack(">I", _recv_exact(sock, 4))[0]
+def _frame_length(header: bytes) -> int:
+    length = struct.unpack(">I", header)[0]
     if not 1 <= length <= MAX_FRAME:
         raise ValueError(f"illegal frame length {length}")
+    return length
+
+
+def _recv_frame(sock: socket.socket) -> dict[str, Any]:
+    length = _frame_length(_recv_exact(sock, 4))
     return json.loads(_recv_exact(sock, length).decode("utf-8"))
+
+
+# Raised by a non-blocking socket (plain or TLS) that has to wait before going on.
+_WOULD_BLOCK = (BlockingIOError, ssl.SSLWantReadError, ssl.SSLWantWriteError)
 
 
 def _tls_context() -> ssl.SSLContext:
@@ -106,7 +120,11 @@ def _tls_context() -> ssl.SSLContext:
 
 
 class _Connection:
-    """One TLS socket with a single reader and correlation-id waiters."""
+    """One TLS socket with a single reader and correlation-id waiters.
+
+    Python's SSL socket must not be read and written from two threads at once, so the
+    socket is non-blocking, every call on it holds _io_lock, and waiting happens outside.
+    """
 
     def __init__(self, port: int, host: str, on_frame: Callable[[dict[str, Any]], None]):
         self.host = host
@@ -114,7 +132,9 @@ class _Connection:
         self.on_frame = on_frame
         self.sock: ssl.SSLSocket | None = None
         self._waiters: dict[str, tuple[threading.Event, list[dict[str, Any]]]] = {}
-        self._lock = threading.Lock()
+        self._lock = threading.Lock()  # waiters
+        self._io_lock = threading.Lock()  # one recv/send on the socket at a time
+        self._send_lock = threading.Lock()  # keeps frames from different writers whole
         self._closed = threading.Event()
         self._reader: threading.Thread | None = None
 
@@ -122,6 +142,7 @@ class _Connection:
         raw = socket.create_connection((self.host, self.port), timeout=10)
         raw.settimeout(30)
         self.sock = _tls_context().wrap_socket(raw, server_hostname="localhost")
+        self.sock.setblocking(False)
         self._reader = threading.Thread(target=self._read_loop, name="ebsp-reader", daemon=True)
         self._reader.start()
 
@@ -138,8 +159,7 @@ class _Connection:
             "sentAt": now_iso(),
             "payload": payload,
         }
-        with self._lock:
-            _send_frame(self.sock, envelope)
+        self._write(_encode_frame(envelope))
         return message_id
 
     def request(self, msg_type: str, payload: dict[str, Any], timeout: float = 10.0) -> dict[str, Any]:
@@ -162,11 +182,53 @@ class _Connection:
             raise TimeoutError(f"no reply to {msg_type}")
         return result[0] if result else {}
 
+    def _write(self, data: bytes, timeout: float = 30.0) -> None:
+        assert self.sock is not None
+        view = memoryview(data)
+        deadline = time.monotonic() + timeout
+        with self._send_lock:
+            while view:
+                with self._io_lock:
+                    try:
+                        sent = self.sock.send(view)
+                    except _WOULD_BLOCK:
+                        sent = 0
+                if sent:
+                    view = view[sent:]
+                    continue
+                if time.monotonic() > deadline:
+                    raise TimeoutError("socket stayed full")
+                select.select([], [self.sock], [], 0.1)
+
+    def _frames(self):
+        """Yield decoded frames until the connection is closed."""
+        assert self.sock is not None
+        buf = bytearray()
+        while not self._closed.is_set():
+            with self._io_lock:
+                try:
+                    chunk = self.sock.recv(MAX_FRAME)
+                except _WOULD_BLOCK:
+                    chunk = None
+            if chunk is None:
+                select.select([self.sock], [], [], 0.5)
+                continue
+            if not chunk:
+                raise ConnectionError("peer closed during frame read")
+            buf.extend(chunk)
+            while len(buf) >= 4:
+                end = 4 + _frame_length(bytes(buf[:4]))
+                if len(buf) < end:
+                    break
+                body = bytes(buf[4:end])
+                del buf[:end]
+                yield json.loads(body.decode("utf-8"))
+
     def _read_loop(self) -> None:
         assert self.sock is not None
         try:
-            while not self._closed.is_set():
-                envelope = _recv_frame(self.sock)
+            self.sock.setblocking(False)
+            for envelope in self._frames():
                 if not isinstance(envelope, dict):
                     continue
                 correlation = envelope.get("correlationId")

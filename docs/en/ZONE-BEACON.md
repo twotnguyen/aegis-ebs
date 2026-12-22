@@ -73,6 +73,8 @@ With no alert, the LEDs show the network state:
 
 **SOS.** Hold the SOS button for 3 s: the red LED stays on while held and a red progress bar fills on screen; at 3 s the buzzer sounds 5 beeps, the red LED blinks fast, and the firmware sends `DEVICE_SOS`. The screen shows "DANG GUI SOS..." until the server confirms, then "DA GUI SOS" with one long beep. The server merges repeated sends into one report.
 
+**Multicast hint (Lesson 8).** The board joins `239.10.10.10:9998` and listens for `ALERT_HINT`. A hint carries no content: if its Ed25519 signature verifies (public key received in `AUTH_RESULT` over TLS), its clock skew is at most 30 s and the board does not hold that revision yet, the board sends `SYNC_REQUEST` over TLS. Unsigned, badly signed, stale, malformed or replayed datagrams are dropped (`[mcast]` in the log). If the network blocks multicast, alerts still arrive through `ALERT_PUSH`. WiFi modem sleep is disabled so group frames are not missed.
+
 **Vietnamese on the screen.** The built-in screen font has no Vietnamese diacritics, so every server string is folded to ASCII before drawing ("Diễn tập cháy" becomes "Dien tap chay"). The original text stays intact in the inbox; the dashboard and JavaFX client show it with diacritics.
 
 ## 4. Flashing the firmware
@@ -127,9 +129,12 @@ Details and server-side data: [`docs/evidence/hardware/2026-12-22-zone-beacon.md
 | INFO: blue banner, slow yellow blink, one beep not repeated, yellow LED steady after acknowledging | pass |
 | Cancel: board moves to the remaining active alert, then to the idle screen | pass |
 | Stop the server with an unacknowledged alert; acknowledge while offline; restart: the ack is resent once | pass |
+| `ALERT_HINT` checks on the board, genuine server hints relayed by the PC over unicast: a valid one triggers `SYNC_REQUEST`; replayed, tampered, forged, unsigned, unknown field, non-JSON, oversize and older than 30 s are all dropped | pass |
+| Receiving multicast `239.10.10.10` directly (wired PC, WiFi board), router Multicast Mode = Disable: 50/50 test datagrams reached the board; genuine server hints and hostile datagrams handled correctly | pass |
 
 ## 7. Known limits
 
+- A router may block multicast. On the test router, Multicast Mode = Snooping kept `239.10.10.10` datagrams from the wired PC away from the WiFi board (0/100); switching it to Disable (Internet → Multicast) let them through (50/50). Re-test on any other demo network. Alerts still arrive over TLS even when multicast is blocked.
 - The board's 5V pin is not powered when supplied through the COM port, so the buzzer uses 3V3 (quieter).
 - Reading the screen ID over MISO returns `00 00 00 00` instead of `93 41` in the `buoc7-man-hinh` test; display and touch still work normally.
 - The touch layer is resistive: press firmly, and calibrate once.

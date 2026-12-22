@@ -1,5 +1,5 @@
 // AEGIS Zone Beacon - Wi-Fi -> UDP discovery -> pinned TLS -> EBSP/2.0 device login
-// -> heartbeats -> alerts with two-tier ACK + SOS.
+// -> heartbeats -> alerts with two-tier ACK + SOS, plus signed multicast wake-up hints.
 // Output: onboard RGB LED (network/alert), 3 discrete LEDs, buzzer, TFT screen.
 // Input: ACK button (GPIO 7) or touch, SOS button (GPIO 18, hold 3 s), BOOT button as backup.
 #include <Arduino.h>
@@ -11,6 +11,7 @@
 #include "discovery.h"
 #include "display.h"
 #include "ebsp_client.h"
+#include "hint_listener.h"
 #include "hw_leds.h"
 #include "inbox.h"
 #include "pins.h"
@@ -43,9 +44,11 @@ static void enter(NetState s) {
 
 static void startWifi() {
   ebsp.close();
+  hintStop();
   Serial.printf("[wifi] connecting to \"%s\"...\n", WIFI_SSID);
   WiFi.disconnect(true);
   WiFi.mode(WIFI_STA);
+  WiFi.setSleep(false);  // modem sleep drops multicast frames; the beacon is mains/USB powered
   WiFi.setAutoReconnect(true);
   WiFi.begin(WIFI_SSID, WIFI_PASS);
   enter(NetState::WifiConnecting);
@@ -181,6 +184,7 @@ void loop() {
         Serial.printf("[wifi] connected: ip %s, rssi %d dBm\n", WiFi.localIP().toString().c_str(),
                       (int)WiFi.RSSI());
         clockBegin();
+        hintBegin();
         startDiscovery();
       } else if (millis() - stateSince > WIFI_TIMEOUT_MS) {
         Serial.printf("[wifi] failed (status %d)\n", (int)WiFi.status());
@@ -246,6 +250,8 @@ void loop() {
     case NetState::AuthFailed:
       break;  // needs a config fix + reset; LED blinks magenta fast
   }
+
+  hintPoll(ebsp);  // after poll(): a TLS push that already arrived wins over its hint
 
   // The most urgent active alert drives every output (RGB LED, 3 LEDs, buzzer, screen).
   InboxAlert* cur = inbox.current();

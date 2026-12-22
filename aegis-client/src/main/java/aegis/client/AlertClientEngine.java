@@ -400,21 +400,22 @@ public final class AlertClientEngine implements AutoCloseable {
       return;
     }
     String reason = p.hasNonNull("reason") ? p.get("reason").asText() : null;
-    // Look up the stored delivery BEFORE the tombstone hides the row (find() skips cancelled).
     String deliveryId = p.hasNonNull("deliveryId") ? p.get("deliveryId").asText()
-        : inbox.find(alertId).map(AlertRecord::deliveryId).orElse(null);
+        : inbox.deliveryId(alertId).orElse(null);
     dedup.seen(alertId, revision, cfg.deviceId()); // tombstone revision suppresses stale pushes
     boolean applied = inbox.applyCancel(alertId, revision, cfg.deviceId(), reason, now());
-    ObjectNode ack = mapper.createObjectNode();
-    ack.put("alertId", alertId);
-    ack.put("revision", revision);
-    ack.put("deviceId", wireDeviceId());
-    ack.put("ackAt", now());
-    // aegis-server ack() matches ACK_CANCEL against a delivery row: echo the push's
-    // deliveryId when present, else the durably-stored delivery for this alert.
-    if (deliveryId != null) ack.put("deliveryId", deliveryId);
-    if (p.hasNonNull("operationId")) ack.put("operationId", p.get("operationId").asText());
-    send("ACK_CANCEL", pushMessageId, ack);
+    // aegis-server matches ACK_CANCEL against a delivery row and rejects one without it, so
+    // there is nothing to acknowledge for an alert this device never received.
+    if (deliveryId != null) {
+      ObjectNode ack = mapper.createObjectNode();
+      ack.put("alertId", alertId);
+      ack.put("revision", revision);
+      ack.put("deliveryId", deliveryId);
+      ack.put("deviceId", wireDeviceId());
+      ack.put("ackAt", now());
+      if (p.hasNonNull("operationId")) ack.put("operationId", p.get("operationId").asText());
+      send("ACK_CANCEL", pushMessageId, ack);
+    }
     if (applied) {
       try { listener.onCancel(alertId, revision, reason); }
       catch (RuntimeException ex) { listenerError("listener.onCancel", ex); }

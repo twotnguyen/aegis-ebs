@@ -2,6 +2,8 @@
 
 Mục lục tài liệu, sắp theo việc bạn đang muốn làm. Bản tiếng Anh của các tài liệu chính nằm ở [`en/`](en/README.md).
 
+Bắt đầu từ đâu cũng được, hoặc đọc [NHAT-KY-DU-AN.md](NHAT-KY-DU-AN.md) để biết đã làm gì, vì sao, và còn thiếu gì.
+
 ## Muốn chạy thử hoặc demo
 
 | Tài liệu | Nội dung |
@@ -42,7 +44,10 @@ Mục lục tài liệu, sắp theo việc bạn đang muốn làm. Bản tiến
 | Tài liệu | Nội dung |
 |---|---|
 | [report/BAO-CAO.md](report/BAO-CAO.md) | Báo cáo đồ án theo mẫu HUTECH MauBCMH |
+| [report/BAO-CAO.docx](report/BAO-CAO.docx) | Bản Word để nộp (ký Lời cam đoan và điền ngày trước khi in) |
+| [report/MauBCMH.pdf](report/MauBCMH.pdf) | Mẫu báo cáo đồ án học phần của HUTECH |
 | [report/SLIDES.md](report/SLIDES.md) | Dàn ý slide bảo vệ 12 phút |
+| [report/SLIDES.pptx](report/SLIDES.pptx) | Slide trình chiếu, có ghi chú người nói và thao tác demo |
 | [report/DEFENSE-QA.md](report/DEFENSE-QA.md) | Câu hỏi bảo vệ kèm trả lời bám mã nguồn |
 | [report/COURSE-MAP.md](report/COURSE-MAP.md) | Bản đồ học phần Bài 1–9 sang lớp, test, lệnh demo |
 | [report/TEST-PLAN.md](report/TEST-PLAN.md) | 30 acceptance test và 16 kịch bản chaos |

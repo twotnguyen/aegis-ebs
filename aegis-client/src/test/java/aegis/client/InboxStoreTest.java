@@ -102,6 +102,12 @@ class InboxStoreTest {
     assertEquals(Map.of("ALT-GHOST", 5L), inbox.knownRevisions());
   }
 
+  @Test void tombstoneOnlyRowCanBeLookedUpAgain() {
+    // SYNC_RESULT repeats every tombstone, so the client looks up rows that never had a payload.
+    assertTrue(inbox.applyCancel("ALT-GHOST", 1, "DEV-TEST-01", "ended", Instant.now().toString()));
+    assertTrue(inbox.find("ALT-GHOST").isEmpty());
+  }
+
   @Test void pendingUserAckSurvivesUntilSent() {
     inbox.store(alert("ALT-1", 1));
     assertTrue(inbox.markUserAck("ALT-1", 1, "USER-1", Instant.now().toString()));
