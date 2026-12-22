@@ -46,6 +46,7 @@ Bắt đầu từ đâu cũng được, hoặc đọc [NHAT-KY-DU-AN.md](NHAT-KY
 | [report/BAO-CAO.md](report/BAO-CAO.md) | Báo cáo đồ án theo mẫu HUTECH MauBCMH |
 | [report/BAO-CAO.docx](report/BAO-CAO.docx) | Bản Word để nộp (ký Lời cam đoan và điền ngày trước khi in) |
 | [report/MauBCMH.pdf](report/MauBCMH.pdf) | Mẫu báo cáo đồ án học phần của HUTECH |
+| [guides/DEMO-MACBOOK.md](guides/DEMO-MACBOOK.md) | Checklist demo ở trường trên MacBook |
 | [report/SLIDES.md](report/SLIDES.md) | Dàn ý slide bảo vệ 12 phút |
 | [report/SLIDES.pptx](report/SLIDES.pptx) | Slide trình chiếu, có ghi chú người nói và thao tác demo |
 | [report/DEFENSE-QA.md](report/DEFENSE-QA.md) | Câu hỏi bảo vệ kèm trả lời bám mã nguồn |

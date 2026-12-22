@@ -76,7 +76,7 @@ Hữu ích khi trả lời câu hỏi bảo vệ.
 
 ## 5. Trạng thái và việc còn lại
 
-**Hiện có:** `main` ở commit `1fd76bd` (merge PR #13); các thay đổi sau đó nằm ở nhánh `fix/demo-readiness`. Số test lấy từ [verify ngày 22/12](evidence/verify/verify-2026-12-22.md): 410 Java (1 bỏ qua), 23 dashboard, 20 Python.
+**Hiện có:** `main` ở commit `3518865` (merge PR #14); đã chạy lại trên MacBook ngày 22/12, xem [checklist demo](guides/DEMO-MACBOOK.md). Số test lấy từ [verify ngày 22/12](evidence/verify/verify-2026-12-22.md): 410 Java (1 bỏ qua), 23 dashboard, 20 Python.
 
 **Chưa làm hoặc chưa thử:**
 - Trên board: mức EMERGENCY, cảnh báo hết hạn, nhiều board, mất điện khi đang ghi flash.

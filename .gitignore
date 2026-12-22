@@ -20,3 +20,4 @@ cp.txt
 !docs/evidence/simulator/**/*.log
 !docs/evidence/verify/**/*.log
 __pycache__/
+docs/evidence/bridge-inboxes/
