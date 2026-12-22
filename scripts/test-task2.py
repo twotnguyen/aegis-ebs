@@ -60,6 +60,64 @@ class Task2Tests(unittest.TestCase):
             finally:
                 peer.close()
 
+    def test_connection_never_reads_and_writes_the_socket_at_the_same_time(self):
+        # regression: recv in the reader overlapped sendall on one SSLSocket, so a HELLO was
+        # now and then lost ("no reply to HELLO"); Python's SSL socket is not thread safe
+        import json, socket, struct, threading, time
+        spec = importlib.util.spec_from_file_location("ebsp_io", EBSP)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        class Probe:
+            def __init__(self, sock):
+                self.sock, self.busy, self.overlap = sock, 0, False
+                self.guard = threading.Lock()
+
+            def _use(self, call, arg):
+                with self.guard:
+                    self.busy += 1
+                    self.overlap = self.overlap or self.busy > 1
+                try:
+                    return call(arg)
+                finally:
+                    with self.guard:
+                        self.busy -= 1
+
+            def recv(self, count):
+                return self._use(self.sock.recv, count)
+
+            def send(self, data):
+                return self._use(self.sock.send, data)
+
+            def sendall(self, data):
+                return self._use(self.sock.sendall, data)
+
+            def __getattr__(self, name):
+                return getattr(self.sock, name)
+
+        def answer(peer):
+            request = module._recv_frame(peer)
+            body = json.dumps({"type": "PONG", "correlationId": request["messageId"]}).encode()
+            frame = struct.pack(">I", len(body)) + body
+            peer.sendall(frame[:3])  # a reply split across packets must still be reassembled
+            time.sleep(0.05)
+            peer.sendall(frame[3:])
+
+        with socket.create_server(("127.0.0.1", 0)) as listener:
+            conn = module._Connection(listener.getsockname()[1], "127.0.0.1", lambda env: None)
+            conn.sock = probe = Probe(socket.create_connection(listener.getsockname()))
+            peer, _ = listener.accept()
+            try:
+                conn._reader = threading.Thread(target=conn._read_loop, daemon=True)
+                conn._reader.start()
+                time.sleep(0.1)  # the reader is now waiting for data
+                threading.Thread(target=answer, args=(peer,), daemon=True).start()
+                self.assertEqual("PONG", conn.request("PING", {}, timeout=5)["type"])
+                self.assertFalse(probe.overlap, "recv and send overlapped on one socket")
+            finally:
+                conn.close()
+                peer.close()
+
     def test_install_signal_handlers_registers_sigterm(self):
         import signal
         spec = importlib.util.spec_from_file_location("ebsp_sig", EBSP)
