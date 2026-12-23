@@ -4,6 +4,12 @@
 
 Lập ngày 2026-12-23, trên branch `feat/core-requirements`. Mỗi việc phải phục vụ một trong sáu yêu cầu và có cách chứng minh.
 
+## Kết quả (2026-12-23)
+
+L1–L7 đã sửa; W1–W8 và E1–E5 đã làm; demo sáu cảnh ở `docs/guides/DEMO-CORE.md`. Các mục bên dưới là kế hoạch ban đầu, giữ lại để đối chiếu.
+
+Còn lại: báo cáo, slide, `DEFENSE-QA.md`; xem lại dashboard và client JavaFX bằng mắt; hỏi giảng viên (mục 10).
+
 ## 1. Lỗi đã tái hiện (server tạm, database mới, client `scripts/ebsp.py`)
 
 | Mã | Hiện tượng đo được | Yêu cầu | Mức |

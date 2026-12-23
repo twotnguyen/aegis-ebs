@@ -1,0 +1,100 @@
+{
+ "meta": {
+  "runId": "12299999843e",
+  "commit": "cefecfa3f78507c390a83a44a1e62fd1e274a8e9",
+  "machine": "macOS-15.7.3-arm64-arm-64bit-Mach-O",
+  "collectedAt": "2026-12-23T06:40:32.270Z"
+ },
+ "config": {
+  "fleet": 150,
+  "scenario": "clean",
+  "seed": 42,
+  "durationSeconds": 30,
+  "staggerMs": 5,
+  "tlsPort": 9443,
+  "wsPort": 9444,
+  "retryPolicy": "maxRetries=3 base=3000ms (3s/6s/12s)"
+ },
+ "publish": {
+  "at": "2026-12-23T06:40:36.268Z",
+  "payload": {
+   "alertId": "2e32a5e5-ff4c-4130-b1eb-566bf41272f8",
+   "revision": 1,
+   "deliveryCount": 150,
+   "duplicate": false,
+   "ok": true
+  },
+  "fleetAuthWaitSeconds": 1.53,
+  "authenticatedAtPublish": 150
+ },
+ "simExitCode": 0,
+ "simSummary": {
+  "agentsStarted": 150,
+  "connectSuccess": 150,
+  "alertsReceived": 150,
+  "duplicatePushes": 0,
+  "cancelsReceived": 0,
+  "acksSent": 150,
+  "acksDropped": 0,
+  "acksDelayed": 0,
+  "duplicateAcks": 0,
+  "disconnects": 0,
+  "syncRequests": 0,
+  "heartbeats": 450,
+  "reconnects": 0,
+  "connectionErrors": 0,
+  "authRejections": 0,
+  "agentsFinished": 150,
+  "connectFailures": 0
+ },
+ "settledStates": {
+  "RECEIVED": 150
+ },
+ "dbStats": {
+  "deliveriesByState": {
+   "RECEIVED": 150
+  },
+  "deliveriesTotal": 150,
+  "ackReceivedCount": 150,
+  "ackReceivedRate": 1.0,
+  "latencyMsFromDb": {
+   "count": 150,
+   "p50": 255.62,
+   "p95": 504.62,
+   "p99": 520.67,
+   "max": 522.82
+  },
+  "latencySampleCount": 150,
+  "attemptsTotal": 150,
+  "retriesFromAttempts": 0,
+  "auditCounts": {
+   "ACK_RECEIVED/OK": 150,
+   "ALERT_FULLY_ACKED/OK": 1,
+   "AUTH_DEVICE_SUCCESS/OK": 150,
+   "AUTH_OPERATOR_SUCCESS/OK": 1,
+   "PUBLISH/OK": 1
+  }
+ },
+ "attemptHistogram": {
+  "1": 150
+ },
+ "headline": {
+  "latencyMs": {
+   "count": 150,
+   "p50": 255.62,
+   "p95": 504.62,
+   "p99": 520.67,
+   "max": 522.82
+  },
+  "ackReceivedRate": 1.0,
+  "ackReceivedRatePct": 100.0,
+  "retriesFromAttempts": 0,
+  "reconnects": 0,
+  "deliveriesTotal": 150
+ },
+ "artifacts": {
+  "db": "/Users/twot/Documents/CODE/aegis-ebs/docs/evidence/benchmark/12299999843e/bench.db",
+  "serverLog": "/Users/twot/Documents/CODE/aegis-ebs/docs/evidence/benchmark/12299999843e/server.log",
+  "simLog": "/Users/twot/Documents/CODE/aegis-ebs/docs/evidence/benchmark/12299999843e/sim.log"
+ }
+}

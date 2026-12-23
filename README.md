@@ -81,7 +81,7 @@ Modular monolith Java, 4 plane: **command** (dashboard/operator) · **delivery**
 | `aegis-dashboard` | Web Vite + Three.js 3D twin, timeline/chaos/reports/funnel (Node) | 23 |
 | `firmware/zone-beacon` | Thiết bị ESP32-S3 (C++/PlatformIO): client EBSP/2.0, inbox NVS, màn hình, còi, LED, nút. Thử thủ công H01–H10 (`docs/report/TEST-PLAN.md`), chưa có test tự động | — |
 
-**Chạy lại ngày 2026-12-22 (Windows 11, JDK 24):** 408 test Java chạy, 0 failure/error, 1 bị bỏ qua (test chỉ chạy trên macOS) + 23 test dashboard + 19 test Python (`scripts/test-*.py`). Lần verify có lưu log: 2026-12-01, 407 Java + 22 dashboard (`docs/evidence/verify/`, xem `docs/guides/BUILD.md`). Cổng: TLS `9443` · WS status `9444` · bridge Operator `9445` · RMI stats `9446` (loopback) · HTTP CAP/metrics `9447` · UDP discovery `9999` · multicast `239.10.10.10:9998` · Vite `5173`.
+**Chạy lại ngày 2026-12-23 (macOS):** 430 test Java, 0 failure/error/skip (`mvn verify`) + 23 test dashboard + 21 test Python (`scripts/test-*.py`). Lần verify có lưu log: 2026-12-01, 407 Java + 22 dashboard (`docs/evidence/verify/`, xem `docs/guides/BUILD.md`). Cổng: TLS `9443` · WS status `9444` · bridge Operator `9445` · RMI stats `9446` (loopback) · HTTP CAP/metrics `9447` · UDP discovery `9999` · multicast `239.10.10.10:9998` · Vite `5173`.
 
 ## 3. Công nghệ
 
@@ -184,7 +184,7 @@ brew install maven          # Java 24+ (Temurin), Maven 3.10
 ### Build + test + DB
 ```bash
 bash scripts/dev.sh            # mvn -DskipTests package
-bash scripts/test.sh           # mvn test  (408 test Java, 1 bỏ qua trên Windows)
+bash scripts/test.sh           # mvn test  (430 test Java trên macOS)
 bash scripts/initdb.sh         # tạo aegis.db: 26 bảng, foreign_key_check sạch
 ```
 
@@ -286,6 +286,7 @@ TLS self-signed + pinned truststore (không trust-all); RBAC scope kiểm ở se
 | `docs/report/BAO-CAO.md` | Báo cáo đồ án theo mẫu HUTECH MauBCMH (4 chương) |
 | `docs/report/SLIDES.md` | Dàn ý slide bảo vệ 12 phút + Q&A |
 | `docs/guides/BUILD.md` | Build tái lập, fresh-install <30 phút |
+| `docs/guides/DEMO-CORE.md` | Demo sáu yêu cầu của đề tài, kèm số đo |
 | `docs/guides/DEMO-RUNBOOK.md` | Kịch bản demo 12 phút |
 | `docs/course/` | Giáo trình CMP180 (PDF + bản văn bản + ảnh), slide Bài 1–4, giáo trình CMP381, mục lục tra cứu và ghi chú Bài 1–4, dùng đối chiếu với `COURSE-MAP.md` |
 | `docs/hardware/parts/` | Phần cứng Zone Beacon: danh mục linh kiện + link mua, sơ đồ nối chân, hướng dẫn lắp breadboard từng bước (`huong-dan-lap-rap.html`) |
