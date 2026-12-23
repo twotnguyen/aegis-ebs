@@ -43,10 +43,39 @@ public final class CapXml {
   private static final Set<String> SEVERITY = Set.of("Extreme", "Severe", "Moderate", "Minor", "Unknown");
   private static final Set<String> CERTAINTY = Set.of("Observed", "Likely", "Possible", "Unlikely", "Unknown");
   /** Project categories -> CAP <category> enumeration. */
-  private static final Map<String, String> CATEGORY = Map.of(
-      "FIRE", "Fire", "FIRE_DRILL", "Fire", "EARTHQUAKE", "Geo", "FLOOD", "Met", "GAS_LEAK", "CBRNE",
-      "CHEMICAL", "CBRNE", "SECURITY", "Security", "MEDICAL", "Health", "EVACUATION", "Safety",
-      "MAINTENANCE", "Infra");
+  private static final Map<String, String> CATEGORY = Map.ofEntries(
+      Map.entry("FIRE", "Fire"),
+      Map.entry("FIRE_DRILL", "Fire"),
+      Map.entry("EARTHQUAKE", "Geo"),
+      Map.entry("FLOOD", "Met"),
+      Map.entry("GAS_LEAK", "CBRNE"),
+      Map.entry("CHEMICAL", "CBRNE"),
+      Map.entry("HAZMAT", "CBRNE"),
+      Map.entry("SECURITY", "Security"),
+      Map.entry("MEDICAL", "Health"),
+      Map.entry("EVACUATION", "Safety"),
+      Map.entry("ALL_CLEAR", "Safety"),
+      Map.entry("MAINTENANCE", "Infra"),
+      Map.entry("POWER_OUTAGE", "Infra"),
+      Map.entry("NETWORK_OUTAGE", "Infra"),
+      Map.entry("WATER_LEAK", "Infra"),
+      Map.entry("ANNOUNCEMENT", "Other"));
+
+  /** Project categories -> OASIS CAP 1.2 <responseType> enumeration (XSD valid). */
+  private static final Map<String, String> RESPONSE_TYPE = Map.ofEntries(
+      Map.entry("ALL_CLEAR", "AllClear"),
+      Map.entry("FIRE", "Evacuate"),
+      Map.entry("FIRE_DRILL", "Evacuate"),
+      Map.entry("EVACUATION", "Evacuate"),
+      Map.entry("EARTHQUAKE", "Evacuate"),
+      Map.entry("GAS_LEAK", "Evacuate"),
+      Map.entry("CHEMICAL", "Evacuate"),
+      Map.entry("HAZMAT", "Evacuate"),
+      Map.entry("SECURITY", "Shelter"),
+      Map.entry("POWER_OUTAGE", "Prepare"),
+      Map.entry("NETWORK_OUTAGE", "Prepare"),
+      Map.entry("WATER_LEAK", "Prepare"),
+      Map.entry("MAINTENANCE", "Prepare"));
 
   private CapXml() { }
 
@@ -93,6 +122,8 @@ public final class CapXml {
     text(d, info, "language", "vi-VN");
     text(d, info, "category", CATEGORY.getOrDefault(a.category(), "Other"));
     text(d, info, "event", a.category());
+    String responseType = RESPONSE_TYPE.get(a.category());
+    if (responseType != null) text(d, info, "responseType", responseType);
     text(d, info, "urgency", pick(meta, "urgency", URGENCY, "Immediate"));
     text(d, info, "severity", pick(meta, "severity", SEVERITY, "Severe"));
     text(d, info, "certainty", pick(meta, "certainty", CERTAINTY, "Observed"));

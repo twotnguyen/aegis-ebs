@@ -61,7 +61,7 @@ public final class AlertService {
   private final ServerStore store;
   private final TransactionalPublisher publisher;
   private final FanoutEngine engine;
-  private final TargetResolver targets;
+  private volatile TargetResolver targets;
   private final AuditService audit;
   private final MetricsRegistry metrics;
   private final StatusNotifier status;
@@ -86,6 +86,11 @@ public final class AlertService {
 
   public void setHintSink(BiConsumer<String, Integer> sink) {
     this.hintSink = Objects.requireNonNull(sink);
+  }
+
+  /** Rebuilds the in-memory target index from enabled devices in SQLite (live enroll/toggle). */
+  public void refreshTargets() throws SQLException {
+    this.targets = TargetResolver.of(store.deviceLocations());
   }
 
   private void fireHint(String alertId, int revision) {
@@ -115,13 +120,14 @@ public final class AlertService {
   }
 
   public List<String> resolveTargets(Scope scope) {
+    TargetResolver current = targets;
     if (scope.floorId() != null && scope.zoneCode() != null) {
-      return targets.resolveZone(scope.buildingId(), scope.floorId(), scope.zoneCode());
+      return current.resolveZone(scope.buildingId(), scope.floorId(), scope.zoneCode());
     }
     if (scope.floorId() != null) {
-      return targets.resolveFloor(scope.buildingId(), scope.floorId());
+      return current.resolveFloor(scope.buildingId(), scope.floorId());
     }
-    return targets.resolveBuilding(scope.buildingId());
+    return current.resolveBuilding(scope.buildingId());
   }
 
   private boolean sameSubmission(ServerStore.OperationRow op, String userId, String category,

@@ -7,6 +7,7 @@ import aegis.persistence.RoleGrant;
 import aegis.persistence.RoleGrantRepo;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
+import java.security.SecureRandom;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -14,8 +15,10 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.Base64;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 /**
  * SYSTEM_ADMIN grant approval/revocation as server commands (ADMIN_GRANT_APPROVE /
@@ -36,12 +39,41 @@ public final class AdminService {
     static Outcome bad(String message) { return new Outcome(false, false, "BAD_REQUEST", message, null, null); }
   }
 
+  public record EnrollOutcome(boolean ok, String code, String message, ObjectNode device,
+                              String oneTimeSecret, String auditId) {
+    static EnrollOutcome ok(ObjectNode device, String oneTimeSecret, String auditId) {
+      return new EnrollOutcome(true, null, null, device, oneTimeSecret, auditId);
+    }
+    static EnrollOutcome err(String code, String message) {
+      return new EnrollOutcome(false, code, message, null, null, null);
+    }
+  }
+
+  public record ToggleOutcome(boolean ok, String code, String message, String targetId,
+                              String targetLabel, boolean enabled, String auditId) {
+    static ToggleOutcome ok(String targetId, String targetLabel, boolean enabled, String auditId) {
+      return new ToggleOutcome(true, null, null, targetId, targetLabel, enabled, auditId);
+    }
+    static ToggleOutcome err(String code, String message) {
+      return new ToggleOutcome(false, code, message, null, null, false, null);
+    }
+  }
+
+  private static final Pattern DEVICE_CODE_RE = Pattern.compile("^[A-Za-z0-9._-]{3,48}$");
+  private static final SecureRandom RANDOM = new SecureRandom();
+
   private final Db db;
   private final Clock clock;
+  private final PasswordHasher hasher;
 
   public AdminService(Db db, Clock clock) {
+    this(db, clock, null);
+  }
+
+  public AdminService(Db db, Clock clock, PasswordHasher hasher) {
     this.db = Objects.requireNonNull(db);
     this.clock = Objects.requireNonNull(clock);
+    this.hasher = hasher;
   }
 
   public Outcome approve(String actorId, String username, String buildingId, String floorId, String scope)
@@ -102,6 +134,187 @@ public final class AdminService {
             Json.write(grant.deepCopy().put("operator", actorId))));
         exec(c, "COMMIT");
         return Outcome.ok(grant, false, auditId);
+      } catch (SQLException | RuntimeException e) {
+        exec(c, "ROLLBACK");
+        throw e;
+      }
+    }
+  }
+
+  /**
+   * Enrolls a new device with a cryptographically random per-device Argon2id secret.
+   * The raw secret is returned ONCE to SYSTEM_ADMIN and is never written to logs or audit.
+   */
+  public EnrollOutcome enrollDevice(String actorId, String deviceCode, String buildingId,
+                                    int floorNumber, String zoneCode) throws SQLException {
+    if (hasher == null) return EnrollOutcome.err("INTERNAL", "password hasher unavailable");
+    if (deviceCode == null || !DEVICE_CODE_RE.matcher(deviceCode).matches()) {
+      return EnrollOutcome.err("BAD_REQUEST", "deviceCode must be 3..48 chars [A-Za-z0-9._-]");
+    }
+    String normalizedZone = zoneCode == null ? "" : zoneCode.trim().toUpperCase();
+    if (normalizedZone.length() == 1) {
+      normalizedZone = String.format("F%02d-%s", floorNumber, normalizedZone);
+    }
+    byte[] raw = new byte[18];
+    RANDOM.nextBytes(raw);
+    String secret = Base64.getUrlEncoder().withoutPadding().encodeToString(raw);
+    String credentialHash = hasher.hash(secret);
+
+    try (Connection c = db.open()) {
+      exec(c, "BEGIN IMMEDIATE");
+      try {
+        if (scalar(c, "SELECT 1 FROM devices WHERE device_code=?", deviceCode) != null) {
+          exec(c, "ROLLBACK");
+          return EnrollOutcome.err("CONFLICT", "deviceCode already exists: " + deviceCode);
+        }
+        String floorId = null;
+        try (PreparedStatement ps = c.prepareStatement(
+            "SELECT id FROM floors WHERE building_id=? AND floor_number=?")) {
+          ps.setString(1, buildingId);
+          ps.setInt(2, floorNumber);
+          try (ResultSet rs = ps.executeQuery()) {
+            if (rs.next()) floorId = rs.getString(1);
+          }
+        }
+        if (floorId == null) {
+          exec(c, "ROLLBACK");
+          return EnrollOutcome.err("BAD_REQUEST", "unknown floor " + floorNumber + " in " + buildingId);
+        }
+        String zoneId = null;
+        String zoneLabel = normalizedZone;
+        try (PreparedStatement ps = c.prepareStatement(
+            "SELECT id, label FROM zones WHERE floor_id=? AND zone_code=?")) {
+          ps.setString(1, floorId);
+          ps.setString(2, normalizedZone);
+          try (ResultSet rs = ps.executeQuery()) {
+            if (rs.next()) { zoneId = rs.getString(1); zoneLabel = rs.getString(2); }
+          }
+        }
+        if (zoneId == null) {
+          exec(c, "ROLLBACK");
+          return EnrollOutcome.err("BAD_REQUEST", "unknown zone " + normalizedZone);
+        }
+
+        Instant now = clock.instant();
+        String deviceId = UUID.randomUUID().toString();
+        String ts = Json.ts(now);
+        try (PreparedStatement ps = c.prepareStatement(
+            "INSERT INTO devices(id,floor_id,device_code,credential_hash,enabled,enrolled_at) "
+                + "VALUES(?,?,?,?,1,?)")) {
+          ps.setString(1, deviceId);
+          ps.setString(2, floorId);
+          ps.setString(3, deviceCode);
+          ps.setString(4, credentialHash);
+          ps.setString(5, ts);
+          ps.executeUpdate();
+        }
+        try (PreparedStatement ps = c.prepareStatement(
+            "INSERT INTO zone_devices(zone_id,device_id,assigned_at) VALUES(?,?,?)")) {
+          ps.setString(1, zoneId);
+          ps.setString(2, deviceId);
+          ps.setString(3, ts);
+          ps.executeUpdate();
+        }
+        ObjectNode device = Json.obj()
+            .put("deviceId", deviceId)
+            .put("deviceCode", deviceCode)
+            .put("buildingId", buildingId)
+            .put("floorNumber", floorNumber)
+            .put("zoneCode", normalizedZone)
+            .put("zoneLabel", zoneLabel)
+            .put("enabled", true)
+            .put("enrolledAt", ts);
+        String auditId = UUID.randomUUID().toString();
+        AuditRepo.insertOn(c, new AuditEvent(auditId, now, actorId, "DEVICE_ENROLLED",
+            buildingId, "OK", deviceId, Json.write(device)));
+        exec(c, "COMMIT");
+        return EnrollOutcome.ok(device, secret, auditId);
+      } catch (SQLException | RuntimeException e) {
+        exec(c, "ROLLBACK");
+        throw e;
+      }
+    }
+  }
+
+  /** Enables or disables a device by deviceId or deviceCode in one audited transaction. */
+  public ToggleOutcome toggleDevice(String actorId, String deviceIdOrCode, boolean enabled)
+      throws SQLException {
+    if (deviceIdOrCode == null || deviceIdOrCode.isBlank()) {
+      return ToggleOutcome.err("BAD_REQUEST", "deviceId or deviceCode required");
+    }
+    try (Connection c = db.open()) {
+      exec(c, "BEGIN IMMEDIATE");
+      try {
+        String id = null;
+        String code = null;
+        try (PreparedStatement ps = c.prepareStatement(
+            "SELECT id, device_code FROM devices WHERE id=? OR device_code=? LIMIT 1")) {
+          ps.setString(1, deviceIdOrCode);
+          ps.setString(2, deviceIdOrCode);
+          try (ResultSet rs = ps.executeQuery()) {
+            if (rs.next()) { id = rs.getString(1); code = rs.getString(2); }
+          }
+        }
+        if (id == null) {
+          exec(c, "ROLLBACK");
+          return ToggleOutcome.err("NOT_FOUND", "unknown device: " + deviceIdOrCode);
+        }
+        try (PreparedStatement ps = c.prepareStatement("UPDATE devices SET enabled=? WHERE id=?")) {
+          ps.setInt(1, enabled ? 1 : 0);
+          ps.setString(2, id);
+          ps.executeUpdate();
+        }
+        String auditId = UUID.randomUUID().toString();
+        AuditRepo.insertOn(c, new AuditEvent(auditId, clock.instant(), actorId,
+            enabled ? "DEVICE_ENABLED" : "DEVICE_DISABLED", code, "OK", id,
+            Json.write(Json.obj().put("deviceId", id).put("deviceCode", code).put("enabled", enabled))));
+        exec(c, "COMMIT");
+        return ToggleOutcome.ok(id, code, enabled, auditId);
+      } catch (SQLException | RuntimeException e) {
+        exec(c, "ROLLBACK");
+        throw e;
+      }
+    }
+  }
+
+  /** Enables or disables an operator user (refuses self-lockout). */
+  public ToggleOutcome toggleUser(String actorId, String userIdOrUsername, boolean enabled)
+      throws SQLException {
+    if (userIdOrUsername == null || userIdOrUsername.isBlank()) {
+      return ToggleOutcome.err("BAD_REQUEST", "userId or username required");
+    }
+    try (Connection c = db.open()) {
+      exec(c, "BEGIN IMMEDIATE");
+      try {
+        String id = null;
+        String username = null;
+        try (PreparedStatement ps = c.prepareStatement(
+            "SELECT id, username FROM users WHERE id=? OR username=? LIMIT 1")) {
+          ps.setString(1, userIdOrUsername);
+          ps.setString(2, userIdOrUsername);
+          try (ResultSet rs = ps.executeQuery()) {
+            if (rs.next()) { id = rs.getString(1); username = rs.getString(2); }
+          }
+        }
+        if (id == null) {
+          exec(c, "ROLLBACK");
+          return ToggleOutcome.err("NOT_FOUND", "unknown user: " + userIdOrUsername);
+        }
+        if (!enabled && id.equals(actorId)) {
+          exec(c, "ROLLBACK");
+          return ToggleOutcome.err("BAD_REQUEST", "cannot disable own account");
+        }
+        try (PreparedStatement ps = c.prepareStatement("UPDATE users SET enabled=? WHERE id=?")) {
+          ps.setInt(1, enabled ? 1 : 0);
+          ps.setString(2, id);
+          ps.executeUpdate();
+        }
+        String auditId = UUID.randomUUID().toString();
+        AuditRepo.insertOn(c, new AuditEvent(auditId, clock.instant(), actorId,
+            enabled ? "USER_ENABLED" : "USER_DISABLED", username, "OK", id,
+            Json.write(Json.obj().put("userId", id).put("username", username).put("enabled", enabled))));
+        exec(c, "COMMIT");
+        return ToggleOutcome.ok(id, username, enabled, auditId);
       } catch (SQLException | RuntimeException e) {
         exec(c, "ROLLBACK");
         throw e;

@@ -44,9 +44,10 @@ public final class StatusFeedService implements StatusNotifier {
   private final MetricsRegistry metrics;
   private final Clock clock;
 
-  private final Map<String, ServerStore.DeviceInfo> deviceInfo = new HashMap<>();
+  private final Map<String, ServerStore.DeviceInfo> deviceInfo = new ConcurrentHashMap<>();
   private final Map<Integer, List<String>> zonesByFloor = new java.util.LinkedHashMap<>();
-  private final Map<String, Integer> devicesTotalByZone = new HashMap<>();
+  private final Map<String, Integer> devicesTotalByZone = new ConcurrentHashMap<>();
+  private final Map<String, String> zoneLabels = new ConcurrentHashMap<>();
   private final Map<String, Counters> counters = new ConcurrentHashMap<>();
   private final List<WsConnection> subscribers = new CopyOnWriteArrayList<>();
   private volatile ArrayNode alertCache;
@@ -70,13 +71,30 @@ public final class StatusFeedService implements StatusNotifier {
     this.clock = Objects.requireNonNull(clock);
   }
 
-  /** Loads topology + device placement once (demo world is static). */
+  /** Loads topology + device placement once at startup. */
   public void init() throws SQLException {
-    deviceInfo.putAll(store.deviceInfoMap());
-    deviceCodes.putAll(store.deviceCodeMap());
-    zonesByFloor.putAll(store.zonesByFloor(buildingId));
-    devicesTotalByZone.putAll(store.deviceCountByZone(buildingId));
+    synchronized (zonesByFloor) {
+      zonesByFloor.clear();
+      zonesByFloor.putAll(store.zonesByFloor(buildingId));
+    }
+    refreshTopology();
     rebuildAlertCache();
+  }
+
+  /** Refreshes enabled device counts, labels, and device placement after enroll/toggle. */
+  public void refreshTopology() throws SQLException {
+    Map<String, ServerStore.DeviceInfo> info = store.deviceInfoMap();
+    Map<String, String> codes = store.deviceCodeMap();
+    Map<String, Integer> totals = store.deviceCountByZone(buildingId);
+    Map<String, String> labels = store.zoneLabels(buildingId);
+    deviceInfo.clear();
+    deviceInfo.putAll(info);
+    deviceCodes.clear();
+    deviceCodes.putAll(codes);
+    devicesTotalByZone.clear();
+    devicesTotalByZone.putAll(totals);
+    zoneLabels.clear();
+    zoneLabels.putAll(labels);
   }
 
   private Counters counters(String zoneCode) {
@@ -138,12 +156,21 @@ public final class StatusFeedService implements StatusNotifier {
   /** A device's SOS button was held; appears on the dashboard until it expires (30 min). */
   public void sosReported(String sosId, String deviceId, int floorNumber, String zoneCode,
                           java.time.Instant at) {
+    sosReported(sosId, deviceId, floorNumber, zoneCode, "", at);
+  }
+
+  public void sosReported(String sosId, String deviceId, int floorNumber, String zoneCode,
+                          String note, java.time.Instant at) {
     ObjectNode r = Json.obj();
     r.put("sosId", sosId);
     r.put("deviceId", deviceId);
     r.put("deviceCode", deviceCodes.getOrDefault(deviceId, deviceId));
     r.put("floorNumber", floorNumber);
-    if (zoneCode != null) r.put("zoneCode", zoneCode);
+    if (zoneCode != null) {
+      r.put("zoneCode", zoneCode);
+      r.put("zoneLabel", zoneLabels.getOrDefault(zoneCode, zoneCode));
+    }
+    if (note != null && !note.isBlank()) r.put("note", note);
     r.put("at", Json.ts(at));
     sosReports.addFirst(r);
     while (sosReports.size() > SOS_MAX) sosReports.pollLast();
@@ -195,6 +222,8 @@ public final class StatusFeedService implements StatusNotifier {
     int total = devicesTotalByZone.getOrDefault(zoneCode, 0);
     ObjectNode z = Json.obj();
     z.put("zoneCode", zoneCode);
+    String label = zoneLabels.get(zoneCode);
+    if (label != null) z.put("zoneLabel", label);
     z.put("devicesTotal", total);
     z.put("online", online);
     z.put("received", received);

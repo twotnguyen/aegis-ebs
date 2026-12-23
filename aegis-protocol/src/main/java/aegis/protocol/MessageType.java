@@ -8,5 +8,15 @@ public enum MessageType {
   /** Device-originated SOS report (button held 3 s). Additive, still EBSP/2.0. */
   DEVICE_SOS,
   /** Operator asks which devices have confirmed one alert. Additive, still EBSP/2.0. */
-  ALERT_STATUS
+  ALERT_STATUS,
+  /** Operator reads SOP alert templates and realistic zone labels. Additive, still EBSP/2.0. */
+  TEMPLATE_LIST,
+  /** SYSTEM_ADMIN reads overview/users/grants/devices/audit over TLS. Additive, still EBSP/2.0. */
+  ADMIN_QUERY,
+  /** SYSTEM_ADMIN enrolls a new device with a one-time Argon2id secret. Additive, still EBSP/2.0. */
+  ADMIN_DEVICE_ENROLL,
+  /** SYSTEM_ADMIN enables or disables a device immediately. Additive, still EBSP/2.0. */
+  ADMIN_DEVICE_TOGGLE,
+  /** SYSTEM_ADMIN enables or disables an operator account immediately. Additive, still EBSP/2.0. */
+  ADMIN_USER_TOGGLE
 }

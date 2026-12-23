@@ -85,6 +85,7 @@ public final class AegisServer implements AutoCloseable {
     if (config.seedDemo()) {
       store.seedWorld(config.buildingId(), config.devicesPerZone(), hasher);
     }
+    store.ensureRealWorldMetadata(config.buildingId());
     this.audit = new AuditService(auditRepo);
     this.rmiStats = new EbsStatsServer(config, sessions, store, auditRepo, this::hintsSent);
     this.httpApi = new HttpApiServer(config, alerts, store, metrics, sessions, this::hintsSent, clock);
@@ -118,7 +119,7 @@ public final class AegisServer implements AutoCloseable {
     RbacService rbac = new RbacService(grantRepo);
     MessageRouter router = new MessageRouter(config, auth, rbac, alertService, incidents, sync,
         engine, sessions, store, alerts, deliveries, users, audit, status, clock,
-        new AdminService(db, clock), AuthRateLimiter.defaults(), hintSigner.publicKeyBase64());
+        new AdminService(db, clock, hasher), AuthRateLimiter.defaults(), hintSigner.publicKeyBase64());
 
     this.gateway = new TlsGateway(config, sessions, router, ioExecutor, clock, audit, metrics, status);
     this.feedServer = new StatusFeedServer(config.wsPort(), config.lanStatus(), status, ioExecutor);
