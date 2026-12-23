@@ -74,14 +74,14 @@ Modular monolith Java, 4 plane: **command** (dashboard/operator) · **delivery**
 | `aegis-protocol` | EBSP/2.0: framing length-prefix + DTO + validation | 57 |
 | `aegis-core` | AckLedger, RetryPolicy, DedupIndex, ScopedRBAC, TargetResolver, PriorityScheduler | 76 |
 | `aegis-persistence` | SQLite WAL, migration 26 bảng, transactional publish (outbox), recovery | 59 |
-| `aegis-server` | TLS gateway, auth/RBAC, incident/alert, fanout, ACK/retry, sync, recovery, audit/metrics, WS status | 97 |
-| `aegis-client` | JavaFX desktop, durable inbox, ACK 2 tầng, reconnect, popup | 56 |
+| `aegis-server` | TLS gateway, auth/RBAC, incident/alert, fanout, ACK/retry, sync, recovery, audit/metrics, WS status, built-in Java `WebBridgeServer` (`:9445`) + `JavaFleetManager` | 124 |
+| `aegis-client` | JavaFX desktop `ClientApp` (dark hero card + SOS) & `OperatorApp` (Operator + SOS Inbox + Admin qua TLS), durable inbox, ACK 2 tầng, reconnect | 65 |
 | `aegis-simulator` | Headless 100-agent smoke (200 alert), fault injection; chấp nhận 1–1000 agent | 20 |
 | `aegis-network-lab` | UDP discovery + trust gate, multicast ALERT_HINT, benchmark TCP vs multicast | 43 |
-| `aegis-dashboard` | Web Vite + Three.js 3D twin, timeline/chaos/reports/funnel (Node) | 23 |
-| `firmware/zone-beacon` | Thiết bị ESP32-S3 (C++/PlatformIO): client EBSP/2.0, inbox NVS, màn hình, còi, LED, nút. Thử thủ công H01–H10 (`docs/report/TEST-PLAN.md`), chưa có test tự động | — |
+| `aegis-dashboard` | Web Vite + Three.js 3D twin, Command Center (SOP templates, Roll-Call, All-Clear, SOS escalate, Admin), timeline/chaos/reports/funnel (Node) | 23 |
+| `firmware/zone-beacon` | Thiết bị ESP32-S3 (C++/PlatformIO): client EBSP/2.0, inbox LittleFS, màn hình, còi, LED, nút ACK/SOS, tự thử lại sau `AuthFailed`. Thử thủ công H01–H12 (`docs/report/TEST-PLAN.md`), chưa có test tự động | — |
 
-**Chạy lại ngày 2026-12-23 (macOS):** 430 test Java, 0 failure/error/skip (`mvn verify`) + 23 test dashboard + 21 test Python (`scripts/test-*.py`). Lần verify có lưu log: 2026-12-01, 407 Java + 22 dashboard (`docs/evidence/verify/`, xem `docs/guides/BUILD.md`). Cổng: TLS `9443` · WS status `9444` · bridge Operator `9445` · RMI stats `9446` (loopback) · HTTP CAP/metrics `9447` · UDP discovery `9999` · multicast `239.10.10.10:9998` · Vite `5173`.
+**Chạy lại ngày 2026-12-24 (macOS):** 444 test Java, 0 failure/error/skip (`mvn verify`) + 23 test dashboard + 21 test Python (`scripts/test-*.py`) = **488 test tự động** (firmware ESP32-S3 build PlatformIO sạch). Lần verify có lưu log: 2026-12-01, 407 Java + 22 dashboard (`docs/evidence/verify/`, xem `docs/guides/BUILD.md`). Cổng: TLS `9443` · WS status `9444` · cầu nối Java Operator `9445` (loopback, tích hợp sẵn trong server — không cần Python khi chạy `./run`) · RMI stats `9446` (loopback) · HTTP CAP/metrics `9447` · UDP discovery `9999` · multicast `239.10.10.10:9998` · Vite `5173`.
 
 ## 3. Công nghệ
 
@@ -139,12 +139,16 @@ Trên cmd/PowerShell gõ `run.cmd`. Wrapper gọi `scripts/demo-web.sh` nên kh�
 - **Fleet Start (20)** → **Publish FIRE_DRILL F05** (zone đỏ + ACK trên dashboard LIVE) → **Retry demo** (1 device im lặng, `FAILED` sau 3s/6s/12s) → **Cancel**.
 - `Ctrl+C` để dừng. Các lệnh thiết lập thủ công bên dưới chỉ cần khi muốn studio/chaos thật; chi tiết xem `docs/guides/USER-GUIDE.md` mục 0.
 
-### Demo 2 máy (Mac làm server, PC làm client) trên cùng LAN
+### Demo 2 máy (Mac làm server + 3D Twin, Laptop Windows làm Operator & Client) + ESP32-S3
 
-1. **Mac:** `./run` (server + bridge + dashboard). Banner in ra `multicast : 239.10.10.10:9998` và `discovery : udp :9999`.
+Xem kịch bản chi tiết 4 cảnh tại [`docs/guides/DEMO-DEFENSE-2MACHINES.md`](docs/guides/DEMO-DEFENSE-2MACHINES.md):
+
+1. **Mac:** `./run demo reset && ./run` (server Java kèm cầu nối `:9445` + dashboard 3D `:5173`, không dùng tiến trình Python). Banner in ra `multicast : 239.10.10.10:9998` và `discovery : udp :9999`.
 2. Chép **`certs/aegis-truststore.p12`** từ Mac sang cùng đường dẫn trong repo trên PC. File này chỉ chứa cert công khai, không chứa khóa.
-3. **PC:** `run.cmd client DEV-A-F05-B-01 auto`. Client tự tìm server qua UDP và join nhóm multicast.
-4. Publish trên dashboard. Popup hiện ra (bấm **Acknowledge** ngay trên popup để gửi `ACK_USER`), dòng **Fast channel** trên PC tăng `signed hints`. `SYNC woken` thường đứng ở 0 vì TLS push tới trước hint; nó chỉ tăng khi push bị trễ hoặc mất, đúng vai trò "đánh thức" của multicast.
+3. **PC (mở 2 cửa sổ cmd/PowerShell):**
+   - `run.cmd operator-ui auto` — ứng dụng Desktop JavaFX **Operator & Admin Console** (100% Java qua TLS `:9443`: 9 mẫu SOP, Live Roll-Call chưa xác nhận, SOS Inbox + 1-click Escalate, Update, 1-click All-Clear, Admin Enroll/Toggle).
+   - `run.cmd client DEV-A-F05-B-01 auto` — máy trạm nhân viên JavaFX (thẻ ưu tiên, nhãn phòng thật, nút `SOS`, tự đóng popup khi All-Clear).
+4. Publish trên `OperatorApp` (hoặc tab Operator Web). Popup hiện ra (bấm **Acknowledge** ngay trên popup để gửi `ACK_USER`), dòng **Fast channel** trên PC tăng `signed hints`. `SYNC woken` thường đứng ở 0 vì TLS push tới trước hint; nó chỉ tăng khi push bị trễ hoặc mất, đúng vai trò "đánh thức" của multicast.
 
 Lần đầu Windows hỏi tường lửa cho Java: chọn **Private network**. Wi-Fi chặn multicast hoặc broadcast thì dùng `run.cmd client DEV-A-F05-B-01 <IP-Mac>`; cảnh báo vẫn đến qua TLS push. Tắt hai kênh UDP ở server: `--no-multicast` / `--no-discovery`; ép NIC: `--multicast-if en0`.
 
@@ -184,7 +188,7 @@ brew install maven          # Java 24+ (Temurin), Maven 3.10
 ### Build + test + DB
 ```bash
 bash scripts/dev.sh            # mvn -DskipTests package
-bash scripts/test.sh           # mvn test  (430 test Java trên macOS)
+bash scripts/test.sh           # mvn test  (444 test Java trên macOS)
 bash scripts/initdb.sh         # tạo aegis.db: 26 bảng, foreign_key_check sạch
 ```
 
@@ -277,6 +281,10 @@ TLS self-signed + pinned truststore (không trust-all); RBAC scope kiểm ở se
 
 | File | Nội dung |
 |---|---|
+| `GLOSSARY.md` | **Từ điển nghiệp vụ** (domain language thống nhất cho toàn dự án) |
+| `docs/report/PRESENTATION-BRIEF.md` | **Hồ sơ thuyết trình bảo vệ** bám sát 4 câu hỏi giảng viên (Mô hình · Chức năng · Ưu điểm · Đánh giá 70%/30%) |
+| `docs/guides/DEMO-DEFENSE-2MACHINES.md` | **Kịch bản demo bảo vệ 2 máy thật + ESP32-S3** (MacBook + Laptop Windows + 4 cảnh thực tế) |
+| `docs/adr/` | Quyết định kiến trúc bổ sung (`0001` kênh lệnh TLS hợp nhất, `0002` mẫu lệnh kép All-Clear) |
 | `docs/report/COURSE-MAP.md` | **Bản đồ học phần**: Bài 1–9 + kỹ thuật ngoài giáo trình → class → test → demo |
 | `docs/report/DEFENSE-QA.md` | Câu hỏi bảo vệ kèm trả lời bám mã nguồn (Q1–Q29) |
 | `docs/design/PROTOCOL.md` | EBSP/2.0 wire contract (framing, envelope, message catalog, ACK/retry) |
