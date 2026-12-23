@@ -21,3 +21,4 @@ cp.txt
 !docs/evidence/verify/**/*.log
 __pycache__/
 docs/evidence/bridge-inboxes/
+*.db.bak-*
