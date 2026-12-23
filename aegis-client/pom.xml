@@ -3,6 +3,9 @@
   <modelVersion>4.0.0</modelVersion>
   <parent><groupId>aegis</groupId><artifactId>aegis-ebs</artifactId><version>1.0.0</version></parent>
   <artifactId>aegis-client</artifactId>
+  <properties>
+    <aegis.fx.main>aegis.client.ClientApp</aegis.fx.main>
+  </properties>
   <dependencies>
     <dependency><groupId>aegis</groupId><artifactId>aegis-protocol</artifactId></dependency>
     <dependency><groupId>aegis</groupId><artifactId>aegis-core</artifactId></dependency>
@@ -22,7 +25,7 @@
         <artifactId>javafx-maven-plugin</artifactId>
         <version>0.0.8</version>
         <configuration>
-          <mainClass>aegis.client.ClientApp</mainClass>
+          <mainClass>${aegis.fx.main}</mainClass>
         </configuration>
       </plugin>
     </plugins>

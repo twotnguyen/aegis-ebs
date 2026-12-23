@@ -1,14 +1,19 @@
 #!/usr/bin/env bash
-# ./run            -> server + bridge + dashboard (scripts/demo-web.sh)
-# ./run client ... -> one JavaFX device client (scripts/demo-zone-client.sh), e.g. ./run client DEV-A-F05-A-01 auto
-# ./run operator ... -> Java command-line operator: publish / cancel (needs ./run running)
-# ./run demo ...   -> demo helpers: reset / revoke / audit (docs/guides/DEMO-CORE.md)
-# ./run rmi [...]  -> read-only RMI stats of the running server (Bài 9), needs ./run started once
+# ./run               -> server (with built-in Java HTTP bridge) + dashboard (scripts/demo-web.sh)
+# ./run client ...    -> one JavaFX employee device client (scripts/demo-zone-client.sh)
+# ./run operator-ui . -> JavaFX desktop Operator & Admin Console (scripts/demo-operator-ui.sh), e.g. ./run operator-ui auto
+# ./run operator ...  -> Java command-line operator: publish / cancel / status (needs ./run running)
+# ./run demo ...      -> demo helpers: reset / revoke / audit (docs/guides/DEMO-CORE.md)
+# ./run rmi [...]     -> read-only RMI stats of the running server (Bài 9), needs ./run started once
 set -euo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"
 if [ "${1:-}" = "client" ]; then
   shift
   exec bash "$DIR/scripts/demo-zone-client.sh" "$@"
+fi
+if [ "${1:-}" = "operator-ui" ]; then
+  shift
+  exec bash "$DIR/scripts/demo-operator-ui.sh" "$@"
 fi
 if [ "${1:-}" = "operator" ]; then
   shift
