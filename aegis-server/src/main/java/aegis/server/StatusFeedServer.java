@@ -5,6 +5,7 @@ import org.slf4j.LoggerFactory;
 
 import java.io.BufferedReader;
 import java.io.IOException;
+import java.net.InetAddress;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.ServerSocket;
@@ -38,17 +39,20 @@ public final class StatusFeedServer {
   private final int port;
   private final StatusFeedService feed;
   private final Executor executor;
+  private final boolean lan;
   private volatile ServerSocket serverSocket;
   private volatile boolean running = false;
 
-  public StatusFeedServer(int port, StatusFeedService feed, Executor executor) {
+  public StatusFeedServer(int port, boolean lan, StatusFeedService feed, Executor executor) {
     this.port = port;
+    this.lan = lan;
     this.feed = feed;
     this.executor = executor;
   }
 
   public void start() throws IOException {
-    serverSocket = new ServerSocket(port);
+    // no authentication on this feed: loopback only unless --lan-status
+    serverSocket = new ServerSocket(port, 50, lan ? null : InetAddress.getLoopbackAddress());
     running = true;
     executor.execute(this::acceptLoop);
     LOG.info("status feed listening on ws://localhost:{}/ (status/1)", serverSocket.getLocalPort());

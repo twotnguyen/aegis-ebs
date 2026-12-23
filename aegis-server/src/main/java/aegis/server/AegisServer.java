@@ -121,7 +121,7 @@ public final class AegisServer implements AutoCloseable {
         new AdminService(db, clock), AuthRateLimiter.defaults(), hintSigner.publicKeyBase64());
 
     this.gateway = new TlsGateway(config, sessions, router, ioExecutor, clock, audit, metrics, status);
-    this.feedServer = new StatusFeedServer(config.wsPort(), status, ioExecutor);
+    this.feedServer = new StatusFeedServer(config.wsPort(), config.lanStatus(), status, ioExecutor);
   }
 
   public void start() throws Exception {

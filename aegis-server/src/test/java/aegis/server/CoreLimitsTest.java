@@ -34,7 +34,7 @@ class CoreLimitsTest {
     Path tmp = Files.createTempDirectory("aegis-limits");
     ServerConfig config = ServerConfig.builder(tmp.resolve("limits.db"),
             TestSupport.generateKeystore(tmp), "changeit")
-        .tlsPort(0).wsPort(0).devicesPerZone(1).retry(60_000, 3).argon2(1, 4096, 1).build();
+        .tlsPort(0).wsPort(0).http(0).devicesPerZone(1).retry(60_000, 3).argon2(1, 4096, 1).build();
     server = new AegisServer(config);
     server.start();
     db = new Db(config.dbFile());
@@ -188,6 +188,82 @@ class CoreLimitsTest {
     assertEquals("FORBIDDEN", reply.payload().path("code").asText(), reply.payload().toString());
     sql("UPDATE devices SET enabled=1 WHERE id='" + d.id() + "'");
     d.client().close();
+  }
+
+  @Test
+  void statusNamesTheDevicesThatHaveNotConfirmed() throws Exception {
+    Device d = device(8); // the other zones of floor 8 stay offline
+    String id = publish(8, "CRITICAL", "x");
+    JsonNode push = d.client().await("ALERT_PUSH", 8000).payload();
+    ObjectNode ack = Json.obj().put("alertId", id).put("deliveryId", push.get("deliveryId").asText())
+        .put("revision", 1).put("deviceId", d.id());
+    d.client().request("ACK_RECEIVED", ack, 5000);
+    JsonNode floor = command(admin, "ALERT_PUBLISH",
+        alert(8, "INFO", "t", "x").put("zoneCode", (String) null));
+    String wide = floor.get("alertId").asText();
+
+    JsonNode before = command(admin, "ALERT_STATUS", Json.obj().put("alertId", id));
+    assertEquals(1, before.get("targeted").asInt(), before.toString());
+    assertEquals(1, before.get("received").asInt());
+    assertEquals(0, before.get("userAcked").asInt());
+    assertEquals("DEV-A-F08-A-01", before.get("unconfirmed").get(0).get("deviceCode").asText());
+
+    d.client().request("ACK_USER", ack, 5000);
+    JsonNode after = command(admin, "ALERT_STATUS", Json.obj().put("alertId", id));
+    assertEquals(1, after.get("userAcked").asInt(), after.toString());
+    assertEquals(0, after.get("unconfirmed").size());
+    assertTrue(command(admin, "ALERT_STATUS", Json.obj().put("alertId", wide)).get("targeted").asInt() > 1);
+
+    TestTlsClient floor7 = operator("floor7", "floor7-demo-secret");
+    assertEquals("FORBIDDEN",
+        command(floor7, "ALERT_STATUS", Json.obj().put("alertId", id)).path("code").asText());
+    floor7.close();
+    d.client().close();
+  }
+
+  @Test
+  void statusFeedAndHttpApiListenOnLoopbackOnly() throws Exception {
+    var lan = java.net.NetworkInterface.networkInterfaces()
+        .filter(n -> { try { return n.isUp() && !n.isLoopback(); } catch (Exception e) { return false; } })
+        .flatMap(java.net.NetworkInterface::inetAddresses)
+        .filter(a -> a instanceof java.net.Inet4Address).findFirst();
+    org.junit.jupiter.api.Assumptions.assumeTrue(lan.isPresent(), "machine has no LAN address");
+    for (int port : new int[] {server.wsPort(), server.httpPort()}) {
+      assertThrows(java.io.IOException.class, () -> {
+        try (java.net.Socket s = new java.net.Socket()) {
+          s.connect(new java.net.InetSocketAddress(lan.get(), port), 1000);
+        }
+      }, "port " + port + " is reachable from the LAN");
+    }
+  }
+
+  /** Every role, inside and outside its scope, for every alert command. floor7 is granted floor 7. */
+  @Test
+  void permissionMatrix() throws Exception {
+    String[][] roles = {
+        // user, password, may act on floor 7, may act on floor 6
+        {"admin", "admin-demo-secret", "yes", "yes"},
+        {"secops", "secops-demo-secret", "yes", "yes"},
+        {"floor7", "floor7-demo-secret", "yes", "no"},
+        {"employee", "employee-demo-secret", "no", "no"},
+    };
+    for (String[] role : roles) {
+      TestTlsClient who = operator(role[0], role[1]);
+      for (int floor : new int[] {7, 6}) {
+        boolean allowed = role[floor == 7 ? 2 : 3].equals("yes");
+        String target = publish(floor, "INFO", "matrix");
+        for (String type : new String[] {"ALERT_PUBLISH", "ALERT_UPDATE", "ALERT_STATUS", "ALERT_CANCEL"}) {
+          ObjectNode payload = type.equals("ALERT_PUBLISH") ? alert(floor, "INFO", "t", "x")
+              : Json.obj().put("requestId", UUID.randomUUID().toString()).put("alertId", target)
+                  .put("title", "v2");
+          JsonNode r = command(who, type, payload);
+          String cell = role[0] + " floor " + floor + " " + type + " " + r;
+          assertEquals(allowed, r.path("ok").asBoolean(), cell);
+          if (!allowed) assertEquals("FORBIDDEN", r.path("code").asText(), cell);
+        }
+      }
+      who.close();
+    }
   }
 
   @Test

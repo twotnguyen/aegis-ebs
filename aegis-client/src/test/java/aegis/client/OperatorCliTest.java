@@ -72,6 +72,20 @@ class OperatorCliTest {
   }
 
   @Test
+  void statusListsTheDevicesStillSilent() {
+    Matcher id = Pattern.compile("alertId=(\\S+)").matcher(publish("admin", "admin-demo-secret", "cli-status").out());
+    assertTrue(id.find());
+    Result status = cli("admin", "admin-demo-secret", "status", id.group(1));
+    assertEquals(0, status.exit(), status.out());
+    assertTrue(status.out().contains("targeted 1 | received 0 | user-acked 0"), status.out());
+    assertTrue(status.out().contains("not confirmed: DEV-A-F05-A-01"), status.out());
+
+    Result unknown = cli("admin", "admin-demo-secret", "status", "no-such-alert");
+    assertEquals(1, unknown.exit(), unknown.out());
+    assertTrue(unknown.out().contains("NOT_FOUND"), unknown.out());
+  }
+
+  @Test
   void serverRefusalIsReportedAndExitsNonZero() {
     Result forbidden = publish("floor7", "floor7-demo-secret", "cli-2");
     assertEquals(1, forbidden.exit(), forbidden.out());

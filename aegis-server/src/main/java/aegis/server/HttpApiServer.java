@@ -11,6 +11,7 @@ import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.io.OutputStream;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
@@ -62,7 +63,8 @@ final class HttpApiServer {
   }
 
   int start(int port) throws IOException {
-    http = HttpServer.create(new InetSocketAddress(port), 64);
+    http = HttpServer.create(config.lanStatus() ? new InetSocketAddress(port)
+        : new InetSocketAddress(InetAddress.getLoopbackAddress(), port), 64);
     executor = Executors.newVirtualThreadPerTaskExecutor();
     http.setExecutor(executor);
     http.createContext("/", this::handle);

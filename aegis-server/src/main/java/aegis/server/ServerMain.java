@@ -18,7 +18,7 @@ import java.util.concurrent.CountDownLatch;
  *          --devices-per-zone --no-seed --heartbeat-ms --retry-base-ms
  *          --multicast-group --multicast-port --multicast-if --no-multicast
  *          --discovery-port --no-discovery --advertise-host --rmi-port --no-rmi
- *          --http-port --no-http
+ *          --http-port --no-http --lan-status (status feed + HTTP API reachable from the LAN)
  */
 public final class ServerMain {
 
@@ -41,6 +41,7 @@ public final class ServerMain {
     String advertiseHost = null;
     int rmiPort = 9446;
     int httpPort = 9447;
+    boolean lanStatus = false;
 
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
@@ -65,6 +66,7 @@ public final class ServerMain {
         case "--no-rmi" -> rmiPort = -1;
         case "--http-port" -> httpPort = Integer.parseInt(args[++i]);
         case "--no-http" -> httpPort = -1;
+        case "--lan-status" -> lanStatus = true;
         default -> {
           System.err.println("unknown option: " + args[i]);
           System.exit(2);
@@ -85,6 +87,7 @@ public final class ServerMain {
         .discovery(discoveryPort, advertiseHost)
         .rmi(rmiPort)
         .http(httpPort)
+        .lanStatus(lanStatus)
         .build();
 
     AegisServer server = new AegisServer(config);

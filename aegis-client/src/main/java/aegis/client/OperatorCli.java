@@ -26,6 +26,7 @@ public final class OperatorCli {
   private static final String USAGE = """
       usage: publish --user U --floor N --zone A --title T --text X [--priority CRITICAL] [--category FIRE_DRILL]
              cancel ALERT_ID --user U [--reason R]
+             status ALERT_ID --user U          (who has not confirmed yet)
       common: [--host 127.0.0.1] [--port 9443] [--truststore certs/aegis-truststore.p12]
               [--truststore-password aegis-demo] [--request-id ID]
       Omit --zone for a whole floor, --floor too for the whole building.
@@ -52,7 +53,7 @@ public final class OperatorCli {
     try {
       command = args.length == 0 ? "" : args[0];
       int i = 1;
-      if (command.equals("cancel") && args.length > 1 && !args[1].startsWith("--")) {
+      if ((command.equals("cancel") || command.equals("status")) && args.length > 1 && !args[1].startsWith("--")) {
         payload.put("alertId", args[i++]);
       }
       for (; i < args.length; i += 2) {
@@ -60,7 +61,7 @@ public final class OperatorCli {
         opt.put(args[i].substring(2), args[i + 1]);
       }
       requestId = opt.getOrDefault("request-id", UUID.randomUUID().toString());
-      payload.put("requestId", requestId);
+      if (!command.equals("status")) payload.put("requestId", requestId);
       required(opt, "user");
       switch (command) {
         case "publish" -> {
@@ -78,6 +79,9 @@ public final class OperatorCli {
         case "cancel" -> {
           if (!payload.has("alertId")) throw new IllegalArgumentException("cancel needs ALERT_ID");
           payload.put("reason", opt.getOrDefault("reason", ""));
+        }
+        case "status" -> {
+          if (!payload.has("alertId")) throw new IllegalArgumentException("status needs ALERT_ID");
         }
         default -> throw new IllegalArgumentException("unknown command '" + command + "'");
       }
@@ -109,8 +113,15 @@ public final class OperatorCli {
           MAPPER.createObjectNode().put("username", opt.get("user")).put("password", password));
       if (!auth.path("ok").asBoolean()) return refused(out, auth);
 
-      JsonNode result = cli.request(command.equals("publish") ? "ALERT_PUBLISH" : "ALERT_CANCEL", payload);
+      String type = switch (command) {
+        case "publish" -> "ALERT_PUBLISH";
+        case "cancel" -> "ALERT_CANCEL";
+        default -> "ALERT_STATUS";
+      };
+      JsonNode result = cli.request(type, payload);
+      // an unknown alert is answered with an ERROR frame, which has a code but no "ok"
       if (!result.path("ok").asBoolean()) return refused(out, result);
+      if (command.equals("status")) return printStatus(out, result);
       out.println("OK " + command + " alertId=" + result.path("alertId").asText()
           + " revision=" + result.path("revision").asInt()
           + (result.has("deliveryCount") ? " deliveries=" + result.path("deliveryCount").asInt() : "")
@@ -127,6 +138,21 @@ public final class OperatorCli {
     String value = opt.get(name);
     if (value == null || value.isBlank()) throw new IllegalArgumentException("--" + name + " is required");
     return value;
+  }
+
+  private static int printStatus(PrintStream out, JsonNode s) {
+    out.printf("alert %s rev %d %s%ntargeted %d | received %d | user-acked %d | failed %d%n",
+        s.path("alertId").asText(), s.path("revision").asInt(), s.path("state").asText(),
+        s.path("targeted").asInt(), s.path("received").asInt(), s.path("userAcked").asInt(),
+        s.path("failed").asInt());
+    for (JsonNode d : s.path("unconfirmed")) {
+      out.printf("  not confirmed: %-18s floor %d zone %-6s %-15s %s, attempts %d%n",
+          d.path("deviceCode").asText(), d.path("floorNumber").asInt(), d.path("zoneCode").asText(),
+          d.path("state").asText(), d.path("received").asBoolean() ? "received" : "NOT received",
+          d.path("attempts").asInt());
+    }
+    if (s.path("truncated").asBoolean()) out.println("  ... list truncated");
+    return 0;
   }
 
   private static int refused(PrintStream out, JsonNode reply) {

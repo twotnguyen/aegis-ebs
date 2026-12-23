@@ -118,6 +118,7 @@ Cần `./run` đang chạy. Toàn bộ đường đi là Java: client → TLS so
 
 ```bash
 ./run operator publish --user admin --floor 5 --zone A --title "Diễn tập cháy" --text "Mô phỏng"
+./run operator status <alertId> --user admin    # ai chưa xác nhận
 ./run operator cancel <alertId> --user admin
 ./run operator publish --user floor7 --floor 5 --zone A --title x --text y   # bị từ chối: FORBIDDEN
 ```

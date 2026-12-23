@@ -37,7 +37,8 @@ public record ServerConfig(
     int discoveryPort,
     String advertiseHost,
     int rmiPort,
-    int httpPort) {
+    int httpPort,
+    boolean lanStatus) {
 
   public ServerConfig {
     Objects.requireNonNull(dbFile, "dbFile");
@@ -103,6 +104,7 @@ public record ServerConfig(
     private String advertiseHost = null;
     private int rmiPort = -1;
     private int httpPort = -1;
+    private boolean lanStatus = false;
 
     private Builder(Path dbFile, Path keystore, String keystorePassword) {
       this.dbFile = dbFile;
@@ -141,6 +143,8 @@ public record ServerConfig(
     public Builder rmi(int port) { this.rmiPort = port; return this; }
     /** Enable the read-only HTTP API on this port (0 = ephemeral, -1 = off). */
     public Builder http(int port) { this.httpPort = port; return this; }
+    /** Let other machines reach the unauthenticated status feed and HTTP API (default: loopback). */
+    public Builder lanStatus(boolean v) { this.lanStatus = v; return this; }
     public Builder discovery(int port, String advertiseHost) {
       this.discoveryPort = port; this.advertiseHost = advertiseHost; return this;
     }
@@ -150,7 +154,8 @@ public record ServerConfig(
           heartbeatIntervalMs, heartbeatMaxMissed, retryBaseDelayMs, maxRetries,
           writerQueueCapacity, statusBatchMs, seedDemo, devicesPerZone,
           argon2Iterations, argon2MemoryKib, argon2Parallelism, preAuthTimeoutMs, maxConnections,
-          multicastGroup, multicastPort, multicastInterface, discoveryPort, advertiseHost, rmiPort, httpPort);
+          multicastGroup, multicastPort, multicastInterface, discoveryPort, advertiseHost, rmiPort, httpPort,
+          lanStatus);
     }
   }
 }
