@@ -93,6 +93,9 @@ public final class AlertClientEngine implements AutoCloseable {
   private volatile Thread heartbeatThread;
   private volatile long heartbeatIntervalMs;
   private volatile String authenticatedDeviceId;
+  private volatile int floorNumber;
+  private volatile String zoneCode = "";
+  private volatile String zoneLabel = "";
   private volatile java.security.PublicKey hintPublicKey;
 
   public AlertClientEngine(ClientConfig cfg, InboxStore inbox, ConnectionFactory connections,
@@ -110,6 +113,9 @@ public final class AlertClientEngine implements AutoCloseable {
   public State state() { return state.get(); }
   public boolean isOnline() { return state.get() == State.ONLINE; }
   public ClientConfig config() { return cfg; }
+  public int floorNumber() { return floorNumber; }
+  public String zoneCode() { return zoneCode; }
+  public String zoneLabel() { return zoneLabel; }
 
   /** Start the connect/read/reconnect controller on a virtual thread. */
   public void start() {
@@ -186,6 +192,43 @@ public final class AlertClientEngine implements AutoCloseable {
       listenerError("ACK_USER send (queued for reconnect)", ex); // durable mark stands
     }
     return true;
+  }
+
+  /** Non-blocking human acknowledgement for UI threads (runs durable mark + TLS wait off-thread). */
+  public CompletableFuture<Boolean> ackUserAsync(String alertId, String userId) {
+    return CompletableFuture.supplyAsync(() -> ackUser(alertId, userId));
+  }
+
+  /**
+   * Sends DEVICE_SOS from a desktop workstation (same EBSP/2.0 frame as the physical ESP32 beacon).
+   * Location is always derived by the server from the authenticated session; note is advisory.
+   */
+  public CompletableFuture<JsonNode> sendSos(String note) {
+    CompletableFuture<JsonNode> fut = new CompletableFuture<>();
+    if (!isOnline()) {
+      fut.complete(mapper.createObjectNode().put("ok", false).put("code", "OFFLINE")
+          .put("message", "Device is offline"));
+      return fut;
+    }
+    Thread.ofVirtual().name("aegis-client-sos").start(() -> {
+      String messageId = "msg-" + UUID.randomUUID();
+      CompletableFuture<JsonNode> reply = new CompletableFuture<>();
+      pendingAckResults.put(messageId, reply);
+      try {
+        ObjectNode p = mapper.createObjectNode();
+        p.put("deviceId", wireDeviceId());
+        if (note != null && !note.isBlank()) p.put("note", note.trim());
+        writeEnvelope(new Envelope(Protocol.VERSION, "DEVICE_SOS", messageId, null, now(), p));
+        JsonNode res = reply.get(8, TimeUnit.SECONDS);
+        fut.complete(res == null ? mapper.createObjectNode().put("ok", false) : res);
+      } catch (Exception ex) {
+        fut.complete(mapper.createObjectNode().put("ok", false).put("code", "IO_ERROR")
+            .put("message", ex.getMessage() == null ? ex.toString() : ex.getMessage()));
+      } finally {
+        pendingAckResults.remove(messageId);
+      }
+    });
+    return fut;
   }
 
   /** Manual SYNC_REQUEST (UI "Sync now"); no-op when offline. */
@@ -284,6 +327,9 @@ public final class AlertClientEngine implements AutoCloseable {
     }
     authenticatedDeviceId = result.payload().hasNonNull("deviceId")
         ? result.payload().get("deviceId").asText() : cfg.deviceId();
+    floorNumber = result.payload().path("floorNumber").asInt(0);
+    zoneCode = result.payload().path("zoneCode").asText("");
+    zoneLabel = result.payload().path("zoneLabel").asText(zoneCode);
     captureHintKey(result.payload());
   }
 
