@@ -7,6 +7,9 @@ import aegis.protocol.FrameCodec;
 import aegis.protocol.Priority;
 import aegis.protocol.Role;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -23,6 +26,7 @@ import java.util.function.Consumer;
  * frames never interleave and backpressure is observable (slow-client policy).
  */
 public final class ClientSession {
+  private static final Logger LOG = LoggerFactory.getLogger(ClientSession.class);
 
   public enum Kind { UNAUTHENTICATED, OPERATOR, DEVICE }
 
@@ -86,7 +90,9 @@ public final class ClientSession {
       }
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
-    } catch (IOException | aegis.protocol.FrameException | RuntimeException e) {
+    } catch (aegis.protocol.FrameException e) {
+      LOG.warn("session {} dropped: frame could not be written: {}", sessionId, e.getMessage());
+    } catch (IOException | RuntimeException e) {
       // broken pipe / codec failure: drop the connection
     } finally {
       close();
@@ -99,6 +105,11 @@ public final class ClientSession {
     this.grants = grants == null ? Grants.none() : grants;
     this.kind = Kind.OPERATOR;
     touchHeartbeat();
+  }
+
+  /** The stored role may change while the session is open. */
+  void refreshRole(Role current) {
+    this.role = current;
   }
 
   public void bindDevice(String deviceId, DeviceLocation location, int floorNumber, String zoneCode) {

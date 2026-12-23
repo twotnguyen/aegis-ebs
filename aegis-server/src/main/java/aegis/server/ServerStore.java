@@ -25,10 +25,12 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -54,6 +56,10 @@ public final class ServerStore {
   public record DeviceAlert(Alert alert, AlertRevision revision, Delivery delivery) {}
 
   public record Tombstone(String alertId, int revision, AlertState state) {}
+
+  /** One targeted device; {@code received}/{@code userAcked} come from the ACKs it actually sent. */
+  public record DeviceStatus(String deviceCode, int floorNumber, String zoneCode, String state,
+                             int attempts, boolean received, boolean userAcked) {}
 
   private final Db db;
   private final Clock clock;
@@ -86,6 +92,14 @@ public final class ServerStore {
       try (ResultSet rs = ps.executeQuery()) {
         return rs.next() ? Optional.of(rs.getString(1)) : Optional.empty();
       }
+    }
+  }
+
+  public boolean deviceEnabled(String deviceId) throws SQLException {
+    try (Connection c = db.open();
+         PreparedStatement ps = c.prepareStatement("SELECT 1 FROM devices WHERE id=? AND enabled=1")) {
+      ps.setString(1, deviceId);
+      try (ResultSet rs = ps.executeQuery()) { return rs.next(); }
     }
   }
 
@@ -377,7 +391,7 @@ public final class ServerStore {
    */
   public CancelResult applyCancel(String alertId, int currentRevision, String userId,
                                   String requestId, String payloadHash) throws SQLException {
-    List<String> deviceIds = new ArrayList<>();
+    Set<String> deviceIds = new LinkedHashSet<>(); // one CANCEL_PUSH per device, however many revisions
     OperationRow op;
     try (Connection c = db.open(); Statement s = c.createStatement()) {
       s.execute("BEGIN IMMEDIATE");
@@ -401,7 +415,7 @@ public final class ServerStore {
         throw e;
       }
     }
-    return new CancelResult(op, deviceIds);
+    return new CancelResult(op, List.copyOf(deviceIds));
   }
 
   private static void cancelDeliveryOn(Connection c, String deliveryId) throws SQLException {
@@ -557,6 +571,28 @@ public final class ServerStore {
       }
     }
     return out;
+  }
+
+  public List<DeviceStatus> deviceStatuses(String alertId, int revision) throws SQLException {
+    String acked = "EXISTS(SELECT 1 FROM device_acks k WHERE k.delivery_id=dl.id AND k.ack_kind";
+    try (Connection c = db.open();
+         PreparedStatement ps = c.prepareStatement(
+             "SELECT d.device_code, f.floor_number, z.zone_code, dl.state, dl.attempt_count, "
+                 + acked + " IN ('RECEIVED','USER')), " + acked + "='USER') "
+                 + "FROM deliveries dl JOIN devices d ON d.id=dl.device_id JOIN floors f ON f.id=d.floor_id "
+                 + "LEFT JOIN zone_devices zd ON zd.device_id=d.id LEFT JOIN zones z ON z.id=zd.zone_id "
+                 + "WHERE dl.alert_id=? AND dl.revision=? ORDER BY f.floor_number, d.device_code")) {
+      ps.setString(1, alertId);
+      ps.setInt(2, revision);
+      try (ResultSet rs = ps.executeQuery()) {
+        List<DeviceStatus> out = new ArrayList<>();
+        while (rs.next()) {
+          out.add(new DeviceStatus(rs.getString(1), rs.getInt(2), rs.getString(3), rs.getString(4),
+              rs.getInt(5), rs.getBoolean(6), rs.getBoolean(7)));
+        }
+        return out;
+      }
+    }
   }
 
   public Optional<Delivery> deliveryFor(String alertId, int revision, String deviceId)

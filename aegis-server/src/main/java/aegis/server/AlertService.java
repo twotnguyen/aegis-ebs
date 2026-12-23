@@ -5,6 +5,7 @@ import aegis.persistence.Alert;
 import aegis.persistence.AlertRepo;
 import aegis.persistence.AlertRevision;
 import aegis.persistence.AlertState;
+import aegis.persistence.AuditEvent;
 import aegis.persistence.Delivery;
 import aegis.persistence.DeliveryRepo;
 import aegis.persistence.TransactionalPublisher;
@@ -48,6 +49,12 @@ public final class AlertService {
   }
 
   public record Scope(String buildingId, Integer floorNumber, String floorId, String zoneCode) {}
+
+  /** Keeps every alert far below one frame and readable on a small screen. */
+  static final int MAX_TITLE = 120;
+  static final int MAX_INSTRUCTION = 1000;
+  /** category, urgency, severity, certainty: codes, not text. */
+  static final int MAX_CODE = 64;
 
   private final AlertRepo alerts;
   private final DeliveryRepo deliveries;
@@ -140,6 +147,14 @@ public final class AlertService {
                                 String category, Priority priority, String title, String instruction,
                                 boolean simulation, String urgency, String severity, String certainty,
                                 Instant expiresAt, String correlationId) {
+    CommandOutcome tooLong = tooLong(title, instruction);
+    if (tooLong != null) return tooLong;
+    for (String code : new String[] {category, urgency, severity, certainty}) {
+      if (code != null && code.length() > MAX_CODE) {
+        return CommandOutcome.error("BAD_REQUEST",
+            "category, urgency, severity and certainty are at most " + MAX_CODE + " characters");
+      }
+    }
     try {
       ObjectNode meta = Json.obj();
       ObjectNode scopeNode = meta.putObject("scope");
@@ -183,7 +198,10 @@ public final class AlertService {
           metaJson, expiresAt, deviceIds);
       TransactionalPublisher.Result result;
       try {
-        result = publisher.publish(req);
+        result = publisher.publish(req, alertId -> new AuditEvent(Json.uuid(), clock.instant(), userId,
+            "PUBLISH", scope.buildingId(), "OK", correlationId,
+            Json.write(Json.obj().put("requestId", requestId).put("alertId", alertId)
+                .put("priority", priority.name()).put("targets", deviceIds.size()))));
       } catch (SQLException duplicateRace) {
         Optional<ServerStore.OperationRow> winner = store.findOperationByRequestId(requestId);
         if (winner.isPresent()) {
@@ -201,9 +219,6 @@ public final class AlertService {
             Json.write(Json.obj().put("alertId", result.alert().id())));
       }
       metrics.incPublished();
-      audit.append(userId, "PUBLISH", scope.buildingId(), "OK", correlationId,
-          Json.obj().put("requestId", requestId).put("alertId", result.alert().id())
-              .put("priority", priority.name()).put("targets", deviceIds.size()));
       status.alertsChanged();
       fireHint(result.alert().id(), 1);
       return CommandOutcome.ok(result.alert().id(), 1, result.deliveries().size(), false);
@@ -214,9 +229,22 @@ public final class AlertService {
     }
   }
 
+  private static CommandOutcome tooLong(String title, String instruction) {
+    if (title != null && title.codePointCount(0, title.length()) > MAX_TITLE) {
+      return CommandOutcome.error("BAD_REQUEST", "title longer than " + MAX_TITLE + " characters");
+    }
+    if (instruction != null && instruction.codePointCount(0, instruction.length()) > MAX_INSTRUCTION) {
+      return CommandOutcome.error("BAD_REQUEST",
+          "instruction longer than " + MAX_INSTRUCTION + " characters");
+    }
+    return null;
+  }
+
   /** New revision of an ACTIVE alert; stale deliveries are superseded. */
   public CommandOutcome update(String requestId, String userId, String alertId, String title,
                                String instruction, String correlationId) {
+    CommandOutcome tooLong = tooLong(title, instruction);
+    if (tooLong != null) return tooLong;
     try {
       Optional<ServerStore.OperationRow> existing = store.findOperationByRequestId(requestId);
       if (existing.isPresent()) {
@@ -261,6 +289,9 @@ public final class AlertService {
   /** Cancel tombstone: alert CANCELLED, deliveries CANCELLED, CANCEL_PUSH fanout. */
   public CommandOutcome cancel(String requestId, String userId, String alertId, String reason,
                                String correlationId) {
+    if (reason != null && reason.codePointCount(0, reason.length()) > MAX_INSTRUCTION) {
+      return CommandOutcome.error("BAD_REQUEST", "reason longer than " + MAX_INSTRUCTION + " characters");
+    }
     try {
       Optional<ServerStore.OperationRow> existing = store.findOperationByRequestId(requestId);
       if (existing.isPresent()) {

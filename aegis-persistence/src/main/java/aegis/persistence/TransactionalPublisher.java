@@ -16,6 +16,7 @@ import java.util.HexFormat;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.Function;
 
 /**
  * Publishes an alert atomically:
@@ -50,6 +51,11 @@ public final class TransactionalPublisher {
   }
 
   public Result publish(Request req) throws SQLException {
+    return publish(req, alertId -> null);
+  }
+
+  /** As {@link #publish(Request)}, with an audit event committed together with the alert. */
+  public Result publish(Request req, Function<String, AuditEvent> audit) throws SQLException {
     Objects.requireNonNull(req, "req");
     Objects.requireNonNull(req.buildingId(), "buildingId");
     Objects.requireNonNull(req.createdBy(), "createdBy");
@@ -95,6 +101,10 @@ public final class TransactionalPublisher {
         }
         if (req.requestId() != null) {
           insertOperation(c, alert, req, deviceIds, now);
+        }
+        AuditEvent event = audit.apply(alert.id());
+        if (event != null) {
+          AuditRepo.insertOn(c, event);
         }
         s.execute("COMMIT");
       } catch (SQLException | RuntimeException e) {

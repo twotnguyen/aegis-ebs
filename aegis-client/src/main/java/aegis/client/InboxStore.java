@@ -334,6 +334,19 @@ public final class InboxStore implements AutoCloseable {
     return out;
   }
 
+  /** alertId -> revision of the alerts not yet cancelled: the only ones SYNC can still tombstone. */
+  public synchronized Map<String, Long> liveRevisions() {
+    Map<String, Long> out = new LinkedHashMap<>();
+    try (Connection c = open(); Statement s = c.createStatement();
+         ResultSet rs = s.executeQuery(
+             "SELECT alert_id, MAX(revision) FROM inbox WHERE cancelled=0 GROUP BY alert_id ORDER BY alert_id")) {
+      while (rs.next()) out.put(rs.getString(1), rs.getLong(2));
+    } catch (SQLException ex) {
+      throw new IllegalStateException("liveRevisions query failed", ex);
+    }
+    return out;
+  }
+
   public synchronized int count() {
     try (Connection c = open(); Statement s = c.createStatement();
          ResultSet rs = s.executeQuery("SELECT COUNT(*) FROM inbox")) {

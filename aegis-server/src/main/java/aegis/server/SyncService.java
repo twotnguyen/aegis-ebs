@@ -3,13 +3,19 @@ package aegis.server;
 import aegis.persistence.Alert;
 import aegis.persistence.AlertRevision;
 import aegis.persistence.Delivery;
+import aegis.protocol.Priority;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
+import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
 import java.time.Clock;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Reconnect SYNC: the device receives the latest revision of every ACTIVE
@@ -26,18 +32,29 @@ public final class SyncService {
     this.clock = Objects.requireNonNull(clock);
   }
 
-  /** Builds the SYNC_RESULT payload for an authenticated device. */
-  public ObjectNode syncResult(String deviceId) throws SQLException {
-    ObjectNode payload = Json.obj();
-    payload.put("serverTime", Json.ts(clock.instant()));
-    payload.put("deviceId", deviceId);
+  /** Well under the 64 KiB frame limit, leaving room for the envelope. */
+  private static final int MAX_PAYLOAD_BYTES = 48 * 1024;
+  /** serverTime, deviceId, array names and "more" around the items. */
+  private static final int OVERHEAD_BYTES = 256;
 
-    ArrayNode alertsNode = payload.putArray("alerts");
-    for (ServerStore.DeviceAlert da : store.activeAlertsForDevice(deviceId)) {
+  /**
+   * SYNC_RESULT payloads for an authenticated device, highest priority first. Every payload but the
+   * last carries {@code more=true}. Tombstones are limited to alerts the device says it knows, so
+   * the reply does not grow with history.
+   */
+  // shortcut: the writer queue holds 256 frames (about 3000 live alerts); page the request beyond that
+  public List<ObjectNode> syncResult(String deviceId, Set<String> knownAlertIds) throws SQLException {
+    List<ObjectNode> alertNodes = new ArrayList<>();
+    List<ServerStore.DeviceAlert> active = new ArrayList<>(store.activeAlertsForDevice(deviceId));
+    active.sort(Comparator
+        .<ServerStore.DeviceAlert, Priority>comparing(da -> da.alert().priority()).reversed()
+        .thenComparing(da -> da.alert().createdAt()));
+    for (ServerStore.DeviceAlert da : active) {
       Alert alert = da.alert();
       AlertRevision revision = da.revision();
       Delivery delivery = da.delivery();
-      ObjectNode a = alertsNode.addObject();
+      ObjectNode a = Json.obj();
+      alertNodes.add(a);
       a.put("alertId", alert.id());
       a.put("revision", revision.revision());
       a.put("deliveryId", delivery.id());
@@ -57,14 +74,54 @@ public final class SyncService {
       a.put("createdAt", Json.ts(alert.createdAt()));
     }
 
-    ArrayNode tombstones = payload.putArray("tombstones");
+    Frames frames = new Frames(deviceId);
+    for (ObjectNode a : alertNodes) frames.add("alerts", a);
     for (ServerStore.Tombstone t : store.tombstonesForDevice(deviceId)) {
-      ObjectNode node = tombstones.addObject();
+      if (!knownAlertIds.contains(t.alertId())) continue;
+      ObjectNode node = Json.obj();
       node.put("alertId", t.alertId());
       node.put("revision", t.revision());
       node.put("state", t.state().name());
+      frames.add("tombstones", node);
     }
-    return payload;
+    return frames.done();
+  }
+
+  /** Packs items into payloads no larger than {@link #MAX_PAYLOAD_BYTES}. */
+  private final class Frames {
+    private final String deviceId;
+    private final List<ObjectNode> all = new ArrayList<>();
+    private int bytes;
+
+    Frames(String deviceId) {
+      this.deviceId = deviceId;
+      next();
+    }
+
+    private void next() {
+      ObjectNode payload = Json.obj();
+      payload.put("serverTime", Json.ts(clock.instant()));
+      payload.put("deviceId", deviceId);
+      payload.putArray("alerts");
+      payload.putArray("tombstones");
+      payload.put("more", false);
+      all.add(payload);
+      bytes = OVERHEAD_BYTES;
+    }
+
+    void add(String array, ObjectNode item) {
+      int size = Json.write(item).getBytes(StandardCharsets.UTF_8).length + 1;
+      if (bytes + size > MAX_PAYLOAD_BYTES && bytes > OVERHEAD_BYTES) {
+        all.get(all.size() - 1).put("more", true);
+        next();
+      }
+      ((ArrayNode) all.get(all.size() - 1).get(array)).add(item);
+      bytes += size;
+    }
+
+    List<ObjectNode> done() {
+      return all;
+    }
   }
 
   private static JsonNode parseMeta(String metadataJson) {

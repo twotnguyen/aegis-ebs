@@ -6,5 +6,7 @@ public enum MessageType {
   STATUS_SUBSCRIBE, STATUS_SNAPSHOT, STATUS_DELTA, INCIDENT_EVENT, METRIC_SAMPLE,
   ADMIN_GRANT_APPROVE, ADMIN_GRANT_REVOKE,
   /** Device-originated SOS report (button held 3 s). Additive, still EBSP/2.0. */
-  DEVICE_SOS
+  DEVICE_SOS,
+  /** Operator asks which devices have confirmed one alert. Additive, still EBSP/2.0. */
+  ALERT_STATUS
 }

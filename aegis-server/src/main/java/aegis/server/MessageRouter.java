@@ -104,6 +104,7 @@ public final class MessageRouter {
             replyError(session, env, "NOT_AUTHENTICATED", "authenticate before " + type);
             return;
           }
+          if (revoked(session, env, type)) return;
           switch (type) {
             case ACK_RECEIVED -> ack(session, env, AckKind.RECEIVED);
             case ACK_USER -> ack(session, env, AckKind.USER);
@@ -114,6 +115,7 @@ public final class MessageRouter {
             case ALERT_PUBLISH -> alertPublish(session, env);
             case ALERT_UPDATE -> alertUpdate(session, env);
             case ALERT_CANCEL -> alertCancel(session, env);
+            case ALERT_STATUS -> alertStatus(session, env);
             case STATUS_SUBSCRIBE -> statusSubscribe(session, env);
             case ADMIN_GRANT_APPROVE -> adminGrant(session, env, true);
             case ADMIN_GRANT_REVOKE -> adminGrant(session, env, false);
@@ -136,6 +138,26 @@ public final class MessageRouter {
       LOG.warn("command {} failed", type, e);
       replyError(session, env, "INTERNAL", "internal server error");
     }
+  }
+
+  /**
+   * Re-reads the account on every command, so disabling or demoting it applies to sessions that are
+   * already open, not only to the next login.
+   */
+  private boolean revoked(ClientSession session, Envelope env, MessageType type) throws SQLException {
+    boolean enabled;
+    if (session.kind() == ClientSession.Kind.DEVICE) {
+      enabled = store.deviceEnabled(session.deviceId());
+    } else {
+      Optional<User> user = users.findById(session.userId());
+      enabled = user.isPresent() && user.get().enabled();
+      if (enabled) session.refreshRole(user.get().role());
+    }
+    if (enabled) return false;
+    audit.append(actor(session), type.name(), null, "FORBIDDEN", env.messageId());
+    reply(session, "COMMAND_RESULT", env.messageId(),
+        Json.obj().put("ok", false).put("code", "FORBIDDEN").put("message", "account disabled"));
+    return true;
   }
 
   // ---- pre-auth -------------------------------------------------------------
@@ -318,22 +340,10 @@ public final class MessageRouter {
       replyError(session, env, "NOT_FOUND", "unknown delivery for alert/revision/device");
       return;
     }
-    String userId = null;
-    if (kind == AckKind.USER) {
-      userId = Json.optText(p, "userId", null);
-      if (userId != null) {
-        // S-06: accountability — attribute the human gesture only to a real,
-        // enabled user; an arbitrary userId from the payload is rejected.
-        Optional<User> user = users.findById(userId);
-        if (user.isEmpty() || !user.get().enabled()) {
-          replyError(session, env, "FORBIDDEN", "unknown or disabled user");
-          return;
-        }
-      }
-    }
     // S-01: recordAck returns the inserted flag (ON CONFLICT DO NOTHING means a
     // duplicate no longer throws UNIQUE) — duplicate = ack kind already recorded.
-    boolean inserted = deliveries.recordAck(deviceId, alertId, revision, deliveryId, kind, userId);
+    // Any userId in the payload is ignored: a device cannot prove who pressed its button.
+    boolean inserted = deliveries.recordAck(deviceId, alertId, revision, deliveryId, kind, null);
     boolean duplicate = !inserted;
     engine.onAck(alertId, deliveryId, revision, deviceId, kind, clock.instant());
     audit.append(deviceId, "ACK_" + kind.name(), alertId, duplicate ? "DUPLICATE" : "OK",
@@ -356,9 +366,11 @@ public final class MessageRouter {
 
   private void syncRequest(ClientSession session, Envelope env) throws SQLException {
     requireDevice(session, env);
-    ObjectNode payload = sync.syncResult(session.deviceId());
+    java.util.Set<String> known = new java.util.HashSet<>();
+    env.payload().path("knownRevisions").fieldNames().forEachRemaining(known::add);
+    java.util.List<ObjectNode> frames = sync.syncResult(session.deviceId(), known);
     audit.append(session.deviceId(), "SYNC", null, "OK", env.messageId());
-    reply(session, "SYNC_RESULT", env.messageId(), payload);
+    for (ObjectNode payload : frames) reply(session, "SYNC_RESULT", env.messageId(), payload);
   }
 
   /** Grants are re-read from the DB on every privileged command so revocation is immediate. */
@@ -491,7 +503,46 @@ public final class MessageRouter {
     replyOutcome(session, env, outcome.ok(), outcome.code(), outcome.message(), extra);
   }
 
-  /** RBAC for update/cancel: the alert's building + its published floor scope. */
+  /** Who has and has not confirmed an alert; scoped like cancelling it. */
+  private void alertStatus(ClientSession session, Envelope env) throws SQLException {
+    requireOperator(session);
+    String alertId = Json.text(env.payload(), "alertId");
+    Optional<Alert> alert = alertRepo.findById(alertId);
+    if (alert.isEmpty()) {
+      replyError(session, env, "NOT_FOUND", "unknown alert: " + alertId);
+      return;
+    }
+    if (!rbacForAlert(session, env, alert.get(), "ALERT_STATUS")) return;
+    replyOutcome(session, env, true, null, null, alertStatus(alert.get()));
+  }
+
+  /** Listed devices are capped so the reply stays inside one frame. */
+  private static final int MAX_STATUS_DEVICES = 200;
+
+  private ObjectNode alertStatus(Alert alert) throws SQLException {
+    int received = 0;
+    int userAcked = 0;
+    int failed = 0;
+    ArrayNode unconfirmed = Json.MAPPER.createArrayNode();
+    java.util.List<ServerStore.DeviceStatus> rows = store.deviceStatuses(alert.id(), alert.currentRevision());
+    for (ServerStore.DeviceStatus row : rows) {
+      if (row.received()) received++;
+      if (row.userAcked()) userAcked++;
+      if ("FAILED".equals(row.state())) failed++;
+      if (row.userAcked() || unconfirmed.size() >= MAX_STATUS_DEVICES) continue;
+      unconfirmed.addObject().put("deviceCode", row.deviceCode()).put("floorNumber", row.floorNumber())
+          .put("zoneCode", row.zoneCode()).put("state", row.state()).put("received", row.received())
+          .put("attempts", row.attempts());
+    }
+    ObjectNode out = Json.obj();
+    out.put("alertId", alert.id()).put("revision", alert.currentRevision()).put("state", alert.state().name())
+        .put("targeted", rows.size()).put("received", received).put("userAcked", userAcked)
+        .put("failed", failed).put("truncated", rows.size() - userAcked > unconfirmed.size());
+    out.set("unconfirmed", unconfirmed);
+    return out;
+  }
+
+  /** RBAC for update/cancel/status: the alert's building + its published floor scope. */
   private boolean rbacForAlert(ClientSession session, Envelope env, Alert alert, String action)
       throws SQLException {
     String floorId = null;

@@ -218,7 +218,7 @@ class ServerSecurityFixesTest {
 
   @Test
   @Order(2)
-  void ackUserRequiresVerifiedUserIdAndFlagsDuplicates() throws Exception {
+  void ackUserIgnoresDeviceSuppliedUserAndFlagsDuplicates() throws Exception {
     TestTlsClient d1 = authDevice("DEV-A-F01-A-01");
     String d1Id = devices.findByCode("DEV-A-F01-A-01").orElseThrow().id();
     Envelope pub = publish(operator, "req-sec-ack", 1, "A", "CRITICAL", "ack drill");
@@ -239,21 +239,18 @@ class ServerSecurityFixesTest {
     assertTrue(ackR.payload().get("ok").asBoolean());
     assertFalse(ackR.payload().get("duplicate").asBoolean());
 
-    // spoofed userId: rejected, nothing recorded
-    d1.send("ACK_USER", Json.obj()
-        .put("alertId", alertId).put("deliveryId", deliveryId)
-        .put("revision", 1).put("deviceId", d1Id).put("userId", "not-a-real-user"), null);
-    Envelope spoof = d1.await("ERROR", 8000);
-    assertEquals("FORBIDDEN", spoof.payload().get("code").asText());
-    assertEquals(DeliveryState.RECEIVED, deliveries.findById(deliveryId).orElseThrow().state());
-
-    // verified userId: accepted and attributed
+    // a userId supplied by the device is ignored: the gesture is credited to the device only
     Envelope ackU = d1.request("ACK_USER", Json.obj()
         .put("alertId", alertId).put("deliveryId", deliveryId)
         .put("revision", 1).put("deviceId", d1Id).put("userId", adminId), 8000);
     assertTrue(ackU.payload().get("ok").asBoolean());
     assertEquals("ACKNOWLEDGED", ackU.payload().get("state").asText());
     assertFalse(ackU.payload().get("duplicate").asBoolean());
+    try (Connection c = db.open(); Statement st = c.createStatement();
+         ResultSet rs = st.executeQuery("SELECT COUNT(user_id) FROM device_acks")) {
+      rs.next();
+      assertEquals(0, rs.getInt(1), "no ack may be attributed to a user");
+    }
 
     // idempotent replay: duplicate=true + DUPLICATE audit (S-01)
     Envelope dup = d1.request("ACK_USER", Json.obj()

@@ -2,6 +2,7 @@
 # ./run            -> server + bridge + dashboard (scripts/demo-web.sh)
 # ./run client ... -> one JavaFX device client (scripts/demo-zone-client.sh), e.g. ./run client DEV-A-F05-A-01 auto
 # ./run operator ... -> Java command-line operator: publish / cancel (needs ./run running)
+# ./run demo ...   -> demo helpers: reset / revoke / audit (docs/guides/DEMO-CORE.md)
 # ./run rmi [...]  -> read-only RMI stats of the running server (Bài 9), needs ./run started once
 set -euo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -23,6 +24,10 @@ if [ "${1:-}" = "operator" ]; then
   CP="$R/aegis-client/target/classes"
   for m in protocol core network-lab; do CP="$CP$SEP$R/aegis-$m/target/classes"; done
   exec java -cp "$CP$SEP$(tr -d '\n' < aegis-client/cp.txt)" aegis.client.OperatorCli "$@"
+fi
+if [ "${1:-}" = "demo" ]; then
+  shift
+  exec python3 "$DIR/scripts/demo_core.py" "$@"
 fi
 if [ "${1:-}" = "rmi" ]; then
   shift

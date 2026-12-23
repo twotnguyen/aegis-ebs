@@ -1,0 +1,117 @@
+{
+ "meta": {
+  "runId": "cdc4c40107b1",
+  "commit": "cefecfa3f78507c390a83a44a1e62fd1e274a8e9",
+  "machine": "macOS-15.7.3-arm64-arm-64bit-Mach-O",
+  "collectedAt": "2026-12-23T06:41:39.112Z"
+ },
+ "e1": {
+  "fleet": 100,
+  "infoAlerts": 100,
+  "published": {
+   "CRITICAL": "2026-12-23T06:41:43.807905000Z",
+   "INFO": "2026-12-23T06:41:43.111961000Z"
+  },
+  "receivedAcks": {
+   "INFO": 10000,
+   "CRITICAL": 100
+  },
+  "medianLatencyMs": {
+   "INFO": 10939.5,
+   "CRITICAL": 176.5
+  },
+  "maxLatencyMs": {
+   "INFO": 22226.9,
+   "CRITICAL": 316.5
+  },
+  "infoStillUnackedWhenCriticalFinished": 9932,
+  "states": {
+   "RECEIVED": 10100
+  },
+  "retries": 0
+ },
+ "e3": {
+  "noAck": {
+   "state": "FAILED",
+   "attempts": 4,
+   "pushesReceived": 4
+  },
+  "offlineThenReconnect": {
+   "whileOffline": {
+    "state": "FAILED",
+    "attempts": 4
+   },
+   "afterSync": {
+    "state": "RECEIVED",
+    "attempts": 4
+   }
+  },
+  "serverKilledMidRetry": {
+   "before": {
+    "state": "RETRY_SCHEDULED",
+    "attempts": 2
+   },
+   "after": {
+    "state": "RECEIVED",
+    "attempts": 3
+   }
+  },
+  "failedDeliveryAfterRestart": [
+   {
+    "state": "FAILED",
+    "attempts": 4
+   },
+   {
+    "state": "FAILED",
+    "attempts": 4
+   },
+   {
+    "state": "FAILED",
+    "attempts": 4
+   },
+   {
+    "state": "FAILED",
+    "attempts": 4
+   },
+   {
+    "state": "FAILED",
+    "attempts": 4
+   },
+   {
+    "state": "FAILED",
+    "attempts": 4
+   },
+   {
+    "state": "FAILED",
+    "attempts": 4
+   },
+   {
+    "state": "FAILED",
+    "attempts": 4
+   },
+   {
+    "state": "FAILED",
+    "attempts": 4
+   },
+   {
+    "state": "FAILED",
+    "attempts": 4
+   },
+   {
+    "state": "FAILED",
+    "attempts": 4
+   },
+   {
+    "state": "FAILED",
+    "attempts": 4
+   }
+  ]
+ },
+ "e5": {
+  "oldAlerts": 1000,
+  "activeAlerts": 100,
+  "syncSeconds": 0.27,
+  "alertsReturned": 100,
+  "tombstonesReturned": 0
+ }
+}

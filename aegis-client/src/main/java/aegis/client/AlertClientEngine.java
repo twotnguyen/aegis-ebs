@@ -481,7 +481,7 @@ public final class AlertClientEngine implements AutoCloseable {
     ObjectNode p = mapper.createObjectNode();
     p.put("deviceId", wireDeviceId());
     ObjectNode known = p.putObject("knownRevisions");
-    inbox.knownRevisions().forEach(known::put);
+    inbox.liveRevisions().forEach(known::put);
     send("SYNC_REQUEST", null, p);
   }
 

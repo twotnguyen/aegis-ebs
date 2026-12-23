@@ -56,6 +56,8 @@ public final class SimAgent implements Runnable {
   private final Clock clock;
   private final DedupIndex dedup = new DedupIndex();
   private final Map<String, Long> knownRevisions = new ConcurrentHashMap<>();
+  /** Already tombstoned: no need to ask about them again. */
+  private final java.util.Set<String> cancelled = ConcurrentHashMap.newKeySet();
   private final Map<String, String> deliveryIds = new ConcurrentHashMap<>();
   private final FrameCodec codec = new FrameCodecImpl();
   private final ObjectMapper mapper = new ObjectMapper();
@@ -233,6 +235,7 @@ public final class SimAgent implements Runnable {
     stats.cancelsReceived.increment();
     dedup.seen(alertId, revision, deviceId);
     knownRevisions.merge(alertId, revision, Math::max);
+    cancelled.add(alertId);
     ObjectNode ack = mapper.createObjectNode();
     ack.put("alertId", alertId);
     ack.put("revision", revision);
@@ -272,7 +275,9 @@ public final class SimAgent implements Runnable {
     ObjectNode p = mapper.createObjectNode();
     p.put("deviceId", wireDeviceId());
     ObjectNode known = p.putObject("knownRevisions");
-    knownRevisions.forEach(known::put);
+    knownRevisions.forEach((id, revision) -> {
+      if (!cancelled.contains(id)) known.put(id, revision);
+    });
     send(s, "SYNC_REQUEST", null, p);
   }
 

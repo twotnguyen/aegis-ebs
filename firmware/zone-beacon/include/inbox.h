@@ -21,7 +21,7 @@ struct InboxAlert {
   bool userAckSent = false;  // server confirmed it with COMMAND_RESULT ok
 };
 
-enum class StoreResult { Stored, Duplicate, Failed };
+enum class StoreResult { Stored, Duplicate, Failed, NoRoom };
 
 class Inbox {
  public:
@@ -44,6 +44,13 @@ class Inbox {
  private:
   void load();
   bool persist();
+  // Alerts pushed out of a full inbox (or cancelled before we held them). Without this memory every
+  // SYNC would hand them back as new and ring again.
+  static const int SEEN = 64;  // shortcut: oldest forgotten first; raise if a floor can have more live alerts
+  String seen_[SEEN];          // "alertId revision"
+  int seenNext_ = 0;
+  void remember(const String& alertId, long revision);
+  bool wasSeen(const String& alertId, long revision) const;
   int slotFor(const String& alertId);
   InboxAlert items_[CAPACITY];
   int n_ = 0;
