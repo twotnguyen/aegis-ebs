@@ -38,7 +38,9 @@ public record ServerConfig(
     String advertiseHost,
     int rmiPort,
     int httpPort,
-    boolean lanStatus) {
+    boolean lanStatus,
+    int bridgePort,
+    String bridgeOrigins) {
 
   public ServerConfig {
     Objects.requireNonNull(dbFile, "dbFile");
@@ -58,6 +60,7 @@ public record ServerConfig(
     if (discoveryPort < -1 || discoveryPort > 65535) throw new IllegalArgumentException("discoveryPort -1..65535");
     if (rmiPort < -1 || rmiPort > 65535) throw new IllegalArgumentException("rmiPort -1..65535");
     if (httpPort < -1 || httpPort > 65535) throw new IllegalArgumentException("httpPort -1..65535");
+    if (bridgePort < -1 || bridgePort > 65535) throw new IllegalArgumentException("bridgePort -1..65535");
   }
 
   /** Multicast ALERT_HINT wake-up channel (Bài 8); null group = disabled. */
@@ -71,6 +74,9 @@ public record ServerConfig(
 
   /** Read-only HTTP API (CAP 1.2 feed, Prometheus /metrics, /healthz); -1 = disabled. */
   public boolean httpEnabled() { return httpPort >= 0; }
+
+  /** Built-in Java HTTP bridge for the web dashboard (loopback only, forwards via TLS); -1 = disabled. */
+  public boolean bridgeEnabled() { return bridgePort >= 0; }
 
   public static Builder builder(Path dbFile, Path keystore, String keystorePassword) {
     return new Builder(dbFile, keystore, keystorePassword);
@@ -105,6 +111,8 @@ public record ServerConfig(
     private int rmiPort = -1;
     private int httpPort = -1;
     private boolean lanStatus = false;
+    private int bridgePort = -1;
+    private String bridgeOrigins = "http://localhost:5173,http://127.0.0.1:5173";
 
     private Builder(Path dbFile, Path keystore, String keystorePassword) {
       this.dbFile = dbFile;
@@ -145,6 +153,10 @@ public record ServerConfig(
     public Builder http(int port) { this.httpPort = port; return this; }
     /** Let other machines reach the unauthenticated status feed and HTTP API (default: loopback). */
     public Builder lanStatus(boolean v) { this.lanStatus = v; return this; }
+    /** Enable the built-in Java HTTP command bridge on loopback (0 = ephemeral, -1 = off). */
+    public Builder bridge(int port) { this.bridgePort = port; return this; }
+    /** Comma-separated CORS/Origin allowlist for the web bridge. */
+    public Builder bridgeOrigins(String origins) { this.bridgeOrigins = origins; return this; }
     public Builder discovery(int port, String advertiseHost) {
       this.discoveryPort = port; this.advertiseHost = advertiseHost; return this;
     }
@@ -155,7 +167,7 @@ public record ServerConfig(
           writerQueueCapacity, statusBatchMs, seedDemo, devicesPerZone,
           argon2Iterations, argon2MemoryKib, argon2Parallelism, preAuthTimeoutMs, maxConnections,
           multicastGroup, multicastPort, multicastInterface, discoveryPort, advertiseHost, rmiPort, httpPort,
-          lanStatus);
+          lanStatus, bridgePort, bridgeOrigins);
     }
   }
 }

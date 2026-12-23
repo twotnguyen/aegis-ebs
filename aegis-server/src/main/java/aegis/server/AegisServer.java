@@ -66,6 +66,8 @@ public final class AegisServer implements AutoCloseable {
   private final EbsStatsServer rmiStats;
   private final HintSigner hintSigner = new HintSigner();
   private final HttpApiServer httpApi;
+  private final AlertService alertService;
+  private volatile WebBridgeServer webBridge;
 
   public AegisServer(ServerConfig config) throws Exception {
     this.config = config;
@@ -110,7 +112,7 @@ public final class AegisServer implements AutoCloseable {
 
     TransactionalPublisher publisher = new TransactionalPublisher(db, clock, engine);
     TargetResolver targets = TargetResolver.of(store.deviceLocations());
-    AlertService alertService = new AlertService(alerts, deliveries, store, publisher, engine,
+    this.alertService = new AlertService(alerts, deliveries, store, publisher, engine,
         targets, audit, metrics, status, clock);
     alertService.setHintSink(this::sendHint);
     IncidentService incidents = new IncidentService(store, audit, sessions, clock);
@@ -142,6 +144,15 @@ public final class AegisServer implements AutoCloseable {
         LOG.info("HTTP API (CAP 1.2 /cap/active, /metrics, /healthz) on :{}", httpApi.start(config.httpPort()));
       } catch (Exception e) {
         LOG.warn("HTTP API disabled: {}", e.toString());
+      }
+    }
+    if (config.bridgeEnabled()) {
+      try {
+        webBridge = new WebBridgeServer(config, gateway.port(), store, db, alertService, status, clock);
+        LOG.info("Java HTTP command bridge on http://127.0.0.1:{} (-> loopback TLS :{})",
+            webBridge.start(config.bridgePort()), gateway.port());
+      } catch (Exception e) {
+        LOG.warn("Java HTTP bridge disabled: {}", e.toString());
       }
     }
     if (config.rmiEnabled()) {
@@ -228,6 +239,7 @@ public final class AegisServer implements AutoCloseable {
 
   public long hintsSent() { MulticastHintPublisher p = hints; return p == null ? 0 : p.packetsSent(); }
   public int httpPort() { return config.httpEnabled() ? httpApi.port() : -1; }
+  public int bridgePort() { WebBridgeServer b = webBridge; return b == null ? -1 : b.port(); }
   public int rmiPort() { return config.rmiEnabled() ? rmiStats.port() : -1; }
   public int discoveryPort() { DiscoveryServer d = discovery; return d == null ? -1 : d.port(); }
 
@@ -318,6 +330,7 @@ public final class AegisServer implements AutoCloseable {
     feedServer.stop();
     rmiStats.stop();
     httpApi.stop();
+    if (webBridge != null) webBridge.stop();
     if (discovery != null) discovery.close();
     if (hints != null) hints.close();
     engine.shutdown();

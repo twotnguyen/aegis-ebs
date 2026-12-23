@@ -41,6 +41,8 @@ public final class ServerMain {
     String advertiseHost = null;
     int rmiPort = 9446;
     int httpPort = 9447;
+    int bridgePort = 9445;
+    String bridgeOrigins = System.getenv("WEB_BRIDGE_ORIGINS");
     boolean lanStatus = false;
 
     for (int i = 0; i < args.length; i++) {
@@ -66,6 +68,9 @@ public final class ServerMain {
         case "--no-rmi" -> rmiPort = -1;
         case "--http-port" -> httpPort = Integer.parseInt(args[++i]);
         case "--no-http" -> httpPort = -1;
+        case "--bridge-port" -> bridgePort = Integer.parseInt(args[++i]);
+        case "--no-bridge" -> bridgePort = -1;
+        case "--bridge-origins" -> bridgeOrigins = args[++i];
         case "--lan-status" -> lanStatus = true;
         default -> {
           System.err.println("unknown option: " + args[i]);
@@ -87,6 +92,8 @@ public final class ServerMain {
         .discovery(discoveryPort, advertiseHost)
         .rmi(rmiPort)
         .http(httpPort)
+        .bridge(bridgePort)
+        .bridgeOrigins(bridgeOrigins)
         .lanStatus(lanStatus)
         .build();
 
@@ -108,6 +115,8 @@ public final class ServerMain {
         : "udp :" + server.discoveryPort()));
     System.out.println("  http api     : " + (server.httpPort() < 0 ? "off"
         : "http://localhost:" + server.httpPort() + "/cap/active · /metrics · /healthz"));
+    System.out.println("  web bridge   : " + (server.bridgePort() < 0 ? "off"
+        : "http://127.0.0.1:" + server.bridgePort() + " (Java -> loopback TLS :" + server.tlsPort() + ")"));
     System.out.println("  rmi stats    : " + (server.rmiPort() < 0 ? "off"
         : "rmi://127.0.0.1:" + server.rmiPort() + "/" + EbsStatsService.NAME + " (read-only)"));
     if (seed) {
