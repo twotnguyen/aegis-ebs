@@ -11,6 +11,8 @@
     <dependency><groupId>org.openjfx</groupId><artifactId>javafx-graphics</artifactId></dependency>
     <dependency><groupId>org.xerial</groupId><artifactId>sqlite-jdbc</artifactId></dependency>
     <dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><scope>test</scope></dependency>
+    <!-- real server for OperatorCliTest -->
+    <dependency><groupId>aegis</groupId><artifactId>aegis-server</artifactId><scope>test</scope></dependency>
   </dependencies>
   <build>
     <plugins>
