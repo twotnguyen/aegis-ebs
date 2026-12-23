@@ -554,7 +554,7 @@ class ServerProc:
         cmd = ["java", "-cp", _classpath("aegis-server"), "aegis.server.ServerMain",
                "--db", str(self.db), "--keystore", str(CERTS / "aegis-server.p12"),
                "--storepass", "aegis-demo", "--tls-port", str(self.tls_port),
-               "--ws-port", str(self.ws_port)]
+               "--ws-port", str(self.ws_port), "--no-discovery", "--no-multicast", "--no-bridge"]
         with open(self.log, "w", encoding="utf-8") as log_file:
             self.proc = subprocess.Popen(cmd, cwd=REPO, stdout=log_file,
                                          stderr=subprocess.STDOUT)

@@ -116,9 +116,14 @@ public final class MessageRouter {
             case ALERT_UPDATE -> alertUpdate(session, env);
             case ALERT_CANCEL -> alertCancel(session, env);
             case ALERT_STATUS -> alertStatus(session, env);
+            case TEMPLATE_LIST -> templateList(session, env);
             case STATUS_SUBSCRIBE -> statusSubscribe(session, env);
             case ADMIN_GRANT_APPROVE -> adminGrant(session, env, true);
             case ADMIN_GRANT_REVOKE -> adminGrant(session, env, false);
+            case ADMIN_QUERY -> adminQuery(session, env);
+            case ADMIN_DEVICE_ENROLL -> adminDeviceEnroll(session, env);
+            case ADMIN_DEVICE_TOGGLE -> adminDeviceToggle(session, env);
+            case ADMIN_USER_TOGGLE -> adminUserToggle(session, env);
             case DEVICE_SOS -> deviceSos(session, env);
             default -> replyError(session, env, "UNSUPPORTED", "server does not accept " + type);
           }
@@ -247,6 +252,9 @@ public final class MessageRouter {
     payload.put("floorId", info.floorId());
     payload.put("floorNumber", info.floorNumber());
     payload.put("zoneCode", info.zoneCode() == null ? "" : info.zoneCode());
+    String zoneLabel = info.zoneCode() == null ? ""
+        : store.zoneLabels(info.buildingId()).getOrDefault(info.zoneCode(), info.zoneCode());
+    payload.put("zoneLabel", zoneLabel);
     // Ed25519 key for multicast ALERT_HINT signatures — delivered only over this pinned TLS session
     payload.put("hintPublicKey", hintPublicKey);
     payload.put("sessionId", session.sessionId());
@@ -305,15 +313,18 @@ public final class MessageRouter {
     java.time.Instant prev = lastSosAt.get(deviceId);
     boolean duplicate = prev != null && prev.plus(SOS_DEDUP_WINDOW).isAfter(now);
     String sosId = duplicate ? lastSosId.get(deviceId) : Json.uuid();
+    String note = Json.optText(p, "note", "");
+    if (note.length() > 200) note = note.substring(0, 200);
     if (!duplicate) {
       lastSosAt.put(deviceId, now);
       lastSosId.put(deviceId, sosId);
-      status.sosReported(sosId, deviceId, session.floorNumber(), session.zoneCode(), now);
-      LOG.warn("SOS from device {} floor {} zone {}", deviceId, session.floorNumber(), session.zoneCode());
+      status.sosReported(sosId, deviceId, session.floorNumber(), session.zoneCode(), note, now);
+      LOG.warn("SOS from device {} floor {} zone {} note={}", deviceId, session.floorNumber(),
+          session.zoneCode(), note);
     }
     audit.append(deviceId, "DEVICE_SOS", session.zoneCode(), duplicate ? "DUPLICATE" : "OK",
         env.messageId(), Json.obj().put("sosId", sosId).put("floorNumber", session.floorNumber())
-            .put("note", Json.optText(p, "note", "")));
+            .put("note", note));
     ObjectNode payload = Json.obj();
     payload.put("ok", true);
     payload.put("duplicate", duplicate);
@@ -531,7 +542,8 @@ public final class MessageRouter {
       if ("FAILED".equals(row.state())) failed++;
       if (row.userAcked() || unconfirmed.size() >= MAX_STATUS_DEVICES) continue;
       unconfirmed.addObject().put("deviceCode", row.deviceCode()).put("floorNumber", row.floorNumber())
-          .put("zoneCode", row.zoneCode()).put("state", row.state()).put("received", row.received())
+          .put("zoneCode", row.zoneCode()).put("zoneLabel", row.zoneLabel())
+          .put("state", row.state()).put("received", row.received())
           .put("attempts", row.attempts());
     }
     ObjectNode out = Json.obj();
@@ -618,6 +630,131 @@ public final class MessageRouter {
     } catch (IllegalArgumentException e) {
       throw new Json.BadPayload("unknown priority: " + raw);
     }
+  }
+
+  /** SOP templates + realistic room/zone labels for operator UIs (any authenticated operator). */
+  private void templateList(ClientSession session, Envelope env) throws SQLException {
+    requireOperator(session);
+    ObjectNode extra = Json.obj();
+    extra.put("buildingId", config.buildingId());
+    extra.set("templates", store.listTemplates());
+    extra.set("zones", store.listZones(config.buildingId()));
+    replyOutcome(session, env, true, null, null, extra);
+  }
+
+  /** SYSTEM_ADMIN read surface over TLS (used by both JavaFX OperatorApp and WebBridgeServer). */
+  private void adminQuery(ClientSession session, Envelope env) throws SQLException {
+    requireOperator(session);
+    if (session.role() != Role.SYSTEM_ADMIN) {
+      forbidden(session, env, config.buildingId(), "ADMIN_QUERY");
+      return;
+    }
+    JsonNode p = env.payload();
+    String kind = Json.text(p, "kind").trim().toUpperCase();
+    ObjectNode extra = Json.obj();
+    extra.put("kind", kind);
+    switch (kind) {
+      case "OVERVIEW" -> {
+        ObjectNode ov = store.overviewCounts(config.buildingId(), sessions.onlineDeviceCount());
+        ov.fields().forEachRemaining(e -> extra.set(e.getKey(), e.getValue()));
+      }
+      case "USERS" -> extra.set("users", store.listUsers());
+      case "GRANTS" -> extra.set("grants", store.listGrants());
+      case "DEVICES" -> {
+        java.util.Set<String> online = new java.util.HashSet<>();
+        for (ClientSession s : sessions.deviceSessions()) {
+          if (s.deviceId() != null) online.add(s.deviceId());
+        }
+        boolean onlyEnabled = Json.optBool(p, "onlyEnabled", false);
+        int limit = Json.optInt(p, "limit", 200);
+        extra.set("devices", store.listDevices(config.buildingId(), online, onlyEnabled, limit));
+      }
+      case "AUDIT" -> {
+        int limit = Json.optInt(p, "limit", 100);
+        String action = Json.optText(p, "action", null);
+        String outcome = Json.optText(p, "outcome", null);
+        extra.set("audit", store.listAudit(limit, action, outcome));
+      }
+      default -> {
+        replyOutcome(session, env, false, "BAD_REQUEST", "unknown ADMIN_QUERY kind: " + kind, null);
+        return;
+      }
+    }
+    replyOutcome(session, env, true, null, null, extra);
+  }
+
+  private void adminDeviceEnroll(ClientSession session, Envelope env) throws SQLException {
+    requireOperator(session);
+    if (session.role() != Role.SYSTEM_ADMIN) {
+      forbidden(session, env, config.buildingId(), "ADMIN_DEVICE_ENROLL");
+      return;
+    }
+    JsonNode p = env.payload();
+    String deviceCode = Json.text(p, "deviceCode").trim();
+    String buildingId = Json.optText(p, "buildingId", config.buildingId());
+    int floorNumber = Json.optInt(p, "floorNumber", 0);
+    String zoneCode = Json.text(p, "zoneCode");
+    AdminService.EnrollOutcome o = admin.enrollDevice(session.userId(), deviceCode, buildingId,
+        floorNumber, zoneCode);
+    if (o.ok()) {
+      alertService.refreshTargets();
+      status.refreshTopology();
+    }
+    ObjectNode extra = Json.obj();
+    if (o.device() != null) extra.set("device", o.device());
+    if (o.oneTimeSecret() != null) extra.put("oneTimeSecret", o.oneTimeSecret());
+    if (o.auditId() != null) extra.put("auditId", o.auditId());
+    replyOutcome(session, env, o.ok(), o.code(), o.message(), extra);
+  }
+
+  private void adminDeviceToggle(ClientSession session, Envelope env) throws SQLException {
+    requireOperator(session);
+    if (session.role() != Role.SYSTEM_ADMIN) {
+      forbidden(session, env, config.buildingId(), "ADMIN_DEVICE_TOGGLE");
+      return;
+    }
+    JsonNode p = env.payload();
+    String target = Json.optText(p, "deviceId", null);
+    if (target == null || target.isBlank()) target = Json.text(p, "deviceCode");
+    if (!p.has("enabled") || !p.get("enabled").isBoolean()) {
+      throw new Json.BadPayload("missing boolean field: enabled");
+    }
+    boolean enabled = p.get("enabled").asBoolean();
+    AdminService.ToggleOutcome o = admin.toggleDevice(session.userId(), target, enabled);
+    if (o.ok()) {
+      if (!enabled) sessions.closeDevice(o.targetId());
+      alertService.refreshTargets();
+      status.refreshTopology();
+      status.connectivityChanged();
+    }
+    ObjectNode extra = Json.obj();
+    if (o.targetId() != null) {
+      extra.put("deviceId", o.targetId()).put("deviceCode", o.targetLabel())
+          .put("enabled", o.enabled()).put("auditId", o.auditId());
+    }
+    replyOutcome(session, env, o.ok(), o.code(), o.message(), extra);
+  }
+
+  private void adminUserToggle(ClientSession session, Envelope env) throws SQLException {
+    requireOperator(session);
+    if (session.role() != Role.SYSTEM_ADMIN) {
+      forbidden(session, env, config.buildingId(), "ADMIN_USER_TOGGLE");
+      return;
+    }
+    JsonNode p = env.payload();
+    String target = Json.optText(p, "userId", null);
+    if (target == null || target.isBlank()) target = Json.text(p, "username");
+    if (!p.has("enabled") || !p.get("enabled").isBoolean()) {
+      throw new Json.BadPayload("missing boolean field: enabled");
+    }
+    boolean enabled = p.get("enabled").asBoolean();
+    AdminService.ToggleOutcome o = admin.toggleUser(session.userId(), target, enabled);
+    ObjectNode extra = Json.obj();
+    if (o.targetId() != null) {
+      extra.put("userId", o.targetId()).put("username", o.targetLabel())
+          .put("enabled", o.enabled()).put("auditId", o.auditId());
+    }
+    replyOutcome(session, env, o.ok(), o.code(), o.message(), extra);
   }
 
   /** Only an authenticated SYSTEM_ADMIN operator may change PUBLISH grants; the actor is the session. */

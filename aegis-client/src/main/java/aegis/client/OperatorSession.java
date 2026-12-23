@@ -1,0 +1,361 @@
+package aegis.client;
+
+import aegis.networklab.DiscoveryClient;
+import aegis.protocol.Envelope;
+import aegis.protocol.FrameCodec;
+import aegis.protocol.FrameCodecImpl;
+import aegis.protocol.FrameException;
+import aegis.protocol.Protocol;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.Socket;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * Persistent EBSP/2.0 TLS operator session (pure Java, headless and unit-testable).
+ * Supports both Operator commands (templates, publish, update, cancel, all-clear,
+ * ALERT_STATUS roll-call, STATUS_SUBSCRIBE/SOS) and full SYSTEM_ADMIN operations
+ * (overview, users, grants, devices, device enroll, device/user toggle, audit) over
+ * a SINGLE pinned TLS port (:9443) — works identically from a second machine over LAN.
+ */
+public final class OperatorSession implements AutoCloseable {
+
+  private static final ObjectMapper MAPPER = new ObjectMapper();
+
+  private final String host;
+  private final int port;
+  private final String username;
+  private final String userId;
+  private final String role;
+  private final String discoveryNote;
+  private final long heartbeatIntervalMs;
+  private final Socket socket;
+  private final InputStream in;
+  private final OutputStream out;
+  private final FrameCodec codec = new FrameCodecImpl();
+  private final Object writeLock = new Object();
+  private final Map<String, CompletableFuture<Envelope>> waiters = new ConcurrentHashMap<>();
+  private final AtomicBoolean open = new AtomicBoolean(true);
+  private final Thread readerThread;
+  private final Thread heartbeatThread;
+
+  private OperatorSession(String host, int port, String username, String userId, String role,
+                          String discoveryNote, long heartbeatIntervalMs, Socket socket) throws IOException {
+    this.host = host;
+    this.port = port;
+    this.username = username;
+    this.userId = userId;
+    this.role = role;
+    this.discoveryNote = discoveryNote;
+    this.heartbeatIntervalMs = Math.max(1000L, heartbeatIntervalMs);
+    this.socket = socket;
+    this.in = socket.getInputStream();
+    this.out = socket.getOutputStream();
+    this.readerThread = Thread.ofVirtual().name("aegis-op-reader").start(this::readLoop);
+    this.heartbeatThread = Thread.ofVirtual().name("aegis-op-hb").start(this::heartbeatLoop);
+  }
+
+  public static OperatorSession connect(String hostOrAuto, int port, Path truststore,
+                                        String truststorePassword, String username, String password)
+      throws IOException, FrameException {
+    String targetHost = hostOrAuto;
+    int targetPort = port;
+    String note = "";
+    if ("auto".equalsIgnoreCase(hostOrAuto)) {
+      try {
+        DiscoveryClient.UntrustedEndpoint ep = new DiscoveryClient(
+            new DiscoveryClient.Config("255.255.255.255", 9999, 2500, null)).discoverUntrusted();
+        targetHost = ep.serverHost();
+        targetPort = ep.tlsPort();
+        note = "UDP discovery: " + ep.serverId();
+      } catch (Exception e) {
+        targetHost = "127.0.0.1";
+        note = "UDP discovery fallback -> 127.0.0.1 (" + e.getMessage() + ")";
+      }
+    }
+    Socket sock = TlsSupport.clientContext(truststore, truststorePassword)
+        .getSocketFactory().createSocket(targetHost, targetPort);
+    sock.setTcpNoDelay(true);
+    sock.setSoTimeout(15_000);
+    FrameCodec codec = new FrameCodecImpl();
+    try {
+      Envelope sh = handshakeRequest(sock, codec, "HELLO",
+          MAPPER.createObjectNode().put("clientType", "OPERATOR"));
+      long hb = sh.payload().path("heartbeatIntervalMs").asLong(10_000L);
+      Envelope auth = handshakeRequest(sock, codec, "AUTH_OPERATOR",
+          MAPPER.createObjectNode().put("username", username).put("password", password));
+      if (!auth.payload().path("ok").asBoolean(false)) {
+        String code = auth.payload().path("code").asText("AUTH_FAILED");
+        String msg = auth.payload().path("message").asText(code);
+        sock.close();
+        throw new IOException("AUTH_OPERATOR rejected (" + code + "): " + msg);
+      }
+      long authHb = auth.payload().path("heartbeatIntervalMs").asLong(hb);
+      sock.setSoTimeout(0);
+      return new OperatorSession(targetHost, targetPort, username,
+          auth.payload().path("userId").asText(""),
+          auth.payload().path("role").asText(""),
+          note, authHb, sock);
+    } catch (IOException | FrameException | RuntimeException e) {
+      try { sock.close(); } catch (IOException ignored) {}
+      throw e;
+    }
+  }
+
+  private static Envelope handshakeRequest(Socket sock, FrameCodec codec, String type, JsonNode payload)
+      throws IOException, FrameException {
+    String msgId = "op-" + UUID.randomUUID();
+    codec.writeFrame(sock.getOutputStream(),
+        new Envelope(Protocol.VERSION, type, msgId, null, Instant.now().toString(), payload));
+    while (true) {
+      Envelope reply = codec.readFrame(sock.getInputStream());
+      if (msgId.equals(reply.correlationId())) return reply;
+    }
+  }
+
+  public String host() { return host; }
+  public int port() { return port; }
+  public String username() { return username; }
+  public String userId() { return userId; }
+  public String role() { return role; }
+  public String discoveryNote() { return discoveryNote; }
+  public boolean isAdmin() { return "SYSTEM_ADMIN".equals(role); }
+  public boolean isOpen() { return open.get() && !socket.isClosed(); }
+
+  // ---- Operator commands -----------------------------------------------------
+
+  public JsonNode listTemplates() throws IOException, FrameException {
+    return request("TEMPLATE_LIST", MAPPER.createObjectNode()).payload();
+  }
+
+  public JsonNode publish(Integer floorNumber, String zoneCode, String category, String priority,
+                          String title, String instruction, boolean simulation, Integer expiresInMinutes)
+      throws IOException, FrameException {
+    ObjectNode p = MAPPER.createObjectNode()
+        .put("requestId", UUID.randomUUID().toString())
+        .put("category", category)
+        .put("priority", priority)
+        .put("title", title)
+        .put("instruction", instruction)
+        .put("simulation", simulation)
+        .put("urgency", "Immediate")
+        .put("severity", "Severe")
+        .put("certainty", "Observed");
+    if (floorNumber != null) p.put("floorNumber", floorNumber);
+    if (zoneCode != null && !zoneCode.isBlank()) p.put("zoneCode", zoneCode);
+    if (expiresInMinutes != null && expiresInMinutes > 0) {
+      p.put("expiresAt", Instant.now().plusSeconds(expiresInMinutes * 60L).toString());
+    }
+    return request("ALERT_PUBLISH", p).payload();
+  }
+
+  public JsonNode update(String alertId, String title, String instruction) throws IOException, FrameException {
+    ObjectNode p = MAPPER.createObjectNode()
+        .put("requestId", UUID.randomUUID().toString())
+        .put("alertId", alertId);
+    if (title != null && !title.isBlank()) p.put("title", title);
+    if (instruction != null && !instruction.isBlank()) p.put("instruction", instruction);
+    return request("ALERT_UPDATE", p).payload();
+  }
+
+  public JsonNode cancel(String alertId, String reason) throws IOException, FrameException {
+    ObjectNode p = MAPPER.createObjectNode()
+        .put("requestId", UUID.randomUUID().toString())
+        .put("alertId", alertId)
+        .put("reason", reason == null ? "" : reason);
+    return request("ALERT_CANCEL", p).payload();
+  }
+
+  /** Compound All-Clear: cancels old alert (tombstone) + optionally sends INFO ALL_CLEAR (+10m). */
+  public JsonNode allClear(String alertId, Integer floorNumber, String zoneCode,
+                           boolean sendNotice, String reason) throws IOException, FrameException {
+    String cancelledId = null;
+    if (alertId != null && !alertId.isBlank()) {
+      JsonNode c = cancel(alertId, reason == null || reason.isBlank() ? "ALL-CLEAR: incident resolved" : reason);
+      if (!c.path("ok").asBoolean(false)) return c;
+      cancelledId = alertId;
+    }
+    String allClearId = null;
+    int deliveries = 0;
+    if (sendNotice) {
+      JsonNode p = publish(floorNumber, zoneCode, "ALL_CLEAR", "INFO",
+          "ĐÃ AN TOÀN (ALL-CLEAR) — SỰ CỐ ĐÃ ĐƯỢC KHẮC PHỤC",
+          "Tình huống khẩn cấp trước đó đã được xử lý an toàn. Nhân viên có thể quay trở lại làm việc bình thường. (MÔ PHỎNG)",
+          true, 10);
+      if (!p.path("ok").asBoolean(false)) return p;
+      allClearId = p.path("alertId").asText();
+      deliveries = p.path("deliveryCount").asInt();
+    }
+    ObjectNode out = MAPPER.createObjectNode().put("ok", true).put("deliveryCount", deliveries);
+    if (cancelledId != null) out.put("cancelledAlertId", cancelledId);
+    if (allClearId != null) out.put("allClearAlertId", allClearId).put("alertId", allClearId);
+    return out;
+  }
+
+  public JsonNode alertStatus(String alertId) throws IOException, FrameException {
+    return request("ALERT_STATUS", MAPPER.createObjectNode().put("alertId", alertId)).payload();
+  }
+
+  public JsonNode statusSnapshot() throws IOException, FrameException {
+    return request("STATUS_SUBSCRIBE", MAPPER.createObjectNode()).payload();
+  }
+
+  // ---- Full Admin commands (SYSTEM_ADMIN over TLS) ---------------------------
+
+  public JsonNode adminOverview() throws IOException, FrameException {
+    return request("ADMIN_QUERY", MAPPER.createObjectNode().put("kind", "OVERVIEW")).payload();
+  }
+
+  public JsonNode adminUsers() throws IOException, FrameException {
+    return request("ADMIN_QUERY", MAPPER.createObjectNode().put("kind", "USERS")).payload();
+  }
+
+  public JsonNode adminGrants() throws IOException, FrameException {
+    return request("ADMIN_QUERY", MAPPER.createObjectNode().put("kind", "GRANTS")).payload();
+  }
+
+  public JsonNode adminDevices(boolean onlyEnabled) throws IOException, FrameException {
+    return request("ADMIN_QUERY", MAPPER.createObjectNode()
+        .put("kind", "DEVICES").put("onlyEnabled", onlyEnabled).put("limit", 300)).payload();
+  }
+
+  public JsonNode adminAudit(int limit, String action, String outcome) throws IOException, FrameException {
+    ObjectNode p = MAPPER.createObjectNode().put("kind", "AUDIT").put("limit", limit);
+    if (action != null && !action.isBlank() && !"ALL".equalsIgnoreCase(action)) p.put("action", action);
+    if (outcome != null && !outcome.isBlank() && !"ALL".equalsIgnoreCase(outcome)) p.put("outcome", outcome);
+    return request("ADMIN_QUERY", p).payload();
+  }
+
+  public JsonNode approveGrant(String targetUser, String buildingId, String floorId)
+      throws IOException, FrameException {
+    ObjectNode p = MAPPER.createObjectNode().put("username", targetUser).put("scope", "PUBLISH");
+    if (buildingId != null && !buildingId.isBlank()) p.put("buildingId", buildingId);
+    if (floorId != null && !floorId.isBlank()) p.put("floorId", floorId);
+    return request("ADMIN_GRANT_APPROVE", p).payload();
+  }
+
+  public JsonNode revokeGrant(String grantId) throws IOException, FrameException {
+    return request("ADMIN_GRANT_REVOKE", MAPPER.createObjectNode().put("grantId", grantId)).payload();
+  }
+
+  public JsonNode enrollDevice(String deviceCode, int floorNumber, String zoneCode)
+      throws IOException, FrameException {
+    return request("ADMIN_DEVICE_ENROLL", MAPPER.createObjectNode()
+        .put("deviceCode", deviceCode)
+        .put("floorNumber", floorNumber)
+        .put("zoneCode", zoneCode)).payload();
+  }
+
+  public JsonNode toggleDevice(String deviceIdOrCode, boolean enabled) throws IOException, FrameException {
+    return request("ADMIN_DEVICE_TOGGLE", MAPPER.createObjectNode()
+        .put("deviceCode", deviceIdOrCode)
+        .put("enabled", enabled)).payload();
+  }
+
+  public JsonNode toggleUser(String userIdOrUsername, boolean enabled) throws IOException, FrameException {
+    return request("ADMIN_USER_TOGGLE", MAPPER.createObjectNode()
+        .put("username", userIdOrUsername)
+        .put("enabled", enabled)).payload();
+  }
+
+  // ---- wire I/O --------------------------------------------------------------
+
+  public Envelope request(String type, JsonNode payload) throws IOException, FrameException {
+    if (!isOpen()) throw new IOException("operator session closed");
+    String msgId = "op-" + UUID.randomUUID();
+    CompletableFuture<Envelope> fut = new CompletableFuture<>();
+    waiters.put(msgId, fut);
+    try {
+      sendEnvelope(new Envelope(Protocol.VERSION, type, msgId, null, Instant.now().toString(), payload));
+      return fut.get(15, TimeUnit.SECONDS);
+    } catch (TimeoutException te) {
+      throw new IOException("timeout waiting reply for " + type);
+    } catch (InterruptedException ie) {
+      Thread.currentThread().interrupt();
+      throw new IOException("interrupted waiting for " + type);
+    } catch (ExecutionException ee) {
+      Throwable c = ee.getCause();
+      if (c instanceof IOException io) throw io;
+      if (c instanceof FrameException fe) throw fe;
+      throw new IOException("request failed: " + c, c);
+    } finally {
+      waiters.remove(msgId);
+    }
+  }
+
+  private void sendEnvelope(Envelope e) throws IOException, FrameException {
+    synchronized (writeLock) {
+      codec.writeFrame(out, e);
+    }
+  }
+
+  private void readLoop() {
+    try {
+      while (open.get() && !socket.isClosed()) {
+        Envelope env = codec.readFrame(in);
+        if ("HEARTBEAT".equals(env.type())) {
+          sendEnvelope(new Envelope(Protocol.VERSION, "HEARTBEAT_ACK", "op-" + UUID.randomUUID(),
+              env.messageId(), Instant.now().toString(),
+              MAPPER.createObjectNode().put("receivedAt", Instant.now().toString())));
+          continue;
+        }
+        String corr = env.correlationId();
+        if (corr != null) {
+          CompletableFuture<Envelope> fut = waiters.remove(corr);
+          if (fut != null) fut.complete(env);
+        }
+      }
+    } catch (Exception e) {
+      IOException ex = e instanceof IOException io ? io : new IOException(e);
+      for (CompletableFuture<Envelope> f : waiters.values()) f.completeExceptionally(ex);
+      waiters.clear();
+    } finally {
+      open.set(false);
+    }
+  }
+
+  private void heartbeatLoop() {
+    while (open.get()) {
+      try {
+        Thread.sleep(heartbeatIntervalMs);
+      } catch (InterruptedException ie) {
+        Thread.currentThread().interrupt();
+        return;
+      }
+      if (!open.get()) return;
+      try {
+        sendEnvelope(new Envelope(Protocol.VERSION, "HEARTBEAT", "op-" + UUID.randomUUID(),
+            null, Instant.now().toString(),
+            MAPPER.createObjectNode().put("sentAt", Instant.now().toString())));
+      } catch (Exception ignored) {
+        return;
+      }
+    }
+  }
+
+  @Override
+  public void close() {
+    if (!open.compareAndSet(true, false)) return;
+    try { socket.close(); } catch (IOException ignored) {}
+    readerThread.interrupt();
+    heartbeatThread.interrupt();
+    for (CompletableFuture<Envelope> f : waiters.values()) {
+      f.completeExceptionally(new IOException("session closed"));
+    }
+    waiters.clear();
+  }
+}

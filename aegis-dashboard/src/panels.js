@@ -533,7 +533,7 @@ export function createPanels(deps) {
   const OP_DEFAULT_HOST = (globalThis.location?.hostname === '127.0.0.1')
     ? '127.0.0.1' : 'localhost';
   const OP_DEFAULT_BRIDGE = `http://${OP_DEFAULT_HOST}:9445`;
-  const OP_BUTTONS = ['op-ping', 'op-fleet-start', 'op-fleet-stop', 'op-publish', 'op-retry-demo', 'op-cancel'];
+  const OP_BUTTONS = ['op-ping', 'op-fleet-start', 'op-fleet-stop', 'op-publish', 'op-update', 'op-all-clear', 'op-retry-demo', 'op-cancel', 'op-rollcall-btn'];
   const BRIDGE_BASE = (() => {
     let override = '';
     try {
@@ -542,7 +542,7 @@ export function createPanels(deps) {
     return (override || OP_DEFAULT_BRIDGE).replace(/\/+$/, '');
   })();
   const opState = {
-    busy: false, lastAlertId: null, stats: null,
+    busy: false, lastAlertId: null, stats: null, templates: [], zones: [], templatesLoaded: false,
     statusKey: 'operator.idle', statusKind: '',
   };
 
@@ -669,7 +669,107 @@ export function createPanels(deps) {
     }
   }
 
+  async function opLoadTemplates() {
+    if (opState.templatesLoaded) return;
+    try {
+      const data = await opFetch('/api/templates');
+      opState.templates = Array.isArray(data?.templates) ? data.templates : [];
+      opState.zones = Array.isArray(data?.zones) ? data.zones : [];
+      opState.templatesLoaded = true;
+      const sel = $('op-template');
+      if (sel) {
+        const first = document.createElement('option');
+        first.value = '';
+        first.textContent = t('operator.templateNone');
+        sel.replaceChildren(first, ...opState.templates.map((tpl) => {
+          const opt = document.createElement('option');
+          opt.value = tpl.code;
+          opt.textContent = `[${tpl.priority}] ${tpl.code} — ${tpl.titleVi || tpl.titleEn}`;
+          return opt;
+        }));
+      }
+      opUpdateZoneOptionLabels();
+    } catch { /* bridge offline or legacy bridge */ }
+  }
+
+  function opUpdateZoneOptionLabels() {
+    const floor = $('op-floor')?.value;
+    const zoneSel = $('op-zone');
+    if (!zoneSel || !opState.zones.length) return;
+    for (const opt of zoneSel.options) {
+      if (opt.value === 'ALL') continue;
+      if (!floor || floor === 'ALL') {
+        opt.textContent = opt.value;
+        continue;
+      }
+      const code = `F${String(floor).padStart(2, '0')}-${opt.value}`;
+      const match = opState.zones.find((z) => z.zoneCode === code);
+      opt.textContent = match ? `${opt.value} · ${match.label}` : opt.value;
+    }
+  }
+
+  $('op-floor')?.addEventListener('change', opUpdateZoneOptionLabels);
+  $('op-template')?.addEventListener('change', () => {
+    const code = $('op-template').value;
+    const tpl = opState.templates.find((x) => x.code === code);
+    if (!tpl) return;
+    $('op-priority').value = tpl.priority;
+    $('op-category').value = tpl.category;
+    $('op-title').value = tpl.titleVi || tpl.titleEn;
+    $('op-instruction').value = tpl.bodyVi || tpl.bodyEn;
+  });
+
+  function renderRollCall(st) {
+    const sum = $('op-rc-summary');
+    const tbody = $('op-rollcall-table')?.querySelector('tbody');
+    if (!tbody) return;
+    if (!st || !st.ok) return;
+    if (sum) {
+      sum.textContent = t('operator.rc.summary', {
+        targeted: st.targeted ?? 0, received: st.received ?? 0,
+        acked: st.userAcked ?? 0, failed: st.failed ?? 0,
+      });
+    }
+    const list = Array.isArray(st.unconfirmed) ? st.unconfirmed : [];
+    if (!list.length) {
+      const tr = document.createElement('tr');
+      const td = document.createElement('td');
+      td.colSpan = 5;
+      td.className = 'hint';
+      td.textContent = t('operator.rc.allConfirmed');
+      tr.append(td);
+      tbody.replaceChildren(tr);
+      return;
+    }
+    tbody.replaceChildren(...list.map((d) => {
+      const tr = document.createElement('tr');
+      if (d.state === 'FAILED') tr.className = 'admin-audit-bad';
+      const room = d.zoneLabel ? `${d.zoneCode} · ${d.zoneLabel}` : (d.zoneCode ?? '–');
+      for (const val of [
+        d.deviceCode ?? '–',
+        `F${d.floorNumber ?? '?'} · ${room}`,
+        d.state ?? '–',
+        d.received ? t('admin.yes') : t('admin.no'),
+        String(d.attempts ?? 0),
+      ]) {
+        const td = document.createElement('td');
+        td.textContent = val;
+        tr.append(td);
+      }
+      return tr;
+    }));
+  }
+
+  async function opRefreshRollCall(alertId) {
+    if (!alertId) return;
+    try {
+      const st = await opFetch('/api/alert-status', { ...opAuth(), alertId });
+      renderRollCall(st);
+    } catch { /* ignore if non-scoped or bridge offline */ }
+  }
+
   function renderOperator() {
+    opLoadTemplates();
     const bridge = $('op-bridge');
     if (bridge) bridge.textContent = t('operator.bridge', { bridge: BRIDGE_BASE });
     const stats = opState.stats;
@@ -736,24 +836,58 @@ export function createPanels(deps) {
 
   $('op-publish').addEventListener('click', () => opWithBusy(t('operator.publish'), async () => {
     const body = opPublishBody();
-    opRemember(await opFetch('/api/publish', body), body);
+    const res = await opFetch('/api/publish', body);
+    opRemember(res, body);
+    await opRefreshRollCall(res?.alertId);
+  }));
+
+  $('op-update')?.addEventListener('click', () => opWithBusy(t('operator.update'), async () => {
+    const alertId = $('op-alert-id').value.trim() || opState.lastAlertId;
+    if (!alertId) throw new Error(t('operator.noAlertId'));
+    const body = { ...opAuth(), alertId, title: $('op-title').value.trim(), instruction: $('op-instruction').value.trim() };
+    const res = await opFetch('/api/update', body);
+    opRemember(res, body);
+    await opRefreshRollCall(alertId);
+  }));
+
+  $('op-all-clear')?.addEventListener('click', () => opWithBusy(t('operator.allClear'), async () => {
+    const alertId = $('op-alert-id').value.trim() || opState.lastAlertId || '';
+    const body = {
+      ...opAuth(),
+      alertId,
+      floor: $('op-floor').value,
+      zone: $('op-zone').value,
+      sendNotice: true,
+    };
+    const res = await opFetch('/api/all-clear', body);
+    opRemember(res, body);
+    if (res?.allClearAlertId) await opRefreshRollCall(res.allClearAlertId);
+  }));
+
+  $('op-rollcall-btn')?.addEventListener('click', () => opWithBusy(t('operator.rollcallBtn'), async () => {
+    const alertId = $('op-alert-id').value.trim() || opState.lastAlertId;
+    if (!alertId) throw new Error(t('operator.noAlertId'));
+    const st = await opFetch('/api/alert-status', { ...opAuth(), alertId });
+    renderRollCall(st);
+    opLogLine(`ALERT_STATUS · targeted=${st.targeted} · received=${st.received} · userAcked=${st.userAcked} · failed=${st.failed}`, 'ok');
   }));
 
   $('op-retry-demo').addEventListener('click', () => opWithBusy(t('operator.retryDemo'), async () => {
-    // Scope to F01-A: the started fleet has 12 real devices there, one of which
-    // is silent. Building-wide would mix in 460 offline seeded devices and make
-    // the single retry→FAILED case hard to read.
+    // Scope to F01-A: JavaFleetManager enables & connects a clean simulation fleet with 1 silent device.
     $('op-floor').value = '1';
     $('op-zone').value = 'A';
     $('op-silent').checked = true;
+    opUpdateZoneOptionLabels();
     const body = opPublishBody({
       floor: '1', zone: 'A', silent: true,
       category: 'FIRE_DRILL', priority: 'CRITICAL',
       title: 'RETRY DEMO — F01-A silent',
-      instruction: '1 of 12 devices does not auto-ACK; expect retry then FAILED.',
+      instruction: '1 device does not auto-ACK; expect retry 3s/6s/12s then FAILED.',
     });
     opLogLine(t('operator.logRetryHint'), 'warn');
-    opRemember(await opFetch('/api/publish', body), body);
+    const res = await opFetch('/api/publish', body);
+    opRemember(res, body);
+    await opRefreshRollCall(res?.alertId);
   }));
 
   $('op-cancel').addEventListener('click', () => opWithBusy(t('operator.cancel'), async () => {
@@ -761,7 +895,24 @@ export function createPanels(deps) {
     if (!alertId) throw new Error(t('operator.noAlertId'));
     const body = { ...opAuth(), alertId, reason: 'Operator cancel via dashboard' };
     opRemember(await opFetch('/api/cancel', body), body);
+    await opRefreshRollCall(alertId);
   }));
+
+  function escalateFromSos(report) {
+    setTab('operator');
+    opLoadTemplates();
+    if (report?.floorNumber) $('op-floor').value = String(report.floorNumber);
+    const zc = String(report?.zoneCode ?? '');
+    if (zc.includes('-')) $('op-zone').value = zc.split('-').pop();
+    opUpdateZoneOptionLabels();
+    $('op-priority').value = 'CRITICAL';
+    $('op-category').value = 'FIRE';
+    const room = report?.zoneLabel ? `${zc} (${report.zoneLabel})` : zc;
+    $('op-title').value = `KHẨN CẤP TỪ SOS — ${room}`;
+    $('op-instruction').value = (report?.note ? `Báo cáo SOS (${report.deviceCode}): ${report.note}. ` : `Tín hiệu SOS từ ${report?.deviceCode}. `)
+      + 'Lập tức kiểm tra và sơ tán theo cầu thang bộ gần nhất! (MÔ PHỎNG)';
+    opLogLine(`SOS Escalate nạp sẵn: ${report?.deviceCode} (${room}) — bấm Publish để phát ngay.`, 'warn');
+  }
 
   // --- admin bridge (overview / RBAC grants / audit) -----------------------------
   // Same localhost bridge and BRIDGE_BASE as the Operator tab. Only whitelisted
@@ -773,15 +924,19 @@ export function createPanels(deps) {
     overview: '/api/admin/overview',
     users: '/api/admin/users',
     grants: '/api/admin/grants',
+    devices: '/api/admin/devices',
     fleet: '/api/fleet/stats',
     audit: '/api/admin/audit',
     approve: '/api/admin/grants/approve',
     revoke: '/api/admin/grants/revoke',
+    enroll: '/api/admin/devices/enroll',
+    toggleDevice: '/api/admin/devices/toggle',
+    toggleUser: '/api/admin/users/toggle',
   };
   const ADMIN_SENSITIVE_RE = /(pass(word|hash)?|secret|credential|token|authorization)/i;
   const adminState = {
     loaded: false, busy: false, token: null, formSeeded: false,
-    overview: null, fleet: null, users: [], grants: [], audit: [],
+    overview: null, fleet: null, users: [], grants: [], devices: [], audit: [],
     status: { key: 'admin.idle', kind: '', vars: undefined },
   };
 
@@ -794,7 +949,7 @@ export function createPanels(deps) {
   }
 
   function adminButtonsDisabled(disabled) {
-    for (const id of ['admin-overview-refresh', 'admin-grants-refresh', 'admin-audit-refresh', 'admin-grant-submit']) {
+    for (const id of ['admin-overview-refresh', 'admin-grants-refresh', 'admin-devices-refresh', 'admin-audit-refresh', 'admin-grant-submit', 'admin-enroll-submit']) {
       const el = $(id);
       if (el) el.disabled = disabled;
     }
@@ -888,8 +1043,10 @@ export function createPanels(deps) {
     tbody.replaceChildren(
       ...rows.map((u) => {
         const tr = document.createElement('tr');
+        const uname = adminText(adminPick(u, ['username', 'name']));
+        const enabled = u.enabled === true || u.enabled === 1;
         for (const value of [
-          adminText(adminPick(u, ['username', 'name'])),
+          uname,
           adminText(adminPick(u, ['role', 'authority'])),
           adminBool(u.enabled),
           adminText(adminPick(u, ['created_at', 'createdAt'])),
@@ -898,10 +1055,55 @@ export function createPanels(deps) {
           td.textContent = value;
           tr.append(td);
         }
+        const act = document.createElement('td');
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'admin-row-btn';
+        btn.textContent = enabled ? t('admin.toggle.disable') : t('admin.toggle.enable');
+        btn.dataset.userToggle = uname;
+        btn.dataset.nextEnabled = enabled ? '0' : '1';
+        act.append(btn);
+        tr.append(act);
         return tr;
       }),
     );
-    if (!rows.length) adminEmptyRow(tbody, 4, t('admin.grants.noUsers'));
+    if (!rows.length) adminEmptyRow(tbody, 5, t('admin.grants.noUsers'));
+  }
+
+  function adminRenderDevices() {
+    const tbody = $('admin-devices-table')?.querySelector('tbody');
+    if (!tbody) return;
+    const rows = adminState.devices;
+    const cnt = $('admin-devices-count');
+    if (cnt) cnt.textContent = String(rows.length);
+    tbody.replaceChildren(
+      ...rows.map((d) => {
+        const tr = document.createElement('tr');
+        const enabled = d.enabled === true || d.enabled === 1;
+        const room = d.zoneLabel ? `${d.zoneCode} · ${d.zoneLabel}` : (d.zoneCode ?? '–');
+        for (const value of [
+          adminText(d.deviceCode),
+          `F${d.floorNumber ?? '?'} · ${room}`,
+          adminBool(d.enabled),
+          d.online ? 'ONLINE' : 'offline',
+        ]) {
+          const td = document.createElement('td');
+          td.textContent = value;
+          tr.append(td);
+        }
+        const act = document.createElement('td');
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'admin-row-btn';
+        btn.textContent = enabled ? t('admin.toggle.disable') : t('admin.toggle.enable');
+        btn.dataset.deviceToggle = d.deviceCode;
+        btn.dataset.nextEnabled = enabled ? '0' : '1';
+        act.append(btn);
+        tr.append(act);
+        return tr;
+      }),
+    );
+    if (!rows.length) adminEmptyRow(tbody, 5, t('admin.devices.empty'));
   }
 
   function adminRenderGrants() {
@@ -943,7 +1145,7 @@ export function createPanels(deps) {
         approve.dataset.username = username === '–' ? '' : username;
         const ownerId = adminPick(g, ['user_id', 'userId']);
         approve.dataset.userId = ownerId == null ? '' : adminText(ownerId);
-        approve.dataset.grantId = g.id == null ? '' : adminText(g.id);
+        approve.dataset.grantId = (g.grantId ?? g.id) == null ? '' : adminText(g.grantId ?? g.id);
         approve.dataset.buildingId = buildingId == null ? '' : adminText(buildingId);
         approve.dataset.floorId = floorId == null ? '' : adminText(floorId);
         approve.dataset.scope = adminText(scope);
@@ -1010,6 +1212,7 @@ export function createPanels(deps) {
     });
     adminRenderUsers();
     adminRenderGrants();
+    adminRenderDevices();
     adminRenderAudit();
   }
 
@@ -1101,8 +1304,15 @@ export function createPanels(deps) {
     renderAdmin();
   }
 
+  async function adminLoadDevices() {
+    const only = $('admin-devices-only-enabled')?.checked ? 'true' : 'false';
+    const data = await adminFetch(`${ADMIN_ENDPOINTS.devices}?onlyEnabled=${only}&limit=200`);
+    adminState.devices = adminRows(data, ['devices', 'rows']);
+    renderAdmin();
+  }
+
   async function adminFetchAll() {
-    const results = await Promise.allSettled([adminLoadOverview(), adminLoadGrants(), adminLoadAudit()]);
+    const results = await Promise.allSettled([adminLoadOverview(), adminLoadGrants(), adminLoadDevices(), adminLoadAudit()]);
     const failed = results.find((r) => r.status === 'rejected');
     if (failed) throw failed.reason;
   }
@@ -1188,7 +1398,50 @@ export function createPanels(deps) {
 
   $('admin-overview-refresh').addEventListener('click', () => adminLoadAll());
   $('admin-grants-refresh').addEventListener('click', () => adminLoadAll());
+  $('admin-devices-refresh')?.addEventListener('click', () => adminSingle(adminLoadDevices, 'devices'));
+  $('admin-devices-only-enabled')?.addEventListener('change', () => adminSingle(adminLoadDevices, 'devices'));
   $('admin-audit-refresh').addEventListener('click', () => adminLoadAll());
+
+  $('admin-users-table').querySelector('tbody').addEventListener('click', async (ev) => {
+    const btn = ev.target.closest?.('button[data-user-toggle]');
+    if (!btn || adminState.busy) return;
+    await adminSingle(async () => {
+      await adminFetch(ADMIN_ENDPOINTS.toggleUser, {
+        username: btn.dataset.userToggle,
+        enabled: btn.dataset.nextEnabled === '1',
+      });
+      await adminFetchAll();
+    }, 'users/toggle');
+  });
+
+  $('admin-devices-table')?.querySelector('tbody').addEventListener('click', async (ev) => {
+    const btn = ev.target.closest?.('button[data-device-toggle]');
+    if (!btn || adminState.busy) return;
+    await adminSingle(async () => {
+      await adminFetch(ADMIN_ENDPOINTS.toggleDevice, {
+        deviceCode: btn.dataset.deviceToggle,
+        enabled: btn.dataset.nextEnabled === '1',
+      });
+      await adminFetchAll();
+    }, 'devices/toggle');
+  });
+
+  $('admin-enroll-form')?.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const deviceCode = $('admin-enroll-code').value.trim();
+    const floorNumber = Number($('admin-enroll-floor').value);
+    const zoneCode = $('admin-enroll-zone').value;
+    if (!deviceCode) return;
+    await adminSingle(async () => {
+      const res = await adminFetch(ADMIN_ENDPOINTS.enroll, { deviceCode, floorNumber, zoneCode });
+      const box = $('admin-enroll-secret');
+      if (box && res?.oneTimeSecret) {
+        box.hidden = false;
+        box.textContent = `${t('admin.devices.secretOnce', { code: deviceCode })}: ${res.oneTimeSecret}`;
+      }
+      await adminFetchAll();
+    }, 'devices/enroll');
+  });
   for (const id of ['admin-audit-action', 'admin-audit-outcome', 'admin-audit-limit']) {
     $(id).addEventListener('change', () => adminSingle(adminLoadAudit, 'audit'));
   }
@@ -1242,6 +1495,7 @@ export function createPanels(deps) {
     setTab,
     setFeed,
     selectAlert,
+    escalateFromSos,
     refresh,
     refreshIfActive,
     updateCursor,

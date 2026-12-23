@@ -58,8 +58,8 @@ public final class ServerStore {
   public record Tombstone(String alertId, int revision, AlertState state) {}
 
   /** One targeted device; {@code received}/{@code userAcked} come from the ACKs it actually sent. */
-  public record DeviceStatus(String deviceCode, int floorNumber, String zoneCode, String state,
-                             int attempts, boolean received, boolean userAcked) {}
+  public record DeviceStatus(String deviceCode, int floorNumber, String zoneCode, String zoneLabel,
+                             String state, int attempts, boolean received, boolean userAcked) {}
 
   private final Db db;
   private final Clock clock;
@@ -166,14 +166,15 @@ public final class ServerStore {
     return out;
   }
 
-  /** Provisioned device count per zoneCode for the building (devicesTotal). */
+  /** Provisioned ENABLED device count per zoneCode for the building (devicesTotal). */
   public Map<String, Integer> deviceCountByZone(String buildingId) throws SQLException {
     Map<String, Integer> out = new LinkedHashMap<>();
     try (Connection c = db.open();
          PreparedStatement ps = c.prepareStatement(
-             "SELECT z.zone_code, COUNT(zd.device_id) FROM zones z "
+             "SELECT z.zone_code, COUNT(d.id) FROM zones z "
                  + "JOIN floors f ON f.id=z.floor_id "
                  + "LEFT JOIN zone_devices zd ON zd.zone_id=z.id "
+                 + "LEFT JOIN devices d ON d.id=zd.device_id AND d.enabled=1 "
                  + "WHERE f.building_id=? GROUP BY z.id ORDER BY f.floor_number, z.zone_code")) {
       ps.setString(1, buildingId);
       try (ResultSet rs = ps.executeQuery()) {
@@ -181,6 +182,31 @@ public final class ServerStore {
       }
     }
     return out;
+  }
+
+  /** zoneCode -> human-readable room/area label (e.g. F05-A -> "Phòng Kỹ thuật & Hành lang A"). */
+  public Map<String, String> zoneLabels(String buildingId) throws SQLException {
+    Map<String, String> out = new LinkedHashMap<>();
+    try (Connection c = db.open();
+         PreparedStatement ps = c.prepareStatement(
+             "SELECT z.zone_code, z.label FROM zones z JOIN floors f ON f.id=z.floor_id "
+                 + "WHERE f.building_id=? ORDER BY f.floor_number, z.zone_code")) {
+      ps.setString(1, buildingId);
+      try (ResultSet rs = ps.executeQuery()) {
+        while (rs.next()) out.put(rs.getString(1), rs.getString(2));
+      }
+    }
+    return out;
+  }
+
+  public Optional<String> deviceIdByCode(String deviceCode) throws SQLException {
+    try (Connection c = db.open();
+         PreparedStatement ps = c.prepareStatement("SELECT id FROM devices WHERE device_code=?")) {
+      ps.setString(1, deviceCode);
+      try (ResultSet rs = ps.executeQuery()) {
+        return rs.next() ? Optional.of(rs.getString(1)) : Optional.empty();
+      }
+    }
   }
 
   /** floorNumber -> ordered zoneCodes (the 10x4 dashboard grid). */
@@ -577,7 +603,8 @@ public final class ServerStore {
     String acked = "EXISTS(SELECT 1 FROM device_acks k WHERE k.delivery_id=dl.id AND k.ack_kind";
     try (Connection c = db.open();
          PreparedStatement ps = c.prepareStatement(
-             "SELECT d.device_code, f.floor_number, z.zone_code, dl.state, dl.attempt_count, "
+             "SELECT d.device_code, f.floor_number, z.zone_code, COALESCE(z.label, z.zone_code, ''), "
+                 + "dl.state, dl.attempt_count, "
                  + acked + " IN ('RECEIVED','USER')), " + acked + "='USER') "
                  + "FROM deliveries dl JOIN devices d ON d.id=dl.device_id JOIN floors f ON f.id=d.floor_id "
                  + "LEFT JOIN zone_devices zd ON zd.device_id=d.id LEFT JOIN zones z ON z.id=zd.zone_id "
@@ -588,7 +615,7 @@ public final class ServerStore {
         List<DeviceStatus> out = new ArrayList<>();
         while (rs.next()) {
           out.add(new DeviceStatus(rs.getString(1), rs.getInt(2), rs.getString(3), rs.getString(4),
-              rs.getInt(5), rs.getBoolean(6), rs.getBoolean(7)));
+              rs.getString(5), rs.getInt(6), rs.getBoolean(7), rs.getBoolean(8)));
         }
         return out;
       }
@@ -717,7 +744,7 @@ public final class ServerStore {
               ps.setString(1, zoneId);
               ps.setString(2, floorId);
               ps.setString(3, zoneCode);
-              ps.setString(4, "Zone " + zoneCode);
+              ps.setString(4, officeZoneLabel(f, letter));
               ps.executeUpdate();
             }
             for (int d = 1; d <= devicesPerZone; d++) {
@@ -750,12 +777,392 @@ public final class ServerStore {
         seedUser(c, "employee", hasher.hash("employee-demo-secret"), Role.EMPLOYEE, now);
         seedGrant(c, secopsId, buildingId, null, now);
         seedGrant(c, floor7UserId, buildingId, floor7Id, now);
+        seedTemplatesOn(c);
         s.execute("COMMIT");
       } catch (SQLException | RuntimeException e) {
         try { s.execute("ROLLBACK"); } catch (SQLException rollback) { e.addSuppressed(rollback); }
         throw e;
       }
     }
+  }
+
+  /**
+   * Idempotently upgrades existing databases with realistic Vietnamese office room labels
+   * (replacing placeholder "Zone Fxx-Y") and seeds the standard SOP alert templates.
+   */
+  public void ensureRealWorldMetadata(String buildingId) throws SQLException {
+    if (!buildingExists(buildingId)) return;
+    try (Connection c = db.open(); Statement s = c.createStatement()) {
+      s.execute("BEGIN IMMEDIATE");
+      try {
+        try (PreparedStatement ps = c.prepareStatement(
+            "SELECT z.id, f.floor_number, z.zone_code, z.label FROM zones z "
+                + "JOIN floors f ON f.id=z.floor_id WHERE f.building_id=?")) {
+          ps.setString(1, buildingId);
+          List<String[]> toUpdate = new ArrayList<>();
+          try (ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) {
+              String code = rs.getString(3);
+              String current = rs.getString(4);
+              if (current == null || current.isBlank() || current.equals("Zone " + code)) {
+                String letter = code.substring(code.length() - 1);
+                toUpdate.add(new String[]{officeZoneLabel(rs.getInt(2), letter), rs.getString(1)});
+              }
+            }
+          }
+          for (String[] pair : toUpdate) {
+            try (PreparedStatement up = c.prepareStatement("UPDATE zones SET label=? WHERE id=?")) {
+              up.setString(1, pair[0]);
+              up.setString(2, pair[1]);
+              up.executeUpdate();
+            }
+          }
+        }
+        seedTemplatesOn(c);
+        s.execute("COMMIT");
+      } catch (SQLException | RuntimeException e) {
+        try { s.execute("ROLLBACK"); } catch (SQLException rollback) { e.addSuppressed(rollback); }
+        throw e;
+      }
+    }
+  }
+
+  private static String officeZoneLabel(int floor, String letter) {
+    return switch (floor) {
+      case 1 -> switch (letter) {
+        case "A" -> "Sảnh lễ tân & Cửa chính";
+        case "B" -> "Phòng trực An ninh";
+        case "C" -> "Phòng Kỹ thuật điện & UPS";
+        default -> "Khu thang máy & Hầm xe";
+      };
+      case 2 -> switch (letter) {
+        case "A" -> "Khu Dịch vụ khách hàng";
+        case "B" -> "Phòng Hành chính & Pháp lý";
+        case "C" -> "Phòng họp lớn 2C";
+        default -> "Khu tiếp khách & Thang bộ B";
+      };
+      case 3 -> switch (letter) {
+        case "A" -> "Phòng Kế toán & Tài chính";
+        case "B" -> "Phòng Nhân sự (HR)";
+        case "C" -> "Phòng lưu trữ hồ sơ";
+        default -> "Khu Pantry tầng 3";
+      };
+      case 4 -> switch (letter) {
+        case "A" -> "Phòng Marketing & Truyền thông";
+        case "B" -> "Phòng Thiết kế sáng tạo";
+        case "C" -> "Studio & Phòng họp 4C";
+        default -> "Khu nghỉ giải lao tầng 4";
+      };
+      case 5 -> switch (letter) {
+        case "A" -> "Phòng Kỹ thuật & Hành lang A";
+        case "B" -> "Văn phòng Kinh doanh";
+        case "C" -> "Phòng họp 5C";
+        default -> "Khu Pantry & Thang bộ B";
+      };
+      case 6 -> switch (letter) {
+        case "A" -> "Phòng Phát triển Phần mềm A";
+        case "B" -> "Phòng Kiểm thử (QA/QC)";
+        case "C" -> "Phòng Lab Thiết bị IoT";
+        default -> "Khu sinh hoạt chung tầng 6";
+      };
+      case 7 -> switch (letter) {
+        case "A" -> "Phòng Vận hành Hệ thống (IT Ops)";
+        case "B" -> "Phòng An ninh mạng (SOC)";
+        case "C" -> "Phòng họp kỹ thuật 7C";
+        default -> "Khu hành lang & Thang bộ B";
+      };
+      case 8 -> switch (letter) {
+        case "A" -> "Khối Nghiên cứu & Phát triển (R&D)";
+        case "B" -> "Phòng Phân tích Dữ liệu";
+        case "C" -> "Phòng Đào tạo nội bộ";
+        default -> "Khu Pantry tầng 8";
+      };
+      case 9 -> switch (letter) {
+        case "A" -> "Hội trường lớn tầng 9";
+        case "B" -> "Phòng Hội thảo & Tiếp đón";
+        case "C" -> "Phòng Điều khiển Âm thanh";
+        default -> "Sảnh chờ & Lối thoát hiểm B";
+      };
+      default -> switch (letter) {
+        case "A" -> "Văn phòng Ban Giám đốc";
+        case "B" -> "Phòng họp Hội đồng";
+        case "C" -> "Trung tâm Dữ liệu (Server Room)";
+        default -> "Lối lên sân thượng & Kỹ thuật";
+      };
+    };
+  }
+
+  private record SopSeed(String code, String category, String priority,
+                         String titleVi, String bodyVi, String titleEn, String bodyEn) {}
+
+  private static final List<SopSeed> SOP_SEEDS = List.of(
+      new SopSeed("FIRE_EVAC", "FIRE", "CRITICAL",
+          "CẢNH BÁO CHÁY — SƠ TÁN KHẨN CẤP",
+          "Phát hiện khói/cháy tại khu vực cảnh báo. Lập tức di chuyển theo cầu thang bộ gần nhất, KHÔNG sử dụng thang máy và bấm XÁC NHẬN AN TOÀN khi rời khỏi phòng. (MÔ PHỎNG)",
+          "FIRE EMERGENCY — EVACUATE IMMEDIATELY",
+          "Smoke/fire detected. Evacuate via the nearest stairwell immediately. Do NOT use elevators and press Acknowledge when safe. (SIMULATION)"),
+      new SopSeed("HAZMAT_LEAK", "GAS_LEAK", "EMERGENCY",
+          "KHẨN CẤP — RÒ RỈ KHÍ / HÓA CHẤT",
+          "Đóng kín cửa phòng, tắt nguồn lửa/điện không cần thiết, che mũi miệng và di chuyển theo hướng dẫn an ninh. (MÔ PHỎNG)",
+          "EMERGENCY — GAS / CHEMICAL LEAK",
+          "Close doors, avoid sparks, cover airways, and follow security evacuation instructions. (SIMULATION)"),
+      new SopSeed("SECURITY_LOCKDOWN", "SECURITY", "EMERGENCY",
+          "CẢNH BÁO AN NINH — HẠN CHẾ DI CHUYỂN",
+          "Phát hiện sự cố an ninh trong tòa nhà. Ở yên tại phòng làm việc, khóa cửa trong và chờ hướng dẫn tiếp theo từ bộ phận An ninh. (MÔ PHỎNG)",
+          "SECURITY ALERT — SHELTER IN PLACE",
+          "Security incident reported. Stay inside locked rooms and wait for official clearance. (SIMULATION)"),
+      new SopSeed("MEDICAL_HELP", "MEDICAL", "EMERGENCY",
+          "HỖ TRỢ Y TẾ KHẨN CẤP",
+          "Có sự cố y tế cần hỗ trợ ngay tại khu vực được thông báo. Vui lòng giữ thông thoáng hành lang và thang máy phục vụ đội sơ cứu. (MÔ PHỎNG)",
+          "MEDICAL EMERGENCY RESPONSE",
+          "Urgent medical assistance requested in the alerted zone. Keep corridors and elevators clear for responders. (SIMULATION)"),
+      new SopSeed("POWER_OUTAGE", "POWER_OUTAGE", "WARNING",
+          "CẢNH BÁO CÚP ĐIỆN ĐỘT XUẤT",
+          "Khu vực xảy ra sự cố nguồn điện, hệ thống đang chuyển sang nguồn dự phòng UPS. Vui lòng lưu công việc đang làm, không sử dụng thang máy và bấm xác nhận đã nhận tin. (MÔ PHỎNG)",
+          "WARNING — UNEXPECTED POWER OUTAGE",
+          "Power outage detected; backup UPS active. Save your work immediately, avoid elevators, and acknowledge receipt. (SIMULATION)"),
+      new SopSeed("NET_OUTAGE", "NETWORK_OUTAGE", "WARNING",
+          "CẢNH BÁO GIÁN ĐOẠN MẠNG / INTERNET",
+          "Đường truyền mạng/Internet khu vực đang gặp sự cố. Bộ phận IT đang xử lý; vui lòng lưu tài liệu cục bộ và xác nhận đã nắm thông tin. (MÔ PHỎNG)",
+          "WARNING — NETWORK / INTERNET DISRUPTION",
+          "Local network/Internet disruption in progress. IT Ops is investigating; save local work and acknowledge receipt. (SIMULATION)"),
+      new SopSeed("WATER_LEAK", "WATER_LEAK", "WARNING",
+          "CẢNH BÁO RÒ RỈ NƯỚC KHU KỸ THUẬT",
+          "Phát hiện rò rỉ nước khu vực hành lang/vệ sinh. Tránh tiếp xúc ổ điện thấp, di chuyển thiết bị khỏi sàn và xác nhận đã nhận thông báo. (MÔ PHỎNG)",
+          "WARNING — WATER LEAK DETECTED",
+          "Water leak reported near service area. Keep away from floor power outlets, protect equipment, and acknowledge. (SIMULATION)"),
+      new SopSeed("PLANNED_MAINT", "MAINTENANCE", "INFO",
+          "THÔNG BÁO BẢO TRÌ ĐIỆN / MẠNG ĐỊNH KỲ",
+          "Tòa nhà tiến hành bảo trì hạ tầng điện/mạng trong khung giờ thông báo. Vui lòng chủ động lưu dữ liệu và bấm Xác nhận đã đọc. (MÔ PHỎNG)",
+          "INFO — SCHEDULED POWER / NETWORK MAINTENANCE",
+          "Scheduled infrastructure maintenance window. Please save your work and acknowledge this notice. (SIMULATION)"),
+      new SopSeed("ALL_CLEAR", "ALL_CLEAR", "INFO",
+          "ĐÃ AN TOÀN (ALL-CLEAR) — SỰ CỐ ĐÃ ĐƯỢC KHẮC PHỤC",
+          "Tình huống khẩn cấp trước đó đã được xử lý an toàn. Nhân viên có thể quay trở lại vị trí làm việc bình thường. (MÔ PHỎNG)",
+          "ALL CLEAR — INCIDENT RESOLVED",
+          "The previous emergency has been cleared. Personnel may safely resume normal operations. (SIMULATION)")
+  );
+
+  private static void seedTemplatesOn(Connection c) throws SQLException {
+    for (SopSeed seed : SOP_SEEDS) {
+      String id = UUID.nameUUIDFromBytes(("aegis-tpl:" + seed.code()).getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString();
+      try (PreparedStatement ps = c.prepareStatement(
+          "INSERT OR IGNORE INTO alert_templates(id,code,category,priority,enabled) VALUES(?,?,?,?,1)")) {
+        ps.setString(1, id);
+        ps.setString(2, seed.code());
+        ps.setString(3, seed.category());
+        ps.setString(4, seed.priority());
+        ps.executeUpdate();
+      }
+      String actualId = id;
+      try (PreparedStatement ps = c.prepareStatement("SELECT id FROM alert_templates WHERE code=?")) {
+        ps.setString(1, seed.code());
+        try (ResultSet rs = ps.executeQuery()) {
+          if (rs.next()) actualId = rs.getString(1);
+        }
+      }
+      insertLocale(c, actualId, "vi", seed.titleVi(), seed.bodyVi());
+      insertLocale(c, actualId, "en", seed.titleEn(), seed.bodyEn());
+    }
+  }
+
+  private static void insertLocale(Connection c, String templateId, String locale, String title, String body)
+      throws SQLException {
+    try (PreparedStatement ps = c.prepareStatement(
+        "INSERT OR IGNORE INTO alert_template_locales(template_id,locale,title,body) VALUES(?,?,?,?)")) {
+      ps.setString(1, templateId);
+      ps.setString(2, locale);
+      ps.setString(3, title);
+      ps.setString(4, body);
+      ps.executeUpdate();
+    }
+  }
+
+  // ---- TLS read queries (TEMPLATE_LIST + ADMIN_QUERY) -----------------------
+
+  public com.fasterxml.jackson.databind.node.ArrayNode listTemplates() throws SQLException {
+    com.fasterxml.jackson.databind.node.ArrayNode arr = Json.MAPPER.createArrayNode();
+    try (Connection c = db.open();
+         PreparedStatement ps = c.prepareStatement(
+             "SELECT t.code, t.category, t.priority, "
+                 + "MAX(CASE WHEN l.locale='vi' THEN l.title END), "
+                 + "MAX(CASE WHEN l.locale='vi' THEN l.body END), "
+                 + "MAX(CASE WHEN l.locale='en' THEN l.title END), "
+                 + "MAX(CASE WHEN l.locale='en' THEN l.body END) "
+                 + "FROM alert_templates t LEFT JOIN alert_template_locales l ON l.template_id=t.id "
+                 + "WHERE t.enabled=1 GROUP BY t.id ORDER BY "
+                 + "CASE t.priority WHEN 'CRITICAL' THEN 1 WHEN 'EMERGENCY' THEN 2 WHEN 'WARNING' THEN 3 ELSE 4 END, t.code");
+         ResultSet rs = ps.executeQuery()) {
+      while (rs.next()) {
+        com.fasterxml.jackson.databind.node.ObjectNode o = arr.addObject();
+        o.put("code", rs.getString(1));
+        o.put("category", rs.getString(2));
+        o.put("priority", rs.getString(3));
+        o.put("titleVi", rs.getString(4) == null ? "" : rs.getString(4));
+        o.put("bodyVi", rs.getString(5) == null ? "" : rs.getString(5));
+        o.put("titleEn", rs.getString(6) == null ? "" : rs.getString(6));
+        o.put("bodyEn", rs.getString(7) == null ? "" : rs.getString(7));
+      }
+    }
+    return arr;
+  }
+
+  public com.fasterxml.jackson.databind.node.ArrayNode listZones(String buildingId) throws SQLException {
+    com.fasterxml.jackson.databind.node.ArrayNode arr = Json.MAPPER.createArrayNode();
+    try (Connection c = db.open();
+         PreparedStatement ps = c.prepareStatement(
+             "SELECT f.floor_number, f.id, z.zone_code, z.label FROM zones z "
+                 + "JOIN floors f ON f.id=z.floor_id WHERE f.building_id=? "
+                 + "ORDER BY f.floor_number, z.zone_code")) {
+      ps.setString(1, buildingId);
+      try (ResultSet rs = ps.executeQuery()) {
+        while (rs.next()) {
+          arr.addObject()
+              .put("floorNumber", rs.getInt(1))
+              .put("floorId", rs.getString(2))
+              .put("zoneCode", rs.getString(3))
+              .put("label", rs.getString(4));
+        }
+      }
+    }
+    return arr;
+  }
+
+  public com.fasterxml.jackson.databind.node.ObjectNode overviewCounts(String buildingId, int onlineDevices)
+      throws SQLException {
+    com.fasterxml.jackson.databind.node.ObjectNode o = Json.obj();
+    try (Connection c = db.open()) {
+      o.put("buildingId", buildingId);
+      o.put("users", count(c, "SELECT COUNT(*) FROM users"));
+      o.put("grants", count(c, "SELECT COUNT(*) FROM role_grants"));
+      o.put("audit", count(c, "SELECT COUNT(*) FROM audit_events"));
+      o.put("alerts", count(c, "SELECT COUNT(*) FROM alerts"));
+      o.put("activeAlerts", count(c, "SELECT COUNT(*) FROM alerts WHERE state='ACTIVE'"));
+      o.put("devicesTotal", count(c, "SELECT COUNT(*) FROM devices"));
+      o.put("devicesEnabled", count(c, "SELECT COUNT(*) FROM devices WHERE enabled=1"));
+      o.put("devicesOnline", onlineDevices);
+    }
+    return o;
+  }
+
+  private static int count(Connection c, String sql) throws SQLException {
+    try (Statement s = c.createStatement(); ResultSet rs = s.executeQuery(sql)) {
+      return rs.next() ? rs.getInt(1) : 0;
+    }
+  }
+
+  /** Safe user list (never includes password_hash). */
+  public com.fasterxml.jackson.databind.node.ArrayNode listUsers() throws SQLException {
+    com.fasterxml.jackson.databind.node.ArrayNode arr = Json.MAPPER.createArrayNode();
+    try (Connection c = db.open();
+         PreparedStatement ps = c.prepareStatement(
+             "SELECT id, username, role, enabled, created_at FROM users ORDER BY username");
+         ResultSet rs = ps.executeQuery()) {
+      while (rs.next()) {
+        arr.addObject()
+            .put("userId", rs.getString(1))
+            .put("username", rs.getString(2))
+            .put("role", rs.getString(3))
+            .put("enabled", rs.getInt(4) == 1)
+            .put("createdAt", rs.getString(5));
+      }
+    }
+    return arr;
+  }
+
+  public com.fasterxml.jackson.databind.node.ArrayNode listGrants() throws SQLException {
+    com.fasterxml.jackson.databind.node.ArrayNode arr = Json.MAPPER.createArrayNode();
+    try (Connection c = db.open();
+         PreparedStatement ps = c.prepareStatement(
+             "SELECT rg.id, rg.user_id, u.username, u.role, rg.building_id, rg.floor_id, "
+                 + "f.floor_number, rg.scope, rg.granted_at "
+                 + "FROM role_grants rg JOIN users u ON u.id=rg.user_id "
+                 + "LEFT JOIN floors f ON f.id=rg.floor_id "
+                 + "ORDER BY rg.granted_at DESC, u.username");
+         ResultSet rs = ps.executeQuery()) {
+      while (rs.next()) {
+        com.fasterxml.jackson.databind.node.ObjectNode g = arr.addObject();
+        g.put("grantId", rs.getString(1));
+        g.put("userId", rs.getString(2));
+        g.put("username", rs.getString(3));
+        g.put("role", rs.getString(4));
+        g.put("buildingId", rs.getString(5));
+        if (rs.getString(6) == null) g.putNull("floorId"); else g.put("floorId", rs.getString(6));
+        if (rs.getObject(7) == null) g.putNull("floorNumber"); else g.put("floorNumber", rs.getInt(7));
+        g.put("scope", rs.getString(8));
+        g.put("grantedAt", rs.getString(9));
+      }
+    }
+    return arr;
+  }
+
+  /** Safe device list (never includes credential_hash). */
+  public com.fasterxml.jackson.databind.node.ArrayNode listDevices(String buildingId, Set<String> onlineIds,
+                                                                   boolean onlyEnabled, int limit)
+      throws SQLException {
+    com.fasterxml.jackson.databind.node.ArrayNode arr = Json.MAPPER.createArrayNode();
+    String sql = "SELECT d.id, d.device_code, f.floor_number, COALESCE(z.zone_code, ''), "
+        + "COALESCE(z.label, z.zone_code, ''), d.enabled, d.enrolled_at "
+        + "FROM devices d JOIN floors f ON f.id=d.floor_id "
+        + "LEFT JOIN zone_devices zd ON zd.device_id=d.id LEFT JOIN zones z ON z.id=zd.zone_id "
+        + "WHERE f.building_id=?" + (onlyEnabled ? " AND d.enabled=1" : "")
+        + " ORDER BY d.enabled DESC, f.floor_number, d.device_code LIMIT ?";
+    try (Connection c = db.open(); PreparedStatement ps = c.prepareStatement(sql)) {
+      ps.setString(1, buildingId);
+      ps.setInt(2, Math.max(1, Math.min(limit, 500)));
+      try (ResultSet rs = ps.executeQuery()) {
+        while (rs.next()) {
+          String id = rs.getString(1);
+          arr.addObject()
+              .put("deviceId", id)
+              .put("deviceCode", rs.getString(2))
+              .put("floorNumber", rs.getInt(3))
+              .put("zoneCode", rs.getString(4))
+              .put("zoneLabel", rs.getString(5))
+              .put("enabled", rs.getInt(6) == 1)
+              .put("online", onlineIds.contains(id))
+              .put("enrolledAt", rs.getString(7));
+        }
+      }
+    }
+    return arr;
+  }
+
+  /** Safe audit list (human actor names resolved, never leaks secrets). */
+  public com.fasterxml.jackson.databind.node.ArrayNode listAudit(int limit, String action, String outcome)
+      throws SQLException {
+    com.fasterxml.jackson.databind.node.ArrayNode arr = Json.MAPPER.createArrayNode();
+    StringBuilder sql = new StringBuilder(
+        "SELECT a.id, a.occurred_at, COALESCE(u.username, d.device_code, a.actor_id, '-'), "
+            + "a.action, COALESCE(a.scope, '-'), a.outcome "
+            + "FROM audit_events a LEFT JOIN users u ON u.id=a.actor_id "
+            + "LEFT JOIN devices d ON d.id=a.actor_id WHERE 1=1");
+    List<Object> params = new ArrayList<>();
+    if (action != null && !action.isBlank() && !"ALL".equalsIgnoreCase(action)) {
+      sql.append(" AND a.action=?");
+      params.add(action.trim());
+    }
+    if (outcome != null && !outcome.isBlank() && !"ALL".equalsIgnoreCase(outcome)) {
+      sql.append(" AND a.outcome=?");
+      params.add(outcome.trim());
+    }
+    sql.append(" ORDER BY a.occurred_at DESC, a.rowid DESC LIMIT ?");
+    params.add(Math.max(1, Math.min(limit, 300)));
+    try (Connection c = db.open(); PreparedStatement ps = c.prepareStatement(sql.toString())) {
+      for (int i = 0; i < params.size(); i++) ps.setObject(i + 1, params.get(i));
+      try (ResultSet rs = ps.executeQuery()) {
+        while (rs.next()) {
+          arr.addObject()
+              .put("id", rs.getString(1))
+              .put("occurredAt", rs.getString(2))
+              .put("actor", rs.getString(3))
+              .put("action", rs.getString(4))
+              .put("scope", rs.getString(5))
+              .put("outcome", rs.getString(6));
+        }
+      }
+    }
+    return arr;
   }
 
   private static String seedUser(Connection c, String username, String hash, Role role, Instant now)

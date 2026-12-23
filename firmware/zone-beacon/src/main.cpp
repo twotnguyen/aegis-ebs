@@ -220,11 +220,11 @@ void loop() {
           enter(NetState::Online);
           break;
         case LinkResult::AuthRejected:
-          Serial.println("[net] device credentials rejected - fix secrets.h and reflash");
-          enter(NetState::AuthFailed);  // retrying cannot help
+          Serial.println("[net] device credentials rejected - will retry in 30 s");
+          enter(NetState::AuthFailed);
           break;
         case LinkResult::BadCert:
-          Serial.println("[net] server certificate NOT trusted - refusing to connect (possible impostor)");
+          Serial.println("[net] server certificate NOT trusted - refusing to connect (will re-check in 30 s)");
           enter(NetState::AuthFailed);  // never downgrade to an unverified connection
           break;
         case LinkResult::RateLimited:
@@ -248,7 +248,8 @@ void loop() {
       break;
 
     case NetState::AuthFailed:
-      break;  // needs a config fix + reset; LED blinks magenta fast
+      if (millis() - stateSince > 30000) startDiscovery();
+      break;  // LED blinks red fast; auto-recovers once enabled or the trusted server returns
   }
 
   hintPoll(ebsp);  // after poll(): a TLS push that already arrived wins over its hint

@@ -44,6 +44,12 @@ public final class SessionRegistry {
     return s != null && !s.isClosed() ? s : null;
   }
 
+  /** Immediately disconnects an active device session (e.g. when disabled by SYSTEM_ADMIN). */
+  public void closeDevice(String deviceId) {
+    ClientSession s = byDeviceId.remove(deviceId);
+    if (s != null) s.close();
+  }
+
   public ClientSession byId(String sessionId) { return byId.get(sessionId); }
 
   public List<ClientSession> all() { return List.copyOf(byId.values()); }

@@ -10,6 +10,7 @@ Bắt đầu từ đâu cũng được, hoặc đọc [NHAT-KY-DU-AN.md](NHAT-KY
 |---|---|
 | [guides/BUILD.md](guides/BUILD.md) | Build tái lập, cài mới trong dưới 30 phút |
 | [guides/USER-GUIDE.md](guides/USER-GUIDE.md) | Hướng dẫn vận hành |
+| [guides/DEMO-DEFENSE-2MACHINES.md](guides/DEMO-DEFENSE-2MACHINES.md) | **Kịch bản demo bảo vệ 2 máy thật + ESP32-S3** (MacBook Server/3D Twin + Laptop Windows `OperatorApp`/`ClientApp`) |
 | [guides/DEMO-RUNBOOK.md](guides/DEMO-RUNBOOK.md) | Kịch bản demo 12 phút |
 | [guides/DEMO-3ROLES.md](guides/DEMO-3ROLES.md) | Demo 3 vai trò: digital twin, zone client JavaFX, admin console |
 | [guides/ZONE-CLIENT.md](guides/ZONE-CLIENT.md) | Client JavaFX nhận cảnh báo theo zone |
@@ -19,11 +20,13 @@ Bắt đầu từ đâu cũng được, hoặc đọc [NHAT-KY-DU-AN.md](NHAT-KY
 
 | Tài liệu | Nội dung |
 |---|---|
+| [../GLOSSARY.md](../GLOSSARY.md) | Từ điển thuật ngữ nghiệp vụ thống nhất (domain glossary) |
 | [design/ARCHITECTURE.md](design/ARCHITECTURE.md) | Kiến trúc 4 mặt phẳng, triển khai, đồng thời |
 | [design/PROTOCOL.md](design/PROTOCOL.md) | Giao thức EBSP/2.0: framing, envelope, ACK, gửi lại |
 | [design/API.md](design/API.md) | Tham chiếu API và thông điệp |
 | [design/ERD.md](design/ERD.md) | Mô hình dữ liệu 26 bảng |
-| [design/ADR.md](design/ADR.md) | Các quyết định kiến trúc |
+| [design/ADR.md](design/ADR.md) | Các quyết định kiến trúc nền tảng (ADR-001..ADR-008) |
+| [adr/](adr/) | Các ADR bổ sung (`0001` kênh TLS hợp nhất, `0002` mẫu lệnh kép All-Clear) |
 | [design/SECURITY.md](design/SECURITY.md) | Threat model, RBAC, truststore, OWASP |
 | [design/SECURITY-ASSESSMENT.md](design/SECURITY-ASSESSMENT.md) | Đánh giá an toàn độc lập |
 | [design/PERFORMANCE.md](design/PERFORMANCE.md) | Phân tích hiệu năng |
@@ -43,6 +46,7 @@ Bắt đầu từ đâu cũng được, hoặc đọc [NHAT-KY-DU-AN.md](NHAT-KY
 
 | Tài liệu | Nội dung |
 |---|---|
+| [report/PRESENTATION-BRIEF.md](report/PRESENTATION-BRIEF.md) | **Hồ sơ thuyết trình bảo vệ** theo 4 câu hỏi giảng viên (Mô hình, Chức năng, Ưu điểm, Đánh giá 70%/30%) |
 | [report/BAO-CAO.md](report/BAO-CAO.md) | Báo cáo đồ án theo mẫu HUTECH MauBCMH |
 | [report/BAO-CAO.docx](report/BAO-CAO.docx) | Bản Word để nộp (ký Lời cam đoan và điền ngày trước khi in) |
 | [report/MauBCMH.pdf](report/MauBCMH.pdf) | Mẫu báo cáo đồ án học phần của HUTECH |

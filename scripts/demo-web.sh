@@ -31,7 +31,6 @@ EVIDENCE="$REPO/docs/evidence/demo-web"
 mkdir -p "$EVIDENCE"
 
 SERVER_PID=""
-BRIDGE_PID=""
 DASH_PID=""
 CLEANED=0
 
@@ -54,11 +53,11 @@ cleanup() {
   CLEANED=1
   trap - EXIT INT TERM
   local pid
-  for pid in "$DASH_PID" "$BRIDGE_PID" "$SERVER_PID"; do
+  for pid in "$DASH_PID" "$SERVER_PID"; do
     alive "$pid" && kill_tree "$pid" TERM
   done
   sleep 1
-  for pid in "$DASH_PID" "$BRIDGE_PID" "$SERVER_PID"; do
+  for pid in "$DASH_PID" "$SERVER_PID"; do
     alive "$pid" && kill_tree "$pid" KILL
   done
   echo "demo-web: stopped all processes; logs in $EVIDENCE"
@@ -124,7 +123,7 @@ case "$(uname -s)" in
   *) CP_SEP=':'; JREPO="$REPO" ;;
 esac
 CP="$JREPO/aegis-server/target/classes"
-for module in persistence core protocol; do
+for module in persistence core protocol network-lab; do
   CP="$CP$CP_SEP$JREPO/aegis-$module/target/classes"
 done
 CP="$CP$CP_SEP$(tr -d '\n' < "$REPO/aegis-server/cp.txt")"
@@ -140,30 +139,26 @@ if [ ! -f certs/aegis-server.p12 ] || [ ! -f certs/aegis-server.crt ] || \
   bash scripts/gen-server-cert.sh
 fi
 
-# ---- 3. real server (seeds 480 devices with codes DEV-A-F01-A-01 ..) -------
+# ---- 3. real Java server (TLS :9443 + WS :9444 + built-in Java bridge :9445)
+if [ -z "${WEB_BRIDGE_ORIGINS:-}" ]; then
+  export WEB_BRIDGE_ORIGINS="http://localhost:$DASH_PORT,http://127.0.0.1:$DASH_PORT"
+fi
 java -cp "$CP" aegis.server.ServerMain \
   --db "$JREPO/aegis.db" \
   --keystore "$JREPO/certs/aegis-server.p12" --storepass aegis-demo \
   --tls-port "$TLS_PORT" --ws-port "$WS_PORT" \
+  --bridge-port "$BRIDGE_PORT" --bridge-origins "$WEB_BRIDGE_ORIGINS" \
   > "$EVIDENCE/server.log" 2>&1 &
 SERVER_PID=$!
 if ! wait_port "$TLS_PORT" "server" 90 "$SERVER_PID"; then
   echo "demo-web: server failed to start (see $EVIDENCE/server.log)"
   exit 1
 fi
-echo "demo-web: server up (pid $SERVER_PID, TLS $TLS_PORT, WS $WS_PORT)"
-
-# ---- 4. loopback web bridge ------------------------------------------------
-if [ -z "${WEB_BRIDGE_ORIGINS:-}" ]; then
-  export WEB_BRIDGE_ORIGINS="http://localhost:$DASH_PORT,http://127.0.0.1:$DASH_PORT"
-fi
-python3 "$SCRIPT_DIR/web-operator-bridge.py" > "$EVIDENCE/bridge.log" 2>&1 &
-BRIDGE_PID=$!
-if ! wait_port "$BRIDGE_PORT" "bridge" 20 "$BRIDGE_PID"; then
-  echo "demo-web: bridge failed to start (see $EVIDENCE/bridge.log)"
+if ! wait_port "$BRIDGE_PORT" "java-bridge" 20 "$SERVER_PID"; then
+  echo "demo-web: built-in Java bridge failed to start (see $EVIDENCE/server.log)"
   exit 1
 fi
-echo "demo-web: bridge up (pid $BRIDGE_PID, http://127.0.0.1:$BRIDGE_PORT)"
+echo "demo-web: server + Java HTTP bridge up (pid $SERVER_PID, TLS $TLS_PORT, WS $WS_PORT, Bridge $BRIDGE_PORT)"
 
 # ---- 5. dashboard ----------------------------------------------------------
 if [ ! -d aegis-dashboard/node_modules ]; then
@@ -179,18 +174,19 @@ if ! wait_port "$DASH_PORT" "dashboard" 90 "$DASH_PID"; then
 fi
 
 echo ""
-echo "AEGIS EBS web demo READY"
-echo "  Dashboard : http://localhost:$DASH_PORT   <-- nhấn tab Operator"
-echo "  Bridge    : http://127.0.0.1:$BRIDGE_PORT/api/health"
-echo "  CAP 1.2   : http://localhost:9447/cap/active   (Atom + CAP XML, status=Exercise)"
-echo "  Metrics   : http://localhost:9447/metrics       (Prometheus)  ·  /healthz"
-echo "  RMI       : ./run rmi                           (Bài 9, thống kê chỉ đọc)"
-echo "  Client 2  : run.cmd client DEV-A-F05-B-01 auto  (máy khác cùng LAN)"
-echo "  Logs      : $EVIDENCE/{server,bridge,dashboard}.log"
-echo "  Dừng      : Ctrl-C (kills server + bridge + dashboard)"
+echo "AEGIS EBS READY (100% Java backend — no Python runtime required)"
+echo "  Dashboard   : http://localhost:$DASH_PORT   (Twin 3D · Operator · Admin)"
+echo "  Java Bridge : http://127.0.0.1:$BRIDGE_PORT/api/health  (-> loopback TLS :$TLS_PORT)"
+echo "  CAP 1.2     : http://localhost:9447/cap/active   (Atom + CAP XML, status=Exercise)"
+echo "  Metrics     : http://localhost:9447/metrics       (Prometheus)  ·  /healthz"
+echo "  RMI         : ./run rmi                           (Bài 9, thống kê chỉ đọc)"
+echo "  Operator UI : ./run operator-ui auto  (hoặc máy Windows: run.cmd operator-ui auto)"
+echo "  Client UI   : ./run client DEV-A-F05-B-01 auto  (hoặc máy Windows: run.cmd client DEV-A-F05-B-01 auto)"
+echo "  Logs        : $EVIDENCE/{server,dashboard}.log"
+echo "  Dừng        : Ctrl-C (kills server + dashboard)"
 echo ""
 
-while alive "$SERVER_PID" && alive "$BRIDGE_PID" && alive "$DASH_PID"; do
+while alive "$SERVER_PID" && alive "$DASH_PID"; do
   sleep 1
 done
 exit 1

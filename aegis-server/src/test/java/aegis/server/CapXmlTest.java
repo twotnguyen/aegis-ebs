@@ -136,4 +136,29 @@ class CapXmlTest {
     assertEquals("application/cap+xml", link.getAttribute("type"));
     assertTrue(d.getElementsByTagNameNS(CapXml.ATOM_NS, "entry").getLength() == 1);
   }
+
+  @Test
+  void allClearAndOfficeInfraCategoriesEmitValidCapResponseTypes() throws Exception {
+    String allClear = CapXml.alert(alert(AlertState.ACTIVE, 1, "ALL_CLEAR"),
+        rev(1, "DA AN TOAN", "Su co da duoc khac phuc"), List.of(),
+        Json.MAPPER.readTree("{\"simulation\":true}"), "aegis-ebs@BLD");
+    assertValidCap(allClear);
+    Document acDoc = parse(allClear);
+    assertEquals("Safety", text(acDoc, "category"));
+    assertEquals("AllClear", text(acDoc, "responseType"));
+
+    String power = CapXml.alert(alert(AlertState.ACTIVE, 1, "POWER_OUTAGE"),
+        rev(1, "Cup dien tang 5", "Luu du lieu"), List.of(),
+        Json.MAPPER.readTree("{\"simulation\":true}"), "aegis-ebs@BLD");
+    assertValidCap(power);
+    Document pDoc = parse(power);
+    assertEquals("Infra", text(pDoc, "category"));
+    assertEquals("Prepare", text(pDoc, "responseType"));
+
+    String fire = CapXml.alert(alert(AlertState.ACTIVE, 1, "FIRE"),
+        rev(1, "Chay tang 5", "So tan"), List.of(),
+        Json.MAPPER.readTree("{\"simulation\":true}"), "aegis-ebs@BLD");
+    assertValidCap(fire);
+    assertEquals("Evacuate", text(parse(fire), "responseType"));
+  }
 }
