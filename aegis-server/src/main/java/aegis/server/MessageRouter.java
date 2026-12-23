@@ -104,6 +104,7 @@ public final class MessageRouter {
             replyError(session, env, "NOT_AUTHENTICATED", "authenticate before " + type);
             return;
           }
+          if (revoked(session, env, type)) return;
           switch (type) {
             case ACK_RECEIVED -> ack(session, env, AckKind.RECEIVED);
             case ACK_USER -> ack(session, env, AckKind.USER);
@@ -136,6 +137,26 @@ public final class MessageRouter {
       LOG.warn("command {} failed", type, e);
       replyError(session, env, "INTERNAL", "internal server error");
     }
+  }
+
+  /**
+   * Re-reads the account on every command, so disabling or demoting it applies to sessions that are
+   * already open, not only to the next login.
+   */
+  private boolean revoked(ClientSession session, Envelope env, MessageType type) throws SQLException {
+    boolean enabled;
+    if (session.kind() == ClientSession.Kind.DEVICE) {
+      enabled = store.deviceEnabled(session.deviceId());
+    } else {
+      Optional<User> user = users.findById(session.userId());
+      enabled = user.isPresent() && user.get().enabled();
+      if (enabled) session.refreshRole(user.get().role());
+    }
+    if (enabled) return false;
+    audit.append(actor(session), type.name(), null, "FORBIDDEN", env.messageId());
+    reply(session, "COMMAND_RESULT", env.messageId(),
+        Json.obj().put("ok", false).put("code", "FORBIDDEN").put("message", "account disabled"));
+    return true;
   }
 
   // ---- pre-auth -------------------------------------------------------------
@@ -356,9 +377,11 @@ public final class MessageRouter {
 
   private void syncRequest(ClientSession session, Envelope env) throws SQLException {
     requireDevice(session, env);
-    ObjectNode payload = sync.syncResult(session.deviceId());
+    java.util.Set<String> known = new java.util.HashSet<>();
+    env.payload().path("knownRevisions").fieldNames().forEachRemaining(known::add);
+    java.util.List<ObjectNode> frames = sync.syncResult(session.deviceId(), known);
     audit.append(session.deviceId(), "SYNC", null, "OK", env.messageId());
-    reply(session, "SYNC_RESULT", env.messageId(), payload);
+    for (ObjectNode payload : frames) reply(session, "SYNC_RESULT", env.messageId(), payload);
   }
 
   /** Grants are re-read from the DB on every privileged command so revocation is immediate. */

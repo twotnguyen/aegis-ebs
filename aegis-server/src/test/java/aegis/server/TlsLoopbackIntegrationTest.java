@@ -342,7 +342,8 @@ class TlsLoopbackIntegrationTest {
     TestSupport.until("stale session unregistered",
         () -> server.sessions().deviceSession(d2Id) == null, 5000);
     d2 = authDevice(D2_CODE);
-    Envelope sync = d2.request("SYNC_REQUEST", Json.obj(), 10000);
+    Envelope sync = d2.request("SYNC_REQUEST", Json.obj()
+        .set("knownRevisions", Json.obj().put(alert1Id, 1)), 10000);
     assertEquals("SYNC_RESULT", sync.type());
     JsonNode syncAlerts = sync.payload().get("alerts");
     boolean hasActive = false;
@@ -490,9 +491,9 @@ class TlsLoopbackIntegrationTest {
           .put("deviceCode", "DEV-A-F03-C-01").put("credential", "device-demo-secret"), 10000);
       assertTrue(auth.payload().get("ok").asBoolean());
       String slowDeviceId = auth.payload().get("deviceId").asText();
-      // stop reading entirely; flood the zone with INFO alerts (8KB bodies so the
+      // stop reading entirely; flood the zone with INFO alerts (3KB bodies so the
       // socket buffers absorb only a few frames and the 256 queue fills quickly)
-      String padding = "x".repeat(8000);
+      String padding = "ữ".repeat(1000); // the longest instruction the server accepts
       java.util.concurrent.atomic.AtomicInteger replies = new java.util.concurrent.atomic.AtomicInteger();
       for (int i = 0; i < 320; i++) {
         ObjectNode payload = Json.obj();

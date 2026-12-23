@@ -13,16 +13,17 @@ import java.util.List;
 import java.util.Objects;
 
 /**
- * Applies the bundled schema migrations in order: 001 base (12 tables) then
- * 002 showcase expansion (14 tables) = 26 tables. Each script runs inside a
+ * Applies the bundled schema migrations in order: 001 base (12 tables), 002
+ * showcase expansion (14 tables) = 26 tables, then 003 audit triggers. Each script runs inside a
  * single BEGIN IMMEDIATE transaction. Applied migrations are detected via
- * sentinel tables so no extra bookkeeping table is added to the schema.
+ * sentinel objects so no extra bookkeeping table is added to the schema.
  */
 public final class MigrationRunner {
   /** Resource path -> sentinel table proving the script was fully applied. */
   private static final String[][] MIGRATIONS = {
       {"db/001_base_schema.sql", "buildings"},
       {"db/002_showcase_expansion.sql", "demo_scenarios"},
+      {"db/003_audit_append_only.sql", "audit_events_no_delete"},
   };
 
   private final Db db;
@@ -67,10 +68,10 @@ public final class MigrationRunner {
     return applied;
   }
 
-  private static boolean isApplied(Connection c, String sentinelTable) throws SQLException {
+  private static boolean isApplied(Connection c, String sentinel) throws SQLException {
     try (PreparedStatement ps = c.prepareStatement(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?")) {
-      ps.setString(1, sentinelTable);
+        "SELECT 1 FROM sqlite_master WHERE name=?")) {
+      ps.setString(1, sentinel);
       try (ResultSet rs = ps.executeQuery()) {
         return rs.next();
       }
@@ -128,7 +129,7 @@ public final class MigrationRunner {
         current.append(ch);
         continue;
       }
-      if (ch == ';') {
+      if (ch == ';' && !insideTriggerBody(current)) {
         addIfNotBlank(statements, current);
         continue;
       }
@@ -136,6 +137,12 @@ public final class MigrationRunner {
     }
     addIfNotBlank(statements, current);
     return statements;
+  }
+
+  /** The semicolon after a trigger's inner statement does not end the CREATE TRIGGER. */
+  private static boolean insideTriggerBody(StringBuilder statement) {
+    String text = statement.toString().trim().toUpperCase(java.util.Locale.ROOT);
+    return text.startsWith("CREATE TRIGGER") && !text.endsWith("END");
   }
 
   private static void addIfNotBlank(List<String> statements, StringBuilder current) {

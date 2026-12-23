@@ -89,6 +89,14 @@ public final class ServerStore {
     }
   }
 
+  public boolean deviceEnabled(String deviceId) throws SQLException {
+    try (Connection c = db.open();
+         PreparedStatement ps = c.prepareStatement("SELECT 1 FROM devices WHERE id=? AND enabled=1")) {
+      ps.setString(1, deviceId);
+      try (ResultSet rs = ps.executeQuery()) { return rs.next(); }
+    }
+  }
+
   public Optional<DeviceInfo> deviceInfo(String deviceId) throws SQLException {
     try (Connection c = db.open();
          PreparedStatement ps = c.prepareStatement(

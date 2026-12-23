@@ -242,10 +242,19 @@ class _Connection:
                         pass
                     continue
                 with self._lock:
-                    waiter = self._waiters.pop(correlation, None) if correlation else None
+                    waiter = self._waiters.get(correlation) if correlation else None
+                    if waiter and not (envelope.get("payload") or {}).get("more"):
+                        del self._waiters[correlation]
                 if waiter:
                     waiter[1].append(envelope)
-                    waiter[0].set()
+                    if not (envelope.get("payload") or {}).get("more"):
+                        if len(waiter[1]) > 1:  # a SYNC_RESULT split over frames: join the lists
+                            for key in ("alerts", "tombstones"):
+                                envelope["payload"][key] = [
+                                    item for part in waiter[1]
+                                    for item in part["payload"].get(key) or []]
+                            waiter[1][:] = [envelope]
+                        waiter[0].set()
                     continue
                 try:
                     self.on_frame(envelope)
@@ -369,7 +378,10 @@ class Device:
             self._send_ack("ACK_CANCEL", ack_payload, envelope.get("messageId"), wait=False)
         elif msg_type == "SYNC_RESULT":
             for alert in payload.get("alerts") or []:
-                self._entry(alert)
+                entry = self._entry(alert)
+                if self.auto_ack and alert.get("deliveryState") not in ("RECEIVED", "ACKNOWLEDGED"):
+                    self.ack_received(entry["alertId"], entry["deliveryId"],
+                                      entry["revision"], envelope.get("messageId"), wait=False)
             for tomb in payload.get("tombstones") or payload.get("cancels") or []:
                 self.tombstones[str(tomb.get("alertId"))] = tomb
             self._save_inbox()
@@ -417,7 +429,8 @@ class Device:
     def sync(self) -> dict[str, Any]:
         result = self._conn.request("SYNC_REQUEST", {
             "deviceId": self.device_id,
-            "knownRevisions": {aid: entry.get("revision") for aid, entry in self.inbox.items()},
+            "knownRevisions": {aid: entry.get("revision") for aid, entry in self.inbox.items()
+                               if aid not in self.tombstones},
         }, timeout=12).get("payload", {})
         self._on_frame({"type": "SYNC_RESULT", "payload": result})
         return result

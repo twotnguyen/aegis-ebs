@@ -33,7 +33,8 @@ class MigrationRunnerTest {
   void freshDatabaseGetsExactly26TablesInOrder() throws Exception {
     Db db = new Db(dir.resolve("fresh.db"));
     List<String> applied = new MigrationRunner(db).migrate();
-    assertEquals(List.of("db/001_base_schema.sql", "db/002_showcase_expansion.sql"), applied);
+    assertEquals(List.of("db/001_base_schema.sql", "db/002_showcase_expansion.sql",
+        "db/003_audit_append_only.sql"), applied);
     Set<String> tables = tableNames(db);
     assertEquals(26, tables.size(), "expected exactly 26 tables, got: " + tables);
     assertEquals(EXPECTED_TABLES, tables);
