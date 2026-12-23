@@ -14,17 +14,15 @@ import java.util.Objects;
 /**
  * Reconnect SYNC: the device receives the latest revision of every ACTIVE
  * alert it targets plus tombstones for cancelled/expired alerts (never
- * redisplayed). Unacked deliveries are resumed by the fanout engine.
+ * redisplayed). Retries stay with the fanout engine: SYNC spends no attempt.
  */
 public final class SyncService {
 
   private final ServerStore store;
-  private final FanoutEngine engine;
   private final Clock clock;
 
-  public SyncService(ServerStore store, FanoutEngine engine, Clock clock) {
+  public SyncService(ServerStore store, Clock clock) {
     this.store = Objects.requireNonNull(store);
-    this.engine = Objects.requireNonNull(engine);
     this.clock = Objects.requireNonNull(clock);
   }
 
@@ -66,8 +64,6 @@ public final class SyncService {
       node.put("revision", t.revision());
       node.put("state", t.state().name());
     }
-
-    engine.resumeDevice(deviceId);
     return payload;
   }
 

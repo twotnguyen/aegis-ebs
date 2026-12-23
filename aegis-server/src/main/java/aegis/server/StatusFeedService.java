@@ -115,6 +115,13 @@ public final class StatusFeedService implements StatusNotifier {
   }
 
   @Override
+  public void failureRecovered(String deviceId) {
+    String zone = zoneOf(deviceId);
+    if (zone != null) counters(zone).failed.decrementAndGet();
+    alertsChanged(); // the alert summary quotes FAILED counts
+  }
+
+  @Override
   public void alertsChanged() {
     // Coalesced via a monotonic generation: a publish during a rebuild bumps the
     // generation again so the next cycle/subscribe refreshes. No lost dirty bit.

@@ -444,6 +444,9 @@ public final class FanoutEngine implements DeliveryEnqueuer {
   public void onAck(String alertId, String deliveryId, int revision, String deviceId,
                     aegis.persistence.AckKind kind, Instant ackedAt) {
     boolean advanced = ledger.ack(alertId, revision, deviceId);
+    if (kind != aegis.persistence.AckKind.CANCEL && failedCounted.remove(deliveryId)) {
+      status.failureRecovered(deviceId);
+    }
     if (kind == aegis.persistence.AckKind.RECEIVED) {
       if (receivedCounted.add(deliveryId)) {
         metrics.incAckReceived();

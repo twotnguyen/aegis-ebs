@@ -48,6 +48,8 @@ public final class AegisServer implements AutoCloseable {
   private final ServerConfig config;
   private final Clock clock = Clock.systemUTC();
   private final Db db;
+  private final AlertRepo alerts;
+  private final DeliveryRepo deliveries;
   private final SessionRegistry sessions = new SessionRegistry();
   private final MetricsRegistry metrics = new MetricsRegistry();
   private final ScheduledExecutorService timers;
@@ -72,8 +74,8 @@ public final class AegisServer implements AutoCloseable {
 
     UserRepo users = new UserRepo(db, clock);
     DeviceRepo devices = new DeviceRepo(db, clock);
-    AlertRepo alerts = new AlertRepo(db, clock);
-    DeliveryRepo deliveries = new DeliveryRepo(db, clock);
+    this.alerts = new AlertRepo(db, clock);
+    this.deliveries = new DeliveryRepo(db, clock);
     AuditRepo auditRepo = new AuditRepo(db, clock);
     RoleGrantRepo grantRepo = new RoleGrantRepo(db, clock);
 
@@ -111,7 +113,7 @@ public final class AegisServer implements AutoCloseable {
         targets, audit, metrics, status, clock);
     alertService.setHintSink(this::sendHint);
     IncidentService incidents = new IncidentService(store, audit, sessions, clock);
-    SyncService sync = new SyncService(store, engine, clock);
+    SyncService sync = new SyncService(store, clock);
     AuthService auth = new AuthService(users, devices, hasher);
     RbacService rbac = new RbacService(grantRepo);
     MessageRouter router = new MessageRouter(config, auth, rbac, alertService, incidents, sync,
@@ -264,6 +266,7 @@ public final class AegisServer implements AutoCloseable {
       List<String> expired = store.expireOverdue();
       for (String alertId : expired) {
         engine.cancelAlert(alertId);
+        pushExpiry(alertId);
         audit.append(null, "ALERT_EXPIRED", alertId, "EXPIRED", null);
       }
       if (!expired.isEmpty()) {
@@ -272,6 +275,17 @@ public final class AegisServer implements AutoCloseable {
     } catch (Exception e) {
       LOG.warn("expiry sweep failed", e);
     }
+  }
+
+  /** Same CANCEL_PUSH a cancel sends; offline devices get the tombstone on SYNC. */
+  private void pushExpiry(String alertId) throws java.sql.SQLException {
+    var alert = alerts.findById(alertId).orElseThrow();
+    var payload = Json.obj().put("alertId", alertId).put("revision", alert.currentRevision())
+        .put("reason", "expired").put("simulation", true);
+    var push = new aegis.protocol.Envelope(aegis.protocol.Protocol.VERSION, "CANCEL_PUSH",
+        Json.uuid(), null, Json.ts(java.time.Instant.now()), payload);
+    engine.fanoutControl(alert.priority(), push, deliveries.findByAlert(alertId).stream()
+        .map(aegis.persistence.Delivery::deviceId).distinct().toList());
   }
 
   private void flushMetrics() {

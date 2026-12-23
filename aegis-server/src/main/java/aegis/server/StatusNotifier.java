@@ -17,6 +17,9 @@ public interface StatusNotifier {
   /** A delivery reached FAILED after exhausting retries. */
   void deliveryFailed(String deviceId);
 
+  /** A FAILED delivery was acknowledged late after all. */
+  default void failureRecovered(String deviceId) {}
+
   /** The active-alert set changed (publish/update/cancel/expire). */
   void alertsChanged();
 
