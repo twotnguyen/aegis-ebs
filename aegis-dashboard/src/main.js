@@ -448,7 +448,7 @@ function renderHud(s = state) {
   renderSos(s.sosReports ?? []);
 }
 
-// Device SOS (physical beacon button held 3 s): newest first; a new report flies the 3D view there.
+// Device SOS (ESP32 button held 3 s or JavaFX workstation SOS): newest first; 1-click Escalate to Operator tab.
 function renderSos(reports) {
   sosPanelEl.hidden = reports.length === 0;
   sosCountEl.textContent = String(reports.length);
@@ -460,10 +460,26 @@ function renderSos(reports) {
       const head = document.createElement('strong');
       head.textContent = `SOS ${r.deviceCode}`;
       const where = document.createElement('div');
+      const room = r.zoneLabel ? ` · ${r.zoneLabel}` : '';
       where.textContent = t('sos.item', {
-        floor: r.floorNumber, zone: r.zoneCode ?? '–', time: new Date(r.at).toLocaleTimeString(),
+        floor: r.floorNumber, zone: `${r.zoneCode ?? '–'}${room}`, time: new Date(r.at).toLocaleTimeString(),
       });
       li.append(head, where);
+      if (r.note) {
+        const note = document.createElement('div');
+        note.className = 'sos-note';
+        note.textContent = r.note;
+        li.append(note);
+      }
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'sos-escalate-btn';
+      btn.textContent = t('sos.escalate');
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        panels?.escalateFromSos(r);
+      });
+      li.append(btn);
       li.addEventListener('click', () => r.zoneCode && highlightZone(r.zoneCode));
       return li;
     }),

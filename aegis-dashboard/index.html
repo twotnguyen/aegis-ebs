@@ -96,6 +96,7 @@
         <section id="view-chaos" class="view" hidden>
           <div class="panel">
             <h2><span data-i18n="chaos.title">Chaos control</span> <span class="pill" data-i18n="chaos.mockCommands">mock commands</span></h2>
+            <div class="chaos-mock-banner" data-i18n="chaos.mockBanner">CHẾ ĐỘ MÔ PHỎNG GIAO DIỆN (UI Mock) — Không phải lỗi mạng thật. Để thử lỗi mạng thật (Drop ACK → Retry 3s/6s/12s → FAILED), dùng nút Demo thử lại ở tab Operator.</div>
             <p id="ch-note" class="hint"></p>
             <div class="chaos-card" id="ch-drop">
               <div class="chaos-info">
@@ -190,13 +191,18 @@
             <h2><span data-i18n="operator.title">Operator bridge</span> <span id="op-bridge" class="pill">bridge: –</span> <span id="op-fleet-stats" class="pill">fleet: –</span> <span id="op-status" class="pill">idle</span></h2>
             <p class="hint op-note" data-i18n="operator.note">Lệnh thật qua EBSP/TLS — KHÔNG phải mock; tab Chaos vẫn là mock.</p>
             <div class="op-grid">
+              <label class="op-wide"><span data-i18n="operator.template">Mẫu kịch bản SOP</span>
+                <select id="op-template">
+                  <option value="" data-i18n="operator.templateNone">-- Chọn mẫu sự cố thực tế --</option>
+                </select>
+              </label>
               <label><span data-i18n="operator.user">User</span> <input id="op-user" type="text" value="admin" autocomplete="off" /></label>
               <label><span data-i18n="operator.password">Password</span> <input id="op-pass" type="password" value="admin-demo-secret" autocomplete="off" /></label>
               <label><span data-i18n="operator.floor">Floor</span>
                 <select id="op-floor">
                   <option value="ALL">ALL</option>
                   <option value="1">1</option><option value="2">2</option><option value="3">3</option>
-                  <option value="4">4</option><option value="5">5</option><option value="6">6</option>
+                  <option value="4">4</option><option value="5" selected>5</option><option value="6">6</option>
                   <option value="7">7</option><option value="8">8</option><option value="9">9</option>
                   <option value="10">10</option>
                 </select>
@@ -215,14 +221,17 @@
               </label>
               <label><span data-i18n="operator.category">Category</span>
                 <select id="op-category">
-                  <option value="FIRE_DRILL">FIRE_DRILL</option><option value="HAZMAT">HAZMAT</option>
-                  <option value="SECURITY">SECURITY</option><option value="ANNOUNCEMENT">ANNOUNCEMENT</option>
+                  <option value="FIRE">FIRE</option><option value="FIRE_DRILL">FIRE_DRILL</option>
+                  <option value="GAS_LEAK">GAS_LEAK</option><option value="SECURITY">SECURITY</option>
+                  <option value="MEDICAL">MEDICAL</option><option value="POWER_OUTAGE">POWER_OUTAGE</option>
+                  <option value="NETWORK_OUTAGE">NETWORK_OUTAGE</option><option value="WATER_LEAK">WATER_LEAK</option>
+                  <option value="MAINTENANCE">MAINTENANCE</option><option value="ALL_CLEAR">ALL_CLEAR</option>
                 </select>
               </label>
-              <label class="op-wide"><span data-i18n="operator.titleField">Title</span> <input id="op-title" type="text" value="FIRE DRILL — OPERATOR DEMO" /></label>
-              <label class="op-wide"><span data-i18n="operator.instruction">Instruction</span> <input id="op-instruction" type="text" value="Evacuate via stairwell B. This is a simulation." /></label>
+              <label class="op-wide"><span data-i18n="operator.titleField">Title</span> <input id="op-title" type="text" value="CẢNH BÁO CHÁY — SƠ TÁN KHẨN CẤP" /></label>
+              <label class="op-wide"><span data-i18n="operator.instruction">Instruction</span> <input id="op-instruction" type="text" value="Di chuyển ngay theo cầu thang bộ gần nhất, không dùng thang máy. (MÔ PHỎNG)" /></label>
               <label class="op-check"><input id="op-silent" type="checkbox" /> <span data-i18n="operator.silent">silent — 1 device KHÔNG auto-ACK (retry → FAILED)</span></label>
-              <label><span data-i18n="operator.count">Count</span> <input id="op-count" type="number" min="1" max="500" step="1" value="20" /></label>
+              <label><span data-i18n="operator.count">Count</span> <input id="op-count" type="number" min="1" max="200" step="1" value="10" /></label>
               <label class="op-wide"><span data-i18n="operator.alertId">Alert ID (publish gần nhất / để trống để cancel)</span> <input id="op-alert-id" type="text" placeholder="tự động điền sau publish" data-i18n-placeholder="operator.alertIdPlaceholder" autocomplete="off" /></label>
             </div>
             <div class="row">
@@ -231,11 +240,21 @@
               <button id="op-fleet-stop" data-i18n="operator.fleetStop">Fleet stop</button>
             </div>
             <div class="row">
-              <button id="op-publish" data-i18n="operator.publish">Publish</button>
+              <button id="op-publish" class="btn-danger" data-i18n="operator.publish">Publish</button>
+              <button id="op-update" data-i18n="operator.update">Update</button>
+              <button id="op-all-clear" class="btn-allclear" data-i18n="operator.allClear">All-Clear</button>
               <button id="op-retry-demo" data-i18n="operator.retryDemo">Retry demo (F01-A + silent)</button>
               <button id="op-cancel" data-i18n="operator.cancel">Cancel alert</button>
+              <button id="op-rollcall-btn" data-i18n="operator.rollcallBtn">Điểm danh (ALERT_STATUS)</button>
             </div>
             <p class="hint" data-i18n-html="operator.hint">Fleet start dùng <code>count</code> từ ô Count và <code>silentFloor=1</code> (1 device im lặng). Override bridge: <code>?bridge=http://host:port</code>.</p>
+          </div>
+          <div class="panel">
+            <h2><span data-i18n="operator.rollcallTitle">Điểm danh an toàn (ai chưa xác nhận)</span> <span id="op-rc-summary" class="pill">–</span></h2>
+            <table class="tbl" id="op-rollcall-table">
+              <thead><tr><th data-i18n="operator.rc.device">Thiết bị</th><th data-i18n="operator.rc.room">Phòng / Khu vực</th><th data-i18n="operator.rc.state">Trạng thái</th><th data-i18n="operator.rc.received">Máy nhận</th><th data-i18n="operator.rc.attempts">Lần gửi</th></tr></thead>
+              <tbody><tr><td colspan="5" class="hint" data-i18n="operator.rc.empty">Phát cảnh báo hoặc bấm Điểm danh để xem thiết bị chưa xác nhận.</td></tr></tbody>
+            </table>
           </div>
           <div class="panel">
             <h2><span data-i18n="operator.logTitle">Bridge log</span> <span class="pill" data-i18n="operator.logPill">time · alertId · deliveryCount</span></h2>
@@ -277,7 +296,7 @@
             <h3 data-i18n="admin.grants.usersTitle">Users</h3>
             <div class="admin-table-wrap">
               <table class="tbl" id="admin-users-table">
-                <thead><tr><th data-i18n="admin.grants.col.username">username</th><th data-i18n="admin.grants.col.role">role</th><th data-i18n="admin.grants.col.enabled">enabled</th><th data-i18n="admin.grants.col.created">created_at</th></tr></thead>
+                <thead><tr><th data-i18n="admin.grants.col.username">username</th><th data-i18n="admin.grants.col.role">role</th><th data-i18n="admin.grants.col.enabled">enabled</th><th data-i18n="admin.grants.col.created">created_at</th><th data-i18n="admin.grants.col.actions">actions</th></tr></thead>
                 <tbody></tbody>
               </table>
             </div>
@@ -285,6 +304,39 @@
             <div class="admin-table-wrap">
               <table class="tbl" id="admin-grants-table">
                 <thead><tr><th data-i18n="admin.grants.col.username">username</th><th data-i18n="admin.grants.col.building">buildingId</th><th data-i18n="admin.grants.col.floor">floorId</th><th data-i18n="admin.grants.col.scope">scope</th><th data-i18n="admin.grants.col.granted">granted_at</th><th data-i18n="admin.grants.col.actions">actions</th></tr></thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="panel" id="admin-devices-panel">
+            <h2><span data-i18n="admin.devices.title">Thiết bị &amp; cấp phát</span> <span id="admin-devices-count" class="pill">0</span></h2>
+            <p class="hint" data-i18n="admin.devices.note">Đăng ký thiết bị mới với mật khẩu riêng (Argon2id, hiển thị 1 lần) và bật/khóa thiết bị có hiệu lực tức thì qua TLS.</p>
+            <form id="admin-enroll-form" class="op-grid admin-grid">
+              <label><span data-i18n="admin.devices.code">Mã thiết bị mới</span><input id="admin-enroll-code" type="text" value="DEV-A-F05-A-15" autocomplete="off" /></label>
+              <label><span data-i18n="admin.devices.floor">Tầng</span>
+                <select id="admin-enroll-floor">
+                  <option value="1">1</option><option value="2">2</option><option value="3">3</option>
+                  <option value="4">4</option><option value="5" selected>5</option><option value="6">6</option>
+                  <option value="7">7</option><option value="8">8</option><option value="9">9</option>
+                  <option value="10">10</option>
+                </select>
+              </label>
+              <label><span data-i18n="admin.devices.zone">Khu</span>
+                <select id="admin-enroll-zone">
+                  <option value="A">A</option><option value="B">B</option><option value="C">C</option><option value="D">D</option>
+                </select>
+              </label>
+              <label class="op-wide"><button id="admin-enroll-submit" type="submit" class="btn-allclear" data-i18n="admin.devices.enroll">+ Đăng ký thiết bị mới</button></label>
+            </form>
+            <div id="admin-enroll-secret" class="enroll-secret-box" hidden></div>
+            <div class="row">
+              <label class="op-check"><input id="admin-devices-only-enabled" type="checkbox" checked /> <span data-i18n="admin.devices.onlyEnabled">Chỉ thiết bị đang bật</span></label>
+              <button id="admin-devices-refresh" type="button" data-i18n="admin.refresh">Refresh</button>
+            </div>
+            <div class="admin-table-wrap">
+              <table class="tbl" id="admin-devices-table">
+                <thead><tr><th data-i18n="admin.devices.col.code">deviceCode</th><th data-i18n="admin.devices.col.room">Phòng</th><th data-i18n="admin.devices.col.enabled">bật</th><th data-i18n="admin.devices.col.online">online</th><th data-i18n="admin.grants.col.actions">thao tác</th></tr></thead>
                 <tbody></tbody>
               </table>
             </div>
@@ -298,7 +350,12 @@
                 <select id="admin-audit-action">
                   <option value="ALL" data-i18n="admin.audit.all">All</option>
                   <option value="PUBLISH">PUBLISH</option>
+                  <option value="UPDATE">UPDATE</option>
                   <option value="CANCEL">CANCEL</option>
+                  <option value="DEVICE_SOS">DEVICE_SOS</option>
+                  <option value="DEVICE_ENROLLED">DEVICE_ENROLLED</option>
+                  <option value="DEVICE_DISABLED">DEVICE_DISABLED</option>
+                  <option value="USER_DISABLED">USER_DISABLED</option>
                   <option value="ACCESS_DENIED">ACCESS_DENIED</option>
                   <option value="OPERATOR_GRANT_APPROVED">OPERATOR_GRANT_APPROVED</option>
                   <option value="OPERATOR_GRANT_REVOKED">OPERATOR_GRANT_REVOKED</option>
