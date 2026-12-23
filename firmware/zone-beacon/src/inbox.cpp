@@ -1,10 +1,12 @@
 #include "inbox.h"
+#include <LittleFS.h>
 #include <Preferences.h>
 #include <time.h>
 
 Inbox inbox;
-static Preferences prefs;
-static const char* NS = "aegis-inbox";
+// A file, not an NVS string: those stop at ~4000 bytes, which about ten alerts exceed.
+static const char* PATH = "/inbox.json";
+static const char* TMP = "/inbox.tmp";
 
 int priorityRank(const String& p) {
   if (p == "CRITICAL") return 4;
@@ -37,8 +39,21 @@ bool Inbox::isActive(const InboxAlert& a) const {
 }
 
 void Inbox::begin() {
-  prefs.begin(NS, false);
-  String raw = prefs.getString("items", "[]");
+  if (!LittleFS.begin(true)) Serial.println("[inbox] LittleFS mount failed, alerts will not be acknowledged");
+  load();
+}
+
+void Inbox::load() {
+  String raw = "[]";
+  File f = LittleFS.open(PATH, "r");
+  if (f) {
+    raw = f.readString();
+    f.close();
+  } else {  // inbox written by earlier firmware
+    Preferences prefs;
+    if (prefs.begin("aegis-inbox", true)) raw = prefs.getString("items", "[]");
+    prefs.end();
+  }
   JsonDocument doc;
   n_ = 0;
   if (deserializeJson(doc, raw)) {
@@ -76,10 +91,12 @@ bool Inbox::persist() {
     o["msg"] = a.pushMsgId; o["x"] = a.cancelled; o["ar"] = a.ackRecvSent; o["ua"] = a.userAcked;
     o["us"] = a.userAckSent;
   }
-  String out;
-  serializeJson(doc, out);
-  // NVS writes are atomic per key: either the whole new inbox is committed or the old one stays.
-  return prefs.putString("items", out) == out.length();
+  // Write aside, then rename: either the whole new inbox is committed or the old one stays.
+  File f = LittleFS.open(TMP, "w");
+  if (!f) return false;
+  bool written = serializeJson(doc, f) == measureJson(doc);
+  f.close();
+  return written && LittleFS.rename(TMP, PATH);
 }
 
 int Inbox::slotFor(const String& alertId) {
@@ -110,7 +127,9 @@ StoreResult Inbox::store(const InboxAlert& a) {
     }
     items_[n_++] = a;
   }
-  return persist() ? StoreResult::Stored : StoreResult::Failed;
+  if (persist()) return StoreResult::Stored;
+  load();  // forget what was not committed, or the retry would look like a duplicate and be ACKed
+  return StoreResult::Failed;
 }
 
 bool Inbox::markAckRecvSent(const String& alertId, long revision) {

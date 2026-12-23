@@ -2,7 +2,7 @@
 #include <Arduino.h>
 #include <ArduinoJson.h>
 
-// Durable alert inbox in NVS flash (same contract as the Java client's SQLite inbox):
+// Durable alert inbox in LittleFS (same contract as the Java client's SQLite inbox):
 // an alert is committed to flash BEFORE ACK_RECEIVED is sent, so a crash or power cut
 // can never lose an alert the server believes was received.
 struct InboxAlert {
@@ -42,6 +42,7 @@ class Inbox {
   bool isActive(const InboxAlert& a) const;
 
  private:
+  void load();
   bool persist();
   int slotFor(const String& alertId);
   InboxAlert items_[CAPACITY];
