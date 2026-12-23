@@ -604,6 +604,11 @@ class Handler(BaseHTTPRequestHandler):
         return 404, {"ok": False, "error": "unknown endpoint"}
 
     def _post(self, path, body, headers=None):
+        # CORS only hides the reply; the request still runs unless refused here.
+        origin = (headers or {}).get("Origin")
+        if origin and origin not in ALLOWED_ORIGINS:
+            return 403, {"ok": False, "error": "origin not allowed"}
+
         if path == "/api/admin/login":
             return _admin_login(body)
 

@@ -112,6 +112,18 @@ aegis-ebs/
 
 ## 5. Quickstart
 
+### Phát lệnh bằng client Java (dòng lệnh)
+
+Cần `./run` đang chạy. Toàn bộ đường đi là Java: client → TLS socket → server → thiết bị.
+
+```bash
+./run operator publish --user admin --floor 5 --zone A --title "Diễn tập cháy" --text "Mô phỏng"
+./run operator cancel <alertId> --user admin
+./run operator publish --user floor7 --floor 5 --zone A --title x --text y   # bị từ chối: FORBIDDEN
+```
+
+Mật khẩu được hỏi khi chạy (hoặc đặt biến `AEGIS_PASSWORD`). Nếu mất kết nối giữa chừng, chạy lại với `--request-id` được in ra: server không phát lần thứ hai.
+
 ### Demo web-only — khuyến nghị cho bảo vệ
 
 Chỉ một lệnh từ thư mục repo (hoặc `bash <đường-dẫn>/run` từ nơi khác):

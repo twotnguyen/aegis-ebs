@@ -169,6 +169,11 @@ public final class AlertService {
         return CommandOutcome.ok(op.alertId(), op.revision(), 0, true);
       }
 
+      if (incidentId != null && store.findIncident(incidentId)
+          .filter(i -> i.buildingId().equals(scope.buildingId())).isEmpty()) {
+        return CommandOutcome.error("NOT_FOUND", "unknown incident: " + incidentId);
+      }
+
       List<String> deviceIds = resolveTargets(scope);
       if (deviceIds.isEmpty()) {
         return CommandOutcome.error("NO_TARGETS", "scope resolves to zero devices");
@@ -215,8 +220,7 @@ public final class AlertService {
     try {
       Optional<ServerStore.OperationRow> existing = store.findOperationByRequestId(requestId);
       if (existing.isPresent()) {
-        ServerStore.OperationRow op = existing.get();
-        return CommandOutcome.ok(op.alertId(), op.revision(), 0, true);
+        return replay(existing.get(), "UPDATE", alertId, title, instruction);
       }
       Optional<Alert> alertOpt = alerts.findById(alertId);
       if (alertOpt.isEmpty()) return CommandOutcome.error("NOT_FOUND", "unknown alert: " + alertId);
@@ -243,7 +247,11 @@ public final class AlertService {
       LOG.warn("update failed alertId={}", alertId, e);
       Optional<ServerStore.OperationRow> winner = operationWinner(requestId, e);
       if (winner.isPresent()) {
-        return CommandOutcome.ok(winner.get().alertId(), winner.get().revision(), 0, true);
+        try {
+          return replay(winner.get(), "UPDATE", alertId, title, instruction);
+        } catch (SQLException lookupFailed) {
+          LOG.warn("replay check failed requestId={}", requestId, lookupFailed);
+        }
       }
       // NFR-017 (S-04): details stay in the log, never on the wire
       return CommandOutcome.error("INTERNAL", "update failed");
@@ -256,8 +264,7 @@ public final class AlertService {
     try {
       Optional<ServerStore.OperationRow> existing = store.findOperationByRequestId(requestId);
       if (existing.isPresent()) {
-        ServerStore.OperationRow op = existing.get();
-        return CommandOutcome.ok(op.alertId(), op.revision(), 0, true);
+        return replay(existing.get(), "CANCEL", alertId, null, null);
       }
       Optional<Alert> alertOpt = alerts.findById(alertId);
       if (alertOpt.isEmpty()) return CommandOutcome.error("NOT_FOUND", "unknown alert: " + alertId);
@@ -289,10 +296,27 @@ public final class AlertService {
       LOG.warn("cancel failed alertId={}", alertId, e);
       Optional<ServerStore.OperationRow> winner = operationWinner(requestId, e);
       if (winner.isPresent()) {
-        return CommandOutcome.ok(winner.get().alertId(), winner.get().revision(), 0, true);
+        try {
+          return replay(winner.get(), "CANCEL", alertId, null, null);
+        } catch (SQLException lookupFailed) {
+          LOG.warn("replay check failed requestId={}", requestId, lookupFailed);
+        }
       }
       return CommandOutcome.error("INTERNAL", "cancel failed");
     }
+  }
+
+  /** A reused requestId is a duplicate only for the same command; anything else did not happen. */
+  private CommandOutcome replay(ServerStore.OperationRow op, String kind, String alertId,
+                                String title, String instruction) throws SQLException {
+    boolean same = kind.equals(op.kind()) && op.alertId().equals(alertId);
+    if (same && (title != null || instruction != null)) {
+      AlertRevision applied = alerts.findRevision(alertId, op.revision()).orElseThrow();
+      same = (title == null || title.equals(applied.title()))
+          && (instruction == null || instruction.equals(applied.body()));
+    }
+    return same ? CommandOutcome.ok(op.alertId(), op.revision(), 0, true)
+        : CommandOutcome.error("CONFLICT", "requestId reused by a different command");
   }
 
   /** Concurrent requestId replay: the UNIQUE race winner's operation, if any. */

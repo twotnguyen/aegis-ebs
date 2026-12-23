@@ -1,0 +1,147 @@
+package aegis.client;
+
+import aegis.protocol.Envelope;
+import aegis.protocol.FrameCodec;
+import aegis.protocol.FrameCodecImpl;
+import aegis.protocol.FrameException;
+import aegis.protocol.Protocol;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.io.IOException;
+import java.io.PrintStream;
+import java.net.Socket;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.UUID;
+
+/**
+ * Command-line operator (SIMULATION/TRAINING ONLY): logs in over TLS and publishes or cancels
+ * one alert. Exit 0 = the server accepted it, 1 = refused or unreachable, 2 = bad usage.
+ */
+public final class OperatorCli {
+
+  private static final String USAGE = """
+      usage: publish --user U --floor N --zone A --title T --text X [--priority CRITICAL] [--category FIRE_DRILL]
+             cancel ALERT_ID --user U [--reason R]
+      common: [--host 127.0.0.1] [--port 9443] [--truststore certs/aegis-truststore.p12]
+              [--truststore-password aegis-demo] [--request-id ID]
+      Omit --zone for a whole floor, --floor too for the whole building.
+      Password: env AEGIS_PASSWORD, otherwise prompted.""";
+
+  private static final ObjectMapper MAPPER = new ObjectMapper();
+
+  private final Socket socket;
+  private final FrameCodec codec = new FrameCodecImpl();
+
+  private OperatorCli(Socket socket) {
+    this.socket = socket;
+  }
+
+  public static void main(String[] args) {
+    System.exit(run(args, System.getenv(), System.out));
+  }
+
+  static int run(String[] args, Map<String, String> env, PrintStream out) {
+    Map<String, String> opt = new HashMap<>();
+    String command;
+    ObjectNode payload = MAPPER.createObjectNode();
+    String requestId;
+    try {
+      command = args.length == 0 ? "" : args[0];
+      int i = 1;
+      if (command.equals("cancel") && args.length > 1 && !args[1].startsWith("--")) {
+        payload.put("alertId", args[i++]);
+      }
+      for (; i < args.length; i += 2) {
+        if (!args[i].startsWith("--") || i + 1 == args.length) throw new IllegalArgumentException("bad argument " + args[i]);
+        opt.put(args[i].substring(2), args[i + 1]);
+      }
+      requestId = opt.getOrDefault("request-id", UUID.randomUUID().toString());
+      payload.put("requestId", requestId);
+      required(opt, "user");
+      switch (command) {
+        case "publish" -> {
+          payload.put("title", required(opt, "title"));
+          payload.put("instruction", required(opt, "text"));
+          payload.put("priority", opt.getOrDefault("priority", "CRITICAL"));
+          payload.put("category", opt.getOrDefault("category", "FIRE_DRILL"));
+          payload.put("simulation", true);
+          if (opt.containsKey("floor")) payload.put("floorNumber", Integer.parseInt(opt.get("floor")));
+          if (opt.containsKey("zone")) {
+            required(opt, "floor");
+            payload.put("zoneCode", opt.get("zone"));
+          }
+        }
+        case "cancel" -> {
+          if (!payload.has("alertId")) throw new IllegalArgumentException("cancel needs ALERT_ID");
+          payload.put("reason", opt.getOrDefault("reason", ""));
+        }
+        default -> throw new IllegalArgumentException("unknown command '" + command + "'");
+      }
+    } catch (IllegalArgumentException e) {
+      out.println("error: " + e.getMessage());
+      out.println(USAGE);
+      return 2;
+    }
+
+    String password = env.get("AEGIS_PASSWORD");
+    if (password == null && System.console() != null) {
+      char[] typed = System.console().readPassword("password for %s: ", opt.get("user"));
+      password = typed == null ? null : new String(typed);
+    }
+    if (password == null) {
+      out.println("error: set AEGIS_PASSWORD or run in a terminal");
+      return 2;
+    }
+
+    try (Socket socket = TlsSupport
+        .clientContext(Path.of(opt.getOrDefault("truststore", "certs/aegis-truststore.p12")),
+            opt.getOrDefault("truststore-password", "aegis-demo"))
+        .getSocketFactory()
+        .createSocket(opt.getOrDefault("host", "127.0.0.1"), Integer.parseInt(opt.getOrDefault("port", "9443")))) {
+      socket.setSoTimeout(15_000);
+      OperatorCli cli = new OperatorCli(socket);
+      cli.request("HELLO", MAPPER.createObjectNode().put("clientType", "OPERATOR"));
+      JsonNode auth = cli.request("AUTH_OPERATOR",
+          MAPPER.createObjectNode().put("username", opt.get("user")).put("password", password));
+      if (!auth.path("ok").asBoolean()) return refused(out, auth);
+
+      JsonNode result = cli.request(command.equals("publish") ? "ALERT_PUBLISH" : "ALERT_CANCEL", payload);
+      if (!result.path("ok").asBoolean()) return refused(out, result);
+      out.println("OK " + command + " alertId=" + result.path("alertId").asText()
+          + " revision=" + result.path("revision").asInt()
+          + (result.has("deliveryCount") ? " deliveries=" + result.path("deliveryCount").asInt() : "")
+          + " duplicate=" + result.path("duplicate").asBoolean());
+      return 0;
+    } catch (IOException | FrameException e) {
+      out.println("error: " + e.getMessage());
+      out.println("Outcome unknown. Repeating with --request-id " + requestId + " cannot send it twice.");
+      return 1;
+    }
+  }
+
+  private static String required(Map<String, String> opt, String name) {
+    String value = opt.get(name);
+    if (value == null || value.isBlank()) throw new IllegalArgumentException("--" + name + " is required");
+    return value;
+  }
+
+  private static int refused(PrintStream out, JsonNode reply) {
+    out.println("REFUSED " + reply.path("code").asText() + " " + reply.path("message").asText());
+    return 1;
+  }
+
+  /** Sends one frame and returns the payload of the reply correlated to it. */
+  private JsonNode request(String type, JsonNode body) throws IOException, FrameException {
+    String messageId = UUID.randomUUID().toString();
+    codec.writeFrame(socket.getOutputStream(), new Envelope(Protocol.VERSION, type, messageId, null,
+        Instant.now().toString(), body));
+    while (true) {
+      Envelope reply = codec.readFrame(socket.getInputStream());
+      if (messageId.equals(reply.correlationId())) return reply.payload();
+    }
+  }
+}

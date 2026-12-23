@@ -314,6 +314,13 @@ class AdminBridgeTest(unittest.TestCase):
         self.assertNotIn(SECRET, err)
         self.assertIn("***", err)
 
+    def test_11_post_from_foreign_origin_is_refused(self):
+        handler = InProcessHandler(self.bridge, headers={"Origin": "https://evil.example"})
+        self.assertEqual(403, handler.post("/api/fleet/stop", {})[0])
+        for headers in ({"Origin": "http://localhost:5173"}, {}):
+            handler = InProcessHandler(self.bridge, headers=headers)
+            self.assertEqual(200, handler.post("/api/fleet/stop", {})[0], headers)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
