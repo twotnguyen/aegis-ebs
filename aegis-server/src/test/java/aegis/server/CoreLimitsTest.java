@@ -267,6 +267,20 @@ class CoreLimitsTest {
   }
 
   @Test
+  void cancellingAnUpdatedAlertPushesOnce() throws Exception {
+    Device d = device(9);
+    String id = publish(9, "INFO", "x");
+    assertTrue(command(admin, "ALERT_UPDATE", Json.obj().put("requestId", UUID.randomUUID().toString())
+        .put("alertId", id).put("title", "v2")).get("ok").asBoolean());
+    assertTrue(command(admin, "ALERT_CANCEL", Json.obj().put("requestId", UUID.randomUUID().toString())
+        .put("alertId", id)).get("ok").asBoolean());
+    d.client().await("CANCEL_PUSH", 5000);
+    TestSupport.sleep(300);
+    assertEquals(0, d.client().queued("CANCEL_PUSH"));
+    d.client().close();
+  }
+
+  @Test
   void auditRowsCannotBeChangedOrDeleted() throws Exception {
     publish(6, "INFO", "x");
     assertThrows(SQLException.class, () -> sql("DELETE FROM audit_events"));

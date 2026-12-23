@@ -7,6 +7,7 @@ Inbox inbox;
 // A file, not an NVS string: those stop at ~4000 bytes, which about ten alerts exceed.
 static const char* PATH = "/inbox.json";
 static const char* TMP = "/inbox.tmp";
+static const char* SEEN_PATH = "/seen.txt";
 
 int priorityRank(const String& p) {
   if (p == "CRITICAL") return 4;
@@ -41,6 +42,29 @@ bool Inbox::isActive(const InboxAlert& a) const {
 void Inbox::begin() {
   if (!LittleFS.begin(true)) Serial.println("[inbox] LittleFS mount failed, alerts will not be acknowledged");
   load();
+  File f = LittleFS.open(SEEN_PATH, "r");
+  while (f && f.available() && seenNext_ < SEEN) seen_[seenNext_++] = f.readStringUntil('\n');
+  if (f) f.close();
+  seenNext_ %= SEEN;
+}
+
+void Inbox::remember(const String& alertId, long revision) {
+  seen_[seenNext_] = alertId + " " + revision;
+  seenNext_ = (seenNext_ + 1) % SEEN;
+  File f = LittleFS.open(SEEN_PATH, "w");
+  if (!f) return;  // worst case that alert rings once more after a reboot
+  for (int k = 0; k < SEEN; k++) {
+    const String& line = seen_[(seenNext_ + k) % SEEN];  // oldest first
+    if (line.length()) f.print(line + "\n");
+  }
+  f.close();
+}
+
+bool Inbox::wasSeen(const String& alertId, long revision) const {
+  String prefix = alertId + " ";
+  for (int k = 0; k < SEEN; k++)
+    if (seen_[k].startsWith(prefix) && seen_[k].substring(prefix.length()).toInt() >= revision) return true;
+  return false;
 }
 
 void Inbox::load() {
@@ -118,10 +142,19 @@ StoreResult Inbox::store(const InboxAlert& a) {
     InboxAlert& cur = items_[k];
     cur = a;  // a new revision is a new message for the human: needs a fresh ACK_USER
   } else {
-    if (n_ == CAPACITY) {  // evict the oldest inactive entry, else the oldest overall
-      int victim = 0;
-      for (int j = 0; j < n_; j++)
-        if (!isActive(items_[j])) { victim = j; break; }
+    if (wasSeen(a.alertId, a.revision)) return StoreResult::Duplicate;
+    if (n_ == CAPACITY) {  // evict the oldest inactive entry, else the oldest of the least urgent
+      int victim = -1;
+      for (int j = 0; j < n_ && victim < 0; j++)
+        if (!isActive(items_[j])) victim = j;
+      if (victim < 0) {
+        victim = 0;
+        for (int j = 1; j < n_; j++)
+          if (priorityRank(items_[j].priority) < priorityRank(items_[victim].priority)) victim = j;
+        // never drop a more urgent alert for a lesser one; not ACKed, so the operator sees it missing
+        if (priorityRank(items_[victim].priority) > priorityRank(a.priority)) return StoreResult::NoRoom;
+        remember(items_[victim].alertId, items_[victim].revision);
+      }
       for (int j = victim; j < n_ - 1; j++) items_[j] = items_[j + 1];
       n_--;
     }
@@ -141,11 +174,8 @@ bool Inbox::markAckRecvSent(const String& alertId, long revision) {
 
 bool Inbox::applyCancel(const String& alertId, long revision) {
   InboxAlert* a = find(alertId);
-  if (!a) {  // cancel for an alert we never saw: keep a tombstone so a late push is not shown
-    InboxAlert t;
-    t.alertId = alertId; t.revision = revision; t.cancelled = true; t.ackRecvSent = true;
-    t.userAcked = t.userAckSent = true;
-    store(t);
+  if (!a) {  // cancel for an alert we do not hold: remember it so a late push is not shown
+    remember(alertId, revision);
     return false;
   }
   bool wasActive = isActive(*a);

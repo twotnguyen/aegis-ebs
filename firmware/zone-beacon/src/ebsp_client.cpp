@@ -286,6 +286,10 @@ void EbspClient::handleAlert(JsonVariantConst p, const char* pushMsgId) {
     Serial.println("[alert] FLASH WRITE FAILED - not acknowledging, server will retry");
     return;
   }
+  if (r == StoreResult::NoRoom) {
+    Serial.printf("[alert] inbox full of more urgent alerts, %s not taken\n", a.alertId.c_str());
+    return;
+  }
   if (r == StoreResult::Duplicate) {
     // retry/SYNC of something we already hold: re-ACK (idempotent) but do not alarm again
     InboxAlert* cur = inbox.find(a.alertId);

@@ -25,10 +25,12 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -389,7 +391,7 @@ public final class ServerStore {
    */
   public CancelResult applyCancel(String alertId, int currentRevision, String userId,
                                   String requestId, String payloadHash) throws SQLException {
-    List<String> deviceIds = new ArrayList<>();
+    Set<String> deviceIds = new LinkedHashSet<>(); // one CANCEL_PUSH per device, however many revisions
     OperationRow op;
     try (Connection c = db.open(); Statement s = c.createStatement()) {
       s.execute("BEGIN IMMEDIATE");
@@ -413,7 +415,7 @@ public final class ServerStore {
         throw e;
       }
     }
-    return new CancelResult(op, deviceIds);
+    return new CancelResult(op, List.copyOf(deviceIds));
   }
 
   private static void cancelDeliveryOn(Connection c, String deliveryId) throws SQLException {
