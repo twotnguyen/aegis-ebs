@@ -1,8 +1,8 @@
 // ---------------------------------------------------------------------------
 // Aegis EBS — per-alert delivery funnel (targeted/received/acknowledged/failed).
 //
-// Uses exact per-alert server counters (targeted, userAcknowledged, failed,
-// unacked) whenever the status/1 activeAlerts[] entry supplies them so real
+// Uses exact per-alert server counters (targeted, received, userAcknowledged,
+// failed, unacked) whenever the status/1 activeAlerts[] entry supplies them so real
 // alerts (including whole-floor / whole-building alerts or alerts ACKed in the
 // same tick they open) never falsely drop to 0%.
 //
@@ -33,15 +33,18 @@ export function createFunnelTracker({ limit = 100 } = {}) {
     const targeted = Math.max(0, Math.floor(a.targeted));
     const failed = clamp(Math.floor(a.failed ?? 0), 0, targeted);
     const unacked = clamp(Math.floor(a.unacked ?? 0), 0, Math.max(0, targeted - failed));
+    // `received` = devices that actually got the push (server StatusFeedService).
+    // Fallback: everything targeted that is neither still unacked nor FAILED, so
+    // offline/FAILED devices lower the funnel instead of showing 100% Received.
+    const received = typeof a.received === 'number' && Number.isFinite(a.received)
+      ? clamp(Math.floor(a.received), 0, targeted)
+      : Math.max(0, targeted - unacked - failed);
     const acknowledged = typeof a.acknowledged === 'number' && Number.isFinite(a.acknowledged)
-      ? clamp(Math.floor(a.acknowledged), 0, targeted)
-      : clamp(targeted - failed - unacked, 0, targeted);
+      ? clamp(Math.floor(a.acknowledged), 0, received)
+      : clamp(targeted - failed - unacked, 0, received);
     const userAcknowledged = typeof a.userAcknowledged === 'number' && Number.isFinite(a.userAcknowledged)
       ? clamp(Math.floor(a.userAcknowledged), 0, targeted)
       : 0;
-    const received = typeof a.received === 'number' && Number.isFinite(a.received)
-      ? clamp(Math.floor(a.received), 0, targeted)
-      : clamp(acknowledged + failed + unacked, 0, targeted);
     return { targeted, received, acknowledged, userAcknowledged, failed, unacked };
   }
 

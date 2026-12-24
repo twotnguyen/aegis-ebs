@@ -358,19 +358,48 @@
                 <select id="admin-audit-action">
                   <option value="ALL" data-i18n="admin.audit.all">All</option>
                   <option value="PUBLISH">PUBLISH</option>
+                  <option value="PUBLISH_DUPLICATE">PUBLISH_DUPLICATE</option>
+                  <option value="PUBLISH_CONFLICT">PUBLISH_CONFLICT</option>
                   <option value="UPDATE">UPDATE</option>
                   <option value="CANCEL">CANCEL</option>
+                  <option value="ALERT_PUBLISH">ALERT_PUBLISH</option>
+                  <option value="ALERT_UPDATE">ALERT_UPDATE</option>
+                  <option value="ALERT_CANCEL">ALERT_CANCEL</option>
+                  <option value="ALERT_STATUS">ALERT_STATUS</option>
+                  <option value="INCIDENT_CREATE">INCIDENT_CREATE</option>
+                  <option value="INCIDENT_TRANSITION">INCIDENT_TRANSITION</option>
+                  <option value="STATUS_SUBSCRIBE">STATUS_SUBSCRIBE</option>
+                  <option value="ACK_RECEIVED">ACK_RECEIVED</option>
+                  <option value="ACK_USER">ACK_USER</option>
+                  <option value="ACK_CANCEL">ACK_CANCEL</option>
                   <option value="DEVICE_SOS">DEVICE_SOS</option>
+                  <option value="SYNC">SYNC</option>
                   <option value="DEVICE_ENROLLED">DEVICE_ENROLLED</option>
+                  <option value="DEVICE_ENABLED">DEVICE_ENABLED</option>
                   <option value="DEVICE_DISABLED">DEVICE_DISABLED</option>
+                  <option value="USER_ENABLED">USER_ENABLED</option>
                   <option value="USER_DISABLED">USER_DISABLED</option>
-                  <option value="ACCESS_DENIED">ACCESS_DENIED</option>
                   <option value="OPERATOR_GRANT_APPROVED">OPERATOR_GRANT_APPROVED</option>
                   <option value="OPERATOR_GRANT_REVOKED">OPERATOR_GRANT_REVOKED</option>
-                  <option value="ROLE_GRANT_CREATED">ROLE_GRANT_CREATED</option>
+                  <option value="ADMIN_QUERY">ADMIN_QUERY</option>
+                  <option value="ADMIN_DEVICE_ENROLL">ADMIN_DEVICE_ENROLL</option>
+                  <option value="ADMIN_DEVICE_TOGGLE">ADMIN_DEVICE_TOGGLE</option>
+                  <option value="ADMIN_USER_TOGGLE">ADMIN_USER_TOGGLE</option>
+                  <option value="ADMIN_GRANT_APPROVE">ADMIN_GRANT_APPROVE</option>
+                  <option value="ADMIN_GRANT_REVOKE">ADMIN_GRANT_REVOKE</option>
                   <option value="AUTH_OPERATOR_SUCCESS">AUTH_OPERATOR_SUCCESS</option>
+                  <option value="AUTH_OPERATOR_FAILURE">AUTH_OPERATOR_FAILURE</option>
+                  <option value="AUTH_OPERATOR_THROTTLED">AUTH_OPERATOR_THROTTLED</option>
+                  <option value="AUTH_OPERATOR_REJECTED">AUTH_OPERATOR_REJECTED</option>
                   <option value="AUTH_DEVICE_SUCCESS">AUTH_DEVICE_SUCCESS</option>
-                  <option value="ACK_RECEIVED">ACK_RECEIVED</option>
+                  <option value="AUTH_DEVICE_FAILURE">AUTH_DEVICE_FAILURE</option>
+                  <option value="AUTH_DEVICE_THROTTLED">AUTH_DEVICE_THROTTLED</option>
+                  <option value="AUTH_DEVICE_REJECTED">AUTH_DEVICE_REJECTED</option>
+                  <option value="LOGOUT">LOGOUT</option>
+                  <option value="HEARTBEAT_SUSPECT">HEARTBEAT_SUSPECT</option>
+                  <option value="SLOW_CLIENT_DISCONNECT">SLOW_CLIENT_DISCONNECT</option>
+                  <option value="RETRY">RETRY</option>
+                  <option value="DELIVERY_FAILED">DELIVERY_FAILED</option>
                 </select>
               </label>
               <label><span data-i18n="admin.audit.outcome">Outcome</span>
@@ -378,11 +407,13 @@
                   <option value="ALL" data-i18n="admin.audit.all">All</option>
                   <option value="OK">OK</option>
                   <option value="DENIED">DENIED</option>
-                  <option value="FAILED">FAILED</option>
-                  <option value="FAIL">FAIL</option>
+                  <option value="FORBIDDEN">FORBIDDEN</option>
+                  <option value="CONFLICT">CONFLICT</option>
                   <option value="DUPLICATE">DUPLICATE</option>
+                  <option value="FAILED">FAILED</option>
                   <option value="SENT">SENT</option>
                   <option value="SUSPECT">SUSPECT</option>
+                  <option value="DISCONNECTED">DISCONNECTED</option>
                 </select>
               </label>
               <label><span data-i18n="admin.audit.limit">Limit</span><input id="admin-audit-limit" type="number" min="1" max="500" step="1" value="50" /></label>

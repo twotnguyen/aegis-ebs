@@ -193,7 +193,7 @@ const ENTRIES = [
   ['operator.rc.summaryCancelled', 'ĐÃ HỦY (CANCELLED) · mục tiêu {targeted} · xác nhận {acked} · đã hủy {cancelled}', 'CANCELLED · targeted {targeted} · acked {acked} · cancelled {cancelled}'],
   ['operator.rc.cancelledNote', 'Cảnh báo đã bị hủy (CANCELLED) — {count} thiết bị đã dừng theo dõi xác nhận.', 'Alert cancelled (CANCELLED) — {count} device(s) are no longer awaiting confirmation.'],
   ['operator.rc.expiredNote', 'Cảnh báo đã hết hạn (EXPIRED) — đã dừng tự cập nhật điểm danh.', 'Alert expired (EXPIRED) — auto-refresh stopped.'],
-  ['operator.rc.autoLive', ' · tự cập nhật 2s', ' · auto 2s'],
+  ['operator.rc.autoLive', ' · tự cập nhật 5s', ' · auto 5s'],
   ['operator.targetedFrom3d', 'Đã chọn đích từ 3D: {zone}{room} — bấm Publish để phát cảnh báo.', 'Targeted from 3D twin: {zone}{room} — click Publish to send.'],
   ['chaos.mockBanner', 'CHẾ ĐỘ MÔ PHỎNG GIAO DIỆN (UI Mock) — Không phải lỗi mạng thật. Để thử lỗi mạng thật (Drop ACK → Retry 3s/6s/12s → FAILED), dùng nút Demo thử lại ở tab Operator.', 'UI SIMULATION MODE (Mock) — Not a real network fault. To run a real Drop ACK → Retry 3s/6s/12s → FAILED test, use Retry demo on the Operator tab.'],
   ['sos.escalate', '⚡ Phát cảnh báo ngay', '⚡ Escalate to Alert'],

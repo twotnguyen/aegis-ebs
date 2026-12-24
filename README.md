@@ -146,7 +146,7 @@ Xem kịch bản chi tiết 4 cảnh tại [`docs/guides/DEMO-DEFENSE-2MACHINES.
 1. **Mac:** `./run demo reset DEV-A-F05-A-02 DEV-A-F05-B-01 && ./run` (chuẩn 2 thiết bị thật → Roll-Call sạch **`2/2`**, 0 `FAILED`; server Java kèm cầu nối `:9445` + dashboard 3D `:5173`, không dùng tiến trình Python). Banner in ra `multicast : 239.10.10.10:9998` và `discovery : udp :9999`.
 2. Chép **`certs/aegis-truststore.p12`** từ Mac sang cùng đường dẫn trong repo trên PC. File này chỉ chứa cert công khai, không chứa khóa.
 3. **PC (mở 2 cửa sổ cmd/PowerShell — `run.cmd` tự bỏ qua build nếu jar còn mới):**
-   - `run.cmd operator-ui auto` — ứng dụng Desktop JavaFX **Operator & Admin Console** (100% Java qua TLS `:9443`: 9 mẫu SOP, Live Roll-Call chưa xác nhận, SOS Inbox + 1-click Escalate, Update, 1-click All-Clear, Admin Enroll/Toggle).
+   - `run.cmd operator-ui auto` — ứng dụng Desktop JavaFX **Operator & Admin Console** (runtime 100% Java qua TLS `:9443` — không dùng cầu nối Python khi vận hành; riêng script tiện ích `./run demo reset` vẫn gọi `python3` để chuẩn bị SQLite: 9 mẫu SOP, Live Roll-Call chưa xác nhận, SOS Inbox + 1-click Escalate, Update, 1-click All-Clear, Admin Enroll/Toggle).
    - `run.cmd client DEV-A-F05-B-01 auto` — máy trạm nhân viên JavaFX (**`Văn phòng Kinh doanh`**: thẻ ưu tiên, nhãn phòng thật, nút `SOS`, tự đóng popup khi All-Clear).
 4. Publish trên `OperatorApp` (hoặc tab Operator Web). Popup hiện ra (bấm **Acknowledge** ngay trên popup để gửi `ACK_USER`), dòng **Fast channel** trên PC tăng `signed hints`. `SYNC woken` thường đứng ở 0 vì TLS push tới trước hint; nó chỉ tăng khi push bị trễ hoặc mất, đúng vai trò "đánh thức" của multicast.
 

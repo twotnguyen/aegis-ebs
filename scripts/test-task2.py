@@ -3,10 +3,12 @@
 import importlib.util
 import shutil
 import os
+import socket
 import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -26,6 +28,63 @@ def load_bridge():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def _free_port():
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def _touch(path, text="stub", ts=None):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    if ts is not None:
+        os.utime(path, (ts, ts))
+    return path
+
+
+def make_client_launcher_fixture(root):
+    """Temp repo copy of the JavaFX launchers with build outputs newer than src/POMs."""
+    repo = root / "repo"
+    (repo / "scripts").mkdir(parents=True)
+    for name in ("demo-operator-ui.sh", "demo-zone-client.sh"):
+        shutil.copy2(SCRIPTS / name, repo / "scripts" / name)
+    old = time.time() - 3600
+    now = time.time()
+    _touch(repo / "pom.xml", "<project/>", old)
+    for m in ("protocol", "core", "network-lab", "client"):
+        _touch(repo / f"aegis-{m}" / "pom.xml", "<project/>", old)
+        _touch(repo / f"aegis-{m}" / "src" / "main" / "java" / "X.java", "class X {}", old)
+        (repo / f"aegis-{m}" / "target" / "classes").mkdir(parents=True, exist_ok=True)
+    for cls in ("OperatorApp.class", "ClientApp.class"):
+        _touch(repo / "aegis-client" / "target" / "classes" / "aegis" / "client" / cls, "cafebabe", now)
+    jars = [_touch(root / "m2" / n) for n in ("jackson-stub.jar", "javafx-base-stub.jar", "javafx-controls-stub.jar")]
+    _touch(repo / "aegis-client" / "cp.txt", ":".join(str(j) for j in jars) + "\n", now)
+    return repo
+
+
+def make_demo_web_fixture(root, reset=False):
+    """Temp repo copy of demo-web.sh with server classes + cp.txt newer than src/POMs."""
+    repo = root / "repo"
+    if not reset:
+        (repo / "scripts").mkdir(parents=True)
+        shutil.copy2(SCRIPTS / "demo-web.sh", repo / "scripts" / "demo-web.sh")
+    old = time.time() - 3600
+    now = time.time()
+    _touch(repo / "pom.xml", "<project/>", old)
+    for m in ("protocol", "core", "persistence", "network-lab", "server"):
+        _touch(repo / f"aegis-{m}" / "pom.xml", "<project/>", old)
+        _touch(repo / f"aegis-{m}" / "src" / "main" / "java" / "X.java", "class X {}", old)
+        (repo / f"aegis-{m}" / "target" / "classes").mkdir(parents=True, exist_ok=True)
+    for stamp in (repo / "aegis-server" / "target").glob(".demo-web-build.stamp"):
+        stamp.unlink()
+    _touch(repo / "aegis-server" / "target" / "classes" / "aegis" / "server" / "ServerMain.class", "cafebabe", now)
+    jar = _touch(root / "m2" / "dep-stub.jar")
+    _touch(repo / "aegis-server" / "cp.txt", str(jar) + "\n", now)
+    for rel in ("aegis.db", "certs/aegis-server.p12", "certs/aegis-server.crt", "certs/aegis-truststore.p12"):
+        _touch(repo / rel)
+    return repo
 
 
 class Task2Tests(unittest.TestCase):
@@ -230,12 +289,14 @@ class Task2Tests(unittest.TestCase):
 
         if os.name == "nt":
             return  # POSIX stub test runs on macOS/Linux
-        if not (REPO / "aegis-client/target/classes/aegis/client/ClientApp.class").is_file() \
-                or not (REPO / "aegis-client/cp.txt").is_file():
-            self.skipTest("aegis-client classes/cp.txt not built yet")
 
+        # Self-contained: run copies of the launchers inside a temp fixture repo whose
+        # classes/cp.txt are deliberately NEWER than src/main + POMs. Never depends on the
+        # real checkout's mtimes (fresh `git checkout`/merge before `mvn verify` made the
+        # auto-skip assertion flaky) and never touches tracked files.
         with tempfile.TemporaryDirectory() as tmp:
             t = Path(tmp)
+            repo = make_client_launcher_fixture(t)
             bin_dir = t / "bin"
             bin_dir.mkdir()
             java_stub = bin_dir / "java"
@@ -253,10 +314,12 @@ class Task2Tests(unittest.TestCase):
 
             env = os.environ.copy()
             env["PATH"] = f"{bin_dir}:{env['PATH']}"
+            env.pop("AEGIS_NO_BUILD", None)
+            fx_scripts = repo / "scripts"
 
             p1 = subprocess.run(
-                [BASH, str(SCRIPTS / "demo-operator-ui.sh"), "--no-build", "auto", "9443", str(ts), "aegis-demo", "admin"],
-                cwd=REPO, capture_output=True, text=True, timeout=30, env=env,
+                [BASH, str(fx_scripts / "demo-operator-ui.sh"), "--no-build", "auto", "9443", str(ts), "aegis-demo", "admin"],
+                cwd=repo, capture_output=True, text=True, timeout=30, env=env,
             )
             self.assertEqual(0, p1.returncode, p1.stderr)
             args1 = [l[4:] for l in p1.stdout.splitlines() if l.startswith("ARG:")]
@@ -264,8 +327,8 @@ class Task2Tests(unittest.TestCase):
             self.assertIn("aegis.client.OperatorApp", args1)
 
             p2 = subprocess.run(
-                [BASH, str(SCRIPTS / "demo-zone-client.sh"), "--no-build", "DEV-A-F05-B-01", "auto", "9443", str(ts), "aegis-demo", str(inbox)],
-                cwd=REPO, capture_output=True, text=True, timeout=30, env=env,
+                [BASH, str(fx_scripts / "demo-zone-client.sh"), "--no-build", "DEV-A-F05-B-01", "auto", "9443", str(ts), "aegis-demo", str(inbox)],
+                cwd=repo, capture_output=True, text=True, timeout=30, env=env,
             )
             self.assertEqual(0, p2.returncode, p2.stderr)
             args2 = [l[4:] for l in p2.stdout.splitlines() if l.startswith("ARG:")]
@@ -275,11 +338,97 @@ class Task2Tests(unittest.TestCase):
 
             # Auto-skip without --no-build when classes + cp.txt are already up-to-date
             p3 = subprocess.run(
-                [BASH, str(SCRIPTS / "demo-operator-ui.sh"), "auto", "9443", str(ts), "aegis-demo", "admin"],
-                cwd=REPO, capture_output=True, text=True, timeout=30, env=env,
+                [BASH, str(fx_scripts / "demo-operator-ui.sh"), "auto", "9443", str(ts), "aegis-demo", "admin"],
+                cwd=repo, capture_output=True, text=True, timeout=30, env=env,
             )
             self.assertEqual(0, p3.returncode, p3.stderr)
             self.assertIn("skipping mvn install", p3.stdout)
+
+            # Same for the zone client launcher
+            p4 = subprocess.run(
+                [BASH, str(fx_scripts / "demo-zone-client.sh"), "DEV-A-F05-B-01", "auto", "9443", str(ts), "aegis-demo", str(inbox)],
+                cwd=repo, capture_output=True, text=True, timeout=30, env=env,
+            )
+            self.assertEqual(0, p4.returncode, p4.stderr)
+            self.assertIn("aegis.client.ClientApp", p4.stdout)
+
+    def _run_demo_web_fixture(self, repo, t, *extra_args, extra_env=None):
+        bin_dir = t / "bin"
+        bin_dir.mkdir(exist_ok=True)
+        log = t / "calls.log"
+        fake_jar = t / "m2" / "dep-stub.jar"
+        mvn_stub = bin_dir / "mvn"
+        mvn_stub.write_text(
+            "#!/usr/bin/env bash\n"
+            "printf 'MVN:%s\\n' \"$*\" >> \"$CALLS_LOG\"\n"
+            "case \"$*\" in *build-classpath*) printf '%s\\n' \"$FAKE_JAR\" > \"$PWD/aegis-server/cp.txt\" ;; esac\n"
+            "exit 0\n", encoding="utf-8")
+        mvn_stub.chmod(0o755)
+        java_stub = bin_dir / "java"
+        # Fake server JVM: stays alive briefly, never opens a port, then exits so the
+        # launcher aborts right after the build/classpath phase (dashboard never starts).
+        java_stub.write_text(
+            "#!/usr/bin/env bash\nprintf 'JAVA\\n' >> \"$CALLS_LOG\"\nsleep 2\nexit 3\n", encoding="utf-8")
+        java_stub.chmod(0o755)
+        if log.exists():
+            log.unlink()
+        env = os.environ.copy()
+        env["PATH"] = f"{bin_dir}:{env['PATH']}"
+        env["CALLS_LOG"] = str(log)
+        env["FAKE_JAR"] = str(fake_jar)
+        env["AEGIS_TLS_PORT"] = str(_free_port())
+        env["WEB_BRIDGE_PORT"] = str(_free_port())
+        env.pop("AEGIS_FORCE_BUILD", None)
+        env.update(extra_env or {})
+        proc = subprocess.run(
+            [BASH, str(repo / "scripts" / "demo-web.sh"), *extra_args],
+            cwd=repo, capture_output=True, text=True, timeout=60, env=env,
+        )
+        calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+        return proc, [c for c in calls if c.startswith("MVN:")], calls
+
+    def test_demo_web_skips_maven_rebuild_when_classes_and_cp_are_fresh(self):
+        if os.name == "nt":
+            return  # POSIX stub test runs on macOS/Linux
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            repo = make_demo_web_fixture(t)
+
+            proc, mvn, calls = self._run_demo_web_fixture(repo, t)
+            self.assertEqual([], mvn, proc.stdout + proc.stderr)
+            self.assertIn("JAVA", calls, "launcher must still start the server JVM")
+            self.assertIn("skipping mvn install", proc.stdout)
+
+            # --build forces a full reactor install + classpath regeneration
+            proc, mvn, _ = self._run_demo_web_fixture(repo, t, "--build")
+            self.assertTrue(any("-DskipTests install" in c for c in mvn), mvn)
+            self.assertTrue(any("dependency:build-classpath" in c for c in mvn), mvn)
+
+            # AEGIS_FORCE_BUILD=1 env forces as well
+            make_demo_web_fixture(t, reset=True)
+            proc, mvn, _ = self._run_demo_web_fixture(repo, t, extra_env={"AEGIS_FORCE_BUILD": "1"})
+            self.assertTrue(any("-DskipTests install" in c for c in mvn), mvn)
+
+            # Missing aegis-server/cp.txt -> install + build-classpath
+            make_demo_web_fixture(t, reset=True)
+            (repo / "aegis-server" / "cp.txt").unlink()
+            proc, mvn, _ = self._run_demo_web_fixture(repo, t)
+            self.assertTrue(any("-DskipTests install" in c for c in mvn), mvn)
+            self.assertTrue(any("dependency:build-classpath" in c for c in mvn), mvn)
+
+            # Source edited after the last build -> rebuild (stale classes never demoed)
+            make_demo_web_fixture(t, reset=True)
+            now = time.time()
+            for rel in ("aegis-server/target/classes/aegis/server/ServerMain.class", "aegis-server/cp.txt"):
+                os.utime(repo / rel, (now - 60, now - 60))
+            src = repo / "aegis-server" / "src" / "main" / "java" / "X.java"
+            os.utime(src, (now - 30, now - 30))
+            proc, mvn, _ = self._run_demo_web_fixture(repo, t)
+            self.assertTrue(any("-DskipTests install" in c for c in mvn), mvn)
+
+            # ...and the post-build stamp makes the very next restart skip Maven again
+            proc, mvn, _ = self._run_demo_web_fixture(repo, t)
+            self.assertEqual([], mvn, proc.stdout + proc.stderr)
 
     def test_demo_reset_enables_only_requested_devices(self):
         spec = importlib.util.spec_from_file_location("ebsp_reset_chk", EBSP)

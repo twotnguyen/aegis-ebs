@@ -18,7 +18,7 @@ Hệ thống 4 plane: command (operator/dashboard), delivery (TCP/TLS fanout), p
 | requestId idempotency | ✅ | `alert_operations.request_id UNIQUE` + payload_hash canonical; duplicate requestId → trả alert gốc, không tạo mới |
 | ACK cross-device guard | ✅ | `MessageRouter.ack` kiểm deviceId/alertId/revision khớp deliveryId; `DeliveryRepo.recordAck` ràng buộc ownership (M1 fix) |
 | Sanitize error | ✅ | INTERNAL trả thông điệp chung, chi tiết chỉ LOG.warn (NFR-017, S-04 fix) |
-| ACK_USER userId verify | ✅ | kiểm userId tồn tại + enabled trong users (S-06 fix) |
+| ACK_USER thuộc thiết bị đã xác thực | ✅ | `MessageRouter.ack` so `payload.deviceId` với `session.deviceId()` (khác → `FORBIDDEN`), ghi ACK bằng `deviceId` phiên; `userId` trong payload **bị bỏ qua** (thiết bị lab dùng chung credential, không chứng minh được ai bấm) → chống giả mạo chéo thiết bị (S-06, khớp `PROTOCOL.md` & `SECURITY.md` §1) |
 | Read-plane RBAC | 🟡 | STATUS_SUBSCRIBE chặn EMPLOYEE/DEVICE, scope theo building/floor; WS feed là trusted-LAN read plane + cap 64 subscriber (S-05) |
 | Audit append-only | ✅ | `audit_events` ghi actor/scope/outcome/correlationId; denied publish hiển thị trong audit |
 | Timestamp fixed-width | ✅ | `Json.ts` + `Sql.TS` appendInstant(9) → so sánh expiry/ordering đúng (S-08) |

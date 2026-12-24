@@ -21,6 +21,16 @@ class OperatorAppLogicTest {
   private static final ObjectMapper MAPPER = new ObjectMapper();
 
   @Test
+  void zoneChoiceRendersNullAsExplicitWholeFloorLabelInsteadOfBlankRow() {
+    assertEquals("— Toàn tầng —", OperatorApp.ZONE_ALL_LABEL);
+    assertEquals("— Toàn tầng —", OperatorApp.formatZoneChoice(null),
+        "null zone (whole floor) must never render as an empty row in the ComboBox");
+    OperatorApp.ZoneItem z = new OperatorApp.ZoneItem(5, "floor-5", "F05-A", "Khu A — Sảnh");
+    assertEquals("F05-A · Khu A — Sảnh", OperatorApp.formatZoneChoice(z));
+    assertFalse(OperatorApp.formatZoneChoice(null).isBlank());
+  }
+
+  @Test
   void selectionIndexIsPreservedAcrossPollRefreshById() {
     List<String> refreshed = List.of("sos-new", "sos-1", "sos-2");
     assertEquals(2, OperatorApp.findIndexById(refreshed, s -> s, "sos-2"),

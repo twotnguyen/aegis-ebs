@@ -97,6 +97,8 @@ Mỗi đề xuất: **Hiện trạng → Vấn đề → Giải pháp → Lợi 
 
 ### B7. Cách ly subscriber WS chậm khỏi luồng timer chung (head-of-line blocking)
 
+> ✅ **Đã xử lý (H4):** `WsConnection.sendText` giờ chỉ `offer` vào hàng đợi bounded (`OUT_QUEUE_CAP = 256`/subscriber) và một writer virtual thread riêng (`ws-writer`) ghi socket; hàng đợi đầy → ngắt subscriber chậm thay vì chặn vòng broadcast. Phần dưới giữ lại phân tích gốc để truy vết.
+
 - **Hiện trạng:** `broadcastDelta` ghi tuần tự từng subscriber bằng `WsConnection.sendText` — ghi socket **blocking** trong `synchronized(writeLock)` (`StatusFeedService.java:233-239`, `WsConnection.java:31-55`). Chu kỳ này chạy trên `timers` gồm **2 luồng platform** dùng chung cho heartbeat sweep/broadcast, expiry, metrics flush (`AegisServer.java:84,120-125`). Socket WS không có timeout ghi (java.net.Socket không hỗ trợ write timeout).
 - **Vấn đề:** Một dashboard ngừng đọc (TCP send buffer đầy) sẽ chặn `sendText` vô hạn → chặn toàn bộ vòng broadcast → **chậm heartbeat sweep/broadcast của mọi kết nối TLS** → nguy cơ suspect hàng loạt (3×10s, `ServerConfig.java:62-63`). Đây là rủi ro ổn định hệ thống, không chỉ hiệu năng.
 - **Giải pháp:** Áp dụng đúng pattern đã có phía TLS: mỗi subscriber một hàng đợi bounded + writer virtual thread riêng (tái sử dụng `BoundedWriterQueue`); đầy → ngắt subscriber đó (chính sách slow-client tương tự `TlsGateway.java:174-181`), không ảnh hưởng người khác. Giới hạn dung lượng hàng đợi theo byte để chặn delta lớn.
@@ -233,7 +235,7 @@ Chưa kể: pass bóng (các mesh `castShadow=true` bị vẽ lại vào shadow 
 |---|---|---|---|---|
 | B1 | Hết O(N²) openLedger khi enqueue | Rất cao (publish rộng) | Thấp | Thấp (ledger semantics giữ nguyên) |
 | B2 | Index tracked theo device | Cao (reconnect storm) | Thấp | Thấp |
-| B7 | Cách ly WS subscriber chậm | Cao (ổn định hệ thống) | Trung bình | Thấp (thêm chính sách, không sửa TLS) |
+| B7 | Cách ly WS subscriber chậm — ✅ đã xử lý (H4, bounded async writer) | Cao (ổn định hệ thống) | Trung bình | Thấp (thêm chính sách, không sửa TLS) |
 | B4 | Gộp giao dịch dispatch | Cao (fanout) | Trung bình | **S-02: commit-before-offer phải giữ** |
 | B3 | Pool connection SQLite | Cao (mọi đường DB) | Trung bình | Trung bình (thread-safety connection) |
 | B9 | Hết N+1 + audit theo lô | Trung bình–cao | Trung bình | Audit an ninh vẫn đồng bộ |

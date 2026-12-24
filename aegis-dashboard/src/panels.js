@@ -16,6 +16,9 @@ import {
   buildAdminGrantPayload,
   shouldPollRollCall,
   classifyRollCallStatus,
+  ROLLCALL_POLL_MS,
+  isRollCallTerminalError,
+  resetAdminStateForAccountChange,
   zoneLabelFor,
   parseZoneCode,
 } from './logic.js';
@@ -801,7 +804,7 @@ export function createPanels(deps) {
     if (rcTimer === null) {
       rcTimer = setInterval(() => {
         opPollRollCallTick();
-      }, 2000);
+      }, ROLLCALL_POLL_MS);
     }
   }
 
@@ -824,8 +827,8 @@ export function createPanels(deps) {
       if (gen !== rcPollGen || activeTab !== 'operator') return;
       renderRollCall(st);
     } catch (err) {
-      // Stop polling immediately on terminal auth/not-found errors to avoid rate-limit storms.
-      if (err?.status === 401 || err?.status === 403 || err?.status === 404) {
+      // Stop polling immediately on auth/not-found/rate-limit (401/403/404/429) to avoid storms.
+      if (isRollCallTerminalError(err)) {
         stopRollCallPolling();
       }
     } finally {
@@ -1424,7 +1427,7 @@ export function createPanels(deps) {
       ...rows.map((row) => {
         const tr = document.createElement('tr');
         const result = String(adminPick(row, ['outcome', 'result']) ?? '').toUpperCase();
-        if (/DENIED|FAILED|FAIL|ERROR|REJECT/.test(result)) tr.className = 'admin-audit-bad';
+        if (/DENIED|FORBIDDEN|CONFLICT|FAILED|FAIL|ERROR|REJECT/.test(result)) tr.className = 'admin-audit-bad';
         for (const value of [
           adminText(adminPick(row, ['occurred_at', 'occurredAt', 'ts'])),
           adminText(adminPick(row, ['actor', 'actor_id', 'actorId'])),
@@ -1474,11 +1477,12 @@ export function createPanels(deps) {
     const el = $(id);
     if (el) el.addEventListener('input', () => {
       adminClient.invalidateToken();
-      adminState.token = null;
-      adminState.loaded = false;
-      adminState.users = [];
-      adminState.grants = [];
-      adminState.audit = [];
+      resetAdminStateForAccountChange(adminState);
+      const secret = $('admin-enroll-secret');
+      if (secret) {
+        secret.textContent = '';
+        secret.hidden = true;
+      }
     });
   }
 
