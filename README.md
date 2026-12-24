@@ -281,6 +281,7 @@ TLS self-signed + pinned truststore (không trust-all); RBAC scope kiểm ở se
 
 | File | Nội dung |
 |---|---|
+| [`docs/guides/MASTER-GUIDE-AND-DEMO.md`](docs/guides/MASTER-GUIDE-AND-DEMO.md) | **Cẩm nang Sử dụng Toàn diện (A–Z) & Kịch bản Demo Bảo vệ 12 phút** (tệp chính hợp nhất 1 cửa) |
 | `GLOSSARY.md` | **Từ điển nghiệp vụ** (domain language thống nhất cho toàn dự án) |
 | `docs/report/PRESENTATION-BRIEF.md` | **Hồ sơ thuyết trình bảo vệ** bám sát 4 câu hỏi giảng viên (Mô hình · Chức năng · Ưu điểm · Đánh giá 70%/30%) |
 | `docs/guides/DEMO-DEFENSE-2MACHINES.md` | **Kịch bản demo bảo vệ 2 máy thật + ESP32-S3** (MacBook + Laptop Windows + 4 cảnh thực tế) |

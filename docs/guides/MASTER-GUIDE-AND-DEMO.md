@@ -1,0 +1,887 @@
+# AEGIS-EBS — Cẩm nang Sử dụng Toàn diện & Kịch bản Demo Bảo vệ Chuẩn chỉnh (A–Z)
+
+> **Học phần:** CMP180 — Lập trình mạng máy tính (HUTECH) · **GVHD:** ThS. Nguyễn Văn Cẩn · **Nhóm:** AEGIS-EBS (SE 2023–2027, năm học 2025–2026)  
+> **Phiên bản đồng bộ mã nguồn:** nhánh `main` @ `f4d4011` · **Kiểm định gần nhất:** **579/579 test tự động PASS** (`verify-2026-12-24.log`)
+>
+> ⚠️ **SIMULATION / TRAINING ONLY.** AEGIS-EBS là nguyên mẫu học thuật phục vụ môn học và diễn tập (`Drill`), **không** thay thế hệ thống báo cháy, phát thanh sơ tán hay thiết bị cảnh báo an toàn sinh mạng đã được chứng nhận. Tuyệt đối không phát cảnh báo giả tới người không tham gia buổi demo.
+
+---
+
+<a id="muc-luc"></a>
+## Mục lục nhanh
+
+- [Tóm tắt 1 phút — Kiến trúc 4 mặt phẳng & Bảng 7+1 cổng](#tom-tat-1-phut)
+- [**PHẦN I — HƯỚNG DẪN CÀI ĐẶT & SỬ DỤNG TOÀN DIỆN (A–Z)**](#phan-1)
+  - [I.1. Yêu cầu môi trường & Cài đặt lần đầu (macOS · Windows · ESP32-S3)](#i-1-moi-truong)
+  - [I.2. Bảng lệnh khởi chạy chuẩn (`./run` · `.\run.cmd` · `run.cmd`)](#i-2-lenh-khoi-chay)
+  - [I.3. Tài khoản demo, Phân quyền RBAC (5 `Role`), 9 mẫu SOP & 40 phòng thật](#i-3-tai-khoan-sop-40-phong)
+  - [I.4. Hướng dẫn sử dụng chi tiết 4 Giao diện + CLI / API](#i-4-giao-dien-api)
+    - [I.4.1. Web 3D Digital Twin & Command Center (`http://localhost:5173`)](#i-4-1-web-3d)
+    - [I.4.2. Desktop JavaFX `OperatorApp` (Trung tâm Chỉ huy)](#i-4-2-operator-app)
+    - [I.4.3. Desktop JavaFX `ClientApp` (Workstation Client)](#i-4-3-client-app)
+    - [I.4.4. Phần cứng ESP32-S3 Zone Beacon (`DEV-A-F05-A-02`)](#i-4-4-esp32)
+    - [I.4.5. Chuẩn mở CAP 1.2, Prometheus, Java Bridge `:9445`, RMI `:9446` & CLI / Kiểm thử](#i-4-5-chuan-mo-cli)
+  - [I.5. Bảng xử lý sự cố thực chiến (Troubleshooting)](#i-5-troubleshooting)
+- [**PHẦN II — KỊCH BẢN THUYẾT TRÌNH & DEMO BẢO VỆ 12,0 PHÚT (2 MÁY + ESP32-S3)**](#phan-2)
+  - [II.1. Bám sát 4 câu hỏi bắt buộc của giảng viên & Thang điểm 70% / 30%](#ii-1-rubric-4-cau-hoi)
+  - [II.2. Checklist chuẩn bị trước giờ G (`T-24h` · `T-30p` · `T-5p`)](#ii-2-checklist-gio-g)
+  - [II.3. Phân vai 4 thành viên (`TV1–TV4`) & Timeline từng phút `00:00 → 12:00`](#ii-3-phan-vai-timeline)
+    - [Giai đoạn 1 (`00:00–05:30`): 10 Slide trọng tâm & 6 Slide Phụ lục Q&A](#ii-3-1-slides)
+    - [Giai đoạn 2 (`05:30–11:30`): Demo sống 3 Khối (6,0 phút)](#ii-3-2-demo-song)
+    - [Giai đoạn 3 (`11:30–12:00`): Slide 17 Kết luận & Đóng sạch phiên](#ii-3-3-ket-luan)
+  - [II.4. 3 Phương án Dự phòng 15 giây (Fallback Drills)](#ii-4-du-phong-15s)
+  - [II.5. Cẩm nang Phản biện Nhanh (Top 12 câu hỏi khó) & Bảng số liệu thật cần nhớ](#ii-5-phan-bien-so-lieu)
+- [**PHỤ LỤC — TỪ ĐIỂN THUẬT NGỮ, 37 `MessageType`, 26 BẢNG SQLITE & 4 CƠ CHẾ LÕI**](#phu-luc)
+  - [Phụ lục A. 26 thuật ngữ nghiệp vụ chuẩn (`GLOSSARY.md`)](#phu-luc-a-glossary)
+  - [Phụ lục B. 37 `MessageType` EBSP/2.0 & 26 bảng SQLite + 2 trigger](#phu-luc-b-protocol-db)
+  - [Phụ lục C. Tóm tắt kỹ thuật 4 cơ chế cốt lõi](#phu-luc-c-co-che-loi)
+
+---
+
+<a id="tom-tat-1-phut"></a>
+## Tóm tắt 1 phút — Kiến trúc 4 mặt phẳng & Bảng 7+1 cổng
+
+**AEGIS-EBS** là hệ thống phát thông báo khẩn cấp và điều hành an toàn cho tòa nhà văn phòng (`Building` **AEGIS Tower A**, 10 `Floor` × 4 `Zone` = **40 phòng thật**), xây dựng theo kiến trúc **Client–Server Modular Monolith 100% Java 24 end-to-end** trên giao thức tự thiết kế **EBSP/2.0** (khung `uint32 BE length` + JSON UTF-8 chặt `≤ 64 KiB` chạy qua một cổng **TLS `:9443`** duy nhất, không phụ thuộc MQTT broker hay cloud push).
+
+```mermaid
+flowchart LR
+  subgraph CMD["1. Command Plane (Điều hành & Quản trị)"]
+    OPAPP["JavaFX OperatorApp (TLS :9443)"]
+    OPCLI["OperatorCli (TLS :9443)"]
+    WEB["Web 3D Digital Twin (:5173)"]
+    BR["Java WebBridgeServer (127.0.0.1:9445)"]
+    WEB -->|"HTTP JSON + CORS"| BR
+  end
+
+  subgraph CORE["2. Core Server & Persistence Plane"]
+    SRV["AegisServer (Java 24 · TLS :9443)"]
+    DB[("SQLite WAL · 26 bảng + 2 trigger")]
+    SRV <-->|"Outbox + Audit + Recovery"| DB
+  end
+
+  subgraph DEL["3. Delivery Plane (Đầu nhận 2 chiều)"]
+    CL["JavaFX Workstation Client (ClientApp)"]
+    ESP["ESP32-S3 Zone Beacon (LAN Offline)"]
+    SIM["JavaFleetManager / Simulator (20-150+)"]
+  end
+
+  subgraph OBS["4. Discovery & Observability Plane"]
+    DISC["UDP Discovery (:9999 · Bài 7)"]
+    MCAST["Scoped Multicast Ed25519 (239.10.10.10:9998 · Bài 8)"]
+    WS["WebSocket status/1 (:9444)"]
+    RMI["Java RMI EbsStats (:9446 · JEP 290 · Bài 9)"]
+    CAP["HTTP CAP 1.2 & Prometheus (:9447)"]
+  end
+
+  OPAPP -->|"EBSP/2.0 TLS"| SRV
+  OPCLI -->|"EBSP/2.0 TLS"| SRV
+  BR -->|"Loopback TLS pinned"| SRV
+  SRV <-->|"ALERT_PUSH / ACK 2 tầng / SYNC / SOS"| CL
+  SRV <-->|"TLS pinned + SERVER_HELLO UTC"| ESP
+  SRV <-->|"Virtual Threads TLS"| SIM
+  SRV --- OBS
+  WS -->|"Snapshot / Delta 500ms"| WEB
+```
+
+### Bảng 7 cổng `aegis-server` + 1 cổng Web Dashboard Vite
+
+| Cổng | Cờ CLI / Biến môi trường | Bind mặc định | Giao thức | Thành phần & Chức năng chính |
+|---:|---|---|---|---|
+| **`9443`** | `--tls-port` / `AEGIS_TLS_PORT` | `*` (`0.0.0.0`, tùy chọn `tlsBindHost`) | TCP + TLS (EBSP/2.0, server-auth) | **`TlsGateway` → `MessageRouter`:** Kênh chân lý duy nhất (auth, publish/update/cancel/status, fanout, ACK 2 tầng, retry `3s/6s/12s` tối đa 3 lần, `SYNC`, heartbeat `10s`/3 misses, `DEVICE_SOS`, `TEMPLATE_LIST`, `STATUS_SUBSCRIBE`, `ADMIN_*`; cap `512` kết nối, pre-auth TTL `10s`, writer queue `256`, rate-limit `10 token / 3s` theo IP) |
+| **`9444`** | `--ws-port` / `AEGIS_WS_PORT` | `127.0.0.1` (`*` nếu `--lan-status`) | Plain WebSocket RFC 6455 (`ws://localhost:9444/`, `status/1`) | **`StatusFeedServer` → `StatusFeedService`:** Luồng chỉ đọc không cần đăng nhập cho Dashboard 3D; đẩy `STATUS_SNAPSHOT` ngay khi nối và `STATUS_DELTA` mỗi `500 ms` khi có thay đổi; nhận lệnh `"resync"`; cap `64` subscriber (`503`), header tối đa `64 dòng / 16 KiB` (`431`) |
+| **`9445`** | `--bridge-port` / `WEB_BRIDGE_PORT` (`--no-bridge`) | `127.0.0.1` (chỉ loopback) | HTTP/1.1 + JSON (CORS allowlist `:5173`, body `≤ 64 KiB`) | **`WebBridgeServer`:** Cầu nối HTTP **100% Java** cho Web Dashboard → chuyển tiếp mọi lệnh qua `LoopbackEbspClient` TLS ghim chứng chỉ vào `127.0.0.1:9443` + quản lý `JavaFleetManager` (không cần tiến trình Python khi chạy `./run`) |
+| **`9446`** | `--rmi-port` (`--no-rmi`) | `127.0.0.1` (chỉ loopback) | Java RMI (`rmi://127.0.0.1:9446/EbsStats`) | **`EbsStatsServer` (Bài 9):** Dịch vụ chỉ đọc (`overview`, `activeAlerts`, `recentAudit`) dùng chung 1 cổng registry+stub, gắn **JEP 290 `ObjectInputFilter` cả phía server lẫn client** |
+| **`9447`** | `--http-port` (`--no-http`) | `127.0.0.1` (`*` nếu `--lan-status`) | HTTP/1.1 (`GET`/`HEAD`) | **`HttpApiServer`:** Chuẩn mở OASIS CAP 1.2 (`/cap/active`, `/cap/{alertId}.xml`), giám sát Prometheus (`/metrics`), kiểm tra sống (`/healthz`) |
+| **`9998`** | `--multicast-group 239.10.10.10 --multicast-port 9998 --multicast-if` (`--no-multicast`) | Multicast `239.10.10.10:9998` (`TTL=1`, `loop=true`) | UDP JSON datagram `ALERT_HINT` (ký Ed25519) | **`MulticastHintPublisher` (Bài 8):** Phát **Advisory Hint** kèm phạm vi `floorNumber`/`zoneCode` ký Ed25519 đánh thức `Device` trong LAN gọi `SYNC_REQUEST` qua TLS |
+| **`9999`** | `--discovery-port` / `--advertise-host` (`--no-discovery`) | `*` (UDP `:9999`) | UDP JSON `DISCOVER_EBS` | **`DiscoveryServer` (Bài 7):** Quảng bá IPv4 LAN (`detectLanAddress()`, tự loại bỏ `loopback`/`utun`/Tailscale/`bridge`/`vmnet`/`docker`) + `tlsPort` cho chế độ `--host auto` |
+| **`5173`** | `AEGIS_DASH_PORT` (`demo-web.sh`) | `127.0.0.1` (`--strictPort`) | HTTP (Vite dev server) | **Web 3D Digital Twin & Command Center** (`http://localhost:5173`) |
+
+---
+
+<a id="phan-1"></a>
+# PHẦN I — HƯỚNG DẪN CÀI ĐẶT & SỬ DỤNG TOÀN DIỆN (A–Z)
+
+<a id="i-1-moi-truong"></a>
+## I.1. Yêu cầu môi trường & Cài đặt lần đầu
+
+### Yêu cầu công cụ theo hệ điều hành
+
+| Môi trường | Thành phần bắt buộc | Ghi chú kiểm chứng |
+|---|---|---|
+| **macOS** (Apple Silicon / Intel — Máy 1 Server + 3D Twin) | **JDK 24+** (Temurin 24 khuyến nghị; Homebrew Maven kéo JDK 27 nhưng `maven.compiler.release=24` biên dịch chuẩn), **Maven 3.9+** (máy đo: `3.10.1`), **Node.js 26 + npm**, **`sqlite3`** (có sẵn), **`python3`** (chỉ dùng cho script tiện ích `./run demo reset\|revoke\|audit` và thí nghiệm), **`git`** | `brew install maven node` (hoặc `brew install --cask temurin@24`) |
+| **Windows 10 / 11** (Máy 2 `OperatorApp` + `ClientApp`) | **JDK 24** (Temurin), **Maven 3.9+**, **Git for Windows (Git Bash)**; *Node.js 26* chỉ cần nếu muốn chạy Web Dashboard trực tiếp trên Windows | `run.cmd` tự chạy `chcp 65001` và tìm Git Bash tại `%ProgramFiles%\Git\bin\bash.exe`, `usr\bin\bash.exe`, `ProgramFiles(x86)`, `%LOCALAPPDATA%\Programs\Git\bin\bash.exe`, rồi `where bash` (loại bỏ `\System32\bash.exe` của WSL) |
+| **ESP32-S3** (chỉ cần khi nạp firmware) | **Python 3** + **PlatformIO** (`python -m pip install platformio`), driver USB-Serial **CH343** cho cổng nhãn **COM** | Nạp qua `pio run -e zone-beacon -t upload` (921600 baud), log Serial 115200 baud |
+
+> 📌 **2 nguyên tắc sống còn trước khi bắt đầu:**
+> 1. **Đặt thư mục repo ở đường dẫn KHÔNG có dấu cách và KHÔNG có dấu tiếng Việt** (ví dụ `C:\code\aegis-ebs` trên Windows, `~/Documents/CODE/aegis-ebs` trên macOS). Đường dẫn có dấu cách rất dễ làm gãy tách chuỗi classpath trên Git Bash/Windows hoặc PlatformIO.
+> 2. **Đồng bộ chứng chỉ TLS khi chạy 2 máy:** Chạy `./run` (hoặc `bash scripts/gen-server-cert.sh`) trên Máy 1 (MacBook) để sinh bộ chứng chỉ trong `certs/`, sau đó **chép duy nhất tệp công khai `certs/aegis-truststore.p12`** (mật khẩu mặc định `aegis-demo`) sang đúng đường dẫn `certs/aegis-truststore.p12` trên Máy 2 (Windows). **Không** chép khóa riêng `certs/aegis-server.p12`, và **không bao giờ commit** `certs/`, `firmware/zone-beacon/include/{secrets.h,server_cert.h}` hay `*.db*`.
+
+### Quy trình cài đặt lần đầu (< 30 phút — NFR-015)
+
+Kiểm tra nhanh công cụ:
+```bash
+java -version      # >= 24
+mvn -version       # >= 3.9
+node --version     # v26.x (trên máy chạy Dashboard)
+sqlite3 --version  # trên máy chạy Server
+```
+
+Biên dịch toàn bộ 7 module Java + 43 test Web Dashboard + tạo CSDL và chứng chỉ lab (chạy từ gốc repo `aegis-ebs/`):
+```bash
+# 1. Build và chạy toàn bộ 511 test Java (76 surefire XML, headless)
+mvn -B -ntp verify
+# (Hoặc build nhanh bỏ qua test: bash scripts/dev.sh)
+
+# 2. Cài đặt, chạy 43 test và build Web Dashboard 3D
+cd aegis-dashboard && npm ci && npm test && npm run build && cd ..
+
+# 3. Khởi tạo SQLite 26 bảng và chứng chỉ TLS tự ký (LAB ONLY, mật khẩu aegis-demo)
+bash scripts/initdb.sh
+bash scripts/gen-server-cert.sh
+```
+
+Trên **Laptop Windows (Máy 2)** chỉ cần build trước module client một lần khi còn Internet (để đi bảo vệ offline hoàn toàn):
+```powershell
+mvn -q -pl aegis-client -am -DskipTests install
+```
+
+> ⚠️ **Không trộn 2 chế độ CSDL trên cùng một tệp `aegis.db`:**
+> - **Chế độ demo thật (khuyến nghị):** chỉ chạy `bash scripts/initdb.sh` (hoặc để `./run` tự chạy) rồi khởi động server — `ServerStore.seedWorld()` tự nạp tòa nhà `AEGIS-BLD-A`, 40 phòng, **480 thiết bị** và hash Argon2id thật. **Tuyệt đối không** nạp `aegis-persistence/src/main/resources/db/seed_demo.sql` vào `aegis.db` dùng chạy server, vì `seedWorld()` sẽ bỏ qua nếu `AEGIS-BLD-A` đã tồn tại và các chuỗi hash `PLACEHOLDER` trong `seed_demo.sql` sẽ chặn toàn bộ đăng nhập.
+> - **Chế độ xem ERD/SQL offline:** nạp `seed_demo.sql` vào một tệp riêng (`bash scripts/initdb.sh demo.db && sqlite3 demo.db < aegis-persistence/src/main/resources/db/seed_demo.sql`).
+
+---
+
+<a id="i-2-lenh-khoi-chay"></a>
+## I.2. Bảng lệnh khởi chạy chuẩn (`./run` · `.\run.cmd` · `run.cmd`)
+
+Mọi tác vụ vận hành đều đi qua **1 điểm vào duy nhất** ở thư mục gốc repo:
+- **macOS / Linux / Git Bash:** `./run ...`
+- **Windows PowerShell:** `.\run.cmd ...` *(bắt buộc có `.\` phía trước trong PowerShell!)*
+- **Windows Command Prompt (CMD):** `run.cmd ...`
+
+### 6 subcommand chính thức
+
+| # | Mục đích | macOS / Linux | Windows PowerShell | Windows CMD | Ghi chú & Đối số mặc định |
+|---|---|---|---|---|---|
+| **1** | **Khởi động Server + Java Bridge `:9445` + 3D Twin `:5173`** | `./run [--build]` | `.\run.cmd [--build]` | `run.cmd [--build]` | Tự tạo `aegis.db`, `certs/`, chạy `ServerMain` + `npm run dev`. Log lưu tại `docs/evidence/demo-web/{server,dashboard}.log`. Nhấn `Ctrl+C` để dừng cả cụm. |
+| **2** | **Mở Workstation Client JavaFX (`ClientApp`)** | `./run client [--no-build\|--build] [DEV] [HOST\|auto] [PORT] [TS] [PASS] [INBOX]` | `.\run.cmd client DEV-A-F05-B-01 auto` | `run.cmd client DEV-A-F05-B-01 auto` | Mặc định: `DEV-A-F05-A-01`, `127.0.0.1`, `9443`, `certs/aegis-truststore.p12`, `aegis-demo`, `client-inbox-<DEV>.db`. |
+| **3** | **Mở Desktop Operator & Admin Console (`OperatorApp`)** | `./run operator-ui [--no-build\|--build] [HOST\|auto] [PORT] [TS] [PASS] [USER]` | `.\run.cmd operator-ui auto` | `run.cmd operator-ui auto` | Mặc định: `127.0.0.1`, `9443`, `certs/aegis-truststore.p12`, `aegis-demo`, `admin`. 100% Java qua TLS `:9443`. |
+| **4** | **Phát / Hủy / Tra cứu cảnh báo dòng lệnh (`OperatorCli`)** | `./run operator <publish\|cancel\|status> ...` | `.\run.cmd operator publish ...` | `run.cmd operator publish ...` | Bỏ `--zone` = toàn tầng; bỏ cả `--floor` = toàn tòa; có `--zone` bắt buộc kèm `--floor`. Hỗ trợ `--request-id` chống phát trùng. |
+| **5** | **Tiện ích kịch bản Demo (`reset` · `revoke` · `audit`)** | `./run demo <reset [DEV...]\|revoke\|audit ID>` | `.\run.cmd demo reset ...` | `run.cmd demo reset ...` | Gọi `python3 scripts/demo_core.py`: `reset` đòi cổng `9443` trống, sao lưu `aegis.db.bak-*`, seed mới và chỉ bật các thiết bị truyền vào (mặc định `F05-A-01`, `F05-A-02`, `F05-B-01`), đồng thời xóa `client-inbox-*.db*` ở gốc repo; `revoke` thử khóa `secops` giữa phiên; `audit <ALERT_ID>` in nhật ký liên quan. |
+| **6** | **Truy vấn thống kê Java RMI Bài 9 (`RmiStatsMain`)** | `./run rmi [--port 9446] [--audit 10]` | `.\run.cmd rmi` | `run.cmd rmi` | Yêu cầu `./run` đang chạy (đã sinh `aegis-server/cp.txt`). In `overview()`, `activeAlerts()`, `recentAudit()`. |
+
+### Cờ build, Biến môi trường & Cơ chế tự bỏ qua `mvn install`
+
+| Cờ / Biến môi trường | Áp dụng cho | Giá trị mặc định & Tác dụng |
+|---|---|---|
+| `--build` | `./run`, `client`, `operator-ui` | Ép biên dịch lại Maven (`AEGIS_FORCE_BUILD=1`, ở 2 lệnh JavaFX cũng ghi đè `--no-build`). |
+| `--no-build` | `client`, `operator-ui` | Bỏ qua hoàn toàn Maven (`AEGIS_NO_BUILD=1`); yêu cầu `target/classes` và `aegis-client/cp.txt` đã hợp lệ sẵn (nếu thiếu sẽ thoát mã lỗi `1`). |
+| `MAVEN_ARGS=-o` | Mọi lệnh có Maven | Cờ chuẩn của Apache Maven 3.9+ để build **100% offline** không nối Internet (ví dụ `MAVEN_ARGS=-o ./run`). |
+| `AEGIS_PASSWORD` | `./run operator ...` | Truyền mật khẩu Operator không cần gõ tay (nếu bỏ trống sẽ hỏi trên TTY; không có TTY sẽ thoát mã `2`). |
+| `DEVICE_SECRET` | `./run client ...` | Secret xác thực thiết bị (mặc định `device-demo-secret`; đổi biến này khi chạy với thiết bị mới đăng ký qua `Device Enrollment`). |
+| `USER_ID` | `./run client ...` | UUID người dùng gắn vào `ACK_USER`. Script **chỉ tự tra** `users.username='employee'` trong `aegis.db` khi `SERVER_HOST` là `127.0.0.1` hoặc `localhost`; khi nối server máy khác sẽ để trống để tránh gửi nhầm UUID từ DB cục bộ máy khác. |
+| `AEGIS_DB` | `./run demo ...` | Đường dẫn tệp SQLite (mặc định `aegis.db`). |
+| `AEGIS_TLS_PORT` / `AEGIS_WS_PORT` / `WEB_BRIDGE_PORT` / `AEGIS_DASH_PORT` / `WEB_BRIDGE_ORIGINS` | `./run` | Ghi đè các cổng mặc định `9443`, `9444`, `9445`, `5173` và danh sách CORS origin (`http://localhost:5173,http://127.0.0.1:5173`). |
+
+**Cơ chế tự bỏ qua `mvn install` khi `cp.txt` còn mới (giúp mở app demo tức thì trong 2 giây):**
+- **Với `./run` (`scripts/demo-web.sh`):** Bỏ qua `mvn -q -DskipTests install` và bước sinh classpath khi đồng thời thỏa: `ServerMain.class` và `target/classes` của đủ 5 module (`protocol`, `core`, `persistence`, `network-lab`, `server`) tồn tại; mốc thời gian mới hơn giữa `ServerMain.class` và `aegis-server/target/.demo-web-build.stamp` mới hơn mọi `pom.xml`/`src/main`; và `aegis-server/cp.txt` hợp lệ (tệp đầu tiên trong classpath tồn tại trên đĩa và `cp.txt` mới hơn mọi `pom.xml`).
+- **Với `./run operator-ui` và `./run client`:** Kiểm tra `OperatorApp.class`/`ClientApp.class`, `target/classes` của `protocol`/`core`/`network-lab`, mã nguồn không mới hơn, và `aegis-client/cp.txt` tồn tại, entry đầu hợp lệ và **có chứa JAR `*javafx*`**. Nếu class còn mới mà chỉ thiếu/cũ `cp.txt`, script chỉ refresh `cp.txt` (`-Dmdep.includeScope=runtime`) chứ không chạy lại `mvn install`. Khi khởi chạy trên Windows/Git Bash, script tự đổi dấu ngăn cách classpath thành `;`, chuyển đường dẫn bằng `cygpath -m`, tách các JAR `*javafx*` sang `--module-path` (`--add-modules javafx.controls,javafx.graphics`) và chạy thẳng `java` để tránh khóa file JAR trên Windows.
+
+---
+
+<a id="i-3-tai-khoan-sop-40-phong"></a>
+## I.3. Tài khoản demo, Phân quyền RBAC (5 `Role`), 9 mẫu SOP & 40 phòng thật
+
+### 1. Tài khoản demo, Thiết bị mặc định & Truststore (Tòa nhà `AEGIS-BLD-A` — `AEGIS Tower A`)
+
+Tất cả mật khẩu người dùng và thiết bị trong chế độ demo thật đều được băm bằng **Argon2id** (`iter=2, mem=16384 KiB, p=1`). Mật khẩu keystore `certs/aegis-server.p12` và truststore `certs/aegis-truststore.p12` dùng chung là **`aegis-demo`** (chỉ dùng trong lab).
+
+| Tài khoản / Danh tính | Mật khẩu demo | `Role` (5 vai trò) | `Scoped Grant` mặc định | Quyền hạn được phép & Giới hạn bị chặn |
+|---|---|---|---|---|
+| **`admin`** | `admin-demo-secret` | `SYSTEM_ADMIN` | Không cần hàng `role_grants` | Toàn quyền publish/update/cancel/status mọi tòa/tầng/zone, `STATUS_SUBSCRIBE` toàn tòa, toàn bộ lệnh quản trị `ADMIN_*` (duyệt/thu hồi grant, `Device Enrollment`, khóa/mở user & device, xem `Audit Trail`). Không được tự khóa chính mình. |
+| **`secops`** | `secops-demo-secret` | `SECURITY_OPERATOR` | `PUBLISH` cấp **toàn tòa** (`building_id='AEGIS-BLD-A'`, `floor_id=NULL`) | Publish/update/cancel/status, quản lý `Incident` và `STATUS_SUBSCRIBE` trên cả 10 tầng. Mọi lệnh `ADMIN_*` bị trả **`FORBIDDEN`**. |
+| **`floor7`** | `floor7-demo-secret` | `FLOOR_MANAGER` | `PUBLISH` cấp **Tầng 7** (`floor_id=<UUID Tầng 7>`) | Chỉ được publish/update/cancel/status trên **Tầng 7** (`F07-A..D`). `STATUS_SUBSCRIBE` tự động lọc chỉ thấy Tầng 7, cảnh báo toàn tòa/Tầng 7 và `SOS Report` của Tầng 7. Phát sang Tầng 5, phát toàn tòa, tạo `Incident` hoặc gọi `ADMIN_*` đều bị trả **`FORBIDDEN`**. |
+| `employee` *(âm tính)* | `employee-demo-secret` | `EMPLOYEE` | Không có grant | Bị **`FORBIDDEN`** ở mọi lệnh publish/incident/`STATUS_SUBSCRIBE`/fleet. Dùng làm tài khoản kiểm chứng RBAC âm tính và gắn `USER_ID` khi chạy `ClientApp` cục bộ. |
+| `DEV-A-F01-A-01` .. `DEV-A-F10-D-12` | `device-demo-secret` | `DEVICE` | Định danh theo tầng & zone trong bảng `devices` / `zone_devices` | 10 tầng × 4 zone × 12 thiết bị = **480 thiết bị** seed mặc định. Được nhận `ALERT_PUSH`/`CANCEL_PUSH`, gửi `ACK_RECEIVED`, `ACK_USER`, `ACK_CANCEL`, `SYNC_REQUEST`, `HEARTBEAT`, `DEVICE_SOS`. `JavaFleetManager` luôn bảo lưu (`RESERVED_REAL_DEVICES`) 3 mã thật Tầng 5: **`DEV-A-F05-A-01`**, **`DEV-A-F05-A-02`**, **`DEV-A-F05-B-01`** để đội giả lập không bao giờ chiếm chỗ thiết bị thật. |
+
+> 💡 **Kiểm quyền trên từng lệnh:** Mọi lệnh sau đăng nhập đều đi qua `ScopedRBAC` và `MessageRouter.revoked()` (kiểm tra lại `users.enabled` trong DB) — bảo vệ kể cả khi tài khoản bị khóa qua `ADMIN_USER_TOGGLE` (cắt socket ngay `3,5 ms`) hoặc bị tắt trực tiếp trong SQLite (`./run demo revoke`).
+
+---
+
+### 2. Bảng đầy đủ 9 mẫu `SOP Template` song ngữ VI / EN (`ServerStore.SOP_SEEDS`)
+
+| # | Mã SOP | Category | `Priority Tier` | Tiêu đề tiếng Việt (nguyên văn) | Tiêu đề tiếng Anh (nguyên văn) | Tóm tắt chỉ dẫn hành động |
+|---:|---|---|---|---|---|---|
+| 1 | `FIRE_EVAC` | `FIRE` | **`CRITICAL`** | `CẢNH BÁO CHÁY — SƠ TÁN KHẨN CẤP` | `FIRE EMERGENCY — EVACUATE IMMEDIATELY` | Khói/cháy; sơ tán ngay qua cầu thang bộ gần nhất, KHÔNG dùng thang máy, bấm XÁC NHẬN AN TOÀN khi rời phòng. (MÔ PHỎNG) |
+| 2 | `HAZMAT_LEAK` | `GAS_LEAK` | **`EMERGENCY`** | `KHẨN CẤP — RÒ RỈ KHÍ / HÓA CHẤT` | `EMERGENCY — GAS / CHEMICAL LEAK` | Đóng kín cửa phòng, tắt nguồn lửa/điện không cần thiết, che mũi miệng, di chuyển theo hướng dẫn an ninh. (MÔ PHỎNG) |
+| 3 | `SECURITY_LOCKDOWN` | `SECURITY` | **`EMERGENCY`** | `CẢNH BÁO AN NINH — HẠN CHẾ DI CHUYỂN` | `SECURITY ALERT — SHELTER IN PLACE` | Sự cố an ninh; ở yên tại phòng làm việc, khóa cửa trong, chờ hướng dẫn từ bộ phận An ninh. (MÔ PHỎNG) |
+| 4 | `MEDICAL_HELP` | `MEDICAL` | **`EMERGENCY`** | `HỖ TRỢ Y TẾ KHẨN CẤP` | `MEDICAL EMERGENCY RESPONSE` | Sự cố y tế cần hỗ trợ ngay; giữ thông thoáng hành lang và thang máy phục vụ đội sơ cứu. (MÔ PHỎNG) |
+| 5 | `POWER_OUTAGE` | `POWER_OUTAGE` | **`WARNING`** | `CẢNH BÁO CÚP ĐIỆN ĐỘT XUẤT` | `WARNING — UNEXPECTED POWER OUTAGE` | Sự cố nguồn điện, chuyển sang UPS; lưu công việc, không dùng thang máy, bấm xác nhận đã nhận tin. (MÔ PHỎNG) |
+| 6 | `NET_OUTAGE` | `NETWORK_OUTAGE` | **`WARNING`** | `CẢNH BÁO GIÁN ĐOẠN MẠNG / INTERNET` | `WARNING — NETWORK / INTERNET DISRUPTION` | Gián đoạn mạng/Internet khu vực, IT đang xử lý; lưu tài liệu cục bộ và xác nhận đã nắm thông tin. (MÔ PHỎNG) |
+| 7 | `WATER_LEAK` | `WATER_LEAK` | **`WARNING`** | `CẢNH BÁO RÒ RỈ NƯỚC KHU KỸ THUẬT` | `WARNING — WATER LEAK DETECTED` | Rò rỉ nước hành lang/vệ sinh; tránh ổ điện thấp, di chuyển thiết bị khỏi sàn và xác nhận đã nhận thông báo. (MÔ PHỎNG) |
+| 8 | `PLANNED_MAINT` | `MAINTENANCE` | **`INFO`** | `THÔNG BÁO BẢO TRÌ ĐIỆN / MẠNG ĐỊNH KỲ` | `INFO — SCHEDULED POWER / NETWORK MAINTENANCE` | Bảo trì hạ tầng điện/mạng định kỳ trong khung giờ thông báo; chủ động lưu dữ liệu và bấm Xác nhận đã đọc. (MÔ PHỎNG) |
+| 9 | `ALL_CLEAR` | `ALL_CLEAR` | **`INFO`** | `ĐÃ AN TOÀN — Hủy cảnh báo` *(rút gọn vừa màn TFT ESP32-S3; nút All-Clear trên JavaFX `OperatorSession.allClear()` dùng tiêu đề đầy đủ cũ `ĐÃ AN TOÀN (ALL-CLEAR) — SỰ CỐ ĐÃ ĐƯỢC KHẮC PHỤC`)* | `ALL CLEAR — INCIDENT RESOLVED` | Tình huống khẩn cấp trước đó đã xử lý an toàn; nhân viên quay lại vị trí làm việc bình thường. (MÔ PHỎNG) |
+
+---
+
+### 3. Danh mục 40 phòng thật (`F01-A` .. `F10-D`, khớp 1:1 Server & Web 3D)
+
+> 📌 **Tầng 5** (hiện trường chính với ESP32-S3 `F05-A` & Windows `ClientApp` `F05-B`) và **Tầng 7** (phạm vi kiểm thử RBAC của tài khoản `floor7`) được **in đậm** bên dưới để tra cứu tức thì khi bảo vệ.
+
+| Tầng | Khu A (`*-A`) | Khu B (`*-B`) | Khu C (`*-C`) | Khu D (`*-D`) |
+|---|---|---|---|---|
+| **Tầng 1** | `F01-A` Sảnh lễ tân & Cửa chính | `F01-B` Phòng trực An ninh | `F01-C` Phòng Kỹ thuật điện & UPS | `F01-D` Khu thang máy & Hầm xe |
+| **Tầng 2** | `F02-A` Khu Dịch vụ khách hàng | `F02-B` Phòng Hành chính & Pháp lý | `F02-C` Phòng họp lớn 2C | `F02-D` Khu tiếp khách & Thang bộ B |
+| **Tầng 3** | `F03-A` Phòng Kế toán & Tài chính | `F03-B` Phòng Nhân sự (HR) | `F03-C` Phòng lưu trữ hồ sơ | `F03-D` Khu Pantry tầng 3 |
+| **Tầng 4** | `F04-A` Phòng Marketing & Truyền thông | `F04-B` Phòng Thiết kế sáng tạo | `F04-C` Studio & Phòng họp 4C | `F04-D` Khu nghỉ giải lao tầng 4 |
+| **Tầng 5 *(Demo chính)*** | **`F05-A` Phòng Kỹ thuật & Hành lang A** *(ESP32 `DEV-A-F05-A-02`)* | **`F05-B` Văn phòng Kinh doanh** *(Windows `DEV-A-F05-B-01`)* | **`F05-C` Phòng họp 5C** *(Enroll `DEV-A-F05-C-99`)* | **`F05-D` Khu Pantry & Thang bộ B** |
+| **Tầng 6** | `F06-A` Phòng Phát triển Phần mềm A | `F06-B` Phòng Kiểm thử (QA/QC) | `F06-C` Phòng Lab Thiết bị IoT | `F06-D` Khu sinh hoạt chung tầng 6 |
+| **Tầng 7 *(Demo RBAC `floor7`)*** | **`F07-A` Phòng Vận hành Hệ thống (IT Ops)** | **`F07-B` Phòng An ninh mạng (SOC)** | **`F07-C` Phòng họp kỹ thuật 7C** | **`F07-D` Khu hành lang & Thang bộ B** |
+| **Tầng 8** | `F08-A` Khối Nghiên cứu & Phát triển (R&D) | `F08-B` Phòng Phân tích Dữ liệu | `F08-C` Phòng Đào tạo nội bộ | `F08-D` Khu Pantry tầng 8 |
+| **Tầng 9** | `F09-A` Hội trường lớn tầng 9 | `F09-B` Phòng Hội thảo & Tiếp đón | `F09-C` Phòng Điều khiển Âm thanh | `F09-D` Sảnh chờ & Lối thoát hiểm B |
+| **Tầng 10** | `F10-A` Văn phòng Ban Giám đốc | `F10-B` Phòng họp Hội đồng | `F10-C` Trung tâm Dữ liệu (Server Room) | `F10-D` Lối lên sân thượng & Kỹ thuật |
+
+---
+
+<a id="i-4-giao-dien-api"></a>
+## I.4. Hướng dẫn sử dụng chi tiết 4 Giao diện + CLI / API
+
+<a id="i-4-1-web-3d"></a>
+### I.4.1. Web 3D Digital Twin & Command Center (`http://localhost:5173`)
+
+Giao diện web tự động kết nối `ws://localhost:9444/` (nếu chưa có server sẽ chuyển sang `NGUỒN MÔ PHỎNG` / `MOCK FEED`) và gọi Java Web Bridge mặc định tại `http://localhost:9445` (có thể ghi đè qua `?bridge=http://...`).
+
+#### Thanh điều hướng 7 tab, phím tắt & đổi ngôn ngữ
+
+| Phím tắt | Nhãn Tiếng Việt | Nhãn Tiếng Anh | Chức năng chính |
+|---:|---|---|---|
+| `1` | **`Twin`** | `Twin` | Mô hình tòa nhà 3D 10 tầng × 4 zone (241k tam giác), tooltip 40 phòng, click phòng chọn đích, bảng SOS, Metrics & Active Alerts |
+| `2` | **`Sự cố`** | `Incidents` | Phát lại dòng thời gian sự cố (`PHÁT LẠI` / `REPLAY`) trực tiếp trên 3D (`⏮ ⏪ ▶/⏸ ⏩`, tốc độ `1×`/`2×`/`4×`, thanh kéo `rp-scrub`, `Tải sự cố demo` `INC-DEMO-001`, `Xóa`, `Xuất JSON`/`CSV`) |
+| `3` | **`Chaos`** | `Chaos` | **Chế độ mô phỏng giao diện (UI Mock)** — xem cảnh báo bên dưới |
+| `4` | **`Báo cáo`** | `Reports` | Thống kê tổng hợp và xuất báo cáo sự cố |
+| `5` | **`Phễu`** | `Funnel` | Phễu giao nhận per-alert theo số liệu thật từ `status/1 activeAlerts[]` (5 thanh + 5 chip tỷ lệ + `Xuất CSV`/`Xuất JSON`) |
+| `6` | **`Vận hành`** | `Operator` | Trung tâm phát lệnh Web (9 mẫu SOP, Fleet, Publish/Update/All-Clear/Cancel, Retry demo, Live Safety Roll-Call tự cập nhật mỗi 5s) |
+| `7` | **`Quản trị`** | `Admin` | Bảng điều khiển `SYSTEM_ADMIN`: tổng quan, khóa/mở user, cấp/thu hồi `Scoped Grant`, `Device Enrollment` 1-lần, `Audit Trail` |
+
+- **Phím tắt `1`–`7`:** tự động bỏ qua khi con trỏ đang nằm trong ô `INPUT`/`SELECT`/`TEXTAREA`. Phím **`Escape`** đóng thẻ chọn phòng 3D (`#at3-selected-zone`).
+- **Đổi ngôn ngữ `VI|EN` (`#lang-toggle`, góc phải trên):** mặc định `vi`, lưu vào `localStorage['aegis.lang']`, cập nhật tức thì toàn bộ 7 tab, HUD 3D, tooltip 40 phòng và 9 mẫu SOP.
+- **Trạng thái kết nối (góc trên):** `ĐANG KẾT NỐI…` (`CONNECTING…`) → `TRỰC TIẾP` (`LIVE`, xanh lá) · `ĐANG KẾT NỐI LẠI…` (`RECONNECTING…`) · `NGUỒN MÔ PHỎNG` (`MOCK FEED`) · `ĐÃ ĐÓNG` (`CLOSED`).
+
+#### Điều khiển HUD 3D, Legend 5 màu & Click phòng chọn đích
+
+- **Chọn tầng (`Tầng` / `Floor`):** `TẤT CẢ` (`ALL`) và `F10`..`F01` (có chấm màu mức cảnh báo xấu nhất của từng tầng). Click vào tầng để camera bay mượt `1,15 giây` (giữ nguyên góc phương vị); nếu đang bật `Cắt bỏ`, mặt cắt tự trượt theo tầng mới chọn.
+- **4 nút chế độ góc nhìn dưới giữa (độc lập, đều có `aria-pressed`):**
+  - `▦ Tổng quan` / `Overview`: đưa camera về toàn cảnh, tắt `Cắt bỏ` / `Tách tầng` / `Ban đêm`.
+  - `◧ Cắt bỏ` / `Cutaway`: ẩn vỏ kính và nội thất các tầng phía trên tầng đang chọn.
+  - `✳ Tách tầng` / `Explode`: kéo giãn các tầng theo trục `+Y` để nhìn xuyên lõi cầu thang.
+  - `☾ Ban đêm` / `Night`: bật ánh sáng ban đêm giúp hiệu ứng đèn cảnh báo và beacon nổi bật hơn.
+  - *Chuột:* kéo trái để xoay (orbit), cuộn để zoom, kéo phải để dịch chuyển (pan).
+- **1 bảng Legend 5 màu (`Trạng thái khu vực` / `Zone status` — `STATUS_COLORS`):**
+
+| Trạng thái | Mã màu | Nhãn VI / EN | Hiệu ứng hiển thị 3D |
+|---|---|---|---|
+| `online` | **`#22c55e`** | `Bình thường / An toàn` / `Normal / All-Clear` | Xanh lá ổn định. Khi `ALL_CLEAR` chip hiện `Đã an toàn` / `All-Clear`, tắt strobe/beacon; zone có `ACK_USER >= targeted` và `failed === 0` cũng chuyển xanh lá. |
+| `info` | **`#38bdf8`** | `Thông báo (INFO)` / `Info` | Xanh dương nhạt cho tin `INFO` (ví dụ bảo trì định kỳ). |
+| `warning` | **`#facc15`** | `Cảnh báo (WARNING)` / `Warning` | Vàng cam cho sự cố vận hành (`POWER_OUTAGE`, `NET_OUTAGE`, `WATER_LEAK`). |
+| `critical` | **`#ef4444`** | `Khẩn cấp / Nghiêm trọng` / `Critical / Emergency` | Đỏ nhấp nháy emissive, đèn strobe đỏ ~2,5 Hz, beacon xoay nhanh; khi có ACK mới, hạt xanh bay về lõi thang máy. |
+| `offline` | **`#64748b`** | `Ngoại tuyến` / `Offline` | Xám đá cho khu vực chưa có thiết bị trực tuyến. |
+
+- **Hover & Click 40 phòng 3D:**
+  - **Hover** bất kỳ khối phòng nào: bật tooltip `#at3-tooltip` hiển thị mã phòng, tên phòng thật (trong 40 phòng), chip trạng thái, thanh tiến độ, `Trực tuyến / Tổng`, `Đã nhận`, `Máy ACK (ACK_RECEIVED)`, `Người xác nhận (ACK_USER)`, `Thất bại`, `Chưa ACK`, trạng thái cảnh báo và dòng gợi ý *`Nhấp vào phòng để chọn đích phát lệnh`*.
+  - **Click phòng** (kéo chuột `< 6 px`): dựng khung wireframe `#38bdf8` và mở thẻ `#at3-selected-zone` với 3 nút:
+    1. **`⚡ Phát cảnh báo khu vực này`** / **`⚡ Target in Operator`**: tự chuyển sang tab `Vận hành` (`6`), điền sẵn đúng `Tầng` + `Khu vực` và focus thẳng vào nút `Phát cảnh báo`.
+    2. **`Tập trung tầng`** / **`Focus floor`**: bay camera vào tầng đó.
+    3. **`✕`** (`Đóng` / `Close`, hoặc nhấn `Escape`).
+- **Side HUD (bên cạnh 3D):**
+  - `#sos-panel` (`SOS từ thiết bị` / `SOS from devices`): hiện `SOS Report` trực tiếp, có nút **`⚡ Phát cảnh báo ngay`** / **`⚡ Escalate to Alert`** (tự nạp `CRITICAL`/`FIRE` vào tab `Vận hành`).
+  - `Chỉ số` / `Metrics`: `Connected`, `p50`, `p95`, `p99`, `Retries`.
+  - `Cảnh báo hoạt động` / `Active alerts`: click vào bất kỳ cảnh báo nào để mở ngay tab `Phễu` chọn sẵn cảnh báo đó.
+
+#### Chi tiết các tab chức năng quan trọng
+
+- **Tab `Vận hành` (`Operator`, phím `6`):**
+  - Chọn 1 trong **9 mẫu SOP** (tự đổi nội dung VI/EN theo ngôn ngữ đang chọn), chọn `Tầng`, `Khu vực`, checkbox `silent — 1 thiết bị KHÔNG tự ACK (thử lại → FAILED)`.
+  - **9 nút thao tác:** `Ping health + stats` · `Khởi động đội thiết bị` / `Fleet start` (ô `Count` mặc định `10`, **luôn** gửi `silentFloor=1` mỗi lần bấm) · `Dừng đội thiết bị` / `Fleet stop` · `Phát cảnh báo` / `Publish` · `Cập nhật (UPDATE)` / `Update` · **`Báo an toàn (ALL-CLEAR)` / `All-Clear`** (1 bấm gọi `/api/all-clear`, tự suy luận đúng phạm vi cảnh báo cũ nếu có `alertId`) · **`Demo thử lại (F01-A + silent)` / `Retry demo (F01-A + silent)`** (chạy lỗi mạng thật trên 12 thiết bị `F01-A`: 11 ACK + 1 thiết bị im lặng retry `3s/6s/12s` → `FAILED`) · `Hủy cảnh báo` / `Cancel alert` · `Điểm danh (ALERT_STATUS)` / `Roll-call (ALERT_STATUS)`.
+  - **Live Safety Roll-Call tự poll mỗi 5 giây** (`ROLLCALL_POLL_MS = 5000`, hiện nhãn `· tự cập nhật 5s` / `· auto 5s`): bảng 5 cột (`Thiết bị`, `Phòng / Khu vực`, `Trạng thái`, `Máy nhận`, `Lần gửi`), tự dừng khi rời tab, khi alert chuyển `CANCELLED`/`EXPIRED`/`ALL_CLEAR` hoặc gặp HTTP `401/403/404/429`.
+- **Tab `Phễu` (`Funnel`, phím `5`):**
+  - Ưu tiên tuyệt đối bộ đếm per-alert thật từ `status/1 activeAlerts[]` (`targeted`, `received`, `acknowledged`, `userAcknowledged`, `failed`, `unacked`; chỉ dùng delta zone làm dự phòng khi ở `MOCK FEED`).
+  - Hiển thị 5 thanh (`Mục tiêu`, `Đã nhận`, `Đã xác nhận`, `Người xác nhận (ACK_USER)`, `Thất bại`) + 5 chip (`chờ`, `chưa ACK`, `tỷ lệ ACK = acknowledged/received`, `ACK_USER = userAcknowledged/targeted`, `tỷ lệ lỗi = failed/received`) + nút `Xuất CSV`/`Xuất JSON`.
+- **Tab `Chaos` (phím `3`) — ⚠️ CHỈ LÀ MÔ PHỎNG UI MOCK:**
+  - Giao diện gắn sẵn nhãn `lệnh mô phỏng` / `mock commands` và banner đỏ: *`CHẾ ĐỘ MÔ PHỎNG GIAO DIỆN (UI Mock) — Không phải lỗi mạng thật. Để thử lỗi mạng thật (Drop ACK → Retry 3s/6s/12s → FAILED), dùng nút Demo thử lại ở tab Operator.`*
+  - Gồm các công tắc `C01 · Bỏ ACK`, `C02 · Trễ ACK` (`100–2000 ms`), `C04 · Ngắt kết nối` (`5–50%`), `Tắt tất cả`, `Về nguồn trực tiếp`. Khi bật bất kỳ kịch bản nào, nguồn dữ liệu chuyển sang `MOCK`.
+- **Tab `Quản trị` (`Admin`, phím `7`):**
+  - Dùng tài khoản `SYSTEM_ADMIN` (`admin`/`admin-demo-secret`) từ ô tài khoản của tab `Vận hành`, tự đăng nhập single-flight lấy Bearer token (xóa cache khi đổi tài khoản).
+  - **4 phân khu:**
+    1. `Tổng quan hệ thống`: 4 bộ đếm (`Người dùng`, `Quyền`, `Audit`, `Cảnh báo`), trạng thái fleet, nút `Làm mới`.
+    2. `Người vận hành & quyền`: bảng `Người dùng` có nút `Khóa` / `Mở` (cắt socket TLS ngay); form `Cấp quyền mới` có dropdown `Phạm vi tầng` (`Toàn tòa nhà` / `Whole building` và `Tầng 1`..`Tầng 10`), `Scope = PUBLISH`, nút `Cấp quyền` / `Approve grant`; bảng `Danh sách quyền` có nút hàng `Cấp quyền` & `Thu hồi` / `Revoke`.
+    3. `Thiết bị & cấp phát (Argon2id)`: nhập `Mã thiết bị mới` (mặc định `DEV-A-F05-A-15`), chọn `Tầng` (`1`..`10`), `Khu` (`A`..`D`), bấm **`+ Đăng ký thiết bị mới`** → hiện hộp **`Mật khẩu riêng (CHỈ HIỆN 1 LẦN)`** (`oneTimeSecret`). Checkbox `Chỉ thiết bị đang bật`; nút `Khóa` / `Mở` từng thiết bị (hiệu lực tức thì qua TLS).
+    4. `Nhật ký audit` (append-only): lọc theo `Hành động` (**43 action** + `Tất cả`, tức 44 tùy chọn), `Kết quả` (`ALL`, `OK`, `DENIED`, **`FORBIDDEN`**, `CONFLICT`, `DUPLICATE`, `FAILED`, `SENT`, `SUSPECT`, `DISCONNECTED`), `Giới hạn` (ô `#admin-audit-limit` trên UI cho nhập `1–500`, mặc định `50`; phía `WebBridgeServer` chặn trần thực tế ở `300`).
+
+---
+
+<a id="i-4-2-operator-app"></a>
+### I.4.2. Desktop JavaFX `OperatorApp` (Trung tâm Chỉ huy 100% Java qua TLS `:9443`)
+
+Khởi chạy:
+```bash
+# macOS / Linux                         # Windows PowerShell                  # Windows CMD
+./run operator-ui auto                  .\run.cmd operator-ui auto            run.cmd operator-ui auto
+# (Nếu mạng chặn UDP broadcast, thay auto bằng IP LAN MacBook, ví dụ 172.20.10.2)
+```
+
+- **Thanh kết nối phía trên:** `Host:` (`127.0.0.1`, `auto` dùng UDP Discovery `:9999`, hoặc IP trực tiếp), `Port:` (`9443`), `Tài khoản:` (`admin`), `Mật khẩu:` (`admin-demo-secret`), nút **`Kết nối TLS`** / **`Ngắt kết nối`**.
+- **Huy hiệu trạng thái kết nối:** `CHƯA KẾT NỐI` (xám `#334155`) → `ĐANG KẾT NỐI...` → **`TLS ONLINE · <user> (<role>) @ <host>:<port>`** (xanh lá `#15803d`) · lỗi/rớt mạng hiện đỏ `#b91c1c` (`KẾT NỐI THẤT BẠI` / `MẤT KẾT NỐI (Disconnected)`). Tự poll cập nhật mỗi `2,5 giây`.
+- **3 tab giao diện tối màu & nhãn nút chính xác:**
+  1. **Tab `1. Phát lệnh & Điểm danh`:**
+     - Khối trái (soạn lệnh): `Mẫu SOP:` (9 mẫu song ngữ), `Tầng:` (`ALL`, `1`..`10`), `Khu vực:` — **mục đầu tiên in đậm là `— Toàn tầng —`** (`ZONE_ALL_LABEL`) theo sau là 4 tên phòng thật của tầng đang chọn; checkbox `Chế độ diễn tập (SIMULATION / CAP Exercise)`.
+     - **4 nút hành động:** **`Phát cảnh báo (PUBLISH)`** (đỏ `#dc2626`) · **`Cập nhật (UPDATE)`** (cam `#d97706`) · **`Báo an toàn (ALL-CLEAR)`** (xanh lá `#16a34a`, tự chạy lệnh kép ADR 0002) · **`Hủy (CANCEL)`** (xám `#475569`).
+     - Khối phải (**Safety Roll-Call**): nút `Làm mới điểm danh`, bộ đếm `Mục tiêu` / `Máy đã nhận` / `Người xác nhận` / `Thất bại`, và danh sách đích danh phòng/thiết bị chưa bấm `ACK_USER`.
+     > 📌 **Lưu ý quan trọng khi vận hành sau Escalate:** Khi bấm `Escalate 1 chạm` từ tab SOS, form sẽ tự điền đúng khu vực phát SOS (ví dụ `F05-A`). Nếu muốn phát sơ tán cho **cả tầng 5**, hãy chọn lại mục **`— Toàn tầng —`** ở dropdown `Khu vực` trước khi bấm `Phát cảnh báo (PUBLISH)`.
+  2. **Tab `2. Báo cáo SOS (0)`** *(số lượng tự động tăng khi có `SOS Report` mới)*:
+     - Hiển thị danh sách SOS kèm mã thiết bị, vị trí lấy từ phiên TLS (không tin vị trí client tự gửi), loại sự cố, ghi chú và thời gian.
+     - Nút **`⚡ Xác minh & Phát cảnh báo ngay (Escalate 1 chạm)`** (`#dc2626`, nạp sẵn `CRITICAL`/`FIRE` và tự chuyển sang Tab 1) và nút **`Làm mới SOS`**.
+  3. **Tab `3. Quản trị hệ thống (Admin)`** *(chỉ kích hoạt khi tài khoản là `SYSTEM_ADMIN`)*:
+     - Nút `Làm mới toàn bộ Admin`.
+     - **Người dùng & Quyền:** nút `Khóa / Mở tài khoản đang chọn`, dropdown tầng `(Toàn tòa nhà)` + `1`..`10`, nút `Cấp quyền PUBLISH`, nút `Thu hồi grant đang chọn`.
+     - **Thiết bị:** nút `+ Đăng ký thiết bị mới (cấp mật khẩu riêng)` (bật hộp thoại hiển thị `oneTimeSecret` 1 lần kèm sẵn câu lệnh chạy client), nút `Bật / Khóa thiết bị đang chọn`, checkbox `Chỉ hiện thiết bị đang bật`.
+     - **Audit Trail:** nút `Lọc nhật ký` theo `Outcome` (`ALL`, `OK`, `FORBIDDEN`, `DENIED`, `FAILED`, `DUPLICATE`).
+
+---
+
+<a id="i-4-3-client-app"></a>
+### I.4.3. Desktop JavaFX `ClientApp` (`Workstation Client`)
+
+Khởi chạy (ví dụ máy trạm `F05-B — Văn phòng Kinh doanh`):
+```bash
+# macOS / Linux                                 # Windows PowerShell                              # Windows CMD
+./run client DEV-A-F05-B-01 auto                .\run.cmd client DEV-A-F05-B-01 auto              run.cmd client DEV-A-F05-B-01 auto
+```
+
+- **Thanh trạng thái trên cùng:** hiện `Thiết bị: <CODE> (Tầng <n> · <zoneCode> · <zoneLabel>) → <host>:<port>`, huy hiệu `ONLINE` (xanh `#15803d`) / `CONNECTING`·`RECONNECTING` (cam `#d97706`) / `FAILED`·`STOPPED` (đỏ `#b91c1c`).
+- **Thanh kênh nhanh Multicast Ed25519 (`239.10.10.10:9998`):** giữ cố định để quan sát khi demo, đếm riêng 4 chỉ số: **`signed hints`** (gói hợp lệ đã xác minh chữ ký), **`giả bị chặn`** (chữ ký sai/quá hạn/replay), **`khác tầng bỏ qua`** (lọc phạm vi chống bão `SYNC`), và **`SYNC đánh thức`** (chỉ tăng khi hint đến trước TLS push — lúc mạng bình thường TLS push tới trước nên số này thường là `0`, đúng vai trò dự phòng đánh thức). Các lỗi mạng tạm thời tách ra dòng `errorLabel` riêng.
+- **Hero Alert Card (chọn tin chưa `ACK_USER` có `Priority Tier` cao nhất; kiểm tra `ALL_CLEAR` trước mức ưu tiên):**
+  - `BÌNH THƯỜNG · KHÔNG CÓ CẢNH BÁO` (nền `#1e293b`, viền `#22c55e`)
+  - `🚨 TỐI KHẨN CẤP · CRITICAL` (nền `#450a0a`, viền `#ef4444`, badge `#dc2626`)
+  - `⚠ KHẨN CẤP · EMERGENCY` (nền `#431407`, viền `#f97316`, badge `#ea580c`)
+  - `⚠ CẢNH BÁO · WARNING` (nền `#451a03`, viền `#f59e0b`, badge `#d97706`)
+  - `ℹ THÔNG BÁO · INFO` (nền `#172554`, viền `#3b82f6`, badge `#2563eb`)
+  - `✓ ĐÃ AN TOÀN · ALL-CLEAR` (nền `#14532d`, viền `#22c55e`, badge `#16a34a`)
+  - Nút xác nhận lớn trên Hero Card: **`✓ XÁC NHẬN AN TOÀN / ĐÃ ĐỌC (GỬI ACK_USER)`** → sau khi bấm đổi thành `✓ BẠN ĐÃ XÁC NHẬN AN TOÀN (ACK_USER ĐÃ GHI)` (disabled `#334155`).
+- **Popup cảnh báo không khóa giao diện (`Modality.NONE` — `PopupTracker`):**
+  - Không khóa cửa sổ chính nên nhân viên luôn bấm được nút SOS; chỉ mở tối đa 1 popup tại một thời điểm; bỏ qua trùng `(alertId, revision)`.
+  - **Bảo toàn mức ưu tiên (`KEEP_HIGHER_PRIORITY`):** một bản tin mức thấp hơn (hoặc khi chạy `SYNC`) **không bao giờ đè** popup mức cao đang mở; bản `ALERT_UPDATE` cùng `alertId` hoặc `ALL_CLEAR` sẽ cập nhật trực tiếp in-place; tự đóng khi bấm `Xác nhận an toàn (ACK_USER)` hoặc nhận `CANCEL_PUSH`. Có 2 nút: `Xác nhận an toàn (ACK_USER)` và `Để sau`.
+- **Thanh đáy:**
+  - `✓ Xác nhận dòng đang chọn (ACK_USER)`
+  - **`🆘 BÁO SỰ CỐ / SOS`:** mở hộp thoại `GỬI SOS NGAY` cho chọn 5 loại sự cố (`Phát hiện khói / cháy`, `Rò rỉ nước / sự cố kỹ thuật`, `Cúp điện / gián đoạn mạng`, `Sự cố an ninh / người lạ`, `Cần hỗ trợ y tế khẩn cấp`) + ô ghi chú.
+  - `Đồng bộ ngay (SYNC)` và checkbox `Âm thanh cảnh báo`.
+- **Hộp thư SQLite cục bộ bền vững:** tệp `client-inbox-<DEVICE_CODE>.db` bật WAL + `synchronous=FULL`; luôn commit xuống đĩa **trước** khi trả `ACK_RECEIVED`. Nếu bấm `ACK_USER` lúc mất kết nối, bản ghi được lưu cục bộ và tự gửi bù ngay khi nối lại.
+
+---
+
+<a id="i-4-4-esp32"></a>
+### I.4.4. Phần cứng ESP32-S3 Zone Beacon (`DEV-A-F05-A-02`)
+
+Board **ESP32-S3 N16R8** (16 MB Flash, 8 MB PSRAM octal) chạy firmware C++/PlatformIO (`firmware/zone-beacon/`, chiếm **RAM 17,9%** / `58.556 B`, **Flash 20,7%** / `1.358.187 B`), nói thẳng giao thức EBSP/2.0 qua TLS ghim chứng chỉ với `AegisServer`.
+
+#### 1. Sơ đồ nối chân GPIO (`firmware/zone-beacon/include/pins.h`)
+
+Mọi chân dùng nằm trên **hàng 1** của board (tránh `GPIO 35–37` của PSRAM octal và các chân strapping `0, 3, 45, 46` cho ngoại vi mới):
+
+| Linh kiện | Chân ESP32-S3 | Cách đấu nối & Lưu ý bắt buộc |
+|---|---|---|
+| LED Đỏ / Vàng / Xanh lá | `GPIO 4` / `GPIO 5` / `GPIO 6` | Mỗi LED qua điện trở `220 Ω` xuống `GND`; mức `HIGH` = sáng |
+| Nút nhấn `ACK` / `SOS` (12×12) | `GPIO 7` / `GPIO 18` | `INPUT_PULLUP`, nối xuống `GND`, nhấn = `LOW` |
+| Nút dự phòng `BOOT` (trên board) | `GPIO 0` | Debounce `30 ms`: nhấn ngắn (`< 3s`) = `ACK`, giữ `≥ 3s` = `SOS` |
+| **Còi chủ động 2316 (3–24 V)** qua transistor **S8050** | **`GPIO 15`** + nguồn **`3V3`** | Nhìn mặt phẳng S8050 từ trái sang phải `E–B–C`: `GPIO 15` → `1 kΩ` → **`B`**; **`E`** → `GND`; **`C`** → cực `−` còi; **cực `+` còi → `3V3`** |
+| TFT 2.4" ILI9341 + Cảm ứng XPT2046 (SPI2 chung) | `SCK=12`, `MOSI=11`, `MISO=13`, `TFT_CS=10`, `DC=9`, `RST=8`, `TOUCH_CS=16`, `TOUCH_IRQ=17` | `VCC` và đèn nền `LED` nối **`3V3`** |
+| RGB WS2812 onboard | `GPIO 48` & `GPIO 38` | Firmware lái đồng thời cả `PIN_RGB_A (48)` và `PIN_RGB_B (38)` |
+
+> ⚠️ **BẮT BUỘC NỐI CÒI VÀO `3V3`, KHÔNG DÙNG `5V`:** Khi cấp nguồn ESP32-S3 qua cổng USB nhãn **COM** (chip CH343), chân `5V` trên board **không ra điện** (đã kiểm chứng thực tế bằng LED thử). Còi chủ động 2316 hoạt động dải `3–24 V` nên đấu cực `+` vào **`3V3`** kêu đúng nhịp, ổn định (âm lượng hơi êm hơn 5 V một chút — phù hợp phòng học).
+
+#### 2. Thao tác vật lý (ACK, Cảm ứng, SOS 3 giây & BOOT dự phòng)
+
+- **Xác nhận (`ACK_USER`):** nhấn ngắn nút **`ACK` (`GPIO 7`)** hoặc chạm vào vùng đáy xanh `CHAM DE XAC NHAN` (`y >= 274`, cần hiệu chỉnh 1 lần bằng `firmware/hw-test` môi trường `buoc7-man-hinh` lưu NVS `hwtest/touchcal`) → bíp `80 ms`, LED xanh sáng `1 s`, RGB trắng `300 ms`, ghi flash LittleFS + gửi `ACK_USER` và **tắt còi ngay**.
+- **Báo khẩn (`DEVICE_SOS`):** giữ nút **`SOS` (`GPIO 18`)** liên tục **3 giây** (`LONG_PRESS_MS = 3000`) → trong lúc giữ LED đỏ sáng đứng + thanh đỏ `GIU NUT SOS...`; đủ 3 s hiện `DA KICH HOAT SOS`, còi kêu 5 bíp (`120/120 ms`), gửi `DEVICE_SOS` (`"button held 3s"`), dải cam `DANG GUI SOS...` (thử lại mỗi 5 s nếu chưa được server xác nhận) → khi server xác nhận hiện dải đỏ `DA GUI SOS` (3 s) + 1 tiếng còi dài `400 ms`.
+- **Nút dự phòng `BOOT` (`GPIO 0`):** nhấn ngắn `< 3 s` = ACK; giữ `≥ 3 s` = SOS (cứu cánh ngay lập tức nếu lỏng dây nút breadboard).
+
+#### 3. Bảng màu màn hình TFT (ASCII không dấu), 3 LED rời, RGB & Nhịp còi
+
+| Trạng thái / Mức | Màn hình TFT (ASCII) | LED rời (trước → sau ACK) | RGB onboard (trước → sau ACK) | Nhịp còi (trước → sau ACK) |
+|---|---|---|---|---|
+| **`CRITICAL`** (rank 4) | Đỏ `RGB(200,0,0)` · `KHAN CAP - CRITICAL` | Đỏ nháy `120 ms` → Đỏ đứng | `(60,0,0)` nháy `120 ms` → `(10,0,0)` đứng | **5 tiếng** (`120/120 ms`, lặp `3000 ms`) → **Tắt** |
+| **`EMERGENCY`** (rank 3) | Cam đỏ `RGB(220,70,0)` · `KHAN CAP` | Đỏ nháy `200 ms` → Đỏ đứng | `(60,0,0)` nháy `200 ms` → `(10,0,0)` đứng | **3 tiếng** (`220/220 ms`, lặp `3000 ms`) → **Tắt** |
+| **`WARNING`** (rank 2) | Vàng `RGB(240,190,0)` chữ đen · `CANH BAO` | Vàng nháy `400 ms` → Vàng đứng | `(45,25,0)` nháy `400 ms` → `(7,4,0)` đứng | **2 tiếng** (`400/400 ms`, lặp `8000 ms`) → **Tắt** |
+| **`INFO`** (rank 1) | Xanh dương `RGB(0,100,200)` · `THONG TIN` | Vàng nháy `800 ms` → Vàng đứng | `(45,25,0)` nháy `800 ms` → `(7,4,0)` đứng | **1 tiếng** (`150 ms`, không lặp) → **Tắt** |
+| **`ALL_CLEAR`** | Header xanh `RGB(0,115,45)` `AEGIS - DA AN TOAN`, nền `RGB(0,36,16)`, banner `ALL CLEAR` / `DA AN TOAN` | **Xanh lá sáng đứng** | Xanh lá `(0,55,0)` → `(0,18,0)` | **2 bíp ngắn** (`70 ms` on / `90 ms` off, không lặp) → **Tắt** |
+| `Booting` | Xám `Khoi dong` | Vàng đứng | Trắng | 1 bíp `100 ms` |
+| `WifiConnecting` | Xanh dương `Dang noi WiFi` | Vàng nháy `250 ms` | Xanh dương nháy `250 ms` | Tắt |
+| `Discovering` / `TlsConnecting` | Xanh ngọc `Tim may chu` / `Ket noi an toan` | Vàng nháy `500 ms` / `150 ms` | Cyan nháy `500 ms` / `150 ms` | Tắt |
+| **`Online`** (chờ) | Xanh lá `TRUC TUYEN` + `Khong co canh bao` + `zoneLabel`/`zoneCode` | Xanh lá sáng đứng | Xanh lá mờ nháy nhịp tim `120 ms / 3 s` | Tắt |
+| `WifiFailed` | Tím `MAT WIFI` | Đỏ nháy `1000 ms` | Tím nháy `1000 ms` (thử lại mỗi `10 s`) | Tắt |
+| `AuthFailed` / `BadCert` | Tím `SAI THONG TIN` | Đỏ nháy nhanh `200 ms` | Tím nháy `200 ms` (**tự dò lại sau `30 s`**, không bao giờ hạ `setInsecure()`) | Tắt |
+
+#### 4. Cấu hình `secrets.h`, Nhúng chứng chỉ, Nạp PlatformIO & Chạy 100% LAN Offline
+
+1. **Tạo `include/secrets.h`** (chỉ lưu cục bộ, đã `.gitignore`, không bao giờ commit):
+   ```bash
+   cd firmware/zone-beacon
+   cp include/secrets.example.h include/secrets.h
+   ```
+   Điền vào `include/secrets.h`: tên & mật khẩu Wi-Fi **2.4 GHz** (ESP32-S3 không hỗ trợ 5 GHz và không qua được trang đăng nhập captive portal), `AEGIS_DEVICE_CODE` (mặc định demo `"DEV-A-F05-A-02"`), `AEGIS_DEVICE_SECRET` (`"device-demo-secret"`), và tùy chọn dự phòng IP tĩnh khi mạng trường chặn UDP broadcast `:9999`:
+   ```c
+   #define AEGIS_FALLBACK_HOST "<IPv4-LAN-cua-MacBook>"
+   #define AEGIS_FALLBACK_PORT 9443
+   ```
+   *(Firmware dùng `AEGIS_FALLBACK_HOST` tự động sau 3 lần UDP discovery thất bại.)*
+2. **Nhúng chứng chỉ server** (bắt buộc chạy lại mỗi khi sinh chứng chỉ mới ở `certs/`):
+   ```bash
+   python tools/gen_server_cert_h.py ../../certs/aegis-server.crt
+   ```
+3. **Nạp firmware & xem Serial Monitor** (cắm cáp vào cổng USB có nhãn **COM** — chip CH343):
+   ```bash
+   # Nạp firmware (chọn đúng cổng COM trên Windows hoặc /dev/cu.usbmodem* trên macOS)
+   python -m platformio run -e zone-beacon -t upload --upload-port COM4
+   # (hoặc: pio run -e zone-beacon -t upload)
+
+   # Xem nhật ký thời gian thực (115200 baud)
+   python -m platformio device monitor -b 115200
+   ```
+4. **Cơ chế hoạt động 100% LAN Offline (không cần Internet NTP):**
+   - `clockBegin()` chờ NTP tối đa `4500 ms`; nếu mất Internet sẽ gọi `clockSeedFromBuild()` lấy mốc thời gian biên dịch (`__DATE__`/`__TIME__ + 14h`) để mbedTLS xác minh hạn chứng chỉ TLS được ghim (không dùng `setInsecure()`).
+   - Ngay khi bắt tay xong và nhận `SERVER_HELLO`, firmware gọi `clockSyncFromIsoUtc(serverTime)` đồng bộ chuẩn giờ UTC từ server → kết hợp `WiFi.setSleep(false)` (đặt trong `main.cpp` → `startWifi()`) giúp `hint_listener.cpp` (nhóm `239.10.10.10:9998`) xác minh chữ ký Ed25519 (cửa sổ lệch `≤ 30 s`, anti-replay `16` tag) và lọc theo `floorNumber`/`zoneCode` hoạt động chính xác 100% không cần Internet.
+   - *Lưu ý router Wi-Fi:* nếu router bật `IGMP Snooping`, gói multicast có thể không vượt được sang Wi-Fi (khi tắt sang `Multicast Mode = Disable`, thực nghiệm H12 đạt **50/50 gói**); ngay cả khi mạng chặn multicast, cảnh báo vẫn tới đủ 100% qua TLS push.
+
+#### 5. Hộp thư bền vững LittleFS & Quy trình thử thủ công `H10` (rút điện đột ngột)
+
+- Firmware lưu tối đa **16 cảnh báo** trong `/inbox.json` bằng ghi nguyên tử (`/inbox.tmp` → `LittleFS.rename()`) cùng `/seen.txt` (`64` mục), luôn **commit flash xong mới gửi `ACK_RECEIVED`**.
+- **Trạng thái kiểm chứng trung thực (`docs/evidence/hardware/2026-12-22-zone-beacon.md`):** Phần cứng đã kiểm chứng sống đạt **`H01–H09` và `H11–H12`** (đủ `CRITICAL`/`WARNING`/`INFO`, ACK nút & cảm ứng, SOS 3s, hủy cảnh báo, ACK lúc offline gửi bù đúng 1 bản ghi, multicast Ed25519 50/50 gói). Riêng **`H10`** (*mất điện đột ngột lúc ghi flash / kiểm chứng riêng `EMERGENCY`, hết hạn tự động, nhiều board*) **chưa nằm trong bản ghi thử ngày 22/12/2026**.
+- **Quy trình tự thử `H10` (rút nguồn kiểm chứng bền vững LittleFS):**
+  1. Phát 1 cảnh báo `CRITICAL` hoặc `WARNING` tới `F05-A` → chờ màn hình ESP32 hiện cảnh báo và server ghi nhận `ACK_RECEIVED` (hoặc tắt server rồi bấm nút ACK để lưu pending `ACK_USER`).
+  2. **Rút đột ngột cáp USB** khỏi cổng **COM** để ngắt điện hoàn toàn board.
+  3. Cắm lại cáp USB và mở Serial Monitor (`115200 baud`): quan sát dòng `[inbox] loaded N alert(s) from flash`, màn hình TFT khôi phục nguyên vẹn nội dung cảnh báo (nhờ atomic rename không hỏng JSON), và khi nối lại server không mất tin cũng không ghi trùng `ACK_USER`.
+
+---
+
+<a id="i-4-5-chuan-mo-cli"></a>
+### I.4.5. Chuẩn mở CAP 1.2, Prometheus, Java Bridge `:9445`, RMI `:9446` & CLI / Kiểm thử
+
+#### 1. HTTP Chuẩn mở & Giám sát (`HttpApiServer` — `http://localhost:9447`, chỉ `GET`/`HEAD`)
+
+| Endpoint | Content-Type | Mô tả |
+|---|---|---|
+| `GET /cap/active` | `application/atom+xml` | Feed Atom 1.0 liệt kê các cảnh báo `ACTIVE` kèm liên kết sang `/cap/{alertId}.xml`. |
+| `GET /cap/{alertId}.xml` | `application/cap+xml` | Bản tin chuẩn **OASIS CAP 1.2** (đã validate bằng `CAP-v1.2.xsd` chính thức): `status=Exercise\|Actual`, `msgType=Alert\|Update\|Cancel`, `<references>`, `<responseType>` (`AllClear`/`Evacuate`/`Shelter`/`Prepare`), `<parameter>AEGIS-PRIORITY</parameter>`. |
+| `GET /metrics` | `text/plain; version=0.0.4` | **Prometheus:** 8 counter (`aegis_alerts_published_total`, `aegis_ack_received_total`, `aegis_ack_user_total`, `aegis_delivery_retries_total`, `aegis_deliveries_failed_total`, `aegis_slow_client_drops_total`, `aegis_slow_client_disconnects_total`, `aegis_multicast_hints_sent_total`), 2 gauge (`aegis_devices_online`, `aegis_sessions_open`), 1 summary (`aegis_delivery_latency_ms{quantile="0.50\|0.95\|0.99"}`). |
+| `GET /healthz` | `application/json` | `200 {"status":"UP","db":true}` hoặc `503 {"status":"DOWN","db":false}`. |
+
+#### 2. Java Web Bridge (`WebBridgeServer` — `http://127.0.0.1:9445`, chỉ loopback)
+
+Mọi yêu cầu `POST` đều kiểm tra `Origin` theo allowlist `:5173`, giới hạn body `64 KiB`, xóa sạch secret/Argon2 khỏi thông báo lỗi, và ánh xạ mã lỗi EBSP sang HTTP (`FORBIDDEN→403`, `NOT_FOUND→404`, `CONFLICT→409`, `BAD_REQUEST/BAD_PAYLOAD/NO_TARGETS→400`, `RATE_LIMITED→429`, `AuthFailure→401/429`).
+
+| Nhóm | Yêu cầu xác thực | Endpoints |
+|---|---|---|
+| **Công khai (loopback)** | Không | `GET /api/health` (`"mode": "java-ebsp-bridge"`), `GET /api/fleet/stats`, `GET /api/templates` (`buildingId, templates, floors, zones`) |
+| **Admin (`SYSTEM_ADMIN`)** | `POST /api/admin/login` trả **Bearer token** (24B Base64URL, TTL `30m`, cap `32` phiên, janitor `60s`) | `POST /api/admin/login`, `POST /api/admin/logout` (thiếu token → `401`, đóng ngay socket TLS), `GET /api/admin/overview`, `/api/admin/users`, `/api/admin/grants`, `/api/admin/devices?onlyEnabled=&limit=1..500`, `/api/admin/audit?limit=1..300&action=&outcome=`; `POST /api/admin/grants/approve`, `/grants/revoke`, `/devices/enroll`, `/devices/toggle`, `/users/toggle` |
+| **Fleet (`JavaFleetManager`)** | **Bắt buộc auth** (`Authorization: Bearer <admin-token>` HOẶC `{username, password}` role Operator; `EMPLOYEE`/`DEVICE` → `403`, thiếu auth → `401`) | `POST /api/fleet/start` (`{count: 1..200 (20), silentFloor: 0..10 (0)}`), `POST /api/fleet/stop` |
+| **Operator** | `{username, password, ...}` | `POST /api/publish` (hỗ trợ `silent: true` tự gọi `fleet.start(12, floor ?? 1)`), `POST /api/update`, `POST /api/cancel`, `POST /api/all-clear` (tự suy luận scope nếu thiếu `floor`/`zone`), `POST /api/alert-status` (**tái sử dụng phiên đọc** `operatorReadSessions`, cap `16`, TTL `5 phút`, khóa mật khẩu so khớp hằng thời gian `MessageDigest.isEqual` trên `HmacSHA256` để poll 5s không tốn Argon2id mỗi nhịp) |
+
+#### 3. Java RMI Bài 9 (`EbsStatsServer` — `rmi://127.0.0.1:9446/EbsStats`)
+
+```bash
+./run rmi                   # mặc định --port 9446 --audit 10 (Windows PowerShell: .\run.cmd rmi)
+```
+Chỉ nghe loopback `127.0.0.1`, chỉ xuất 3 hàm đọc (`overview()`, `activeAlerts()`, `recentAudit(1..200)`), bảo vệ bằng **JEP 290 `ObjectInputFilter` allow-list ở cả phía server (`EbsStatsServer.SERVER_FILTER`) lẫn phía client (`RmiStatsMain.FILTER`)** chặn hoàn toàn gadget deserialization.
+
+#### 4. Công cụ CLI, Thí nghiệm `core_experiments.py`, Network Lab & Bộ 579 test tự động
+
+```bash
+# 1. OperatorCli (100% Java TLS :9443)
+export AEGIS_PASSWORD=admin-demo-secret
+./run operator publish --user admin --floor 5 --zone A --title "Diễn tập cháy" --text "Mô phỏng" --priority CRITICAL --category FIRE_DRILL
+./run operator status <ALERT_ID> --user admin
+./run operator cancel <ALERT_ID> --user admin --reason "Ket thuc dien tap"
+
+# 2. Thí nghiệm định lượng cốt lõi E1 / E3 / E5 (cần cổng 9443/9444 rảnh, xuất JSON vào docs/evidence/core/)
+python3 scripts/core_experiments.py e1 e3 e5
+
+# 3. Network Lab (Bài 6 Serialization có ObjectInputFilter & Bài 8 Benchmark Multicast thật — chạy được trên cả zsh macOS & bash)
+LAB=(mvn -q -pl aegis-network-lab compile exec:java -Dexec.mainClass=aegis.networklab.LabMain)
+"${LAB[@]}" -Dexec.args="probe"
+"${LAB[@]}" -Dexec.args="bench --subscribers 8 --messages 200 --payload-bytes 512"
+"${LAB[@]}" -Dexec.args="archive-serve --port 9997"                   # Cửa sổ 1 (Bài 6)
+"${LAB[@]}" -Dexec.args="archive-fetch --host 127.0.0.1 --port 9997"  # Cửa sổ 2 (Bài 6)
+
+# 4. Chạy lại toàn bộ 579/579 test tự động (511 Java / 76 XML + 43 Dashboard + 25 Python)
+mvn -B -ntp verify
+(cd aegis-dashboard && npm test && npm run build)
+python3 scripts/test-admin-bridge.py && python3 scripts/test-task2.py
+```
+
+---
+
+<a id="i-5-troubleshooting"></a>
+## I.5. Bảng xử lý sự cố thực chiến (Troubleshooting)
+
+| # | Triệu chứng gặp phải | Nguyên nhân gốc | Cách khắc phục ngay |
+|---:|---|---|---|
+| 1 | PowerShell báo lỗi **`run.cmd is not recognized as the name of a cmdlet...`** | PowerShell không thực thi file trong thư mục hiện tại nếu thiếu tiền tố `.\`. | Gõ **`.\run.cmd ...`** (ví dụ `.\run.cmd operator-ui auto`), hoặc chuyển sang **CMD** gõ `run.cmd ...`. |
+| 2 | **Còi ESP32-S3 không kêu** khi có cảnh báo | (a) Cảnh báo đã được bấm `ACK_USER` (còi tự tắt sau ACK); (b) Đang ở `ALL_CLEAR` (chỉ kêu 2 bíp rất ngắn `70 ms`); (c) Đấu nhầm cực `+` còi vào chân **`5V`** (không ra điện qua cổng COM) hoặc lỏng `GPIO 15` / 1 kΩ / S8050. | Kiểm tra trạng thái trên TFT; kiểm tra cực `+` còi phải nối **`3V3`**, `GPIO 15` → `1 kΩ` → chân giữa **`B`** của S8050 (`E–B–C`), `E` xuống `GND`, `C` nối cực `−` còi. |
+| 3 | **GPU MacBook nóng, quạt kêu lớn** khi chiếu 3D lâu | Cảnh Three.js 3D Twin (241k tam giác + đèn strobe) dựng hình liên tục 60 FPS trên trình duyệt. | Trong 5,5 phút thuyết trình slide hãy giữ máy chiếu ở `SLIDES.pptx` (hoặc tab không vẽ 3D); **chỉ mở/đưa tab 3D Twin ra toàn màn hình ngay trước phút `05:30` khi bắt đầu Demo**. |
+| 4 | ESP32 báo **`MAT WIFI` (`WIFI_FAILED`, status 6)** hoặc không tự tìm được server (`auto` treo) | (a) Mạng Wi-Fi 5 GHz (ESP32 chỉ dùng **2.4 GHz**) hoặc có captive portal trường học; (b) Wi-Fi chặn UDP broadcast `:9999` / multicast `:9998`; (c) Router bật **IGMP Snooping** chặn multicast. | Dùng **hotspot điện thoại 2.4 GHz** (iPhone bật *Tối đa hóa khả năng tương thích*). Nếu chặn broadcast: đặt `AEGIS_FALLBACK_HOST` trong `secrets.h` (ESP32) và thay `auto` bằng `<IP-Mac>` trên Windows. Nếu mất multicast: tắt IGMP Snooping (`Multicast Mode = Disable`) hoặc cứ demo bình thường vì TLS push vẫn giao đủ 100%. |
+| 5 | ESP32 hiện **`SAI THONG TIN` (`AuthFailed` / `BadCert`)** | (a) Board bật trước server hoặc vừa chạy `./run demo reset`; (b) Chứng chỉ `certs/aegis-server.crt` mới sinh lại nhưng chưa nhúng lại vào firmware. | Với (a): chờ board tự dò lại sau **30 giây** hoặc nhấn nút **RST** trên board sau khi Mac báo `READY`. Với (b): chạy lại `python tools/gen_server_cert_h.py ../../certs/aegis-server.crt` và nạp lại firmware. |
+| 6 | Windows `OperatorApp` / `ClientApp` không nối được MacBook dù cùng Wi-Fi | **Windows Defender Firewall** chặn `java.exe` hoặc thiếu tệp `certs/aegis-truststore.p12` đồng bộ từ MacBook. | Cho phép `java.exe` trên **Private networks**; chép đúng `certs/aegis-truststore.p12` từ Mac sang Windows; kiểm tra `ping <IP-Mac>`. |
+| 7 | Máy có **nhiều card mạng** (VMware, VirtualBox, Radmin VPN, Tailscale, Docker) khiến `auto` nhận sai IP hoặc multicast rớt | Server chọn nhầm giao diện mạng quảng bá hoặc chạy multicast qua overlay L3 (Tailscale không định tuyến multicast `TTL=1`). | `detectLanAddress()` đã tự lọc `utun`/`tailscale`/`vmnet`/`docker`; nếu vẫn lệch, truyền tường minh `--advertise-host <IP-LAN>` và `--multicast-if <iface>` (ví dụ `en0`). |
+| 8 | Báo lỗi **`cp.txt` chưa sinh**, **`NoClassDefFoundError`** hoặc lỗi đường dẫn khi mở app | Chạy `./run rmi` trước khi chạy `./run`, hoặc jar trong `~/.m2` cũ hơn mã nguồn, hoặc đường dẫn repo chứa dấu cách. | Di chuyển repo về đường dẫn không dấu cách (vd `C:\code\aegis-ebs`); chạy `./run --build` (hoặc `.\run.cmd operator-ui --build`). |
+| 9 | Lỗi **cổng `9443` / `5173` / `9445` đang bị chiếm** hoặc `./run demo reset` từ chối chạy | Còn phiên `./run` cũ chạy ngầm ở terminal khác. | Dừng phiên cũ bằng `Ctrl+C`, hoặc kiểm tra tiến trình chiếm cổng: macOS `lsof -i :9443`, Windows `netstat -ano \| findstr 9443` rồi `taskkill /PID <pid> /F`. |
+| 10 | `ClientApp` Windows vẫn hiện cảnh báo cũ từ buổi tập hôm trước | Hộp thư SQLite cục bộ `client-inbox-DEV-A-F05-B-01.db*` trên Windows chưa được xóa. | Tắt `ClientApp`, xóa các tệp `client-inbox-DEV-A-F05-B-01.db*` ở gốc repo Windows rồi mở lại sau khi MacBook đã `./run demo reset`. |
+| 11 | **Mất Internet** tại phòng thi khiến Maven đứng tải dependency | Chạy lệnh có build mà thiếu cờ offline của Maven. | Pre-build ở nhà trước (`T-24h`). Tại phòng thi dùng `MAVEN_ARGS=-o ./run` trên Mac và `.\run.cmd ... --no-build` trên Windows. |
+
+---
+
+<a id="phan-2"></a>
+# PHẦN II — KỊCH BẢN THUYẾT TRÌNH & DEMO BẢO VỆ 12,0 PHÚT (2 MÁY + ESP32-S3)
+
+> **Cấu trúc thời lượng duy nhất — khớp 1:1 với `SLIDES.pptx`, `SLIDES.md`, `PRESENTATION-BRIEF.md` và `DEMO-DEFENSE-2MACHINES.md`:**  
+> **5,5 phút Trình chiếu (10 slide lõi: `00:00–05:30`)** + **6,0 phút Demo sống 3 Khối (`05:30–11:30`)** + **0,5 phút Kết luận Slide 17 (`11:30–12:00`)** = **12,0 phút**.
+
+---
+
+<a id="ii-1-rubric-4-cau-hoi"></a>
+## II.1. Bám sát 4 câu hỏi bắt buộc của giảng viên & Thang điểm 70% / 30%
+
+### Bảng ánh xạ 4 câu hỏi bắt buộc của giảng viên
+
+| Câu hỏi bắt buộc của giảng viên | Slide chính | Phụ trách | Minh chứng sống trong 6,0 phút Demo |
+|---|---|---|---|
+| **1. Mô hình của dự án là gì?** | **Slide 3** *(+ Slide 6, 7)* | **TV1** | Sơ đồ 4 mặt phẳng 100% Java end-to-end (`:9445/api/health` xác nhận `"mode": "java-ebsp-bridge"`), duy nhất cổng TLS `:9443` làm nguồn chân lý, UDP/Multicast chỉ là `Advisory Hint`. |
+| **2. Chức năng chính & nâng cao có tính ứng dụng thực tế?** | **Slide 4, 5** *(Phụ lục 11, 12)* | **TV2** *(+ TV3)* | Đủ 6/6 yêu cầu đề tài + vòng 2 chiều thực tế: SOP `POWER_OUTAGE` (`WARNING`) → Roll-Call sạch `2/2` → `SOS` ESP32 → `Escalate 1 chạm` → `CRITICAL` Toàn tầng 5 → `UPDATE` rev 2 → `ALL-CLEAR` màn xanh lá. |
+| **3. Ưu điểm nổi bật của dự án là gì?** | **Slide 13** | **TV4** | So sánh 3 cột (App Socket cơ bản · Cloud Push/MQTT · AEGIS-EBS): tự cài EBSP/2.0, chạy **100% LAN offline** cho cả PC & ESP32, ACK 2 tầng thật, khóa user cắt socket **`3,5 ms`**, chuẩn mở CAP 1.2 + Prometheus. |
+| **4. Đánh giá mức độ hoàn thiện (70% LTM / 30% Hoàn thiện)?** | **Slide 14, 15, 16** | **TV4** | **70%:** Phủ đủ Bài 1–9 (`./run rmi` JEP 290, Fast channel Bài 8, UDP `auto` Bài 7, framing Bài 2, TLS Bài 5). **30%:** **579/579 test PASS**, E1 (`176,5 ms`), E2 (150 client p95 `432–505 ms`), E5 (`0,27 s`), ESP32 TLS `325 ms`, nêu thẳng 4 hạn chế trung thực ở Slide 16. |
+
+### Thang điểm Rubric 70% / 30% & 6/6 Yêu cầu cốt lõi
+
+- **70% Nền tảng Lập trình mạng (CMP180 Bài 1–9):**
+  - *Bài 1:* Phân tầng 7 cổng dịch vụ (`9443–9447`, `9998–9999`).
+  - *Bài 2:* `FrameCodecImpl` 4B BE + `DataInputStream.readFully()` chặn tách/dính khung và oversize `> 64 KiB` trước cấp phát.
+  - *Bài 3:* Virtual threads + `BoundedWriterQueue(256)` + `PriorityScheduler` (`MAX_BURST = 8`) + `AckLedger`.
+  - *Bài 4:* `detectLanAddress()` lọc NIC ảo + kiểm địa chỉ lớp D (`isMulticastAddress()`); không dùng `URL`/`URLConnection` trên luồng chính.
+  - *Bài 5:* `TlsGateway` (`SSLServerSocket`) + `OperatorSession`/`AlertClientEngine` (`SSLSocket`) ghim leaf-cert.
+  - *Bài 6:* Server đa client tương tranh + `AlertArchive` (`ObjectOutputStream` + `ObjectInputFilter` allow-list).
+  - *Bài 7:* `DiscoveryServer`/`DiscoveryClient` UDP `:9999` + nonce (`--host auto`).
+  - *Bài 8:* `MulticastSocket` `239.10.10.10:9998` (`TTL=1`) + scoped `ALERT_HINT` ký Ed25519; đo thật trên `en0` (`−87,5%` lượt gửi / `−97,8%` byte).
+  - *Bài 9:* `EbsStatsServer` (`rmi://127.0.0.1:9446/EbsStats`) chỉ đọc + **JEP 290 `ObjectInputFilter` cả 2 đầu** (`./run rmi`).
+- **30% Mức độ hoàn thiện, Giao diện chuyên nghiệp & Ứng dụng thực tế:** 100% Java end-to-end; 4 giao diện (Web 3D Twin 100% VI/EN click phòng chọn đích, `OperatorApp`, `ClientApp`, phần cứng **ESP32-S3 thật** chạy 100% LAN offline); 9 SOP, 40 phòng; chuẩn mở OASIS CAP 1.2 (XSD) + Prometheus; **579/579 test** & bộ bằng chứng E1–E5.
+- **6/6 Yêu cầu cốt lõi:** (1) Phát đa client chính xác (target snapshot 40 phòng) · (2) 4 mức ưu tiên chống nghẽn (`CRITICAL > EMERGENCY > WARNING > INFO`) · (3) ACK 2 tầng (`ACK_RECEIVED` ≠ `ACK_USER`) + Live Safety Roll-Call · (4) Retry bền bỉ (`3s/6s/12s + jitter`, 4 attempt → `FAILED`), Reconnect `SYNC` + Crash recovery (alerts & SOS 30p) · (5) `Audit Trail` append-only chung transaction + RMI + CAP 1.2 + Prometheus · (6) RBAC 5 `Role` + `Device Enrollment` secret 1-lần + khóa user/device ngắt socket TLS ngay (`3,5 ms`).
+
+---
+
+<a id="ii-2-checklist-gio-g"></a>
+## II.2. Checklist chuẩn bị trước giờ G (`T-24h` · `T-30p` · `T-5p`)
+
+### `T-24h` — Ở nhà (khi còn Internet)
+
+- [ ] `git pull` nhánh `main` trên cả Máy 1 (MacBook) và Máy 2 (Laptop Windows).
+- [ ] Chép tệp công khai **`certs/aegis-truststore.p12`** từ MacBook sang đúng `certs/aegis-truststore.p12` trên Laptop Windows (không chép khóa riêng `aegis-server.p12`).
+- [ ] Build sẵn thư viện cache 2 máy để đi bảo vệ offline hoàn toàn:
+  - MacBook: `mvn -q -pl aegis-server,aegis-client -am -DskipTests install && (cd aegis-dashboard && npm install)`
+  - Windows: `mvn -q -pl aegis-client -am -DskipTests install`
+- [ ] Kiểm tra firmware ESP32-S3: `include/secrets.h` đúng SSID/mật khẩu Wi-Fi **2.4 GHz** sẽ dùng tại phòng thi (khuyến nghị hotspot điện thoại `<tên-hotspot-2.4GHz>` — vd: `Twot`; trên iPhone bật *Tối đa hóa khả năng tương thích*). Nếu đổi `certs/aegis-server.crt`, chạy lại `gen_server_cert_h.py` và nạp lại board.
+- [ ] Kiểm tra Windows Defender Firewall đã cho phép `java.exe` trên **Private networks**.
+- [ ] Tập chạy 1 lượt trọn vẹn từ đầu tới cuối, rồi tắt sạch.
+
+### `T-30p` — Tại phòng bảo vệ
+
+- [ ] Nối chung **MacBook + Laptop Windows + ESP32-S3** vào cùng mạng Wi-Fi **2.4 GHz** (có hay không có Internet đều chạy được 100%).
+- [ ] Cắm dây chiếu HDMI/USB-C vào **MacBook (Máy 1)**; kiểm tra độ phân giải, tắt thông báo hệ thống (Do Not Disturb), mở sẵn `SLIDES.pptx`.
+- [ ] Cắm cáp USB vào cổng **COM** trên board **ESP32-S3** (`TV3` kiểm tra dây LED, nút ACK/SOS, dây còi **`3V3`** không lỏng).
+- [ ] Chạy thử `ping` / kết nối nhanh giữa MacBook và Windows; ghi nhớ sẵn IP LAN của MacBook.
+
+### `T-5p` — Lệnh chốt sạch ngay trước khi bấm giờ
+
+1. **Terminal 1 trên MacBook (`TV1`) — Reset chuẩn 2 thiết bị thật (Roll-Call sạch `2/2`, 0 `FAILED`) & bật Server:**
+   ```bash
+   caffeinate -di &
+   ./run demo reset DEV-A-F05-A-02 DEV-A-F05-B-01 && ./run
+   ```
+   *(Nếu muốn chạy thêm `DEV-A-F05-A-01` trên MacBook thì mới dùng `./run demo reset` không tham số để kỳ vọng `3/3`.)*  
+   Đợi `./run` báo sẵn sàng (`localhost:5173`), rồi lấy **IP LAN của MacBook** (phòng trường hợp Wi-Fi chặn `auto`) bằng `ipconfig getifaddr en0` (hoặc xem trong `docs/evidence/demo-web/server.log` / `System Settings → Wi-Fi`, ví dụ `172.20.10.2`; lưu ý banner `./run` chỉ in địa chỉ loopback `localhost:5173` / `127.0.0.1:9445`).
+2. **Terminal 2 trên MacBook (`TV4`) — Chuẩn bị sẵn lệnh Cảnh 4 khỏi gõ mật khẩu:**
+   ```bash
+   export AEGIS_PASSWORD=floor7-demo-secret
+   ```
+3. **Trình duyệt trên MacBook (`TV1`/`TV4`) — Mở sẵn 4 tab nền (nhưng giữ máy chiếu ở Slide 1 để GPU Mac mát!):**
+   - Tab 1: `http://localhost:5173` (kiểm tra nhanh badge `TRỰC TIẾP` / `LIVE` xanh lá, 0 cảnh báo active, rồi **thu nhỏ/chuyển về PowerPoint Slide 1** cho tới phút `05:30`).
+   - Tab 2: `http://localhost:9447/cap/active`
+   - Tab 3: `http://localhost:9447/metrics`
+   - Tab 4: `http://localhost:9445/api/health`
+4. **Laptop Windows (`TV2` & `TV3`) — Xóa inbox cũ (nếu có) và mở sẵn 2 cửa sổ PowerShell (hoặc CMD bỏ `.\`):**
+   ```powershell
+   # Xóa hộp thư cũ để không còn tin từ buổi tập trước
+   Remove-Item client-inbox-DEV-A-F05-B-01.db* -ErrorAction SilentlyContinue
+
+   # Cửa sổ 1 — Trung tâm Chỉ huy (TV2): đăng nhập sẵn admin / admin-demo-secret, đứng ở tab 1
+   .\run.cmd operator-ui auto
+
+   # Cửa sổ 2 — Máy trạm Nhân viên (TV3): F05-B — Văn phòng Kinh doanh, trạng thái ONLINE
+   .\run.cmd client DEV-A-F05-B-01 auto
+   ```
+5. **ESP32-S3 (`TV3`):** Kiểm tra màn hình TFT hiện xanh lá **`TRUC TUYEN`** · `Khong co canh bao` · `DEV-A-F05-A-02` · `F05-A`, LED xanh sáng đứng.
+
+---
+
+<a id="ii-3-phan-vai-timeline"></a>
+## II.3. Phân vai 4 thành viên (`TV1–TV4`) & Timeline từng phút `00:00 → 12:00`
+
+| Thành viên | Họ tên & MSSV | Slide chính (5,5p + 0,5p) | Slide `[Phụ lục]` | Nhiệm vụ trong 6,0 phút Demo sống |
+|---|---|---|---|---|
+| **TV1** | **Nguyễn Ngọc Tình** (`2380614851`) | **1, 3, 6, 7** (`2m10s`) | `2, 11` | Chủ máy **MacBook**: vận hành `./run`, điều khiển màn chiếu **3D Digital Twin** (tooltip 40 phòng, click phòng 3D chọn đích), điều phối chuyển cảnh |
+| **TV2** | **Bùi Thanh Long Ẩn** (`2380600103`) | **4, 5** (`1m25s`) | `9` | Chủ **`OperatorApp` (Windows)**: Cảnh 1+2 (SOP `POWER_OUTAGE`, `Escalate 1 chạm`, chọn `— Toàn tầng —` phát `CRITICAL`, `UPDATE` rev 2, `ALL-CLEAR`) & Cảnh 4 (Admin Enroll 1-lần + khóa `floor7`) |
+| **TV3** | **Nguyễn Hoàng Tùng** (`2380602485`) | *(hỗ trợ chuyển cảnh)* | `12` | Chủ **ESP32-S3** (`DEV-A-F05-A-02`) & **`ClientApp` (Windows, `DEV-A-F05-B-01`)**: giơ board cho Hội đồng xem LED/còi/màn xanh `ALL_CLEAR`, bấm ACK, giữ SOS 3s, đóng/mở lại `ClientApp` ở Cảnh 3 |
+| **TV4** | **Võ Thành Đông** (`2380600518`) | **13, 14, 15, 16, 17** (`2m25s`) | `8, 10` | Chủ **Cảnh 3** (Web `Fleet Start (20)` + `Retry demo` + Funnel, đọc E1/E2/E5 & Multicast `en0`), **Cảnh 4** (`floor7` `FORBIDDEN`, `./run rmi`, `/cap/active`, `/metrics`, `/api/health`) & **Slide 17 Kết luận** |
+
+---
+
+<a id="ii-3-1-slides"></a>
+### Giai đoạn 1 (`00:00 → 05:30`, 5,5 phút): 10 Slide trọng tâm
+
+| Mốc giờ | Thời lượng | Slide | Người nói | Trọng tâm & Câu thoại dẫn chuyện gợi ý |
+|---|---:|---|---|---|
+| `00:00–00:20` | 20s | **Slide 1** — Trang bìa | **TV1** | *"Thưa Hội đồng, 10h sáng thứ Hai tầng 5 tòa nhà đột ngột cúp điện rồi có mùi khói ở Phòng Kỹ thuật 5A — nếu chỉ nhắn nhóm chat thì không ai biết phòng nào đã đọc, ai còn kẹt lại. Em xin trình bày AEGIS-EBS, mô hình `SIMULATION / TRAINING ONLY`, bám sát 4 câu hỏi trọng tâm trong 5,5 phút slide và 6 phút demo sống."* |
+| `00:20–01:00` | 40s | **Slide 3** — Mô hình 4 mặt phẳng *(Câu hỏi 1)* | **TV1** | *"Trả lời Câu hỏi 1: AEGIS-EBS theo mô hình Client–Server Modular Monolith 4 mặt phẳng, 100% Java từ Server tới 2 đầu Client, không dùng MQTT broker hay cloud push. Duy nhất cổng TLS `:9443` là nguồn chân lý; UDP/Multicast chỉ là `Advisory Hint`; mọi giao dịch ghi SQLite WAL trước rồi mới đẩy mạng."* |
+| `01:00–01:35` | 35s | **Slide 4** — 6/6 Yêu cầu cốt lõi *(Câu hỏi 2A)* | **TV2** | *"Trả lời Câu hỏi 2 về chức năng chính: hệ thống đáp ứng đủ 6/6 yêu cầu đề tài — phát đa client theo target snapshot 40 phòng, 4 mức ưu tiên `PriorityScheduler`, ACK 2 tầng tách máy nhận khỏi người đọc, retry `3s/6s/12s` + `SYNC` + crash recovery, `Audit Trail` append-only, và RBAC theo tầng ngắt socket ngay `3,5 ms`."* |
+| `01:35–02:25` | 50s | **Slide 5** — Nâng cao & Ứng dụng thực tế *(Câu hỏi 2B)* | **TV2** | *"Về tính ứng dụng thực tế, tòa nhà không đợi cháy mới bật app: AEGIS-EBS phục vụ 9 mẫu SOP song ngữ từ vận hành hằng ngày (`INFO`/`WARNING`: bảo trì, cúp điện, rò nước) đến khẩn cấp (`EMERGENCY`/`CRITICAL`), khép kín vòng 2 chiều: nhân viên gửi `SOS Report` → Operator xác minh & `Escalate` chống báo động giả → điểm danh `Safety Roll-Call` → `UPDATE` rev 2 → `All-Clear` 1 chạm."* |
+| `02:25–03:00` | 35s | **Slide 6** — Giao thức EBSP/2.0 *(70% LTM)* | **TV1** | *"Về cốt lõi LTM: giao thức tự thiết kế EBSP/2.0 dùng framing 4-byte Big-Endian + JSON UTF-8 chặt tối đa 64 KiB, đọc bằng `DataInputStream.readFully()` chống dính/tách khung và chặn oversize trước cấp phát, bao phủ 37 `MessageType` tương thích ngược `version == 2`."* |
+| `03:00–03:35` | 35s | **Slide 7** — Luồng 6 bước & ACK 2 tầng *(70% LTM)* | **TV1** | *"Một cảnh báo đi qua 6 bước chặt chẽ: TLS → RBAC → ghi SQLite WAL → fanout ưu tiên → `ACK_RECEIVED` sau khi client ghi đĩa → `ACK_USER` khi người bấm nút. Mời Hội đồng nhớ 3 con số đo thật: **`176,5 ms`** `CRITICAL` cắt mặt 10.000 `INFO`, **2 tầng ACK**, và **`0,27 s`** `SYNC` lại 1.000 tin lịch sử."* |
+| `03:35–04:10` | 35s | **Slide 13** — Ưu điểm nổi bật *(Câu hỏi 3)* | **TV4** | *"Trả lời Câu hỏi 3, so với app socket cơ bản và Cloud Push/MQTT: AEGIS-EBS vừa tự cài đặt trọn vẹn Bài 1–9, vừa chạy **100% LAN offline** cho cả PC lẫn ESP32-S3 khi mất Internet, có ACK 2 tầng đích danh từng phòng, bảo mật nhiều lớp và xuất thẳng chuẩn mở OASIS CAP 1.2 + Prometheus."* |
+| `04:10–04:40` | 30s | **Slide 14** — Đánh giá 70% Nền tảng LTM *(Câu hỏi 4A)* | **TV4** | *"Về 70% nền tảng CMP180: hệ thống ánh xạ đầy đủ Bài 1 đến Bài 9 — từ 7 cổng, framing Bài 2, virtual threads Bài 3, `InetAddress` Bài 4, TLS Bài 5, đa client + `AlertArchive` filter Bài 6, UDP Discovery Bài 7, Scoped Multicast Ed25519 Bài 8, đến Java RMI `:9446` có JEP 290 `ObjectInputFilter` cả 2 đầu ở Bài 9."* |
+| `04:40–05:10` | 30s | **Slide 15** — Đánh giá 30% Hoàn thiện *(Câu hỏi 4B)* | **TV4** | *"Về 30% hoàn thiện: toàn bộ **579/579 test tự động** PASS (`511 Java / 43 Web / 25 Python`); tải 100–150 client đạt **100% `ACK_RECEIVED`** (p95 `432–505 ms`); ESP32-S3 thật bắt tay TLS **`325 ms`**; `closeUser` cắt socket **`3,5 ms`**; và `DEVICE_SOS` bền vững 30 phút qua restart."* |
+| `05:10–05:30` | 20s | **Slide 16** — Hạn chế trung thực & Hướng phát triển *(Câu hỏi 4C)* | **TV4** | *"Nhóm nêu thẳng 4 giới hạn hiện tại: single-node SQLite chưa phải HA, chứng chỉ tự ký mức lab chưa mTLS/PKI công ty, multicast TTL=1 phụ thuộc IGMP router, và ESP32 chỉ là nguyên mẫu học thuật (`H10` chưa thử, chưa OTA). Sau đây nhóm xin chuyển sang **6 phút demo sống 2 máy thật + ESP32-S3**."* |
+
+#### Bảng 6 Slide `[Phụ lục / Q&A]` + Slide 18 `[Dự phòng Demo]` *(chỉ nhảy tới khi Hội đồng hỏi sâu)*
+
+| Slide | Nhãn | Người nói | Mở ngay khi Hội đồng hỏi về |
+|---:|---|---|---|
+| **2** | `[Phụ lục / Q&A]` | **TV1** | 4 lỗ hổng của gửi tin khẩn cấp truyền thống |
+| **8** | `[Phụ lục / Q&A]` | **TV4** | Backoff `3s/6s/12s + jitter`, `kill -9` crash recovery (E3), `SYNC` `0,27 s` (E5), SOS bền vững 30p |
+| **9** | `[Phụ lục / Q&A]` | **TV2** | Ma trận RBAC, `closeUser()` `3,5 ms`, rate-limit trước Argon2id, JEP 290 RMI filter |
+| **10** | `[Phụ lục / Q&A]` | **TV4** | Số đo Multicast thật trên `en0` (`−87,5%` / `−97,8%`) & scoped Ed25519 `ALERT_HINT` |
+| **11** | `[Phụ lục / Q&A]` | **TV1** | Hệ sinh thái 4 giao diện & Digital Twin 3D LIVE |
+| **12** | `[Phụ lục / Q&A]` | **TV3** | Kiến trúc phần cứng ESP32-S3 (RAM `17,9%`, Flash `20,7%`, TLS `325 ms`, UTC offline, `H01–H09, H11–H12`) |
+| **18** | `[Dự phòng Demo]` | **TV1–TV4** | Sổ tay lệnh 1 trang đặt trên màn hình phụ khi chuyển cảnh demo |
+
+---
+
+<a id="ii-3-2-demo-song"></a>
+### Giai đoạn 2 (`05:30 → 11:30`, 6,0 phút): Demo sống 3 Khối
+
+> 💡 **Động tác chuyển cảnh đúng phút `05:30`:** `TV1` chuyển máy chiếu trên MacBook từ `SLIDES.pptx` sang trình duyệt **`http://localhost:5173`** (toàn màn hình **3D Digital Twin**, badge xanh `TRỰC TIẾP`).
+
+#### KHỐI 1 — Cảnh 1 + Cảnh 2 gộp (`05:30 → 09:00`, 3,5 phút · TV1, TV2, TV3)
+*Mục tiêu: Chứng minh vận hành hằng ngày (`WARNING`), ACK 2 tầng Roll-Call sạch `2/2`, tương tác 3D 40 phòng, vòng khép kín 2 chiều `SOS → Escalate → CRITICAL → Update rev 2 → All-Clear` trên cả PC và ESP32-S3.*
+
+**A. Cảnh 1 — Vận hành hằng ngày `WARNING` & Roll-Call sạch `2/2` (`05:30–06:42`, 1,2 phút):**
+1. **TV2** *(trên Windows `OperatorApp`, tab `1. Phát lệnh & Điểm danh`)*:
+   - Chọn `Mẫu SOP`: **`POWER_OUTAGE`** (`CẢNH BÁO CÚP ĐIỆN ĐỘT XUẤT`, mức `WARNING`).
+   - Chọn `Tầng`: **`5`** · `Khu vực`: giữ **`— Toàn tầng —`**.
+   - Bấm **`Phát cảnh báo (PUBLISH)`** và nói: *"Em phát cảnh báo cúp điện mức `WARNING` cho toàn tầng 5 từ ứng dụng JavaFX chạy trên Laptop Windows qua TLS `:9443`."*
+2. **TV1** *(chỉ trên màn hình chiếu 3D Twin MacBook)*:
+   - Tầng 5 chuyển ngay sang màu **vàng cam `#facc15`**.
+   - Di chuột vào `F05-B` cho Hội đồng thấy **tooltip 40 phòng thật** (`F05-B — Văn phòng Kinh doanh`, hiển thị **`Máy ACK (ACK_RECEIVED): 1`** của riêng zone `F05-B` và **`Người xác nhận (ACK_USER): 0 / 2`** theo tiến độ cảnh báo toàn tầng; tổng `2/2` đọc trên bảng Roll-Call của `OperatorApp`), rồi **click thẳng 1 phòng 3D** chỉ nút `⚡ Phát cảnh báo khu vực này` (rồi nhấn `Escape` đóng thẻ).
+3. **TV3** *(chỉ Laptop 2 `ClientApp` và giơ ESP32-S3)*:
+   - Trên `ClientApp` (`F05-B — Văn phòng Kinh doanh`): Hero Card viền vàng `WARNING`, dòng **Fast channel** tăng `signed hints` (Multicast Ed25519 Bài 8).
+   - Trên **ESP32-S3** (`F05-A — Phòng Kỹ thuật & Hành lang A`): LED vàng nháy `400 ms`, còi 2 bíp nhẹ, màn hình vàng `CANH BAO`.
+   - **Thao tác tách biệt 2 tầng ACK:** TV3 bấm **`✓ XÁC NHẬN AN TOÀN / ĐÃ ĐỌC (GỬI ACK_USER)`** trên `ClientApp` trước *(chưa bấm trên ESP32)*.
+4. **TV2** *(đọc bảng Điểm danh bên phải `OperatorApp`)*:
+   - Báo kết quả: *"`Mục tiêu 2`, `Máy đã nhận 2`, `Người xác nhận 1`, `Thất bại 0` — hệ thống chỉ đích danh **`DEV-A-F05-A-02 (F05-A — Phòng Kỹ thuật & Hành lang A)`** chưa có người xác nhận."*
+5. **TV3** bấm nút **`ACK`** (hoặc chạm đáy màn hình) trên ESP32-S3 → còi tắt, LED xanh sáng 1 s rồi vàng đứng → bảng Roll-Call của TV2 nhảy lên **`2/2` sạch bóng**, danh sách chưa ACK trống.
+
+**B. Cảnh 2 — Vòng khép kín `SOS → Escalate → CRITICAL → Update rev 2 → All-Clear` (`06:42–09:00`, 2,3 phút):**
+1. **TV3** *(giơ ESP32-S3 cho Hội đồng thấy rõ)*:
+   - Giữ nút **`SOS`** (`GPIO 18`) trong **3 giây** → thanh đỏ `GIU NUT SOS...` chạy đầy → còi 5 bíp → `DANG GUI SOS...` → `DA GUI SOS` + 1 bíp dài `400 ms`.
+   - Nói: *"Nhân viên tại Phòng Kỹ thuật 5A phát hiện mùi khói và giữ nút SOS 3 giây. Báo cáo không tự broadcast để tránh báo động giả; vị trí `F05-A` do server tự gắn từ phiên TLS."*
+2. **TV2** *(trên `OperatorApp`)*:
+   - Mở tab **`2. Báo cáo SOS (1)`** → thấy ngay dòng SOS của `DEV-A-F05-A-02` tại `F05-A — Phòng Kỹ thuật & Hành lang A`.
+   - Bấm **`⚡ Xác minh & Phát cảnh báo ngay (Escalate 1 chạm)`** → app tự nạp `CRITICAL` / `FIRE` và chuyển về tab `1. Phát lệnh & Điểm danh`.
+   - **BƯỚC BẮT BUỘC CỦA TV2:** Đổi dropdown `Khu vực` từ `F05-A` sang **`— Toàn tầng —`** *(để phát cho cả `F05-A` ESP32 lẫn `F05-B` Windows `Văn phòng Kinh doanh`)*.
+   - Bấm **`Phát cảnh báo (PUBLISH)`**.
+3. **Quan sát đồng thời trên cả 3 thiết bị (TV1 & TV3 chỉ nhanh):**
+   - **3D Twin (MacBook):** Tầng 5 chuyển **đỏ nhấp nháy `#ef4444` + đèn strobe + beacon xoay**.
+   - **`ClientApp` (Windows):** Bật popup khẩn cấp đỏ `Modality.NONE` (không khóa nút SOS).
+   - **ESP32-S3:** TFT đỏ `KHAN CAP - CRITICAL`, LED đỏ nháy `120 ms`, còi 5 tiếng liên hồi.
+   - *(Tùy chọn 10s nếu Hội đồng hỏi về bền vững phần cứng: TV3 nêu cơ chế ghi nguyên tử LittleFS `/inbox.tmp` → `rename` trước `ACK_RECEIVED` và có thể rút/cắm nguồn minh họa quy trình thử thủ công `H10`, lưu ý trung thực H10 không nằm trong bản ghi kiểm thử cố định 22/12.)*
+4. **Cập nhật chỉ dẫn (`Revision 2`, TV2):**
+   - Sửa nhanh ô `Hướng dẫn` thêm *"Cầu thang bộ A bị khóa, di chuyển theo thang bộ B"* → bấm **`Cập nhật (UPDATE)`**.
+   - Cả `ClientApp` và ESP32 cập nhật in-place lên `rev 2`, không sinh bản tin trùng.
+5. **Báo an toàn 1 chạm (`ALL-CLEAR`, TV2):**
+   - Bấm **`Báo an toàn (ALL-CLEAR)`** → hệ thống thực thi lệnh kép ADR 0002 (`ALERT_CANCEL` tombstone + `ALERT_PUBLISH` `INFO`/`ALL_CLEAR` tự hết hạn sau 10 phút).
+   - **Kết quả kỳ vọng ngay lập tức:** Còi & đèn đỏ ESP32 **tắt ngay**, popup đỏ trên `ClientApp` **tự động đóng**, **cả `ClientApp` lẫn màn hình TFT ESP32-S3 chuyển sang màu xanh lá `ALL_CLEAR`** (ESP32 bíp ngắn 2 tiếng `70 ms` + LED xanh sáng đứng), và mô hình 3D trở về xanh lá `#22c55e`.
+
+---
+
+#### KHỐI 2 — Cảnh 3: Độ tin cậy mạng (`Retry → FAILED → Reconnect SYNC`) & Số liệu E1/E2/E5 (`09:00 → 10:30`, 1,5 phút · TV4, TV3)
+*Mục tiêu: Chứng minh rớt mạng không mất tin, gửi lại idempotent 4 lần → `FAILED`, tombstone không hồi sinh tin cháy đã hủy và khả năng chịu tải 100–150 thiết bị.*
+
+1. **Tạo tình huống rớt mạng & thử lại thật (TV3 + TV4):**
+   - **TV3** đóng hẳn cửa sổ `ClientApp` (`DEV-A-F05-B-01`) trên Laptop Windows.
+   - **TV4** *(chuyển tab Web Dashboard trên MacBook sang phím `6` `Vận hành`)*: bấm **`Khởi động đội thiết bị`** (đặt `Count = 20`, chạy 100% bằng `JavaFleetManager` virtual threads), sau đó bấm **`Demo thử lại (F01-A + silent)`** rồi nhấn phím **`5`** mở tab **`Phễu` (`Funnel`)**.
+   - *(Song song, TV2 có thể phát nhanh 1 tin `EMERGENCY` — `HAZMAT_LEAK` tới Tầng 5 để đón `ClientApp` đang tắt).*
+   - **Quan sát trên tab `Phễu` (TV4 chỉ màn chiếu):** Trong 12 thiết bị ở `F01-A`, 11 thiết bị ACK ngay, còn **1 thiết bị im lặng** bị server gửi lại đúng lịch **`3s → 6s → 12s + jitter`** (cùng `deliveryId`, đổi `messageId`) rồi sau attempt 4 chốt **`FAILED`** trên thanh biểu đồ Phễu.
+2. **Mở lại `ClientApp` để `SYNC` (TV3):**
+   - TV3 chạy lại `.\run.cmd client DEV-A-F05-B-01 auto` → app tự gửi `SYNC_REQUEST` tải bản tin đang hiệu lực về trạng thái `RECEIVED`, đồng thời **không hồi sinh** cảnh báo cháy `CRITICAL` đã hủy ở Cảnh 2 nhờ tombstone.
+3. **TV4 chốt nhanh 20 giây số liệu đo định lượng (không cần rời màn hình):**
+   - *"Với quy mô lớn hơn đã đo sẵn trong `docs/evidence/`: ở **E1**, 1 tin `CRITICAL` cắt mặt 10.000 lượt `INFO` trong trung vị **`176,5 ms`** so với **`10,9 giây`**; ở **E2**, 150 client đạt **100% `ACK_RECEIVED`** với p95 **`432–505 ms`**; ở **E5**, `SYNC` lại 1.000 tin lịch sử chỉ mất **`0,27 giây`**; và đo multicast thật trên `en0` giảm **`87,5%`** lượt gửi / **`97,8%`** byte nguồn."*
+
+---
+
+#### KHỐI 3 — Cảnh 4: RBAC, Khóa phiên tức thì (`3,5 ms`), SOS bền vững, RMI Bài 9 & Chuẩn mở (`10:30 → 11:30`, 1,0 phút · TV2, TV4)
+*Mục tiêu: Chứng minh kiểm quyền chặt ở tầng wire, quản trị thiết bị không đụng DB tay, RMI an toàn Bài 9 và chuẩn mở công nghiệp.*
+
+1. **Chặn phát lệnh trái phạm vi (`floor7` → Tầng 5, TV4 trên Terminal 2 MacBook):**
+   ```bash
+   ./run operator publish --user floor7 --floor 5 --zone A --title "Test RBAC" --text "Sai pham vi"
+   ```
+   *(Biến `AEGIS_PASSWORD=floor7-demo-secret` đã export ở `T-5p`)* → Server từ chối tức thì **`FORBIDDEN`** ở tầng giao thức và ghi 1 bản ghi append-only vào `audit_events`.
+2. **Enroll 1-lần & Khóa user cắt socket tức thì (TV2 trên `OperatorApp` Windows, tab `3. Quản trị hệ thống (Admin)`):**
+   - Nhập `DEV-A-F05-C-99` (`Tầng 5`, `Khu C`) → bấm **`+ Đăng ký thiết bị mới (cấp mật khẩu riêng)`** → chỉ cho Hội đồng thấy secret Argon2id ngẫu nhiên chỉ hiện **đúng 1 lần**.
+   - Chọn tài khoản **`floor7`** → bấm **`Khóa / Mở tài khoản đang chọn`** → giải thích: server cập nhật DB + ghi `Audit Trail` trong 1 transaction và gọi ngay `SessionRegistry.closeUser()` cắt socket TLS đang mở (**đo sống `3,5 ms`**); đồng thời nhấn mạnh mọi `SOS Report` đều được lưu JSON trong `audit_events` và tự tái nạp trong cửa sổ **30 phút** khi server khởi động lại (giữ nguyên 26 bảng SQLite). *(Nhớ mở lại `floor7` nếu cần dùng tiếp.)*
+3. **RMI Bài 9 + CAP 1.2 + Prometheus + xác nhận 100% Java (TV4 trên MacBook):**
+   - Terminal 2 chạy:
+     ```bash
+     ./run rmi
+     ```
+     Chỉ nhanh đầu ra `overview()`, `activeAlerts()`, `recentAudit()` qua `rmi://127.0.0.1:9446/EbsStats` (có JEP 290 `ObjectInputFilter` cả 2 đầu).
+   - Lần lượt bấm nhanh 3 tab trình duyệt đã mở sẵn từ `T-5p`:
+     - `http://localhost:9447/cap/active` → Feed Atom **OASIS CAP 1.2** (`status=Exercise`, `<responseType>AllClear</responseType>`).
+     - `http://localhost:9447/metrics` → Chỉ số **Prometheus** (`aegis_delivery_latency_ms`, `aegis_ack_user_total`, `aegis_slow_client_drops_total`).
+     - `http://localhost:9445/api/health` → Xác nhận `"mode": "java-ebsp-bridge"` (**100% Java end-to-end**).
+
+---
+
+<a id="ii-3-3-ket-luan"></a>
+### Giai đoạn 3 (`11:30 → 12:00`, 0,5 phút): Slide 17 Kết luận & Đóng sạch phiên
+
+- **TV1** chuyển màn chiếu về **Slide 17**.
+- **TV4** chốt 3 trụ cột trong 30 giây:
+  1. **70% Nền tảng LTM:** Tự thiết kế & cài đặt trọn vẹn EBSP/2.0 trên TLS, phủ đủ Bài 1–9 (UDP Discovery, Scoped Multicast Ed25519, Serialization filter, Java RMI JEP 290 2 đầu).
+  2. **30% Hoàn thiện & Chuyên nghiệp:** 100% Java end-to-end, 4 giao diện (3D Twin + JavaFX + ESP32-S3 chạy 100% LAN offline), **579/579 test tự động PASS**, SOS bền vững qua restart và bộ số đo E1–E5.
+  3. **Ứng dụng thực tế:** Phục vụ cả vận hành hằng ngày lẫn vòng ứng phó khẩn cấp 2 chiều chuẩn OASIS CAP 1.2.
+- Kết lời: *"Nhóm AEGIS-EBS xin trân trọng cảm ơn và kính mời Hội đồng đặt câu hỏi!"*
+- **Sau khi xong phần vấn đáp:** Bấm `Báo an toàn (ALL-CLEAR)` / `Hủy (CANCEL)` hết cảnh báo đang hoạt động, sau đó nhấn `Ctrl+C` ở cửa sổ `./run` để tắt sạch server và dashboard.
+
+---
+
+<a id="ii-4-du-phong-15s"></a>
+## II.4. 3 Phương án Dự phòng 15 giây (Fallback Drills)
+
+| # | Sự cố bất ngờ tại phòng thi | Phương án xoay sở trong đúng 15 giây |
+|---:|---|---|
+| **1** | **Mất UDP Broadcast** (Wi-Fi trường chặn cổng `:9999`, lệnh `auto` không tìm thấy server) | Lấy IP LAN MacBook bằng `ipconfig getifaddr en0` (hoặc xem `docs/evidence/demo-web/server.log` / `System Settings → Wi-Fi`, vd `172.20.10.2`), thay `auto` bằng IP trực tiếp trên Laptop Windows: `.\run.cmd operator-ui 172.20.10.2` và `.\run.cmd client DEV-A-F05-B-01 172.20.10.2`. Mọi luồng TLS vẫn chạy bình thường 100%. |
+| **2** | **Lỗi Laptop Windows (Máy 2) hoặc Wi-Fi phòng học sập hoàn toàn** | **Chuyển về demo 1 máy trên MacBook (`127.0.0.1`):** chạy `./run demo reset DEV-A-F05-A-01 DEV-A-F05-A-02` (hoặc chỉ `DEV-A-F05-A-01`) rồi `./run`, mở thêm `./run operator-ui 127.0.0.1` và `./run client DEV-A-F05-A-01 127.0.0.1` ngay trên MacBook (giữ sẵn video dự phòng `docs/evidence/video/aegis-ebs-demo.mp4` nếu cần). |
+| **3** | **Lỗi phần cứng ESP32-S3** (board không bắt được Wi-Fi, đứt dây nguồn, treo mạch) | Chuyển sang cặp **2 `ClientApp`** để vẫn giữ nguyên Roll-Call `2/2` đa máy: chạy `./run client DEV-A-F05-A-01 127.0.0.1` trên MacBook kết hợp `.\run.cmd client DEV-A-F05-B-01 <IP-Mac>` trên Laptop Windows (reset lại bằng `./run demo reset DEV-A-F05-A-01 DEV-A-F05-B-01`). Đồng thời có thể mở `docs/hardware/zone-beacon-simulator.html` bằng trình duyệt để trình bày logic đèn/còi/màn hình y hệt firmware thật. |
+
+> 💡 **Ghi chú thêm nếu mất Internet hoàn toàn tại hội trường:** Hệ thống **không bị ảnh hưởng** — cả PC JavaFX lẫn **ESP32-S3** đều chạy **100% LAN offline** (nhờ đồng bộ UTC từ `SERVER_HELLO.serverTime`). Nếu cần khởi động lại mà không có mạng, chạy `MAVEN_ARGS=-o ./run` trên Mac và thêm `--no-build` trên Windows.
+
+---
+
+<a id="ii-5-phan-bien-so-lieu"></a>
+## II.5. Cẩm nang Phản biện Nhanh (Top 12 câu hỏi khó) & Bảng số liệu thật cần nhớ
+
+### Top 12 câu hỏi phản biện sắc nhất (Trả lời chuẩn 30 giây, trung thực 100%)
+
+1. **Benchmark Multicast (`−87,5%` lượt gửi / `−97,8%` byte) có tính luôn bước kéo nội dung qua TLS không? Làm sao tránh bão `SYNC_REQUEST`?**
+   > *Trả lời:* Dạ không — nhóm ghi nhận minh bạch benchmark trên `en0` chỉ đo lớp phát `ALERT_HINT` trên link nguồn, chưa tính bước kéo nội dung qua TLS, và multicast không thay thế độ tin cậy TCP. Để chống bão `SYNC_REQUEST`, mỗi `ALERT_HINT` được ký Ed25519 bao phủ cả `floorNumber` và `zoneCode` trong cửa sổ 30 giây: thiết bị ngoài tầng/zone loại bỏ ngay trước khi gọi `SYNC`.
+
+2. **Khác nhau giữa `discoverUntrusted()` trên LAN với `discoverTrusted()` trong lab bảo mật ở chỗ nào?**
+   > *Trả lời:* Trên LAN, `ClientApp` và `OperatorApp` (khi truyền `auto`) dùng `discoverUntrusted()` để tìm IP/cổng LAN, còn `OperatorCli` nhận `--host` trực tiếp (mặc định `127.0.0.1`, không có `auto`); cả 3 đều ghim đúng 1 leaf-cert tự ký trong `aegis-truststore.p12` (chặn server giả bằng `PKIX path building failed`) và cố ý chưa bật kiểm hostname/SAN trên raw `SSLSocket` để hỗ trợ IP hotspot/LAN đổi động. Còn trong `aegis-network-lab`, `discoverTrusted()` đã hiện thực đủ 4 bước (nonce + TLS pin + hostname/SAN + `CN == serverId` + echo nonce qua TLS). Lên production sẽ dùng PKI nội bộ/mTLS với SAN thật.
+
+3. **Server đơn nút dùng SQLite là Single Point of Failure (SPOF) — nếu server chết thì sao?**
+   > *Trả lời:* Nhóm thừa nhận thẳng 1 nút là SPOF và **crash recovery ≠ High Availability** (không phát tin mới được trong lúc server đang tắt). Tuy nhiên nhờ transactional outbox (`BEGIN IMMEDIATE` + `RecoveryScanner`, đo sống ở E3 `kill -9`), mọi cảnh báo/delivery đã commit đều được gửi tiếp khi bật lại, và `DEVICE_SOS` cũng được lưu JSON trong `audit_events` để tái nạp 30 phút qua restart. Lộ trình HA là PostgreSQL + active-passive failover dựa trên hợp đồng idempotency có sẵn.
+
+4. **Vì sao Bài 6 (Java Serialization) và Bài 9 (RMI) nằm ở dịch vụ/lab riêng còn kênh chính dùng JSON?**
+   > *Trả lời:* Kênh chính phải liên thông đa nền tảng giữa Java 24, Web Three.js và C++ trên ESP32-S3, đồng thời tránh bề mặt tấn công gadget chain của Java Serialization. Bài 6 (`AlertArchive`) và Bài 9 (`EbsStatsServer` chỉ nghe loopback `127.0.0.1:9446`, chỉ có 3 hàm đọc) đều được hiện thực đầy đủ kèm **JEP 290 `ObjectInputFilter` allow-list ở cả server lẫn client**.
+
+5. **Giới hạn thực tế của hệ thống với tòa nhà thật (PCCC, mất điện, Wi-Fi, ESP32) là gì?**
+   > *Trả lời:* Hệ thống gắn nhãn `SIMULATION / TRAINING ONLY`, không thay thế thiết bị PCCC đạt chuẩn sinh mạng. Dù chạy được 100% LAN offline không cần Internet, hệ thống vẫn cần nguồn điện UPS/switch/Wi-Fi nội bộ và router không chặn multicast TTL=1. Trên ESP32-S3, hộp thư LittleFS chứa tối đa 16 tin, chân 5V board không ra điện (đổi còi 3V3), chưa có OTA và bài thử `H10` rút điện khi đang ghi flash chưa chạy thực nghiệm chính thức.
+
+6. **TCP đã bảo đảm tin cậy ở tầng giao vận, vì sao vẫn cần ACK ứng dụng 2 tầng?**
+   > *Trả lời:* TCP ACK chỉ xác nhận byte đã vào bộ đệm OS của máy nhận — nếu app crash trước khi lưu đĩa hoặc người dùng chưa thấy thì tin vẫn coi như mất nghiệp vụ. `ACK_RECEIVED` chỉ gửi **sau khi commit bền vững** vào SQLite WAL / LittleFS, còn `ACK_USER` tách bạch hành vi con người bấm xác nhận phục vụ Safety Roll-Call.
+
+7. **Vì sao không dùng MQTT Broker hay Firebase Cloud Push cho nhanh?**
+   > *Trả lời:* Thứ nhất, 70% điểm CMP180 chấm việc tự cài đặt giao thức trên Java Socket (framing, đa luồng, retry, recovery, UDP, multicast, RMI). Thứ hai, khi tòa nhà cúp điện hoặc đứt cáp mất Internet, Cloud Push sẽ tê liệt hoàn toàn, trong khi AEGIS-EBS chạy độc lập 100% trong LAN nội bộ cho cả PC lẫn ESP32-S3.
+
+8. **Cơ chế Retry có bảo đảm *exactly-once* không? Xử lý tranh chấp (race) giữa ACK và Dispatch ra sao?**
+   > *Trả lời:* Trên mạng không có *exactly-once* tuyệt đối — hệ thống cài **at-least-once có giới hạn** (`3s/6s/12s + jitter`, tối đa 4 lần thử rồi `FAILED`), kết hợp khử trùng `(alertId, revision, deviceId)` và tombstone để đạt **effectively-once trên giao diện**. Để chặn race condition, server commit trạng thái `SENT` trước khi enqueue, và `DeliveryRepo.recordAck()` dùng SQL rank guard (`ACK-only-advances`) + `ON CONFLICT DO NOTHING` ngăn không bao giờ ghi đè lùi trạng thái.
+
+9. **Vì sao `All-Clear` dùng lệnh kép (`ALERT_CANCEL` + `INFO/ALL_CLEAR`) và vì sao bỏ cầu nối Python?**
+   > *Trả lời:* Theo **ADR 0002**, lệnh kép giữ tương thích ngược 100% với firmware ESP32-S3 và máy trạng thái DB: `ALERT_CANCEL` tạo tombstone tắt còi/đóng popup ngay lập tức, còn `INFO/ALL_CLEAR` tự hết hạn sau 10 phút bật màn xanh lá và ánh xạ đúng CAP 1.2 `<responseType>AllClear</responseType>`. Theo **ADR 0001**, bỏ Python bridge để runtime 100% Java end-to-end, gom toàn bộ auth/RBAC/rate-limit/audit về duy nhất cổng TLS `:9443`.
+
+10. **Hệ thống chống SOS giả, chống dò mật khẩu brute-force và thu hồi quyền tức thời thế nào?**
+    > *Trả lời:* `DEVICE_SOS` không bao giờ tự broadcast — server lấy tầng/zone từ phiên TLS (không tin payload), khử trùng 30 giây và chờ Operator xác minh mới `Escalate`. `AuthRateLimiter` dùng token bucket theo IP, chỉ trừ token khi sai và kiểm **trước** Argon2id để chống chiếm CPU. Khi Admin khóa tài khoản/thiết bị (`ADMIN_*_TOGGLE`), server gọi ngay `SessionRegistry.closeUser()`/`closeDevice()` đóng socket TLS trong **`3,5 ms`**.
+
+11. **ESP32-S3 không có kho CA gốc, không có Internet NTP và mất mạng lúc nhân viên bấm ACK thì xử lý thế nào?**
+    > *Trả lời:* Firmware ghim trực tiếp 1 chứng chỉ server lúc biên dịch (`gen_server_cert_h.py`, không dùng `setInsecure()`). Khi không có NTP, `clock_utc.cpp` nạp mốc thời gian biên dịch để mbedTLS kiểm hạn ban đầu rồi đồng bộ UTC chuẩn từ `SERVER_HELLO.serverTime`. Nếu bấm `ACK_USER` lúc mất mạng, firmware ghi bền vững vào LittleFS (`/inbox.json`) trước và `resendPending()` gửi bù ngay khi nối lại (đã thử thật ở H09).
+
+12. **Khoảng cách giữa cấu hình Argon2id 16 MiB, shared fleet secret và CAP 1.2 hiện tại so với môi trường production?**
+    > *Trả lời:* Nhóm ghi nhận rõ trong `SECURITY.md`: cấu hình demo dùng Argon2id 16 MiB (thấp hơn khuyến nghị 19 MiB của OWASP RFC 9106, nhưng có thể cấu hình nâng dễ dàng); 480 thiết bị seed dùng chung secret lab (nhưng luồng `ADMIN_DEVICE_ENROLL` đã cấp secret Argon2id ngẫu nhiên riêng 1-lần cho từng thiết bị mới); chưa có TTL phiên tuyệt đối và masking log tập trung; CAP 1.2 đã validate bằng `CAP-v1.2.xsd` chính thức của OASIS nhưng chưa ký XML-DSig/polygon/IPAWS-OPEN.
+
+---
+
+### Bảng số liệu thật cần thuộc lòng (100% có bằng chứng trong `docs/evidence/`, KHÔNG bịa số)
+
+| Hạng mục | Con số đo thật | Nguồn bằng chứng (Commit / File) |
+|---|---|---|
+| **Tổng test tự động** | **579 / 579 PASS** (0 fail/err/skip): **511 Java / 76 XML** (`protocol` 57 · `core` 76 · `persistence` 59 · `network-lab` 52 · `server` 165 · `client` 82 · `simulator` 20) + **43 Dashboard** (`8 i18n + 35 logic`, Vite 8.3.8 OK) + **25 Python** (`11 + 14`) | `docs/evidence/verify/verify-2026-12-24.log` (24/12/2026) |
+| **Quy mô cấu trúc** | **37 `MessageType`** · **26 bảng SQLite + 2 trigger** · **40 phòng thật** (10×4) · **9 mẫu SOP** · **5 `Role`** · **480 thiết bị seed** | `aegis-protocol`, `001`–`003`, `ServerStore.java` |
+| **E1 — Ưu tiên chống nghẽn** | 100 client, 100 `INFO` (10.000 lượt) + 1 `CRITICAL`: trung vị `CRITICAL` **`176,5 ms`** (max `316,5 ms`) vs `INFO` **`10.939,5 ms`** (`9.932/10.000` `INFO` còn chờ khi 100% `CRITICAL` xong; 0 retry) | `docs/evidence/core/cdc4c40107b1.json` (`cefecfa`, 23/12/2026) |
+| **E2 — Tải 100 & 150 client** | **100 client** (3 run): p50 `180,0–198,9 ms`, **p95 `297–322 ms`** (`297,2–321,9 ms`), p99 `305,5–333,4 ms`. **150 client** (3 run): p50 `213,6–255,6 ms`, **p95 `432–505 ms`** (`431,8–504,6 ms`), p99 `442,5–520,7 ms`. Cả 6 run **100% `ACK_RECEIVED`**, 0 retry | `docs/evidence/benchmark/*/summary.json` (`cefecfa`, 23/12/2026) |
+| **E3 — Retry & Crash `kill -9`** | Không ACK → 4 lần thử → `FAILED`; offline → `FAILED` (4) → reconnect `SYNC` → `RECEIVED`; `kill -9` giữa retry (attempt 2 `RETRY_SCHEDULED`) → bật lại giao xong ở attempt 3 (`RECEIVED`) | `docs/evidence/core/cdc4c40107b1.json` (23/12/2026) |
+| **E5 — `SYNC` lịch sử** | 1.000 tin cũ đã hủy + 100 tin đang hiệu lực → `SYNC` xong trong **`0,27 s`** (100 active, 0 tombstone rò) | `docs/evidence/core/cdc4c40107b1.json` (23/12/2026) |
+| **Multicast thật trên `en0`** | 8 sub × 200 tin × 512 B: TCP `1.600 writes / 823.872 B` (36 ms) vs Multicast `200 writes / 17.892 B` (25 ms) → **`−87,5%` lượt gửi / `−97,8%` byte nguồn**, nhận đủ **1.600/1.600** *(lớp `ALERT_HINT`, chưa tính TLS fetch)* | `docs/evidence/benchmark/fanout-report.json` (23/12/2026, `en0`, TTL=1) |
+| **ESP32-S3 Zone Beacon** | **RAM `17,9%`** (`58.556 / 327.680 B`) · **Flash `20,7%`** (`1.358.187 / 6.553.600 B`) · **TLS handshake đo sống `325 ms`** + đồng bộ UTC từ `SERVER_HELLO.serverTime` · Thử thủ công đạt **`H01–H09, H11–H12`** (H12 `50/50` gói khi tắt IGMP snooping), **trừ `H10` chưa thử** | `verify-2026-12-24.log` (`49b3f44`) & `docs/evidence/hardware/2026-12-22-zone-beacon.md` |
+| **Ngắt phiên & SOS bền vững** | `adminUserToggle(false)` ngắt socket TLS `floor7` trong **`3,5 ms`** · `DEVICE_SOS` lưu JSON vào `audit_events` và tự tái nạp trong cửa sổ **`30 phút`** qua server restart (giữ nguyên 26 bảng) | `verify-2026-12-24.log` (`49b3f44`, `Tier1PolishTest` 13/13) |
+
+---
+
+<a id="phu-luc"></a>
+# PHỤ LỤC — TỪ ĐIỂN THUẬT NGỮ, 37 `MessageType`, 26 BẢNG SQLITE & 4 CƠ CHẾ LÕI
+
+<a id="phu-luc-a-glossary"></a>
+## Phụ lục A. 26 thuật ngữ nghiệp vụ chuẩn (`GLOSSARY.md`)
+
+Cả 4 thành viên dùng nhất quán 26 thuật ngữ này trong slide, thuyết trình và trả lời vấn đáp:
+
+| Nhóm | Thuật ngữ chuẩn (Nên dùng) | Từ cần tránh |
+|---|---|---|
+| **Không gian & Chủ thể (8)** | `Building` · `Floor` · `Zone` · `Zone Beacon` · `Workstation Client` · `Device` · `Operator` · `System Administrator` | *Site/campus/workspace · Level/story · Area/sector/channel · IoT node/board/sensor · User app/receiver/agent · Endpoint/node · Dispatcher/moderator · Superuser/root* |
+| **Vòng đời Cảnh báo & Sự cố (7)** | `Incident` · `Alert` · `Priority Tier` · `SOP Template` · `Alert Revision` · `Cancellation` · `All-Clear` | *Event/ticket/case · Notification/broadcast/popup · Severity level/weight · Preset/macro/draft · Version/edit/patch · Delete/dismiss alert · Resolve/green mode* |
+| **Giao nhận, Điểm danh & Báo khẩn (6)** | `Delivery` · `Receipt Acknowledgement` · `Human Acknowledgement` · `Safety Roll-Call` · `SOS Report` · `Escalation` | *Push/attempt/transmission · Transport ACK/read receipt · Seen/click/auto-ACK · Checklist/attendance · Panic alert/reverse broadcast · Auto-forward/relay* |
+| **Quản trị, Tin cậy & Diễn tập (5)** | `Scoped Grant` · `Device Enrollment` · `Audit Trail` · `Advisory Hint` · `Drill` | *Role/permission flag/token · Auto-register/pairing · Debug log/console output · Fast broadcast/UDP alert · Fake alarm/mock alert* |
+
+---
+
+<a id="phu-luc-b-protocol-db"></a>
+## Phụ lục B. 37 `MessageType` EBSP/2.0 & 26 bảng SQLite + 2 trigger
+
+### Đúng 37 `MessageType` (`aegis.protocol.MessageType`)
+
+- **Phiên & Xác thực (7):** `HELLO`, `SERVER_HELLO`, `AUTH_OPERATOR`, `AUTH_DEVICE`, `AUTH_RESULT`, `LOGOUT`, `ERROR`.
+- **Lệnh Sự cố & Cảnh báo (7):** `INCIDENT_CREATE`, `INCIDENT_TRANSITION`, `ALERT_CREATE`, `ALERT_PUBLISH`, `ALERT_UPDATE`, `ALERT_CANCEL`, `COMMAND_RESULT`.
+- **Giao nhận, ACK, Sync & Heartbeat (9):** `ALERT_PUSH`, `ACK_RECEIVED`, `ACK_USER`, `CANCEL_PUSH`, `ACK_CANCEL`, `SYNC_REQUEST`, `SYNC_RESULT`, `HEARTBEAT`, `HEARTBEAT_ACK`.
+- **Giám sát (5):** `STATUS_SUBSCRIBE`, `STATUS_SNAPSHOT`, `STATUS_DELTA`, `INCIDENT_EVENT`, `METRIC_SAMPLE`.
+- **Quản trị & Mở rộng tương thích ngược `version == 2` (9):** `ADMIN_GRANT_APPROVE`, `ADMIN_GRANT_REVOKE`, `DEVICE_SOS`, `ALERT_STATUS`, `TEMPLATE_LIST`, `ADMIN_QUERY`, `ADMIN_DEVICE_ENROLL`, `ADMIN_DEVICE_TOGGLE`, `ADMIN_USER_TOGGLE`.
+
+### Đúng 26 bảng SQLite + 2 trigger append-only
+
+- **`001_base_schema.sql` (12 bảng lõi):** `buildings`, `floors`, `users`, `role_grants`, `devices`, `alerts`, `alert_targets`, `deliveries`, `delivery_attempts`, `device_acks`, `audit_events`, `alert_approvals`.
+- **`002_showcase_expansion.sql` (14 bảng mở rộng):** `zones`, `zone_devices`, `incidents`, `incident_events`, `incident_alerts`, `alert_revisions`, `alert_templates`, `alert_template_locales`, `alert_operations`, `operation_receipts`, `network_fault_runs`, `network_fault_events`, `metrics_samples`, `demo_scenarios`.
+- **`003_audit_append_only.sql` (2 trigger do `MigrationRunner.migrate()` áp dụng tự động):** `audit_events_no_update` và `audit_events_no_delete` — chặn tuyệt đối mọi thao tác `UPDATE`/`DELETE` trên bảng `audit_events`.
+
+---
+
+<a id="phu-luc-c-co-che-loi"></a>
+## Phụ lục C. Tóm tắt kỹ thuật 4 cơ chế cốt lõi
+
+1. **SOS bền vững 30 phút qua server restart:** `MessageRouter.deviceSos()` xác minh `deviceId == session.deviceId()`, gắn tầng/zone từ phiên TLS, khử trùng trong `30 s` (`SOS_DEDUP_WINDOW`), lưu vào hàng đợi `StatusFeedService.sosReports` (`SOS_MAX = 10`, `SOS_TTL = 30m`) và ghi JSON đầy đủ (`sosId, deviceId, deviceCode, floorNumber, zoneCode, zoneLabel, kind, note, at`) vào `audit_events` (`action='DEVICE_SOS'`, `outcome='OK'|'DUPLICATE'`). Khi server khởi động lại, `StatusFeedService.init()` → `restoreSosReports()` gọi `ServerStore.recentSosReports(now - 30m, 10)` (chỉ lấy `outcome='OK'`, khử trùng `sosId`) để dựng lại nguyên vẹn các báo cáo SOS mà không cần sửa schema 26 bảng.
+2. **Khóa tài khoản/thiết bị đóng socket TLS tức thì (`3,5 ms`):** `AdminService.toggleUser()` cấm tự khóa tài khoản của chính mình, ghi `users.enabled=0` + bản ghi `audit_events` (`USER_DISABLED`) trong 1 giao dịch `BEGIN IMMEDIATE`; ngay sau khi commit, `MessageRouter.adminUserToggle()` gọi `sessions.closeUser(targetId)` đóng ngay mọi socket `OPERATOR` đang mở của tài khoản đó (`adminDeviceToggle(false)` gọi `sessions.closeDevice(targetId)` tương tự). Ngoài ra `MessageRouter.revoked()` vẫn kiểm lại DB trên mọi lệnh hậu auth.
+3. **Lệnh kép `All-Clear` 1 chạm (ADR 0002):** Kết hợp 2 lệnh EBSP/2.0 có sẵn (tương thích 100% ESP32-S3, không đổi máy trạng thái DB): (a) `ALERT_CANCEL` tạo tombstone + đẩy `CANCEL_PUSH` tắt còi/đóng popup và chặn hồi sinh khi `SYNC` (trên `/api/all-clear`, nếu thiếu `floor`/`zone` sẽ tự suy luận qua `store.alertScope(alertId)`); (b) nếu `sendNotice != false`, phát tiếp `ALERT_PUBLISH` mức `INFO`, `category="ALL_CLEAR"`, tự hết hạn sau `10 phút` (`+600 s`), xuất CAP 1.2 `<responseType>AllClear</responseType>`, `urgency="Past"`, `severity="Minor"`.
+4. **`AlertHint` scoped Ed25519 (chống giả mạo & chống bão `SYNC`):** `AegisServer` tạo cặp khóa Ed25519 (`HintSigner`), phát khóa công khai X.509 SPKI Base64 **chỉ qua `AUTH_RESULT.hintPublicKey` trên TLS ghim chứng chỉ**. Sau mỗi lần publish/update commit xong, server ký chuỗi `ALERT_HINT|alertId|revision|serverId|issuedAt` (toàn tòa) hoặc `...|floor|zone` (theo phạm vi — khớp byte-for-byte giữa Java và `firmware/zone-beacon/src/hint_listener.cpp`). Thiết bị xác minh chữ ký + cửa sổ `±30 s` (`MAX_SKEW_MILLIS = 30_000`) rồi kiểm tra `matchesScope(deviceFloor, deviceZone)` để bỏ qua mọi hint ngoài phạm vi trước khi gọi `SYNC_REQUEST`.
