@@ -8,7 +8,7 @@
 
 Demo được chiếu đồng thời trên ba màn hình, mỗi màn hình một vai trò, để phân biệt rõ ai quan sát, ai nhận cảnh báo, ai điều hành. Ba vai trò dùng chung một server TLS (`9443`), một status feed (`ws://localhost:9444`) và một HTTP bridge (`http://localhost:9445`); khởi động bằng `bash scripts/demo-web.sh` hoặc các lệnh thủ công trong `docs/guides/USER-GUIDE.md`.
 
-Số liệu kiểm định mới nhất (24/12/2026, `docs/evidence/verify/verify-2026-12-24.log`): **545 test tự động** (`487 Java + 34 Dashboard + 24 Python`), benchmark multicast `en0` thật (`docs/evidence/benchmark/fanout-report.json`), benchmark 100–150 client, thực nghiệm lõi E1–E5, chaos C01–C05, digital twin 3D (nhấp nháy theo activeAlert, tooltip 40 phòng, click phòng chọn đích). Không đưa số liệu chưa đo vào luồng demo.
+Số liệu kiểm định mới nhất (24/12/2026, `docs/evidence/verify/verify-2026-12-24.log`): **579/579 test tự động** (`511 Java trên 76 XML + 43 Dashboard + 25 Python`), SOS bền vững 30p qua server restart, benchmark multicast `en0` thật (`docs/evidence/benchmark/fanout-report.json`), benchmark 100–150 client, thực nghiệm lõi E1–E5, chaos C01–C05, digital twin 3D (nhấp nháy theo activeAlert, tooltip 40 phòng, click phòng chọn đích, 1 Legend có `INFO #38bdf8`, 100% VI/EN). Không đưa số liệu chưa đo vào luồng demo.
 
 ## 2. Ba vai trò
 

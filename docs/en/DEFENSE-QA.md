@@ -19,7 +19,7 @@ No. Exactly-once is impossible over a network; we implement **bounded at-least-o
 UDP multicast is unreliable, unauthenticated, and does not guarantee delivery to every receiver. Using it as the primary alert channel is a safety risk. `MulticastHintPublisher` sends an advisory, Ed25519-signed `ALERT_HINT{alertId,revision,serverId,issuedAt,sig}` (Q23); `VerifiedAlertSubscriber` only displays content fetched over authenticated TLS. Multicast is still measured for real (~87.5% fewer packets / ~97.8% fewer bytes than TCP fanout).
 
 **Q5. What if the server dies?**
-Single-node, no HA (limitation stated explicitly). However, **crash recovery** exists: `TransactionalPublisher` commits alert+target+deliveries before enqueueing (transactional outbox); on restart `RecoveryScanner` scans deliveries in PENDING/SENT/RETRY_SCHEDULED/FAILED to redeliver them. Committed work is not lost.
+Single-node, no HA (limitation stated explicitly). However, **crash recovery** preserves both alerts and SOS reports: `TransactionalPublisher` commits alert+target+deliveries before enqueueing (transactional outbox), and on restart `RecoveryScanner` scans deliveries in PENDING/SENT/RETRY_SCHEDULED/FAILED to redeliver them. In addition, `DEVICE_SOS` reports persist structured JSON in `audit_events` (unchanged 26-table SQLite schema) and `StatusFeedService.init()` automatically reloads them within a 30-minute window (`SOS_TTL`) after restart while preserving `FLOOR_MANAGER` floor filtering — SOS reports are no longer lost on server restart.
 
 **Q6. Why SQLite?**
 Simple, with reliable transactions at demo load. WAL allows concurrent reads but **one writer**; we use BEGIN IMMEDIATE + busy_timeout + short transactions. Switch to PostgreSQL only with real evidence of contention (measure, do not guess).
@@ -48,10 +48,12 @@ Persisted deliveries ARE the durable dispatch queue: alert/revision/targets/deli
 `BoundedWriterQueue` 256/session, priority eviction (CRITICAL keeps its place), client beyond the threshold → disconnect + SLOW_CLIENT_DISCONNECT audit. One slow client does not block the others.
 
 **Q14. How does TLS pinning work?**
-Client `TlsSupport` loads a fixed truststore (self-signed server cert), and `SSLContext` trusts only that cert; no trust-all. An unknown cert → PKIX path building failed. UDP discovery must also include TLS verification + CN==serverId + nonce echo to be trusted.
+It is important to distinguish **production LAN clients** from the **lab verification client**:
+- **Production LAN clients (`ClientApp`, `OperatorApp`, `OperatorCli`, `AlertClientEngine`):** call `DiscoveryClient.discoverUntrusted()` to resolve the dynamic LAN IP/port, then open a raw `SSLSocket` via `TlsSupport.clientContext()` pinned to the **single self-signed leaf certificate** in `aegis-truststore.p12` (no trust-all; any rogue server without the private key fails TLS with `PKIX path building failed`). Endpoint hostname verification (`HTTPS`) is not enabled on raw LAN sockets so clients work across changing hotspot/LAN IPs without reissuing the demo cert.
+- **Lab verification client (`aegis-network-lab`):** `DiscoveryClient.discoverTrusted()` additionally verifies hostname/SAN, `CN == serverId`, and nonce echo in `SERVER_HELLO` over that same TLS session (`DiscoveryTrustTest`).
 
 **Q15. Where is scoped RBAC enforced?**
-Server-side on every command: `RbacService.grantsFor` reads role_grants from the DB, `ScopedRBAC.canPublish(role,grants,building,floor)`. FLOOR_MANAGER only on the granted floor; client-supplied role/floor is never trusted. The target snapshot is immutable at activation.
+Server-side on every command: `RbacService.grantsFor` reads `role_grants` from the DB and strictly isolates building-wide grants (`floorId == null`) from floor-scoped grants; `ScopedRBAC.canPublish(role,grants,building,floor)` enforces least privilege. `FLOOR_MANAGER` can only act on the granted floor; client-supplied role/floor is never trusted. The target snapshot is immutable at activation.
 
 **Q16. How does framing handle oversize/fragmentation?**
 `FrameCodecImpl` reads uint32 BE, blocks L>65536 BEFORE allocation; `readFully` handles partial reads; coalesced frames are read sequentially at correct boundaries; strict UTF-8 (REPORT) + single JSON object + version/type validation. Tests cover fragment/coalesce/oversize/invalid.
@@ -99,4 +101,7 @@ It is a full EBSP/2.0 client running C++ firmware in `firmware/zone-beacon`: it 
 The firmware trusts exactly one certificate, embedded at build time by `tools/gen_server_cert_h.py` (the same idea as the pinned truststore of the JavaFX client). The board dials the discovered IP but verifies the name written in the certificate; an X.509 failure is `BadCert` and the board refuses, never downgrading to an unencrypted connection. A forged UDP reply cannot redirect the device. Limitation: replacing the server certificate means reflashing the firmware.
 
 **Q29. What if the network drops exactly when the user presses acknowledge?**
-`ACK_USER` is written to flash (NVS) **before** it is sent; if sending fails the "unsent" flag stays and `resendPending()` resends after reconnecting, and the server dedups by `deliveryId`. Tested for real: stop the server, press acknowledge on the board, restart the server; the database holds exactly one `USER` row timestamped after the restart (`docs/evidence/hardware/2026-12-22-zone-beacon.md`, H09).
+`ACK_USER` and the alert inbox are written to flash (**LittleFS `/inbox.json`**) **before** sending; if sending fails the "unsent" flag stays and `resendPending()` resends after reconnecting, and the server dedups by `deliveryId`. Tested for real: stop the server, press acknowledge on the board, restart the server; the database holds exactly one `USER` row timestamped after the restart (`docs/evidence/hardware/2026-12-22-zone-beacon.md`, H09).
+
+**Q30. If Admin disables an active operator account, is the session terminated immediately?**
+**Yes.** `ADMIN_USER_TOGGLE {username, enabled: false}` updates `enabled=0` + audit in one transaction and immediately calls `SessionRegistry.closeUser(userId)` to close open TLS sockets (measured **3.5 ms** in `verify-2026-12-24.log`), matching `closeDevice()` for devices. In `WebBridgeServer`, active admin sessions are capped at `<= 32`, `POST /api/admin/logout` explicitly tears down sessions, `/api/fleet/*` requires authentication, and Roll-Call read sessions are reused behind a constant-time HMAC password check.
