@@ -39,8 +39,12 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Function;
 
 /**
  * Pure-Java Desktop Operator &amp; Admin Command Console (JavaFX) over EBSP/2.0 TLS (:9443).
@@ -76,8 +80,9 @@ public class OperatorApp extends Application {
     }
   }
 
-  private record AlertSummaryRow(String alertId, String severity, int floor, String zone, String message, String ts) {}
-  private record UnconfirmedRow(String code, String floor, String zone, String label, String state, String received, String attempts) {}
+  record AlertSummaryRow(String alertId, String severity, int floor, String zone,
+                         Integer scopeFloor, String scopeZone, String message, String ts) {}
+  record UnconfirmedRow(String code, String floor, String zone, String label, String state, String received, String attempts) {}
   private record SosRow(String sosId, String at, String deviceCode, int floor, String zoneCode, String zoneLabel, String note) {}
   private record UserRow(String userId, String username, String role, boolean enabled, String createdAt) {}
   private record GrantRow(String grantId, String username, String role, String buildingId, String floor, String scope, String grantedAt) {}
@@ -111,8 +116,15 @@ public class OperatorApp extends Application {
   private TextArea instructionArea;
   private CheckBox simBox;
   private Label cmdFeedback;
+  private Button pubBtn, updBtn, acBtn, cancelBtn, escalateBtn;
+  private final AtomicBoolean commandInFlight = new AtomicBoolean(false);
   private final ObservableList<AlertSummaryRow> activeAlerts = FXCollections.observableArrayList();
   private final ObservableList<UnconfirmedRow> unconfirmed = FXCollections.observableArrayList();
+  private TableView<AlertSummaryRow> alertTable;
+  private TableView<UnconfirmedRow> unconfirmedTable;
+  private Label rollCallListLabel;
+  private boolean restoringAlertSelection;
+  private final Map<String, OperatorSession.AlertScope> publishedScopes = new ConcurrentHashMap<>();
   private Label statTargeted, statReceived, statAcked, statFailed;
   private final List<ZoneItem> allZones = new ArrayList<>();
   private final Map<Integer, String> floorIds = new LinkedHashMap<>();
@@ -258,13 +270,13 @@ public class OperatorApp extends Application {
     alertIdField = styledField("", 320);
     alertIdField.setPromptText("Tự điền sau khi phát hoặc chọn từ bảng bên phải");
 
-    Button pubBtn = accentBtn("Phát cảnh báo (PUBLISH)", "#dc2626");
+    pubBtn = accentBtn("Phát cảnh báo (PUBLISH)", "#dc2626");
     pubBtn.setOnAction(e -> doPublish());
-    Button updBtn = accentBtn("Cập nhật (UPDATE)", "#d97706");
+    updBtn = accentBtn("Cập nhật (UPDATE)", "#d97706");
     updBtn.setOnAction(e -> doUpdate());
-    Button acBtn = accentBtn("Báo an toàn (ALL-CLEAR)", "#16a34a");
+    acBtn = accentBtn("Báo an toàn (ALL-CLEAR)", "#16a34a");
     acBtn.setOnAction(e -> doAllClear());
-    Button cancelBtn = accentBtn("Hủy (CANCEL)", "#475569");
+    cancelBtn = accentBtn("Hủy (CANCEL)", "#475569");
     cancelBtn.setOnAction(e -> doCancel());
 
     cmdFeedback = new Label("Đăng nhập Operator (admin / secops / floor7) để phát lệnh qua TLS.");
@@ -290,16 +302,16 @@ public class OperatorApp extends Application {
     left.setPrefWidth(540);
 
     // Right: Active alerts + Roll-Call (ALERT_STATUS)
-    TableView<AlertSummaryRow> alertTbl = new TableView<>(activeAlerts);
-    alertTbl.setPrefHeight(200);
-    alertTbl.getColumns().setAll(List.of(
+    alertTable = new TableView<>(activeAlerts);
+    alertTable.setPrefHeight(200);
+    alertTable.getColumns().setAll(List.of(
         col("Alert ID", 130, r -> r.alertId()),
         col("Mức", 80, r -> r.severity()),
-        col("Tầng", 50, r -> Integer.toString(r.floor())),
-        col("Zone", 70, r -> r.zone()),
+        col("Tầng", 50, r -> r.scopeFloor() == null ? "ALL" : Integer.toString(r.scopeFloor())),
+        col("Zone", 70, r -> r.scopeZone() == null ? "—" : r.scopeZone()),
         col("Nội dung / Trạng thái", 280, r -> r.message())));
-    alertTbl.getSelectionModel().selectedItemProperty().addListener((obs, o, row) -> {
-      if (row != null) {
+    alertTable.getSelectionModel().selectedItemProperty().addListener((obs, o, row) -> {
+      if (row != null && !restoringAlertSelection) {
         alertIdField.setText(row.alertId());
         refreshRollCall(row.alertId());
       }
@@ -317,9 +329,10 @@ public class OperatorApp extends Application {
     HBox statsBar = new HBox(8, statTargeted, statReceived, statAcked, statFailed, rcRefresh);
     statsBar.setAlignment(Pos.CENTER_LEFT);
 
-    TableView<UnconfirmedRow> unconfirmedTbl = new TableView<>(unconfirmed);
-    unconfirmedTbl.setPlaceholder(new Label("Tất cả thiết bị đã xác nhận hoặc chưa chọn cảnh báo."));
-    unconfirmedTbl.getColumns().setAll(List.of(
+    rollCallListLabel = muted(rollCallHeading("ACTIVE"));
+    unconfirmedTable = new TableView<>(unconfirmed);
+    unconfirmedTable.setPlaceholder(new Label("Tất cả thiết bị đã xác nhận hoặc chưa chọn cảnh báo."));
+    unconfirmedTable.getColumns().setAll(List.of(
         col("Thiết bị", 140, UnconfirmedRow::code),
         col("Tầng", 50, UnconfirmedRow::floor),
         col("Zone", 65, UnconfirmedRow::zone),
@@ -327,10 +340,10 @@ public class OperatorApp extends Application {
         col("Trạng thái", 110, UnconfirmedRow::state),
         col("Máy nhận", 80, UnconfirmedRow::received),
         col("Lần gửi", 60, UnconfirmedRow::attempts)));
-    VBox.setVgrow(unconfirmedTbl, Priority.ALWAYS);
+    VBox.setVgrow(unconfirmedTable, Priority.ALWAYS);
 
     VBox right = card("Cảnh báo đang hiệu lực & Điểm danh an toàn (ALERT_STATUS)",
-        alertTbl, statsBar, muted("Danh sách thiết bị CHƯA bấm Xác nhận an toàn (ACK_USER):"), unconfirmedTbl);
+        alertTable, statsBar, rollCallListLabel, unconfirmedTable);
 
     SplitPane split = new SplitPane(left, right);
     split.setDividerPositions(0.44);
@@ -350,25 +363,31 @@ public class OperatorApp extends Application {
         col("Ghi chú sự cố", 360, SosRow::note)));
     VBox.setVgrow(sosTable, Priority.ALWAYS);
 
-    Button escalateBtn = accentBtn("⚡ Xác minh & Phát cảnh báo ngay (Escalate 1 chạm)", "#dc2626");
+    escalateBtn = accentBtn("⚡ Xác minh & Phát cảnh báo ngay (Escalate 1 chạm)", "#dc2626");
     escalateBtn.setOnAction(e -> {
+      if (commandInFlight.get()) return;
       SosRow sel = sosTable.getSelectionModel().getSelectedItem();
       if (sel == null && !sosRows.isEmpty()) sel = sosRows.get(0);
       if (sel == null) return;
-      floorBox.setValue(Integer.toString(sel.floor()));
-      filterZonesForFloor();
-      for (ZoneItem z : zoneBox.getItems()) {
-        if (z != null && z.zoneCode().equals(sel.zoneCode())) { zoneBox.setValue(z); break; }
+      escalateBtn.setDisable(true);
+      try {
+        floorBox.setValue(Integer.toString(sel.floor()));
+        filterZonesForFloor();
+        for (ZoneItem z : zoneBox.getItems()) {
+          if (z != null && z.zoneCode().equals(sel.zoneCode())) { zoneBox.setValue(z); break; }
+        }
+        priorityBox.setValue("CRITICAL");
+        categoryBox.setValue("FIRE");
+        titleField.setText("KHẨN CẤP TỪ SOS — " + sel.zoneCode() + " (" + sel.zoneLabel() + ")");
+        String noteText = sel.note() == null || sel.note().isBlank()
+            ? "Nhận tín hiệu SOS từ " + sel.deviceCode()
+            : "Báo cáo SOS (" + sel.deviceCode() + "): " + sel.note();
+        instructionArea.setText(noteText + ". Lập tức kiểm tra và sơ tán theo cầu thang bộ gần nhất! (MÔ PHỎNG)");
+        tabs.getSelectionModel().select(0);
+        setFeedback(cmdFeedback, "Đã nạp vị trí SOS (" + sel.zoneCode() + ") vào form — kiểm tra và bấm Phát cảnh báo.", "#fbbf24");
+      } finally {
+        if (!commandInFlight.get()) escalateBtn.setDisable(false);
       }
-      priorityBox.setValue("CRITICAL");
-      categoryBox.setValue("FIRE");
-      titleField.setText("KHẨN CẤP TỪ SOS — " + sel.zoneCode() + " (" + sel.zoneLabel() + ")");
-      String noteText = sel.note() == null || sel.note().isBlank()
-          ? "Nhận tín hiệu SOS từ " + sel.deviceCode()
-          : "Báo cáo SOS (" + sel.deviceCode() + "): " + sel.note();
-      instructionArea.setText(noteText + ". Lập tức kiểm tra và sơ tán theo cầu thang bộ gần nhất! (MÔ PHỎNG)");
-      tabs.getSelectionModel().select(0);
-      setFeedback(cmdFeedback, "Đã nạp vị trí SOS (" + sel.zoneCode() + ") vào form — kiểm tra và bấm Phát cảnh báo.", "#fbbf24");
     });
 
     Button refreshBtn = accentBtn("Làm mới SOS", "#0284c7");
@@ -513,6 +532,8 @@ public class OperatorApp extends Application {
         OperatorSession s = OperatorSession.connect(h, p, truststore, truststorePassword, u, pw);
         OperatorSession old = session;
         session = s;
+        s.setDisconnectListener((reason, cause) ->
+            Platform.runLater(() -> handleUnexpectedDisconnect(s, reason)));
         if (old != null) old.close();
         JsonNode tplRes = s.listTemplates();
         Platform.runLater(() -> {
@@ -539,15 +560,41 @@ public class OperatorApp extends Application {
     });
   }
 
+  private void handleUnexpectedDisconnect(OperatorSession dropped, String reason) {
+    if (session != dropped) return;
+    poller.stop();
+    session = null;
+    commandInFlight.set(false);
+    setCommandButtonsDisabled(false);
+    connectBtn.setDisable(false);
+    disconnectBtn.setDisable(true);
+    adminTab.setDisable(true);
+    connBadge.setText("MẤT KẾT NỐI (Disconnected)");
+    connBadge.setStyle("-fx-background-color:#b91c1c;-fx-text-fill:white;-fx-padding:4 10;-fx-background-radius:6;-fx-font-weight:bold;");
+    setFeedback(cmdFeedback, "Mất kết nối TLS tới máy chủ"
+        + (reason == null || reason.isBlank() ? "" : ": " + reason)
+        + " — vui lòng kết nối lại.", "#f87171");
+  }
+
   private void disconnectNow() {
     poller.stop();
     OperatorSession s = session;
     session = null;
     if (s != null) s.close();
+    commandInFlight.set(false);
+    setCommandButtonsDisabled(false);
     disconnectBtn.setDisable(true);
     adminTab.setDisable(true);
     connBadge.setText("ĐÃ NGẮT KẾT NỐI");
     connBadge.setStyle("-fx-background-color:#334155;-fx-text-fill:#e2e8f0;-fx-padding:4 10;-fx-background-radius:6;-fx-font-weight:bold;");
+  }
+
+  private void setCommandButtonsDisabled(boolean disabled) {
+    if (pubBtn != null) pubBtn.setDisable(disabled);
+    if (updBtn != null) updBtn.setDisable(disabled);
+    if (acBtn != null) acBtn.setDisable(disabled);
+    if (cancelBtn != null) cancelBtn.setDisable(disabled);
+    if (escalateBtn != null) escalateBtn.setDisable(disabled);
   }
 
   private void loadTemplatesAndZones(JsonNode res) {
@@ -595,17 +642,20 @@ public class OperatorApp extends Application {
   private void doPublish() {
     OperatorSession s = session;
     if (s == null) { setFeedback(cmdFeedback, "Hãy kết nối trước.", "#f87171"); return; }
+    if (!commandInFlight.compareAndSet(false, true)) return;
     Integer floor = selectedFloor();
     String zone = selectedZoneLetter();
     String cat = categoryBox.getValue(), pri = priorityBox.getValue();
     String title = titleField.getText().trim(), text = instructionArea.getText().trim();
     boolean sim = simBox.isSelected();
+    setCommandButtonsDisabled(true);
     bg.execute(() -> {
       try {
         JsonNode r = s.publish(floor, zone, cat, pri, title, text, sim, null);
         Platform.runLater(() -> {
           if (r.path("ok").asBoolean(false)) {
             String id = r.path("alertId").asText();
+            publishedScopes.put(id, new OperatorSession.AlertScope(floor, zone));
             alertIdField.setText(id);
             setFeedback(cmdFeedback, "ĐÃ PHÁT THÀNH CÔNG · alertId=" + id + " · mục tiêu="
                 + r.path("deliveryCount").asInt(), "#4ade80");
@@ -618,6 +668,11 @@ public class OperatorApp extends Application {
         });
       } catch (Exception ex) {
         Platform.runLater(() -> setFeedback(cmdFeedback, "Lỗi phát lệnh: " + ex.getMessage(), "#f87171"));
+      } finally {
+        Platform.runLater(() -> {
+          commandInFlight.set(false);
+          setCommandButtonsDisabled(false);
+        });
       }
     });
   }
@@ -626,7 +681,9 @@ public class OperatorApp extends Application {
     OperatorSession s = session;
     String id = alertIdField.getText().trim();
     if (s == null || id.isEmpty()) { setFeedback(cmdFeedback, "Cần kết nối và có Alert ID.", "#f87171"); return; }
+    if (!commandInFlight.compareAndSet(false, true)) return;
     String title = titleField.getText().trim(), text = instructionArea.getText().trim();
+    setCommandButtonsDisabled(true);
     bg.execute(() -> {
       try {
         JsonNode r = s.update(id, title, text);
@@ -640,6 +697,11 @@ public class OperatorApp extends Application {
         });
       } catch (Exception ex) {
         Platform.runLater(() -> setFeedback(cmdFeedback, "Lỗi cập nhật: " + ex.getMessage(), "#f87171"));
+      } finally {
+        Platform.runLater(() -> {
+          commandInFlight.set(false);
+          setCommandButtonsDisabled(false);
+        });
       }
     });
   }
@@ -647,17 +709,34 @@ public class OperatorApp extends Application {
   private void doAllClear() {
     OperatorSession s = session;
     if (s == null) { setFeedback(cmdFeedback, "Hãy kết nối trước.", "#f87171"); return; }
+    if (!commandInFlight.compareAndSet(false, true)) return;
     String id = alertIdField.getText().trim();
-    Integer floor = selectedFloor();
-    String zone = selectedZoneLetter();
+    Integer formFloor = selectedFloor();
+    String formZone = selectedZoneLetter();
+    List<AlertSummaryRow> activeSnap = List.copyOf(activeAlerts);
+    setCommandButtonsDisabled(true);
     bg.execute(() -> {
       try {
-        JsonNode r = s.allClear(id.isEmpty() ? null : id, floor, zone, true, "ALL-CLEAR from OperatorApp");
+        JsonNode statusBeforeCancel = null;
+        if (!id.isEmpty() && findIndexById(activeSnap, AlertSummaryRow::alertId, id) < 0
+            && !publishedScopes.containsKey(id)) {
+          try { statusBeforeCancel = s.alertStatus(id); } catch (Exception ignored) {}
+        }
+        OperatorSession.AlertScope scope = resolveAllClearScope(
+            id, activeSnap, publishedScopes, statusBeforeCancel, formFloor, formZone);
+        JsonNode r = s.allClear(id.isEmpty() ? null : id, scope.floorNumber(), scope.zoneCode(),
+            true, "ALL-CLEAR from OperatorApp");
         Platform.runLater(() -> {
           if (r.path("ok").asBoolean(false)) {
             String acId = r.path("allClearAlertId").asText("");
-            if (!acId.isEmpty()) alertIdField.setText(acId);
-            setFeedback(cmdFeedback, "ĐÃ PHÁT BÁO AN TOÀN (ALL-CLEAR) · hủy=" + r.path("cancelledAlertId").asText("—")
+            if (!acId.isEmpty()) {
+              publishedScopes.put(acId, scope);
+              alertIdField.setText(acId);
+            }
+            String scopeDesc = scope.floorNumber() == null ? "Toàn tòa nhà"
+                : ("Tầng " + scope.floorNumber() + (scope.zoneCode() == null ? "" : " · " + scope.zoneCode()));
+            setFeedback(cmdFeedback, "ĐÃ PHÁT BÁO AN TOÀN (ALL-CLEAR · " + scopeDesc + ") · hủy="
+                + r.path("cancelledAlertId").asText("—")
                 + " · tin mới=" + acId + " (tự hết hạn 10 phút)", "#4ade80");
             pollLive();
           } else {
@@ -666,6 +745,11 @@ public class OperatorApp extends Application {
         });
       } catch (Exception ex) {
         Platform.runLater(() -> setFeedback(cmdFeedback, "Lỗi All-Clear: " + ex.getMessage(), "#f87171"));
+      } finally {
+        Platform.runLater(() -> {
+          commandInFlight.set(false);
+          setCommandButtonsDisabled(false);
+        });
       }
     });
   }
@@ -674,6 +758,8 @@ public class OperatorApp extends Application {
     OperatorSession s = session;
     String id = alertIdField.getText().trim();
     if (s == null || id.isEmpty()) { setFeedback(cmdFeedback, "Cần kết nối và có Alert ID.", "#f87171"); return; }
+    if (!commandInFlight.compareAndSet(false, true)) return;
+    setCommandButtonsDisabled(true);
     bg.execute(() -> {
       try {
         JsonNode r = s.cancel(id, "Cancelled via JavaFX OperatorApp");
@@ -688,6 +774,11 @@ public class OperatorApp extends Application {
         });
       } catch (Exception ex) {
         Platform.runLater(() -> setFeedback(cmdFeedback, "Lỗi hủy: " + ex.getMessage(), "#f87171"));
+      } finally {
+        Platform.runLater(() -> {
+          commandInFlight.set(false);
+          setCommandButtonsDisabled(false);
+        });
       }
     });
   }
@@ -702,15 +793,39 @@ public class OperatorApp extends Application {
         JsonNode status = curAlertId.isEmpty() ? null : s.alertStatus(curAlertId);
         Platform.runLater(() -> {
           if (snap.has("activeAlerts")) {
+            AlertSummaryRow prevAlert = alertTable.getSelectionModel().getSelectedItem();
+            String prevAlertId = prevAlert == null ? null : prevAlert.alertId();
             List<AlertSummaryRow> rows = new ArrayList<>();
             for (JsonNode a : snap.path("activeAlerts")) {
+              int anchorFloor = a.path("floorNumber").asInt(0);
+              String anchorZone = a.path("zoneCode").asText("");
+              Integer scopeFloor;
+              String scopeZone;
+              if (a.has("scopeFloorNumber")) {
+                int sf = a.path("scopeFloorNumber").asInt(0);
+                scopeFloor = sf > 0 ? sf : null;
+                String sz = a.path("scopeZoneCode").asText("");
+                scopeZone = (scopeFloor != null && !sz.isBlank()) ? sz : null;
+              } else {
+                scopeFloor = anchorFloor > 0 ? anchorFloor : null;
+                scopeZone = (scopeFloor != null && !anchorZone.isBlank()) ? anchorZone : null;
+              }
               rows.add(new AlertSummaryRow(a.path("alertId").asText(), a.path("severity").asText(),
-                  a.path("floorNumber").asInt(), a.path("zoneCode").asText(),
+                  anchorFloor, anchorZone, scopeFloor, scopeZone,
                   a.path("message").asText(), a.path("ts").asText()));
             }
-            activeAlerts.setAll(rows);
+            restoringAlertSelection = true;
+            try {
+              activeAlerts.setAll(rows);
+              int idx = findIndexById(activeAlerts, AlertSummaryRow::alertId, prevAlertId);
+              if (idx >= 0) alertTable.getSelectionModel().select(idx);
+            } finally {
+              restoringAlertSelection = false;
+            }
           }
           if (snap.has("sosReports")) {
+            SosRow prevSos = sosTable.getSelectionModel().getSelectedItem();
+            String prevSosId = prevSos == null ? null : prevSos.sosId();
             List<SosRow> srows = new ArrayList<>();
             for (JsonNode r : snap.path("sosReports")) {
               srows.add(new SosRow(r.path("sosId").asText(), r.path("at").asText(),
@@ -718,12 +833,14 @@ public class OperatorApp extends Application {
                   r.path("zoneCode").asText(), r.path("zoneLabel").asText(), r.path("note").asText("")));
             }
             sosRows.setAll(srows);
+            int idx = findIndexById(sosRows, SosRow::sosId, prevSosId);
+            if (idx >= 0) sosTable.getSelectionModel().select(idx);
             sosTab.setText("2. Báo cáo SOS (" + srows.size() + ")");
           }
           if (status != null && status.path("ok").asBoolean(false)) applyRollCall(status);
         });
       } catch (Exception ignored) {
-        // transient poll error; user sees state on next command
+        // transient poll error; unexpected socket closure is handled by DisconnectListener
       }
     });
   }
@@ -744,15 +861,72 @@ public class OperatorApp extends Application {
     statReceived.setText("Máy đã nhận\n" + st.path("received").asInt());
     statAcked.setText("Người xác nhận\n" + st.path("userAcked").asInt());
     statFailed.setText("Thất bại\n" + st.path("failed").asInt());
+    String alertState = st.path("state").asText("ACTIVE");
+    rollCallListLabel.setText(rollCallHeading(alertState));
+    boolean ended = "CANCELLED".equalsIgnoreCase(alertState) || "EXPIRED".equalsIgnoreCase(alertState);
+    unconfirmedTable.setPlaceholder(new Label(ended
+        ? "Cảnh báo đã kết thúc (" + alertState + ") — không còn thiết bị chờ xác nhận."
+        : "Tất cả thiết bị đã xác nhận hoặc chưa chọn cảnh báo."));
+    unconfirmed.setAll(extractRollCallRows(st));
+  }
+
+  // ---- Pure, headless-testable state helpers ---------------------------------
+
+  static <T> int findIndexById(List<T> items, Function<T, String> idExtractor, String targetId) {
+    if (items == null || targetId == null || targetId.isBlank()) return -1;
+    for (int i = 0; i < items.size(); i++) {
+      if (targetId.equals(idExtractor.apply(items.get(i)))) return i;
+    }
+    return -1;
+  }
+
+  static OperatorSession.AlertScope resolveAllClearScope(
+      String alertId,
+      List<AlertSummaryRow> active,
+      Map<String, OperatorSession.AlertScope> published,
+      JsonNode alertStatus,
+      Integer formFloor,
+      String formZone) {
+    if (alertId != null && !alertId.isBlank()) {
+      int idx = findIndexById(active, AlertSummaryRow::alertId, alertId);
+      if (idx >= 0) {
+        AlertSummaryRow row = active.get(idx);
+        return new OperatorSession.AlertScope(row.scopeFloor(), row.scopeZone());
+      }
+      if (published != null && published.containsKey(alertId)) {
+        return published.get(alertId);
+      }
+      Optional<OperatorSession.AlertScope> fromStatus = OperatorSession.scopeFromAlertStatus(alertStatus);
+      if (fromStatus.isPresent()) return fromStatus.get();
+    }
+    return new OperatorSession.AlertScope(formFloor, formFloor == null ? null : formZone);
+  }
+
+  static String rollCallHeading(String alertState) {
+    if ("CANCELLED".equalsIgnoreCase(alertState)) {
+      return "Cảnh báo đã HỦY (CANCELLED) — không còn thiết bị chờ xác nhận:";
+    }
+    if ("EXPIRED".equalsIgnoreCase(alertState)) {
+      return "Cảnh báo đã HẾT HẠN (EXPIRED) — không còn thiết bị chờ xác nhận:";
+    }
+    return "Danh sách thiết bị CHƯA bấm Xác nhận an toàn (ACK_USER):";
+  }
+
+  static List<UnconfirmedRow> extractRollCallRows(JsonNode st) {
     List<UnconfirmedRow> list = new ArrayList<>();
+    if (st == null || !st.isObject()) return list;
+    boolean alertCancelled = "CANCELLED".equalsIgnoreCase(st.path("state").asText(""));
     for (JsonNode d : st.path("unconfirmed")) {
+      String devState = d.path("state").asText("");
+      if (alertCancelled && "CANCELLED".equalsIgnoreCase(devState)) continue;
+      if ("CANCELLED".equalsIgnoreCase(devState)) continue;
       list.add(new UnconfirmedRow(d.path("deviceCode").asText(),
           Integer.toString(d.path("floorNumber").asInt()),
           d.path("zoneCode").asText(), d.path("zoneLabel").asText(""),
-          d.path("state").asText(), d.path("received").asBoolean() ? "Đã nhận" : "Chưa",
+          devState, d.path("received").asBoolean() ? "Đã nhận" : "Chưa",
           Integer.toString(d.path("attempts").asInt())));
     }
-    unconfirmed.setAll(list);
+    return list;
   }
 
   // ---- Admin actions ---------------------------------------------------------
@@ -760,13 +934,16 @@ public class OperatorApp extends Application {
   private void refreshAdminAll() {
     OperatorSession s = session;
     if (s == null || !s.isAdmin()) return;
+    boolean onlyEnabled = onlyEnabledBox.isSelected();
+    String auditAction = auditActionBox.getValue();
+    String auditOutcome = auditOutcomeBox.getValue();
     bg.execute(() -> {
       try {
         JsonNode ov = s.adminOverview();
         JsonNode us = s.adminUsers();
         JsonNode gr = s.adminGrants();
-        JsonNode dv = s.adminDevices(onlyEnabledBox.isSelected());
-        JsonNode au = s.adminAudit(80, auditActionBox.getValue(), auditOutcomeBox.getValue());
+        JsonNode dv = s.adminDevices(onlyEnabled);
+        JsonNode au = s.adminAudit(80, auditAction, auditOutcome);
         Platform.runLater(() -> {
           ovUsers.setText("Users\n" + ov.path("users").asInt());
           ovGrants.setText("Grants\n" + ov.path("grants").asInt());
@@ -788,9 +965,10 @@ public class OperatorApp extends Application {
   private void refreshAdminDevices() {
     OperatorSession s = session;
     if (s == null || !s.isAdmin()) return;
+    boolean onlyEnabled = onlyEnabledBox.isSelected();
     bg.execute(() -> {
       try {
-        JsonNode dv = s.adminDevices(onlyEnabledBox.isSelected());
+        JsonNode dv = s.adminDevices(onlyEnabled);
         Platform.runLater(() -> applyDevices(dv));
       } catch (Exception ignored) {}
     });
@@ -799,9 +977,11 @@ public class OperatorApp extends Application {
   private void refreshAdminAudit() {
     OperatorSession s = session;
     if (s == null || !s.isAdmin()) return;
+    String auditAction = auditActionBox.getValue();
+    String auditOutcome = auditOutcomeBox.getValue();
     bg.execute(() -> {
       try {
-        JsonNode au = s.adminAudit(80, auditActionBox.getValue(), auditOutcomeBox.getValue());
+        JsonNode au = s.adminAudit(80, auditAction, auditOutcome);
         Platform.runLater(() -> applyAudit(au));
       } catch (Exception ignored) {}
     });

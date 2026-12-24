@@ -114,11 +114,11 @@ public final class AegisServer implements AutoCloseable {
     TargetResolver targets = TargetResolver.of(store.deviceLocations());
     this.alertService = new AlertService(alerts, deliveries, store, publisher, engine,
         targets, audit, metrics, status, clock);
-    alertService.setHintSink(this::sendHint);
-    IncidentService incidents = new IncidentService(store, audit, sessions, clock);
+    alertService.setScopedHintSink(this::sendHint);
+    RbacService rbac = new RbacService(grantRepo);
+    IncidentService incidents = new IncidentService(store, audit, sessions, clock, rbac);
     SyncService sync = new SyncService(store, clock);
     AuthService auth = new AuthService(users, devices, hasher);
-    RbacService rbac = new RbacService(grantRepo);
     MessageRouter router = new MessageRouter(config, auth, rbac, alertService, incidents, sync,
         engine, sessions, store, alerts, deliveries, users, audit, status, clock,
         new AdminService(db, clock, hasher), AuthRateLimiter.defaults(), hintSigner.publicKeyBase64());
@@ -209,11 +209,12 @@ public final class AegisServer implements AutoCloseable {
     }
   }
 
-  private void sendHint(String alertId, int revision) {
+  private void sendHint(String alertId, int revision, Integer floorNumber, String zoneCode) {
     MulticastHintPublisher p = hints;
     if (p == null) return;
     try {
-      p.publish(hintSigner.sign(alertId, revision, config.buildingId(), clock.millis()));
+      p.publish(hintSigner.sign(alertId, revision, config.buildingId(), clock.millis(),
+          floorNumber, zoneCode));
     } catch (Exception e) {
       LOG.warn("multicast hint send failed alertId={}: {}", alertId, e.toString());
     }

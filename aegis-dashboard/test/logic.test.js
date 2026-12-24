@@ -3,8 +3,13 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import * as THREE from 'three';
 
 import { makeMockSnapshot, makeMockDelta, applyDelta, deriveSeverity } from '../src/data.js';
+import { build as buildStatusViz } from '../src/three/statusViz.js';
+import { build as buildSafety } from '../src/three/safety.js';
+import { build as buildUi } from '../src/three/ui.js';
+import { STATUS_COLORS } from '../src/three/config.js';
 import {
   makeEvent,
   createEventStore,
@@ -17,6 +22,18 @@ import { createChaosEngine } from '../src/chaos.js';
 import { createFunnelTracker } from '../src/funnel.js';
 import { createMetricsHistory, toCSV, sparklineSVG } from '../src/reports.js';
 import { isStatusSnapshot } from '../src/ws.js';
+import {
+  ZONE_LABELS,
+  zoneLabelFor,
+  alertCoversZone,
+  isAlertPending,
+  resolveZoneVisualState,
+  createAdminSessionClient,
+  classifyBridgeError,
+  buildAdminGrantPayload,
+  shouldPollRollCall,
+  classifyRollCallStatus,
+} from '../src/logic.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -378,4 +395,394 @@ test('LIVE requires a valid flat status/1 snapshot, not just an open socket', ()
   assert.equal(isStatusSnapshot({ type: 'STATUS_DELTA', floors: [] }), false);
   assert.equal(isStatusSnapshot({ type: 'STATUS_SNAPSHOT' }), false);
   assert.equal(isStatusSnapshot({ type: 'STATUS_SNAPSHOT', floors: [], activeAlerts: [], metrics: {} }), true);
+});
+
+// --- V-P0-3: 3D zone + activeAlerts visual resolution -------------------------
+
+test('ZONE_LABELS covers all 40 rooms and zoneLabelFor prefers explicit label', () => {
+  assert.equal(Object.keys(ZONE_LABELS).length, 40);
+  assert.equal(zoneLabelFor('F05-A'), 'Phòng Kỹ thuật & Hành lang A');
+  assert.equal(zoneLabelFor('F05-B'), 'Văn phòng Kinh doanh');
+  assert.equal(zoneLabelFor('F10-C'), 'Trung tâm Dữ liệu (Server Room)');
+  assert.equal(zoneLabelFor('F05-A', 'Custom Room'), 'Custom Room');
+  assert.equal(zoneLabelFor('UNKNOWN'), '');
+});
+
+test('alertCoversZone handles building-wide, floor-wide, zone-specific and legacy fallback', () => {
+  const f05a = { floorNumber: 5, zoneCode: 'F05-A' };
+  const f05b = { floorNumber: 5, zoneCode: 'F05-B' };
+  const f06a = { floorNumber: 6, zoneCode: 'F06-A' };
+
+  const buildingWide = { scopeFloorNumber: 0, scopeZoneCode: '', floorNumber: 1, zoneCode: 'F01-A' };
+  assert.equal(alertCoversZone(buildingWide, f05a), true);
+  assert.equal(alertCoversZone(buildingWide, f06a), true);
+
+  const floor5Wide = { scopeFloorNumber: 5, scopeZoneCode: '', floorNumber: 5, zoneCode: 'F05-A' };
+  assert.equal(alertCoversZone(floor5Wide, f05a), true);
+  assert.equal(alertCoversZone(floor5Wide, f05b), true);
+  assert.equal(alertCoversZone(floor5Wide, f06a), false);
+
+  const zoneOnly = { scopeFloorNumber: 5, scopeZoneCode: 'F05-A', floorNumber: 5, zoneCode: 'F05-A' };
+  assert.equal(alertCoversZone(zoneOnly, f05a), true);
+  assert.equal(alertCoversZone(zoneOnly, f05b), false);
+
+  // Legacy / mock alert without scopeFloorNumber/scopeZoneCode falls back to floorNumber/zoneCode
+  const legacy = { floorNumber: 5, zoneCode: 'F05-B' };
+  assert.equal(alertCoversZone(legacy, f05b), true);
+  assert.equal(alertCoversZone(legacy, f05a), false);
+
+  // Works even when zone object omits floorNumber (parses F05-A)
+  assert.equal(alertCoversZone(floor5Wide, { zoneCode: 'F05-B' }), true);
+});
+
+test('resolveZoneVisualState escalates online zone for CRITICAL/EMERGENCY/WARNING/INFO and calms on ALL_CLEAR or full ACK_USER', () => {
+  const onlineZone = {
+    floorNumber: 5, zoneCode: 'F05-A', devicesTotal: 2, online: 2,
+    received: 2, acknowledged: 2, userAcknowledged: 0, failed: 0, severity: 'online',
+  };
+
+  // CRITICAL unconfirmed -> flashing red + 3D strobe + beacon even though ACK_RECEIVED == received
+  const crit = {
+    alertId: 'a1', severity: 'critical', priority: 'CRITICAL', category: 'FIRE',
+    scopeFloorNumber: 5, scopeZoneCode: '', floorNumber: 5, zoneCode: 'F05-A',
+    targeted: 2, userAcknowledged: 0, failed: 0, unacked: 0, message: 'FIRE',
+  };
+  const vCrit = resolveZoneVisualState(onlineZone, [crit]);
+  assert.equal(vCrit.severity, 'critical');
+  assert.equal(vCrit.pulse, true);
+  assert.equal(vCrit.strobe, true);
+  assert.equal(vCrit.beacon, true);
+  assert.equal(vCrit.beaconSeverity, 'critical');
+
+  // EMERGENCY with targeted === 0 still escalates to critical
+  const emerg = { ...crit, alertId: 'a2', priority: 'EMERGENCY', targeted: 0, userAcknowledged: 0 };
+  const vEmerg = resolveZoneVisualState(onlineZone, [emerg]);
+  assert.equal(vEmerg.severity, 'critical');
+  assert.equal(vEmerg.pulse, true);
+  assert.equal(vEmerg.strobe, true);
+
+  // WARNING unconfirmed -> yellow/amber + beacon
+  const warn = { ...crit, alertId: 'a3', severity: 'warning', priority: 'WARNING', category: 'POWER_OUTAGE' };
+  const vWarn = resolveZoneVisualState(onlineZone, [warn]);
+  assert.equal(vWarn.severity, 'warning');
+  assert.equal(vWarn.beacon, true);
+  assert.equal(vWarn.beaconSeverity, 'warning');
+  assert.equal(vWarn.pulse, false);
+
+  // INFO (non-ALL_CLEAR) unconfirmed -> teal/blue info accent
+  const info = { ...crit, alertId: 'a4', severity: 'warning', priority: 'INFO', category: 'MAINTENANCE' };
+  const vInfo = resolveZoneVisualState(onlineZone, [info]);
+  assert.equal(vInfo.severity, 'info');
+  assert.equal(vInfo.beacon, true);
+  assert.equal(vInfo.beaconSeverity, 'info');
+
+  // ALL_CLEAR -> calm green even if userAcknowledged < targeted and severity === 'warning'
+  const allClear = { ...crit, alertId: 'a5', severity: 'warning', priority: 'INFO', category: 'ALL_CLEAR', targeted: 2, userAcknowledged: 0 };
+  const vClear = resolveZoneVisualState(onlineZone, [allClear]);
+  assert.equal(vClear.severity, 'online');
+  assert.equal(vClear.allClear, true);
+  assert.equal(vClear.pulse, false);
+  assert.equal(vClear.strobe, false);
+  assert.equal(vClear.beacon, false);
+
+  // Full ACK_USER (userAcknowledged >= targeted && failed === 0) -> returns to safe green
+  const confirmed = { ...crit, userAcknowledged: 2, failed: 0 };
+  assert.equal(isAlertPending(confirmed), false);
+  const vDone = resolveZoneVisualState(onlineZone, [confirmed]);
+  assert.equal(vDone.severity, 'online');
+  assert.equal(vDone.pulse, false);
+  assert.equal(vDone.strobe, false);
+  assert.equal(vDone.beacon, false);
+
+  // If failed > 0 even when userAcknowledged >= targeted -> remains pending/critical
+  const withFailed = { ...crit, userAcknowledged: 2, failed: 1 };
+  assert.equal(isAlertPending(withFailed), true);
+  assert.equal(resolveZoneVisualState(onlineZone, [withFailed]).severity, 'critical');
+
+  // Pending CRITICAL wins over ALL_CLEAR on same zone
+  const vBoth = resolveZoneVisualState(onlineZone, [allClear, crit]);
+  assert.equal(vBoth.severity, 'critical');
+  assert.equal(vBoth.strobe, true);
+
+  // Legacy/mock alert without targeted/userAcknowledged/priority still escalates
+  const legacyCrit = { alertId: 'AL-F05-A', severity: 'critical', floorNumber: 5, zoneCode: 'F05-A', message: 'm' };
+  assert.equal(resolveZoneVisualState(onlineZone, [legacyCrit]).severity, 'critical');
+});
+
+// --- V-P1-7: Admin single-flight login, 401 single retry, error classification ---
+
+test('createAdminSessionClient coalesces 6 concurrent logins into 1 and handles 401 single retry cleanly', async () => {
+  let loginCalls = 0;
+  let dataCalls = 0;
+  let failOnceWith401 = false;
+  let always401 = false;
+
+  const client = createAdminSessionClient({
+    getCredentials: () => ({ username: 'admin', password: 'secret' }),
+    fetchFn: async (path, body, headers) => {
+      if (path === '/api/admin/login') {
+        loginCalls += 1;
+        await sleep(15);
+        return { ok: true, token: `tok-${loginCalls}` };
+      }
+      dataCalls += 1;
+      if (always401) {
+        const err = new Error(`${path} → HTTP 401 · session expired`);
+        err.status = 401;
+        throw err;
+      }
+      if (failOnceWith401 && headers.Authorization === 'Bearer tok-1') {
+        const err = new Error(`${path} → HTTP 401 · session expired`);
+        err.status = 401;
+        throw err;
+      }
+      return { ok: true, path, auth: headers.Authorization };
+    },
+  });
+
+  // 6 concurrent requests with no token -> exactly 1 login call
+  const r1 = await Promise.all([
+    client.request('/api/admin/overview'),
+    client.request('/api/fleet/stats'),
+    client.request('/api/admin/users'),
+    client.request('/api/admin/grants'),
+    client.request('/api/admin/devices'),
+    client.request('/api/admin/audit'),
+  ]);
+  assert.equal(loginCalls, 1);
+  assert.equal(dataCalls, 6);
+  assert.ok(r1.every((x) => x.auth === 'Bearer tok-1'));
+
+  // 3 concurrent requests hit 401 on tok-1 -> exactly 1 re-login to tok-2 and all 3 succeed
+  failOnceWith401 = true;
+  const r2 = await Promise.all([
+    client.request('/api/admin/users'),
+    client.request('/api/admin/grants'),
+    client.request('/api/admin/audit'),
+  ]);
+  assert.equal(loginCalls, 2);
+  assert.ok(r2.every((x) => x.auth === 'Bearer tok-2'));
+
+  // Persistent 401 retries at most 1 time (does not loop), clears token, classifies as HTTP 401 (not offline)
+  always401 = true;
+  await assert.rejects(
+    () => client.request('/api/admin/overview'),
+    (err) => err.status === 401 && classifyBridgeError(err).kind === 'http',
+  );
+  assert.equal(loginCalls, 3);
+  assert.equal(client.getToken(), null);
+});
+
+test('classifyBridgeError never reports HTTP 400/403/409/429 as Bridge offline', () => {
+  for (const status of [400, 401, 403, 409, 429, 500]) {
+    const err = new Error(`/api/test → HTTP ${status} · detail`);
+    err.status = status;
+    err.detail = 'detail';
+    const cls = classifyBridgeError(err);
+    assert.equal(cls.kind, 'http');
+    assert.equal(cls.status, status);
+  }
+  const netErr = new TypeError('Failed to fetch');
+  assert.equal(classifyBridgeError(netErr).kind, 'offline');
+  const abortErr = Object.assign(new Error('timeout'), { name: 'AbortError' });
+  assert.equal(classifyBridgeError(abortErr).kind, 'timeout');
+});
+
+// --- V-P1-9 + P2: Admin Grant dropdown, Roll-Call polling/CANCELLED, Funnel ---
+
+test('buildAdminGrantPayload supports whole-building and floorNumber/floorId resolution', () => {
+  assert.deepEqual(
+    buildAdminGrantPayload({ username: 'op1', buildingId: 'AEGIS-BLD-A', floorValue: '', floors: [] }),
+    { username: 'op1', buildingId: 'AEGIS-BLD-A', scope: 'PUBLISH' },
+  );
+  assert.deepEqual(
+    buildAdminGrantPayload({ username: 'op1', buildingId: 'AEGIS-BLD-A', floorValue: '5', floors: [] }),
+    { username: 'op1', buildingId: 'AEGIS-BLD-A', scope: 'PUBLISH', floorNumber: 5 },
+  );
+  assert.deepEqual(
+    buildAdminGrantPayload({
+      username: 'op1', buildingId: 'AEGIS-BLD-A', floorValue: '5',
+      floors: [{ floorNumber: 5, floorId: 'fl-uuid-5' }],
+    }),
+    { username: 'op1', buildingId: 'AEGIS-BLD-A', scope: 'PUBLISH', floorNumber: 5, floorId: 'fl-uuid-5' },
+  );
+});
+
+test('shouldPollRollCall and classifyRollCallStatus handle tab switches, All-Clear, and CANCELLED cleanly', () => {
+  assert.equal(shouldPollRollCall({ activeTab: 'operator', alertId: 'AL-1', alertState: 'ACTIVE', isAllClear: false }), true);
+  assert.equal(shouldPollRollCall({ activeTab: 'twin', alertId: 'AL-1', alertState: 'ACTIVE', isAllClear: false }), false);
+  assert.equal(shouldPollRollCall({ activeTab: 'operator', alertId: '', alertState: 'ACTIVE', isAllClear: false }), false);
+  assert.equal(shouldPollRollCall({ activeTab: 'operator', alertId: 'AL-1', alertState: 'CANCELLED', isAllClear: false }), false);
+  assert.equal(shouldPollRollCall({ activeTab: 'operator', alertId: 'AL-1', alertState: 'EXPIRED', isAllClear: false }), false);
+  assert.equal(shouldPollRollCall({ activeTab: 'operator', alertId: 'AL-1', alertState: 'ACTIVE', isAllClear: true }), false);
+
+  const cancelled = classifyRollCallStatus({
+    ok: true, alertId: 'AL-1', state: 'CANCELLED', targeted: 2, received: 2, userAcked: 0, failed: 0,
+    unconfirmed: [
+      { deviceCode: 'DEV-1', zoneCode: 'F05-A', state: 'CANCELLED', received: true, attempts: 1 },
+      { deviceCode: 'DEV-2', zoneCode: 'F05-B', state: 'CANCELLED', received: true, attempts: 1 },
+    ],
+  });
+  assert.equal(cancelled.isCancelled, true);
+  assert.equal(cancelled.shouldStopPolling, true);
+  assert.equal(cancelled.unconfirmed.length, 0); // NEVER listed as unconfirmed
+  assert.equal(cancelled.cancelledDevices.length, 2);
+
+  const active = classifyRollCallStatus({
+    ok: true, alertId: 'AL-2', state: 'ACTIVE', targeted: 2, received: 2, userAcked: 1, failed: 0,
+    unconfirmed: [{ deviceCode: 'DEV-1', zoneCode: 'F05-A', state: 'ACK_RECEIVED', received: true, attempts: 1 }],
+  });
+  assert.equal(active.isCancelled, false);
+  assert.equal(active.shouldStopPolling, false);
+  assert.equal(active.unconfirmed.length, 1);
+});
+
+test('funnel uses exact server activeAlerts counts and prev-zone baseline so real alerts never drop to 0%', () => {
+  const tracker = createFunnelTracker();
+  const s0 = {
+    version: 1, type: 'STATUS_SNAPSHOT', buildingId: 'AEGIS-BLD-A', ts: '2026-12-24T06:00:00Z',
+    floors: [{ floorNumber: 5, zones: [{ zoneCode: 'F05-A', devicesTotal: 2, online: 2, received: 0, acknowledged: 0, userAcknowledged: 0, failed: 0, severity: 'online' }] }],
+    activeAlerts: [],
+    metrics: { connected: 2, p50: 10, p95: 20, p99: 30, retryCount: 0 },
+  };
+  tracker.update(s0);
+
+  // Real server delta: alert arrives in the SAME frame that devices already sent ACK_RECEIVED
+  const s1 = {
+    ...s0, ts: '2026-12-24T06:00:01Z',
+    floors: [{ floorNumber: 5, zones: [{ zoneCode: 'F05-A', devicesTotal: 2, online: 2, received: 2, acknowledged: 2, userAcknowledged: 1, failed: 0, severity: 'online' }] }],
+    activeAlerts: [{
+      alertId: 'AL-REAL-1', severity: 'critical', priority: 'CRITICAL', category: 'FIRE',
+      scopeFloorNumber: 5, scopeZoneCode: 'F05-A', floorNumber: 5, zoneCode: 'F05-A',
+      targeted: 2, userAcknowledged: 1, failed: 0, unacked: 0, message: 'FIRE', ts: '2026-12-24T06:00:01Z',
+    }],
+  };
+  tracker.update(s1);
+  const f1 = tracker.funnelFor('AL-REAL-1', s1);
+  assert.equal(f1.targeted, 2);
+  assert.equal(f1.received, 2);
+  assert.equal(f1.acknowledged, 2);
+  assert.equal(f1.userAcknowledged, 1);
+  assert.equal(f1.failed, 0);
+  assert.equal(f1.ackRate, 1);
+
+  // After closing, funnel preserves exact counts (does not drop to 0%)
+  const s2 = { ...s1, ts: '2026-12-24T06:00:10Z', activeAlerts: [] };
+  tracker.update(s2);
+  const f2 = tracker.funnelFor('AL-REAL-1', s2);
+  assert.equal(f2.active, false);
+  assert.equal(f2.acknowledged, 2);
+  assert.equal(f2.ackRate, 1);
+
+  // Legacy alert (no targeted field) appearing on delta after s0 uses s0 baseline, not s1 jumped counters
+  const sLegacy = {
+    ...s0, ts: '2026-12-24T06:00:02Z',
+    floors: [{ floorNumber: 5, zones: [{ zoneCode: 'F05-A', devicesTotal: 2, online: 2, received: 2, acknowledged: 2, userAcknowledged: 0, failed: 0, severity: 'online' }] }],
+    activeAlerts: [{ alertId: 'AL-LEG', severity: 'warning', floorNumber: 5, zoneCode: 'F05-A', message: 'm', ts: '2026-12-24T06:00:02Z' }],
+  };
+  const t2 = createFunnelTracker();
+  t2.update(s0);
+  t2.update(sLegacy);
+  const fl = t2.funnelFor('AL-LEG', sLegacy);
+  assert.equal(fl.received, 2);
+  assert.equal(fl.acknowledged, 2);
+  assert.equal(fl.ackRate, 1);
+});
+
+test('applyDelta preserves zoneLabel when present in delta', () => {
+  const snap = makeMockSnapshot(42);
+  const delta = {
+    version: 1, type: 'STATUS_DELTA', buildingId: snap.buildingId, ts: '2026-12-24T06:00:00Z',
+    floors: [{ floorNumber: 5, zones: [{ zoneCode: 'F05-B', zoneLabel: 'Văn phòng Kinh doanh' }] }],
+  };
+  const next = applyDelta(snap, delta);
+  const z = next.floors[4].zones.find((x) => x.zoneCode === 'F05-B');
+  assert.equal(z.zoneLabel, 'Văn phòng Kinh doanh');
+});
+
+test('statusViz + safety 3D modules turn online zone RED + beacon/strobe on active CRITICAL alert and GREEN on ACK_USER / ALL_CLEAR', () => {
+  const root = new THREE.Group();
+  const zoneMesh = new THREE.Mesh(
+    new THREE.BoxGeometry(10, 0.2, 10),
+    new THREE.MeshStandardMaterial({ color: 0xffffff }),
+  );
+  zoneMesh.userData = { floor: 4, zone: 0, zoneCode: 'F05-A' };
+  root.add(zoneMesh);
+
+  const viz = buildStatusViz({ THREE, root });
+  const safety = buildSafety({ THREE, root });
+  // Headless ui.build() must stay Node-safe and expose selectZone/clearSelection
+  const ui = buildUi({ THREE, root });
+  assert.equal(typeof ui.selectZone, 'function');
+  assert.equal(typeof ui.clearSelection, 'function');
+
+  const mkStatus = (activeAlerts, userAcknowledged = 0) => ({
+    version: 1, type: 'STATUS_SNAPSHOT', buildingId: 'AEGIS-BLD-A', ts: '2026-12-24T06:00:00Z',
+    floors: [{
+      floorNumber: 5,
+      zones: [{
+        zoneCode: 'F05-A', zoneLabel: 'Phòng Kỹ thuật & Hành lang A',
+        devicesTotal: 2, online: 2, received: 2, acknowledged: 2, userAcknowledged, failed: 0, severity: 'online',
+      }],
+    }],
+    activeAlerts,
+    metrics: { connected: 2, p50: 10, p95: 20, p99: 30, retryCount: 0 },
+  });
+
+  // 1. Active CRITICAL fire on floor 5 (ACK_RECEIVED done, ACK_USER pending 0/2) -> RED + beacon + strobe
+  const sCrit = mkStatus([{
+    alertId: 'AL-FIRE', severity: 'critical', priority: 'CRITICAL', category: 'FIRE',
+    scopeFloorNumber: 5, scopeZoneCode: '', floorNumber: 5, zoneCode: 'F05-A',
+    targeted: 2, userAcknowledged: 0, failed: 0, unacked: 0, message: 'FIRE', ts: '2026-12-24T06:00:00Z',
+  }]);
+  viz.setStatus(sCrit);
+  assert.equal(zoneMesh.material.color.getHex(), STATUS_COLORS.critical);
+  assert.equal(viz.getStats().critical, 1);
+  assert.equal(viz.getStats().beacons, 1);
+  // Safety strobe dome for F05-A must keep its own strobe material and flash bright (> 1.0)
+  const strobeF05A = safety.group.getObjectByName('strobe-F05-A');
+  assert.ok(strobeF05A);
+  let maxStrobe = 0;
+  for (let i = 0; i < 12; i++) {
+    safety.update(sCrit, 0.05);
+    maxStrobe = Math.max(maxStrobe, strobeF05A.material.emissiveIntensity);
+  }
+  assert.ok(maxStrobe >= 3.0, `expected F05-A strobe to flash bright, got ${maxStrobe}`);
+
+  // 2. All users press ACK_USER (2/2, failed=0) -> returns to GREEN, beacon OFF, strobe calm
+  const sDone = mkStatus([{
+    alertId: 'AL-FIRE', severity: 'critical', priority: 'CRITICAL', category: 'FIRE',
+    scopeFloorNumber: 5, scopeZoneCode: '', floorNumber: 5, zoneCode: 'F05-A',
+    targeted: 2, userAcknowledged: 2, failed: 0, unacked: 0, message: 'FIRE', ts: '2026-12-24T06:00:05Z',
+  }], 2);
+  viz.setStatus(sDone);
+  safety.update(sDone, 0.05);
+  assert.equal(zoneMesh.material.color.getHex(), STATUS_COLORS.online);
+  assert.equal(viz.getStats().critical, 0);
+  assert.equal(viz.getStats().beacons, 0);
+  assert.ok(strobeF05A.material.emissiveIntensity <= 0.35);
+
+  // 3. ALL_CLEAR -> calm GREEN, beacon OFF even with userAcknowledged=0
+  const sClear = mkStatus([{
+    alertId: 'AL-CLEAR', severity: 'warning', priority: 'INFO', category: 'ALL_CLEAR',
+    scopeFloorNumber: 5, scopeZoneCode: '', floorNumber: 5, zoneCode: 'F05-A',
+    targeted: 2, userAcknowledged: 0, failed: 0, unacked: 0, message: 'ALL CLEAR', ts: '2026-12-24T06:00:10Z',
+  }]);
+  viz.setStatus(sClear);
+  assert.equal(zoneMesh.material.color.getHex(), STATUS_COLORS.online);
+  assert.equal(viz.getStats().beacons, 0);
+
+  // 4. INFO (non-ALL_CLEAR) -> teal/blue info accent + beacon ON
+  const sInfo = mkStatus([{
+    alertId: 'AL-INFO', severity: 'warning', priority: 'INFO', category: 'MAINTENANCE',
+    scopeFloorNumber: 5, scopeZoneCode: 'F05-A', floorNumber: 5, zoneCode: 'F05-A',
+    targeted: 2, userAcknowledged: 0, failed: 0, unacked: 0, message: 'INFO', ts: '2026-12-24T06:00:15Z',
+  }]);
+  viz.setStatus(sInfo);
+  assert.equal(zoneMesh.material.color.getHex(), STATUS_COLORS.info);
+  assert.equal(viz.getStats().beacons, 1);
+
+  viz.dispose();
+  safety.dispose();
+  ui.dispose();
 });

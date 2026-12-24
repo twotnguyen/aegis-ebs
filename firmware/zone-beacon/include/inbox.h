@@ -56,5 +56,6 @@ class Inbox {
   int n_ = 0;
 };
 
-int priorityRank(const String& p);  // CRITICAL 4 .. INFO 1
+int priorityRank(const String& p);       // CRITICAL 4 .. INFO 1
+bool isAllClear(const InboxAlert& a);    // true when category == "ALL_CLEAR"
 extern Inbox inbox;

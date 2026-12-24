@@ -207,4 +207,38 @@ class InboxStoreTest {
     List<AlertRecord> active = inbox.activeAlerts();
     assertEquals(List.of("ALT-NEW", "ALT-OLD"), active.stream().map(AlertRecord::alertId).toList());
   }
+
+  @Test void expiredAlertsAreFilteredOutOnOfflineReopenWhileKeepingKnownRevisions() {
+    String pastExpiry = Instant.now().minusSeconds(600).toString();
+    String futureExpiry = Instant.now().plusSeconds(3600).toString();
+    inbox.store(new AlertRecord("ALT-EXP", 2, "DLV-EXP", "INC-1", "B01", "FIRE", "CRITICAL",
+        "SIMULATION — expired", "Old.", true, "Immediate", "Severe", "Observed", pastExpiry,
+        "push-exp", null, now, now));
+    inbox.store(new AlertRecord("ALT-LIVE", 1, "DLV-LIVE", "INC-1", "B01", "FIRE", "CRITICAL",
+        "SIMULATION — live", "Active.", true, "Immediate", "Severe", "Observed", futureExpiry,
+        "push-live", null, now, now));
+    inbox.store(new AlertRecord("ALT-NOEXP", 1, "DLV-NOEXP", "INC-1", "B01", "INFO", "INFO",
+        "SIMULATION — no expiry", "Info.", true, null, null, null, null,
+        "push-noexp", null, now, now));
+    inbox.close();
+
+    InboxStore reopened = new InboxStore(tmp.resolve("inbox.db"), "DEV-TEST-01");
+    try {
+      List<String> ids = reopened.activeAlerts().stream().map(AlertRecord::alertId).toList();
+      assertFalse(ids.contains("ALT-EXP"), "expired alert must be hidden on offline reopen");
+      assertTrue(ids.contains("ALT-LIVE"));
+      assertTrue(ids.contains("ALT-NOEXP"));
+
+      List<String> idsWithAck = reopened.activeAlertsWithAck().stream()
+          .map(a -> a.alert().alertId()).toList();
+      assertFalse(idsWithAck.contains("ALT-EXP"), "expired alert must be hidden in activeAlertsWithAck");
+      assertTrue(idsWithAck.contains("ALT-LIVE"));
+      assertTrue(idsWithAck.contains("ALT-NOEXP"));
+
+      // Dedup history still preserves expired alert's revision
+      assertEquals(2L, reopened.knownRevisions().get("ALT-EXP"));
+    } finally {
+      reopened.close();
+    }
+  }
 }

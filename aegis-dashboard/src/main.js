@@ -34,6 +34,7 @@ import { createFunnelTracker } from './funnel.js';
 import { createMetricsHistory } from './reports.js';
 import { createPanels } from './panels.js';
 import { t, applyStatic, getLang, setLang, subscribe } from './i18n.js';
+import { resolveZoneVisualState, zoneLabelFor, alertScopeLabel, alertVisualKind } from './logic.js';
 
 // --- 3D modules (foundation + 9 base modules + extras) -----------------------
 import * as config from './three/config.js';
@@ -100,10 +101,28 @@ function appendDemo() {
   );
 }
 
+// --- responsive chrome metrics (--at3-top / --at3-bottom for panels & HUD) ---
+function syncChromeMetrics() {
+  const header = $('hud-top');
+  const foot = $('hud-foot');
+  const hh = header ? header.getBoundingClientRect().height : 0;
+  const fh = foot ? foot.getBoundingClientRect().height : 0;
+  if (hh > 0) document.documentElement.style.setProperty('--at3-top', `${Math.round(hh) + 10}px`);
+  if (fh > 0) document.documentElement.style.setProperty('--at3-bottom', `${Math.round(fh) + 10}px`);
+}
+syncChromeMetrics();
+window.addEventListener('resize', syncChromeMetrics);
+if (typeof ResizeObserver !== 'undefined') {
+  const chromeRo = new ResizeObserver(syncChromeMetrics);
+  if ($('hud-top')) chromeRo.observe($('hud-top'));
+  if ($('hud-foot')) chromeRo.observe($('hud-foot'));
+}
+if (document.fonts?.ready) document.fonts.ready.then(syncChromeMetrics).catch(() => {});
+
 // --- 3D twin ------------------------------------------------------------------
 
 const ZONE_CODE_RE = /^F(\d{1,2})-([A-D])$/;
-const SEVERITY_RANK = { online: 0, offline: 1, warning: 2, critical: 3 };
+const SEVERITY_RANK = { online: 0, offline: 1, info: 1.5, warning: 2, critical: 3 };
 
 function initTwin() {
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
@@ -135,6 +154,13 @@ function initTwin() {
     onViewChange: (view) => {
       if (view === 'night') api.lighting?.setMode?.('night');
       else if (view === 'overview') api.lighting?.setMode?.('day');
+    },
+    onTargetZone: (detail) => {
+      if (detail?.zoneCode) highlight(detail.zoneCode);
+      panels?.targetZone?.(detail);
+    },
+    onZoneSelect: (zone) => {
+      if (!zone && !replayActive()) highlight(null);
     },
   };
 
@@ -187,8 +213,10 @@ function initTwin() {
   const zoneMeshes = new Map(); // zoneCode -> mesh
   const zoneMeshList = [];
   root.traverse((obj) => {
+    // Only bind real zone floor plates (ignore statusViz proxies and safety strobes/evac-routes)
     if (obj.isMesh && typeof obj.userData?.zoneCode === 'string'
-        && ZONE_CODE_RE.test(obj.userData.zoneCode) && !obj.userData.statusVizProxy) {
+        && ZONE_CODE_RE.test(obj.userData.zoneCode)
+        && !obj.userData.statusVizProxy && !obj.userData.kind) {
       zoneMeshes.set(obj.userData.zoneCode, obj);
       zoneMeshList.push(obj);
     }
@@ -241,13 +269,17 @@ function initTwin() {
     paintedState = s;
     zoneData.clear();
     let worst = 'online';
+    const alerts = s.activeAlerts ?? [];
     for (const floor of s.floors ?? []) {
       for (const zone of floor.zones ?? []) {
         if (!zone?.zoneCode) continue;
-        zoneData.set(zone.zoneCode, zone);
+        const zoneWithFloor = Number.isFinite(zone.floorNumber)
+          ? zone : { ...zone, floorNumber: floor.floorNumber };
+        zoneData.set(zone.zoneCode, zoneWithFloor);
         const mesh = zoneMeshes.get(zone.zoneCode);
-        if (mesh) mesh.userData.zone = zone;
-        if ((SEVERITY_RANK[zone.severity] ?? 0) > SEVERITY_RANK[worst]) worst = zone.severity;
+        if (mesh) mesh.userData.zone = zoneWithFloor;
+        const vis = resolveZoneVisualState(zoneWithFloor, alerts);
+        if ((SEVERITY_RANK[vis.severity] ?? 0) > (SEVERITY_RANK[worst] ?? 0)) worst = vis.severity;
       }
     }
     if (statusVizApi) {
@@ -257,10 +289,11 @@ function initTwin() {
       for (const [code, mesh] of zoneMeshes) {
         const zone = zoneData.get(code);
         if (!zone) continue;
-        const color = SEVERITY_COLORS[zone.severity] ?? SEVERITY_COLORS.offline;
+        const vis = resolveZoneVisualState(zone, alerts);
+        const color = SEVERITY_COLORS[vis.severity] ?? SEVERITY_COLORS.offline;
         mesh.material.color.setHex(color);
         mesh.material.emissive.setHex(color);
-        mesh.material.emissiveIntensity = zone.severity === 'critical' ? 0.35 : 0.12;
+        mesh.material.emissiveIntensity = vis.severity === 'critical' ? 0.35 : 0.12;
       }
     }
     uiApi?.setStatus?.(s); // HUD legend counts + per-floor severity dots
@@ -285,11 +318,38 @@ function initTwin() {
     highlightMesh.visible = true;
   }
 
-  // --- hover tooltip (raycast zone plates; ui.js renders the card) ------------
+  // --- hover tooltip + click-to-target room (raycast zone plates) ------------
   const raycaster = new THREE.Raycaster();
   const pointer = new THREE.Vector2();
   let pointerPx = { x: 0, y: 0 };
   let pointerDirty = false;
+  let downPx = null;
+
+  canvas.addEventListener('pointerdown', (ev) => {
+    if (ev.button === 0) downPx = { x: ev.clientX, y: ev.clientY };
+  });
+  canvas.addEventListener('pointerup', (ev) => {
+    if (!downPx || ev.button !== 0) return;
+    const dist = Math.hypot(ev.clientX - downPx.x, ev.clientY - downPx.y);
+    downPx = null;
+    if (dist >= 6) return; // orbit drag, not a room click
+    const ndc = new THREE.Vector2(
+      (ev.clientX / window.innerWidth) * 2 - 1,
+      -(ev.clientY / window.innerHeight) * 2 + 1,
+    );
+    raycaster.setFromCamera(ndc, camera);
+    const hits = raycaster.intersectObjects(zoneMeshList, false);
+    const hit = hits.find((h) => chainVisible(h.object));
+    const code = hit?.object.userData.zoneCode;
+    const zone = code ? (zoneData.get(code) ?? hit.object.userData.zoneStatus ?? hit.object.userData.zone) : null;
+    if (zone) {
+      highlight(zone.zoneCode);
+      uiApi?.selectZone?.(zone);
+    } else {
+      uiApi?.clearSelection?.();
+      if (!replayActive()) highlight(null);
+    }
+  });
 
   canvas.addEventListener('pointermove', (ev) => {
     pointer.x = (ev.clientX / window.innerWidth) * 2 - 1;
@@ -301,6 +361,7 @@ function initTwin() {
     tooltipEl.hidden = true;
     uiApi?.hideTooltip?.();
     pointerDirty = false;
+    downPx = null;
   });
 
   function chainVisible(obj) {
@@ -327,21 +388,24 @@ function initTwin() {
       return;
     }
     if (uiApi?.showTooltip) {
-      uiApi.showTooltip(zone, pointerPx.x, pointerPx.y);
+      uiApi.showTooltip(zone, pointerPx.x, pointerPx.y, paintedState?.activeAlerts);
       tooltipEl.hidden = true;
       return;
     }
     // Legacy fallback tooltip (ui.js unavailable).
+    const vis = resolveZoneVisualState(zone, paintedState?.activeAlerts);
+    const room = zoneLabelFor(zone.zoneCode, zone.zoneLabel);
     tooltipEl.innerHTML = '';
     const title = document.createElement('div');
     title.className = 'tt-title';
-    title.textContent = `${zone.zoneCode} · ${String(zone.severity ?? 'offline').toUpperCase()}`;
+    title.textContent = `${zone.zoneCode}${room ? ` · ${room}` : ''} · ${String(vis.severity ?? 'offline').toUpperCase()}`;
     const body = document.createElement('div');
     body.textContent = t('tooltip.body', {
       devices: zone.online,
       total: zone.devicesTotal,
       received: zone.received,
       acknowledged: zone.acknowledged,
+      userAck: zone.userAcknowledged ?? 0,
       failed: zone.failed,
     });
     tooltipEl.append(title, body);
@@ -429,11 +493,15 @@ function renderHud(s = state) {
   alertsEl.replaceChildren(
     ...alerts.map((a) => {
       const li = document.createElement('li');
-      li.className = `alert alert-${a.severity}`;
+      const kind = alertVisualKind(a);
+      const cls = kind === 'all_clear' ? 'clear' : kind;
+      li.className = `alert alert-${cls}`;
       li.title = t('alerts.openFunnel');
       const head = document.createElement('strong');
-      head.textContent = a.zoneCode;
-      li.append(head, document.createTextNode(` ${a.message}`));
+      head.textContent = alertScopeLabel(a);
+      const ackBadge = (typeof a.targeted === 'number' && a.targeted > 0)
+        ? ` · ACK_USER ${a.userAcknowledged ?? 0}/${a.targeted}` : '';
+      li.append(head, document.createTextNode(` ${a.message}${ackBadge}`));
       li.addEventListener('click', () => panels?.selectAlert(a.alertId));
       return li;
     }),
@@ -595,5 +663,5 @@ function afterData() {
     paint();
     renderHud();
   }
-  panels.refreshIfActive(panels.activeTab);
+  panels.refreshIfActive(panels.activeTab, { fromFeed: true });
 }

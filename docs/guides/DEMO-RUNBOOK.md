@@ -1,4 +1,7 @@
 # DEMO RUNBOOK — 12 phút (blueprint §14)
+
+> **Lưu ý bảo vệ chính thức:** Kịch bản thao tác chi tiết 2 máy thật + ESP32-S3 (khớp lịch trình **12,0 phút duy nhất**: 5,5p Slide + 6,0p Demo sống + 0,5p Kết luận và phân vai TV1–TV4) xem tại [`docs/guides/DEMO-DEFENSE-2MACHINES.md`](DEMO-DEFENSE-2MACHINES.md). Danh sách bên dưới giữ làm bảng tóm tắt các mốc kỹ thuật theo blueprint §14.
+
 Chuẩn bị: LAN 2 máy Win+Mac (multicast thật); hoặc 1 máy + simulator (unicast fallback). Gắn nhãn SIMULATION.
 0:00 System reveal: dashboard 3D 10 tầng, kết nối xanh, TLS/version.
 1:00 Command authority: operator vs floor-manager trái phép → DENIED + audit.

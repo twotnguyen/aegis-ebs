@@ -187,9 +187,10 @@ class WebBridgeServerTest {
     }
     server.store().ensureRealWorldMetadata(server.config().buildingId());
 
-    // Start Java fleet (6 devices, silent on floor 1) — must NOT fail with AUTH_FAILED!
+    // Start Java fleet with operator credentials (6 devices, silent on floor 1) — must NOT fail with AUTH_FAILED!
     HttpResponse<String> started = post("/api/fleet/start",
-        Json.write(Json.obj().put("count", 6).put("silentFloor", 1)),
+        Json.write(Json.obj().put("username", "admin").put("password", "admin-demo-secret")
+            .put("count", 6).put("silentFloor", 1)),
         null, "http://localhost:5173");
     assertEquals(200, started.statusCode(), started.body());
     JsonNode sj = Json.MAPPER.readTree(started.body());
@@ -197,11 +198,168 @@ class WebBridgeServerTest {
     assertEquals(6, sj.path("online").asInt());
     assertEquals("DEV-A-F01-A-01", sj.path("silentCode").asText());
 
-    // Stop fleet -> temporary simulation devices disabled again
-    HttpResponse<String> stopped = post("/api/fleet/stop", "{}", null, "http://localhost:5173");
+    // Stop fleet with operator credentials -> temporary simulation devices disabled again
+    HttpResponse<String> stopped = post("/api/fleet/stop",
+        Json.write(Json.obj().put("username", "admin").put("password", "admin-demo-secret")),
+        null, "http://localhost:5173");
     assertEquals(200, stopped.statusCode(), stopped.body());
     assertEquals(6, Json.MAPPER.readTree(stopped.body()).path("stopped").asInt());
     assertFalse(server.store().deviceEnabled(server.store().deviceIdByCode("DEV-A-F01-A-01").orElseThrow()));
     assertTrue(server.store().deviceEnabled(server.store().deviceIdByCode("DEV-A-F05-A-01").orElseThrow()));
+  }
+
+  @Test
+  void missingFieldReturns400JsonInsteadOfDisconnect() throws Exception {
+    HttpResponse<String> res = post("/api/publish",
+        Json.write(Json.obj().put("username", "admin").put("password", "admin-demo-secret")),
+        null, "http://localhost:5173");
+    assertEquals(400, res.statusCode(), res.body());
+    JsonNode j = Json.MAPPER.readTree(res.body());
+    assertFalse(j.path("ok").asBoolean());
+    assertTrue(j.path("error").asText().contains("title"), res.body());
+  }
+
+  @Test
+  void wrongPasswordReturns401JsonAndDoesNotStartFleet() throws Exception {
+    HttpResponse<String> res = post("/api/publish",
+        Json.write(Json.obj().put("username", "admin").put("password", "wrong-password")
+            .put("title", "Should not start fleet").put("silent", true).put("floor", 5)),
+        null, "http://localhost:5173");
+    assertEquals(401, res.statusCode(), res.body());
+    JsonNode j = Json.MAPPER.readTree(res.body());
+    assertFalse(j.path("ok").asBoolean());
+    assertEquals("AUTH_FAILED", j.path("code").asText());
+
+    // Fleet must NOT have been started on failed auth
+    JsonNode health = Json.MAPPER.readTree(get("/api/health", null).body());
+    assertEquals(0, health.path("fleetCount").asInt(), "wrong password must never start fleet");
+  }
+
+  @Test
+  void fleetStartAndStopRequireAuthentication() throws Exception {
+    // Unauthenticated start & stop -> 401
+    HttpResponse<String> noAuthStart = post("/api/fleet/start",
+        Json.write(Json.obj().put("count", 2)), null, "http://localhost:5173");
+    assertEquals(401, noAuthStart.statusCode(), noAuthStart.body());
+
+    HttpResponse<String> noAuthStop = post("/api/fleet/stop", "{}", null, "http://localhost:5173");
+    assertEquals(401, noAuthStop.statusCode(), noAuthStop.body());
+
+    // Employee credentials -> 403
+    HttpResponse<String> empStart = post("/api/fleet/start",
+        Json.write(Json.obj().put("username", "employee").put("password", "employee-demo-secret")
+            .put("count", 2)),
+        null, "http://localhost:5173");
+    assertEquals(403, empStart.statusCode(), empStart.body());
+
+    // Valid Bearer adminToken -> 200
+    HttpResponse<String> login = post("/api/admin/login",
+        Json.write(Json.obj().put("username", "admin").put("password", "admin-demo-secret")),
+        null, "http://localhost:5173");
+    String token = Json.MAPPER.readTree(login.body()).path("token").asText();
+    HttpResponse<String> bearerStart = post("/api/fleet/start",
+        Json.write(Json.obj().put("count", 2).put("silentFloor", 1)),
+        token, "http://localhost:5173");
+    assertEquals(200, bearerStart.statusCode(), bearerStart.body());
+    HttpResponse<String> bearerStop = post("/api/fleet/stop", "{}", token, "http://localhost:5173");
+    assertEquals(200, bearerStop.statusCode(), bearerStop.body());
+  }
+
+  @Test
+  void adminSessionSurvivesPastThreeHeartbeatsAndEvicts401OnSocketDrop() throws Exception {
+    Path fastTmp = Files.createTempDirectory("aegis-bridge-hb");
+    try (AegisServer fast = new AegisServer(ServerConfig.builder(fastTmp.resolve("aegis.db"),
+            TestSupport.generateKeystore(fastTmp), "changeit")
+        .tlsPort(0).wsPort(0).bridge(0).devicesPerZone(1)
+        .heartbeat(250, 3).argon2(1, 4096, 1).build())) {
+      fast.start();
+      String fastBase = "http://127.0.0.1:" + fast.bridgePort();
+
+      HttpResponse<String> login = http.send(HttpRequest.newBuilder(URI.create(fastBase + "/api/admin/login"))
+          .header("Content-Type", "application/json")
+          .header("Origin", "http://localhost:5173")
+          .POST(HttpRequest.BodyPublishers.ofString(
+              Json.write(Json.obj().put("username", "admin").put("password", "admin-demo-secret"))))
+          .build(), HttpResponse.BodyHandlers.ofString());
+      assertEquals(200, login.statusCode(), login.body());
+      String token = Json.MAPPER.readTree(login.body()).path("token").asText();
+
+      // Wait well past 3 x heartbeatIntervalMs (3 x 250ms = 750ms)
+      TestSupport.sleep(1150);
+
+      HttpResponse<String> stillAlive = http.send(
+          HttpRequest.newBuilder(URI.create(fastBase + "/api/admin/overview"))
+              .header("Authorization", "Bearer " + token).GET().build(),
+          HttpResponse.BodyHandlers.ofString());
+      assertEquals(200, stillAlive.statusCode(), "AdminSession must stay alive via background HEARTBEAT_ACK: "
+          + stillAlive.body());
+
+      // Forcibly close the server-side operator session -> next request must evict token and return 401
+      for (ClientSession s : fast.sessions().all()) {
+        if (s.kind() == ClientSession.Kind.OPERATOR) s.close();
+      }
+      TestSupport.sleep(150);
+      HttpResponse<String> evicted = http.send(
+          HttpRequest.newBuilder(URI.create(fastBase + "/api/admin/overview"))
+              .header("Authorization", "Bearer " + token).GET().build(),
+          HttpResponse.BodyHandlers.ofString());
+      assertEquals(401, evicted.statusCode(), evicted.body());
+      assertTrue(evicted.body().contains("expired"), evicted.body());
+    }
+  }
+
+  @Test
+  void allClearWithoutFloorZoneInfersScopeFromCancelledAlert() throws Exception {
+    // Publish on floor 5 zone A (2 seeded devices in F05-A)
+    HttpResponse<String> pub = post("/api/publish",
+        Json.write(Json.obj().put("username", "admin").put("password", "admin-demo-secret")
+            .put("floor", 5).put("zone", "A").put("category", "FIRE").put("priority", "CRITICAL")
+            .put("title", "Chay F05-A").put("instruction", "So tan")),
+        null, "http://localhost:5173");
+    assertEquals(200, pub.statusCode(), pub.body());
+    String alertId = Json.MAPPER.readTree(pub.body()).path("alertId").asText();
+    int origTargets = Json.MAPPER.readTree(pub.body()).path("deliveryCount").asInt();
+    assertEquals(2, origTargets);
+
+    // Call /api/all-clear WITHOUT floor or zone -> must infer F05-A (2 targets, NOT 80 building-wide)
+    HttpResponse<String> ac = post("/api/all-clear",
+        Json.write(Json.obj().put("username", "admin").put("password", "admin-demo-secret")
+            .put("alertId", alertId).put("sendNotice", true)),
+        null, "http://localhost:5173");
+    assertEquals(200, ac.statusCode(), ac.body());
+    JsonNode acJson = Json.MAPPER.readTree(ac.body());
+    assertEquals(2, acJson.path("deliveryCount").asInt(),
+        "ALL_CLEAR must inherit scope of cancelled alert instead of targeting whole building");
+  }
+
+  @Test
+  void templatesIncludeFloorsAndGrantApproveAcceptsFloorNumber() throws Exception {
+    JsonNode t = Json.MAPPER.readTree(get("/api/templates", null).body());
+    assertEquals(10, t.path("floors").size(), "templates must return floors 1..10: " + t);
+    assertEquals(1, t.path("floors").get(0).path("floorNumber").asInt());
+    assertFalse(t.path("floors").get(0).path("floorId").asText().isBlank());
+
+    String token = Json.MAPPER.readTree(post("/api/admin/login",
+        Json.write(Json.obj().put("username", "admin").put("password", "admin-demo-secret")),
+        null, "http://localhost:5173").body()).path("token").asText();
+
+    HttpResponse<String> grant = post("/api/admin/grants/approve",
+        Json.write(Json.obj().put("username", "floor7").put("floorNumber", 4)),
+        token, "http://localhost:5173");
+    assertEquals(200, grant.statusCode(), grant.body());
+    JsonNode gj = Json.MAPPER.readTree(grant.body());
+    assertTrue(gj.path("ok").asBoolean());
+    String expectedFloor4Id = server.store().floorId(server.config().buildingId(), 4).orElseThrow();
+    assertEquals(expectedFloor4Id, gj.path("grant").path("floorId").asText());
+  }
+
+  @Test
+  void scrubRedactsQuotedSecretsAndArgon2Hashes() {
+    String raw = "failed: \"password\":\"my secret 123\" token='xyz.456' hash=$argon2id$v=19$m=4096,t=1,p=1$c2FsdA$aGFzaA==";
+    String cleaned = WebBridgeServer.scrub(raw);
+    assertFalse(cleaned.contains("my secret 123"), cleaned);
+    assertFalse(cleaned.contains("xyz.456"), cleaned);
+    assertFalse(cleaned.contains("$argon2id$"), cleaned);
+    assertFalse(cleaned.contains("aGFzaA=="), cleaned);
   }
 }

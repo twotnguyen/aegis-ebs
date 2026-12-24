@@ -21,13 +21,16 @@
 static const uint32_t WIFI_TIMEOUT_MS = 20000;
 static const uint32_t WIFI_RETRY_MS = 10000;
 static const uint32_t DISC_WAIT_MS = 1500;
+static const uint32_t NTP_WAIT_MS = 4500;  // quick NTP window before build-time UTC fallback for offline LAN
 static const uint32_t BACKOFF_MAX_MS = 15000;
+static const int DISC_FAILS_BEFORE_FALLBACK = 3;
 static const int TLS_FAILS_BEFORE_REDISCOVER = 3;
 
 static NetState state = NetState::Booting;
 static uint32_t stateSince = 0;
 static uint32_t nextAttemptAt = 0;
 static uint32_t backoffMs = 1000;
+static int discFails = 0;
 static int tlsFails = 0;
 static ServerInfo server;
 static EbspClient ebsp;
@@ -43,6 +46,7 @@ static void enter(NetState s) {
 }
 
 static void startWifi() {
+  buzzerStop();  // never leave buzzer stuck HIGH during Wi-Fi reconnect
   ebsp.close();
   hintStop();
   Serial.printf("[wifi] connecting to \"%s\"...\n", WIFI_SSID);
@@ -66,6 +70,7 @@ static bool due() { return (int32_t)(millis() - nextAttemptAt) >= 0; }
 
 static void startDiscovery() {
   backoffMs = 1000;
+  discFails = 0;
   tlsFails = 0;
   nextAttemptAt = millis();
   enter(NetState::Discovering);
@@ -122,6 +127,7 @@ static void updateOutputs(InboxAlert* cur) {
   static uint32_t seenSosConfirm = 0;
   int rank = cur ? priorityRank(cur->priority) : 0;
   bool acked = cur ? cur->userAcked : false;
+  bool allClear = cur && isAllClear(*cur);
   uint32_t sosAt = ebsp.sosConfirmedAt();
   int sosMode = ebsp.sosPending() ? 1 : (sosAt && millis() - sosAt < 3000) ? 2 : 0;
   if (sosAt && sosAt != seenSosConfirm) {  // server confirmed the SOS: one long beep
@@ -130,16 +136,20 @@ static void updateOutputs(InboxAlert* cur) {
   }
   int holdState = !btnSos.pressed() ? 0 : sosFired ? 2 : 1;
 
-  ledAlert(rank, acked);
+  ledAlert(rank, acked, allClear);
   ledSos(sosMode);
-  hwLedsUpdate(state, rank, acked, sosMode, holdState);
-  buzzerAlert(rank, acked, cur ? cur->alertId + ":" + cur->revision : String());
+  hwLedsUpdate(state, rank, acked, sosMode, holdState, allClear);
+  buzzerAlert(rank, acked, cur ? cur->alertId + ":" + cur->revision + ":" + cur->category : String(),
+              allClear);
   buzzerTick();
 
   DisplayState ds;
   ds.net = state;
   ds.host = server.host;
   ds.ip = WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString() : String();
+  ds.zoneCode = ebsp.zoneCode();
+  ds.zoneLabel = ebsp.zoneLabel();
+  ds.floorNumber = ebsp.floorNumber();
   ds.alert = cur;
   for (int i = 0; i < inbox.count(); i++) {
     InboxAlert& a = inbox.at(i);
@@ -198,9 +208,18 @@ void loop() {
 
     case NetState::Discovering:
       if (!due()) break;
+      buzzerStop();  // V-P1-9: ensure PIN_BUZZER is LOW before blocking UDP discovery
       if (discoverOnce(server, DISC_WAIT_MS)) {
         Serial.printf("[disc] server %s at %s:%u\n", server.serverId.c_str(), server.host.c_str(),
                       server.tlsPort);
+        discFails = 0;
+        backoffMs = 1000;
+        nextAttemptAt = millis();
+        enter(NetState::TlsConnecting);
+      } else if (++discFails >= DISC_FAILS_BEFORE_FALLBACK && discoverFallback(server)) {
+        Serial.printf("[disc] UDP discovery failed %d times -> static fallback %s:%u\n",
+                      discFails, server.host.c_str(), server.tlsPort);
+        discFails = 0;
         backoffMs = 1000;
         nextAttemptAt = millis();
         enter(NetState::TlsConnecting);
@@ -211,8 +230,13 @@ void loop() {
 
     case NetState::TlsConnecting: {
       if (!due()) break;
-      // TLS checks the cert validity dates, so wait (up to 15 s) for NTP before the handshake.
-      if (!clockSynced() && millis() - stateSince < 15000) break;
+      // Wait briefly for Internet NTP; on an offline LAN seed build-time UTC so mbedTLS
+      // verifies the pinned server cert without setInsecure(), then SERVER_HELLO syncs exact UTC.
+      if (!clockReadyForTls()) {
+        if (clockWaitElapsedMs() < NTP_WAIT_MS) break;
+        clockSeedFromBuild();
+      }
+      buzzerStop();  // V-P1-9: ensure PIN_BUZZER is LOW before blocking TLS handshake
       switch (ebsp.connect(server.host, server.tlsPort)) {
         case LinkResult::Ok:
           backoffMs = 1000;

@@ -13,7 +13,9 @@ import java.sql.SQLException;
 import java.time.Clock;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
@@ -38,12 +40,25 @@ public final class SyncService {
   private static final int OVERHEAD_BYTES = 256;
 
   /**
+   * Backward-compatible overload when caller passes only alert IDs (revision treated as 0, so
+   * active alerts are returned while tombstones are filtered to {@code knownAlertIds}).
+   */
+  public List<ObjectNode> syncResult(String deviceId, Set<String> knownAlertIds) throws SQLException {
+    Map<String, Integer> map = new HashMap<>();
+    if (knownAlertIds != null) {
+      for (String id : knownAlertIds) map.put(id, 0);
+    }
+    return syncResult(deviceId, map);
+  }
+
+  /**
    * SYNC_RESULT payloads for an authenticated device, highest priority first. Every payload but the
-   * last carries {@code more=true}. Tombstones are limited to alerts the device says it knows, so
-   * the reply does not grow with history.
+   * last carries {@code more=true}. Active alerts already known at {@code revision >= currentRevision}
+   * are skipped; tombstones are limited to alerts the device says it knows.
    */
   // shortcut: the writer queue holds 256 frames (about 3000 live alerts); page the request beyond that
-  public List<ObjectNode> syncResult(String deviceId, Set<String> knownAlertIds) throws SQLException {
+  public List<ObjectNode> syncResult(String deviceId, Map<String, Integer> knownRevisions) throws SQLException {
+    Map<String, Integer> known = knownRevisions == null ? Map.of() : knownRevisions;
     List<ObjectNode> alertNodes = new ArrayList<>();
     List<ServerStore.DeviceAlert> active = new ArrayList<>(store.activeAlertsForDevice(deviceId));
     active.sort(Comparator
@@ -52,6 +67,10 @@ public final class SyncService {
     for (ServerStore.DeviceAlert da : active) {
       Alert alert = da.alert();
       AlertRevision revision = da.revision();
+      Integer knownRev = known.get(alert.id());
+      if (knownRev != null && knownRev >= revision.revision()) {
+        continue;
+      }
       Delivery delivery = da.delivery();
       ObjectNode a = Json.obj();
       alertNodes.add(a);
@@ -77,7 +96,7 @@ public final class SyncService {
     Frames frames = new Frames(deviceId);
     for (ObjectNode a : alertNodes) frames.add("alerts", a);
     for (ServerStore.Tombstone t : store.tombstonesForDevice(deviceId)) {
-      if (!knownAlertIds.contains(t.alertId())) continue;
+      if (!known.containsKey(t.alertId())) continue;
       ObjectNode node = Json.obj();
       node.put("alertId", t.alertId());
       node.put("revision", t.revision());

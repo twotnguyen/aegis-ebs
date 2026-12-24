@@ -32,12 +32,20 @@
 
 import { BUILDING, STATUS_COLORS, zoneCode } from './config.js';
 import { t, subscribe } from '../i18n.js';
+import { resolveZoneVisualState, zoneLabelFor, parseZoneCode } from '../logic.js';
 
 const ROOT_ID = 'at3-hud';
 const STYLE_ID = 'at3-hud-style';
 const SEVS = ['online', 'warning', 'critical', 'offline'];
-const SEV_RANK = { online: 0, offline: 1, warning: 2, critical: 3 };
-const RANK_SEV = ['online', 'offline', 'warning', 'critical'];
+const SEV_RANK = { online: 0, offline: 1, info: 1.5, warning: 2, critical: 3 };
+const RANK_MAP = [
+  [0, 'online'],
+  [1, 'offline'],
+  [1.5, 'info'],
+  [2, 'warning'],
+  [3, 'critical'],
+];
+const sevForRank = (r) => RANK_MAP.find(([val]) => val === r)?.[1] ?? 'offline';
 const VIEWS = [
   { id: 'overview', key: 'view.overview', glyph: '▦' },
   { id: 'cutaway', key: 'view.cutaway', glyph: '◧' },
@@ -47,7 +55,6 @@ const VIEWS = [
 
 const hex = (n) => `#${(Number(n) >>> 0).toString(16).padStart(6, '0')}`;
 const fmt = (v) => (typeof v === 'number' && Number.isFinite(v) ? v.toLocaleString('en-US') : '–');
-const sevOf = (z) => (SEVS.includes(z?.severity) ? z.severity : 'offline');
 const floorLabel = (i) => `F${String(i + 1).padStart(2, '0')}`;
 
 const CSS = `
@@ -122,16 +129,17 @@ const CSS = `
 .at3-root .at3-view-glyph{font-size:12px;line-height:1;}
 
 /* --- zone tooltip --- */
-.at3-root .at3-tooltip{position:absolute;z-index:30;min-width:212px;max-width:264px;padding:10px 12px;
+.at3-root .at3-tooltip{position:absolute;z-index:30;min-width:236px;max-width:310px;padding:10px 12px;
   border-radius:12px;pointer-events:none;font-size:11.5px;
-  background:linear-gradient(160deg,rgba(38,50,84,.55),rgba(13,19,38,.2)),var(--at3-glass);
+  background:linear-gradient(160deg,rgba(38,50,84,.65),rgba(13,19,38,.3)),var(--at3-glass);
   border:1px solid var(--at3-line);backdrop-filter:blur(14px) saturate(1.4);
   -webkit-backdrop-filter:blur(14px) saturate(1.4);
   box-shadow:0 12px 38px rgba(2,6,18,.55),inset 0 1px 0 rgba(190,210,255,.08);
   animation:at3-tt .12s ease;}
 .at3-root .at3-tooltip[hidden]{display:none!important}
-.at3-root .at3-tt-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:7px;}
+.at3-root .at3-tt-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:3px;}
 .at3-root .at3-tt-code{font-weight:800;font-size:13px;letter-spacing:1.2px;}
+.at3-root .at3-tt-room{font-size:11.5px;font-weight:600;color:#e2ecff;margin-bottom:7px;line-height:1.3;}
 .at3-root .at3-tt-chip{font-size:9px;font-weight:800;letter-spacing:1.2px;text-transform:uppercase;
   padding:2px 8px;border-radius:999px;border:1px solid currentColor;background:rgba(11,16,32,.4);}
 .at3-root .at3-tt-bar{height:5px;border-radius:3px;background:rgba(120,140,190,.16);overflow:hidden;margin-bottom:8px;}
@@ -139,18 +147,47 @@ const CSS = `
 .at3-root .at3-tt-rows{display:grid;grid-template-columns:auto 1fr;gap:3px 12px;}
 .at3-root .at3-tt-k{color:var(--at3-muted);}
 .at3-root .at3-tt-v{text-align:right;font-weight:700;font-variant-numeric:tabular-nums;}
+.at3-root .at3-tt-alert{margin-top:8px;padding:6px 8px;border-radius:8px;font-size:11px;line-height:1.35;
+  border-left:3px solid rgba(120,140,190,.45);background:rgba(120,140,190,.1);color:var(--text,#dbe4f5);}
+.at3-root .at3-tt-alert.is-critical{border-left-color:#ef4444;background:rgba(239,68,68,.16);color:#fecaca;}
+.at3-root .at3-tt-alert.is-warning{border-left-color:#facc15;background:rgba(250,204,21,.14);color:#fef08a;}
+.at3-root .at3-tt-alert.is-info{border-left-color:#38bdf8;background:rgba(56,189,248,.14);color:#bae6fd;}
+.at3-root .at3-tt-alert.is-clear{border-left-color:#22c55e;background:rgba(34,197,94,.14);color:#bbf7d0;}
+.at3-root .at3-tt-hint{margin-top:6px;font-size:10px;color:var(--at3-muted);letter-spacing:.3px;}
 .at3-root .at3-bad{color:#ef4444}
 .at3-root .at3-warn{color:#facc15}
 .at3-root .at3-good{color:#22c55e}
+.at3-root .at3-info{color:#38bdf8}
 @keyframes at3-tt{from{opacity:0;transform:translateY(3px)}to{opacity:1;transform:none}}
+
+/* --- selected room quick-action card (click 3D zone -> Target in Operator) --- */
+.at3-root .at3-sel{position:absolute;left:50%;transform:translateX(-50%);bottom:calc(var(--at3-bottom) + 54px);
+  width:min(420px,calc(100vw - 28px));padding:10px 12px;pointer-events:auto;z-index:25;
+  display:flex;flex-direction:column;gap:6px;animation:at3-tt .15s ease;}
+.at3-root .at3-sel[hidden]{display:none!important}
+.at3-root .at3-sel-head{display:flex;align-items:center;justify-content:space-between;gap:8px;}
+.at3-root .at3-sel-title{display:flex;align-items:center;gap:8px;min-width:0;}
+.at3-root .at3-sel-room{font-size:12px;font-weight:700;color:#e2ecff;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.at3-root .at3-sel-meta{font-size:11px;color:var(--at3-muted);display:flex;flex-wrap:wrap;gap:6px 12px;font-variant-numeric:tabular-nums;}
+.at3-root .at3-sel-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:2px;}
+.at3-root .at3-sel-btn{border:1px solid rgba(120,140,190,.35);background:rgba(120,140,190,.14);color:var(--text,#dbe4f5);
+  font:inherit;font-size:11.5px;font-weight:700;padding:6px 11px;border-radius:8px;cursor:pointer;transition:background .15s;}
+.at3-root .at3-sel-btn:hover{background:rgba(120,140,190,.28);}
+.at3-root .at3-sel-btn-primary{background:rgba(220,38,38,.88);border-color:#ef4444;color:#fff;}
+.at3-root .at3-sel-btn-primary:hover{background:#b91c1c;}
+.at3-root .at3-sel-close{margin-left:auto;border:0;background:transparent;color:var(--at3-muted);font-size:14px;
+  cursor:pointer;padding:2px 6px;border-radius:6px;}
+.at3-root .at3-sel-close:hover{background:rgba(120,140,190,.2);color:var(--text,#dbe4f5);}
 
 /* --- mid-width: lift view bar above the bottom-left legend --- */
 @media (min-width:761px) and (max-width:1020px){
   .at3-root .at3-views{bottom:calc(var(--at3-bottom) + 88px);}
+  .at3-root .at3-sel{bottom:calc(var(--at3-bottom) + 142px);}
 }
 
 /* --- small screens: stack the HUD under the header, keep the bottom free --- */
 @media (max-width:760px){
+  .at3-root .at3-sel{bottom:var(--at3-bottom);}
   .at3-root .at3-title{left:8px;right:8px;max-width:none;padding:8px 12px;}
   .at3-root .at3-title-text{font-size:12px;letter-spacing:1.4px;white-space:normal;}
   .at3-root .at3-sub{display:none;}
@@ -197,7 +234,10 @@ export function build(ctx = {}) {
   group.name = ROOT_ID;
   if (typeof ctx.root?.add === 'function') ctx.root.add(group);
 
-  const noop = { group, setStatus() {}, bindCamera() {}, showTooltip() {}, hideTooltip() {}, dispose() {} };
+  const noop = {
+    group, setStatus() {}, bindCamera() {}, showTooltip() {}, hideTooltip() {},
+    selectZone() {}, clearSelection() {}, dispose() {},
+  };
   if (typeof document === 'undefined') return noop; // Node / SSR guard
 
   // --- mount -----------------------------------------------------------------
@@ -218,6 +258,7 @@ export function build(ctx = {}) {
   let disposed = false;
   let cameraApi = null;
   let lastStatus = null;
+  let selectedZone = null;
   const sevLabels = {};
   const ttLabels = {};
   const viewLabels = new Map();
@@ -311,14 +352,16 @@ export function build(ctx = {}) {
   const ttCode = el('span', 'at3-tt-code', '–');
   const ttChip = el('span', 'at3-tt-chip', '–');
   ttHead.append(ttCode, ttChip);
+  const ttRoom = el('div', 'at3-tt-room', '');
   const ttBar = el('div', 'at3-tt-bar');
   const ttFill = el('div', 'at3-tt-fill');
   ttBar.appendChild(ttFill);
   const ttRows = el('div', 'at3-tt-rows');
   const ttVals = {};
   for (const [key, labelKey] of [
-    ['devices', 'tooltip.devices'], ['online', 'tooltip.online'], ['received', 'tooltip.received'],
-    ['acknowledged', 'tooltip.acknowledged'], ['failed', 'tooltip.failed'], ['unacked', 'tooltip.unacked'],
+    ['onlineTotal', 'tooltip.onlineTotal'], ['received', 'tooltip.received'],
+    ['acknowledged', 'tooltip.acknowledged'], ['userAck', 'tooltip.userAck'],
+    ['failed', 'tooltip.failed'], ['unacked', 'tooltip.unacked'],
   ]) {
     const v = el('span', 'at3-tt-v', '–');
     const k = el('span', 'at3-tt-k', '');
@@ -326,8 +369,101 @@ export function build(ctx = {}) {
     ttLabels[key] = { node: k, key: labelKey };
     ttRows.append(k, v);
   }
-  tt.append(ttHead, ttBar, ttRows);
+  const ttAlert = el('div', 'at3-tt-alert', '');
+  const ttHint = el('div', 'at3-tt-hint', '');
+  tt.append(ttHead, ttRoom, ttBar, ttRows, ttAlert, ttHint);
   root.appendChild(tt);
+
+  // --- selected zone quick-action card (click 3D room -> Target in Operator) --------
+  const selCard = el('section', 'at3-card at3-sel');
+  selCard.id = 'at3-selected-zone';
+  selCard.hidden = true;
+  const selHead = el('div', 'at3-sel-head');
+  const selTitle = el('div', 'at3-sel-title');
+  const selCode = el('span', 'at3-tt-code', '–');
+  const selRoom = el('span', 'at3-sel-room', '');
+  const selChip = el('span', 'at3-tt-chip', '–');
+  selTitle.append(selCode, selRoom);
+  const selClose = el('button', 'at3-sel-close', '✕');
+  selClose.type = 'button';
+  selHead.append(selTitle, selChip, selClose);
+  const selMeta = el('div', 'at3-sel-meta', '');
+  const selAlert = el('div', 'at3-tt-alert', '');
+  const selActions = el('div', 'at3-sel-actions');
+  const selTargetBtn = el('button', 'at3-sel-btn at3-sel-btn-primary', '');
+  selTargetBtn.type = 'button';
+  const selFocusBtn = el('button', 'at3-sel-btn', '');
+  selFocusBtn.type = 'button';
+  selActions.append(selTargetBtn, selFocusBtn);
+  selCard.append(selHead, selMeta, selAlert, selActions);
+  root.appendChild(selCard);
+
+  function renderSelectedCard() {
+    if (!selectedZone) {
+      selCard.hidden = true;
+      return;
+    }
+    const z = selectedZone;
+    const code = z.zoneCode ?? 'ZONE';
+    const parsed = parseZoneCode(code);
+    const floorNumber = Number.isFinite(z.floorNumber) ? z.floorNumber : (parsed?.floorNumber ?? null);
+    const room = zoneLabelFor(code, z.zoneLabel);
+    const vis = resolveZoneVisualState(z, lastStatus?.activeAlerts);
+    const sev = vis.severity;
+    const c = hex(STATUS_COLORS[sev] ?? STATUS_COLORS.offline);
+
+    selCode.textContent = code;
+    selRoom.textContent = room ? `· ${room}` : '';
+    selChip.textContent = vis.allClear ? t('sev.allClear') : t(`sev.${sev}`);
+    selChip.style.color = c;
+
+    const total = Number(z.devicesTotal) || 0;
+    const online = Number(z.online) || 0;
+    const pa = vis.primaryAlert;
+    const userAckText = (pa && typeof pa.targeted === 'number' && pa.targeted > 0)
+      ? `${fmt(pa.userAcknowledged ?? 0)}/${fmt(pa.targeted)}`
+      : fmt(z.userAcknowledged ?? 0);
+    selMeta.textContent = `${t('tooltip.onlineTotal')}: ${fmt(online)}/${fmt(total)} · ${t('tooltip.userAck')}: ${userAckText} · ${t('tooltip.failed')}: ${fmt(z.failed ?? 0)}`;
+
+    renderAlertBox(selAlert, vis);
+    selFocusBtn.hidden = !(floorNumber >= 1 && floorNumber <= BUILDING.floors);
+    selCard.hidden = false;
+  }
+
+  selClose.addEventListener('click', () => {
+    clearSelection();
+    try { helpers.onZoneSelect?.(null); } catch (err) { console.warn('[at3-hud] onZoneSelect failed:', err); }
+  });
+  selTargetBtn.addEventListener('click', () => {
+    if (!selectedZone) return;
+    const code = selectedZone.zoneCode;
+    const parsed = parseZoneCode(code);
+    const detail = {
+      zoneCode: code,
+      floorNumber: Number.isFinite(selectedZone.floorNumber) ? selectedZone.floorNumber : parsed?.floorNumber,
+      zoneLetter: parsed?.zoneLetter ?? null,
+      zoneLabel: zoneLabelFor(code, selectedZone.zoneLabel),
+    };
+    try { helpers.onTargetZone?.(detail); } catch (err) { console.warn('[at3-hud] onTargetZone failed:', err); }
+    window.dispatchEvent(new CustomEvent('aegis-ui:target-zone', { detail }));
+  });
+  selFocusBtn.addEventListener('click', () => {
+    if (!selectedZone) return;
+    const parsed = parseZoneCode(selectedZone.zoneCode);
+    const fn = Number.isFinite(selectedZone.floorNumber) ? selectedZone.floorNumber : parsed?.floorNumber;
+    if (fn >= 1 && fn <= BUILDING.floors) selectFloor(fn - 1);
+  });
+
+  function selectZone(zoneData) {
+    if (disposed) return;
+    selectedZone = zoneData ? { ...zoneData } : null;
+    renderSelectedCard();
+  }
+
+  function clearSelection() {
+    selectedZone = null;
+    selCard.hidden = true;
+  }
 
   // --- camera / event wiring ---------------------------------------------------------
   function callCamera(names, ...args) {
@@ -368,15 +504,23 @@ export function build(ctx = {}) {
   function setStatus(status) {
     if (disposed || !Array.isArray(status?.floors)) return;
     lastStatus = status;
+    const alerts = status.activeAlerts ?? [];
     const counts = { online: 0, warning: 0, critical: 0, offline: 0 };
     const worst = new Map(); // 0-based floor index -> rank
+    let refreshedSelected = null;
     status.floors.forEach((f, fi) => {
       const idx = Number.isFinite(f?.floorNumber) ? f.floorNumber - 1 : fi;
       for (const z of f?.zones ?? []) {
-        const s = sevOf(z);
-        counts[s] += 1;
-        const r = SEV_RANK[s];
+        const zWithFloor = Number.isFinite(z?.floorNumber) ? z : { ...z, floorNumber: idx + 1 };
+        const vis = resolveZoneVisualState(zWithFloor, alerts);
+        const s = vis.severity;
+        // Legend tracks the 4 base buckets; 'info' zones are online rooms with a notice
+        counts[SEVS.includes(s) ? s : 'online'] += 1;
+        const r = SEV_RANK[s] ?? SEV_RANK.offline;
         if (r > (worst.get(idx) ?? -1)) worst.set(idx, r);
+        if (selectedZone && z?.zoneCode === selectedZone.zoneCode) {
+          refreshedSelected = zWithFloor;
+        }
       }
     });
     let total = 0;
@@ -386,50 +530,104 @@ export function build(ctx = {}) {
       if (key === 'all') {
         const ranks = [...worst.values()];
         const r = ranks.length ? Math.max(...ranks) : SEV_RANK.offline;
-        paintDot(dot, RANK_SEV[r]);
-        btn.title = t('hud.allWorst', { sev: t(`sev.${RANK_SEV[r]}`) });
+        const s = sevForRank(r);
+        paintDot(dot, s);
+        btn.title = t('hud.allWorst', { sev: t(`sev.${s}`) });
         continue;
       }
-      const s = RANK_SEV[worst.get(key) ?? SEV_RANK.offline];
+      const s = sevForRank(worst.get(key) ?? SEV_RANK.offline);
       paintDot(dot, s);
       btn.title = t('hud.floorWorst', { n: Number(key) + 1, sev: t(`sev.${s}`) });
+    }
+    if (refreshedSelected) {
+      selectedZone = refreshedSelected;
+      renderSelectedCard();
     }
   }
 
   function paintDot(dot, sev) {
-    const c = hex(STATUS_COLORS[sev]);
+    const c = hex(STATUS_COLORS[sev] ?? STATUS_COLORS.offline);
     dot.style.background = c;
     dot.style.boxShadow = `0 0 6px ${c}`;
   }
 
-  function showTooltip(zoneData, x, y) {
+  function renderAlertBox(box, vis) {
+    const pa = vis.primaryAlert;
+    if (vis.hasPendingAlert && pa) {
+      const cls = vis.severity === 'critical' ? 'is-critical'
+        : vis.severity === 'warning' ? 'is-warning' : 'is-info';
+      box.className = `at3-tt-alert ${cls}`;
+      const tag = [pa.priority, pa.category].filter(Boolean).join(' · ') || String(pa.severity ?? '').toUpperCase();
+      const ackPart = (typeof pa.targeted === 'number' && pa.targeted > 0)
+        ? ` · ACK_USER ${fmt(pa.userAcknowledged ?? 0)}/${fmt(pa.targeted)}` : '';
+      const extra = vis.pendingAlerts.length > 1
+        ? ` (${t('tooltip.moreAlerts', { count: vis.pendingAlerts.length - 1 })})` : '';
+      box.textContent = `${tag ? `[${tag}] ` : ''}${pa.message ?? ''}${ackPart}${extra}`;
+      return;
+    }
+    if (vis.allClear) {
+      box.className = 'at3-tt-alert is-clear';
+      box.textContent = pa?.message ? `${t('tooltip.allClearAlert')} · ${pa.message}` : t('tooltip.allClearAlert');
+      return;
+    }
+    if (pa && typeof pa.targeted === 'number' && pa.targeted > 0) {
+      box.className = 'at3-tt-alert is-clear';
+      box.textContent = t('tooltip.confirmedAlert', {
+        acked: fmt(pa.userAcknowledged ?? pa.targeted), targeted: fmt(pa.targeted),
+      });
+      return;
+    }
+    box.className = 'at3-tt-alert';
+    box.textContent = t('tooltip.noActiveAlert');
+  }
+
+  function showTooltip(zoneData, x, y, alertsOverride) {
     if (disposed || !zoneData) return;
-    const sev = sevOf(zoneData);
-    const c = hex(STATUS_COLORS[sev]);
     const code = zoneData.zoneCode
       ?? (Number.isFinite(zoneData.floor) && Number.isFinite(zoneData.zone)
         ? zoneCode(zoneData.floor, zoneData.zone) : 'ZONE');
+    const vis = resolveZoneVisualState(zoneData, alertsOverride ?? lastStatus?.activeAlerts);
+    const sev = vis.severity;
+    const c = hex(STATUS_COLORS[sev] ?? STATUS_COLORS.offline);
+    const room = zoneLabelFor(code, zoneData.zoneLabel);
     ttCode.textContent = code;
-    ttChip.textContent = sev.toUpperCase();
+    ttRoom.textContent = room;
+    ttRoom.hidden = !room;
+    ttChip.textContent = vis.allClear ? t('sev.allClear') : sev.toUpperCase();
     ttChip.style.color = c;
     const total = Number(zoneData.devicesTotal) || 0;
     const online = Number(zoneData.online) || 0;
     const received = Number(zoneData.received) || 0;
     const ack = Number(zoneData.acknowledged) || 0;
+    const userAck = Number(zoneData.userAcknowledged) || 0;
     const failed = Number(zoneData.failed) || 0;
     const unacked = Math.max(0, received - ack);
-    ttFill.style.width = `${total > 0 ? Math.min(100, (online / total) * 100) : 0}%`;
+    const pa = vis.primaryAlert;
+    const hasAlertTarget = pa && typeof pa.targeted === 'number' && pa.targeted > 0;
+    const barPct = hasAlertTarget
+      ? Math.min(100, ((Number(pa.userAcknowledged) || 0) / pa.targeted) * 100)
+      : (total > 0 ? Math.min(100, (online / total) * 100) : 0);
+    ttFill.style.width = `${barPct}%`;
     ttFill.style.background = c;
-    ttVals.devices.textContent = fmt(total);
-    ttVals.online.textContent = fmt(online);
-    ttVals.online.className = `at3-tt-v ${online === 0 ? 'at3-bad' : online < total ? 'at3-warn' : 'at3-good'}`;
+    ttVals.onlineTotal.textContent = `${fmt(online)} / ${fmt(total)}`;
+    ttVals.onlineTotal.className = `at3-tt-v ${online === 0 ? 'at3-bad' : online < total ? 'at3-warn' : 'at3-good'}`;
     ttVals.received.textContent = fmt(received);
     ttVals.acknowledged.textContent = fmt(ack);
     ttVals.acknowledged.className = `at3-tt-v ${received > 0 && ack >= received ? 'at3-good' : ''}`;
+    if (hasAlertTarget) {
+      const ua = Number(pa.userAcknowledged) || 0;
+      ttVals.userAck.textContent = `${fmt(ua)} / ${fmt(pa.targeted)}`;
+      ttVals.userAck.className = `at3-tt-v ${ua >= pa.targeted ? 'at3-good' : 'at3-warn'}`;
+    } else {
+      ttVals.userAck.textContent = fmt(userAck);
+      ttVals.userAck.className = `at3-tt-v ${userAck > 0 ? 'at3-good' : ''}`;
+    }
     ttVals.failed.textContent = fmt(failed);
     ttVals.failed.className = `at3-tt-v ${failed > 0 ? 'at3-bad' : ''}`;
     ttVals.unacked.textContent = fmt(unacked);
     ttVals.unacked.className = `at3-tt-v ${unacked > 0 ? 'at3-warn' : ''}`;
+    renderAlertBox(ttAlert, vis);
+    ttHint.textContent = t('tooltip.clickHint');
     tt.hidden = false;
     // Position in viewport space, then convert to root-local coords.
     const r = root.getBoundingClientRect();
@@ -476,6 +674,12 @@ export function build(ctx = {}) {
       btn.title = t('hud.viewTitle', { view: text });
     }
     for (const { node, key } of Object.values(ttLabels)) node.textContent = t(key);
+    ttHint.textContent = t('tooltip.clickHint');
+    selTargetBtn.textContent = t('zoneCard.targetOperator');
+    selFocusBtn.textContent = t('zoneCard.focusFloor');
+    selClose.title = t('zoneCard.close');
+    selClose.setAttribute('aria-label', t('zoneCard.close'));
+    if (selectedZone) renderSelectedCard();
     if (lastStatus) setStatus(lastStatus);
   }
   refreshTexts();
@@ -492,8 +696,12 @@ export function build(ctx = {}) {
     const foot = document.getElementById('hud-foot');
     const hh = header ? header.getBoundingClientRect().height : 0;
     const fh = foot ? foot.getBoundingClientRect().height : 0;
-    root.style.setProperty('--at3-top', `${Math.round(hh) + 10}px`);
-    root.style.setProperty('--at3-bottom', `${Math.round(fh) + 10}px`);
+    const topPx = `${Math.round(hh) + 10}px`;
+    const botPx = `${Math.round(fh) + 10}px`;
+    root.style.setProperty('--at3-top', topPx);
+    root.style.setProperty('--at3-bottom', botPx);
+    document.documentElement?.style?.setProperty('--at3-top', topPx);
+    document.documentElement?.style?.setProperty('--at3-bottom', botPx);
     // Mobile stack: derive offsets from actual card heights (view bar may wrap).
     if (window.innerWidth <= 760) {
       const gap = 8;
@@ -511,6 +719,13 @@ export function build(ctx = {}) {
     root.hidden = tab != null && tab !== 'twin';
     if (root.hidden) hideTooltip();
   }
+  function onKeyDown(ev) {
+    if (ev.key === 'Escape' && selectedZone) {
+      clearSelection();
+      try { helpers.onZoneSelect?.(null); } catch (err) { console.warn('[at3-hud] onZoneSelect failed:', err); }
+    }
+  }
+  window.addEventListener('keydown', onKeyDown);
   window.addEventListener('resize', layout);
   const mo = new MutationObserver(syncTab);
   if (document.body) mo.observe(document.body, { attributes: true, attributeFilter: ['data-tab'] });
@@ -533,11 +748,12 @@ export function build(ctx = {}) {
     mo.disconnect();
     ro?.disconnect();
     unsubscribeI18n();
+    window.removeEventListener('keydown', onKeyDown);
     window.removeEventListener('resize', layout);
     root.remove();
     style.remove();
     cameraApi = null;
   }
 
-  return { group, setStatus, bindCamera, showTooltip, hideTooltip, dispose };
+  return { group, setStatus, bindCamera, showTooltip, hideTooltip, selectZone, clearSelection, dispose };
 }

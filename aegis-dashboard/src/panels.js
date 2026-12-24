@@ -10,6 +10,15 @@
 import { KIND_CATEGORY, summarizeEvent } from './events.js';
 import { downloadFile, exportMetricsCSV, exportMetricsJSON, sparklineSVG, toCSV } from './reports.js';
 import { t, subscribe } from './i18n.js';
+import {
+  createAdminSessionClient,
+  classifyBridgeError,
+  buildAdminGrantPayload,
+  shouldPollRollCall,
+  classifyRollCallStatus,
+  zoneLabelFor,
+  parseZoneCode,
+} from './logic.js';
 
 const $ = (id) => document.getElementById(id);
 const timeOf = (ts) => (ts ? new Date(ts).toLocaleTimeString('en-GB', { hour12: false }) : '–');
@@ -40,30 +49,53 @@ export function createPanels(deps) {
 
   function setTab(name) {
     if (!TABS.includes(name)) return;
-    if (activeTab === 'incidents' && name !== 'incidents' && replay.loaded) replay.stop();
+    const prevTab = activeTab;
+    if (prevTab === 'incidents' && name !== 'incidents' && replay.loaded) replay.stop();
+    if (prevTab === 'operator' && name !== 'operator') stopRollCallPolling();
     activeTab = name;
     document.body.dataset.tab = name;
-    for (const t of TABS) {
-      const view = $(`view-${t}`);
-      if (view) view.hidden = t !== name;
-      const btn = document.querySelector(`#tabs .tab[data-tab="${t}"]`);
-      if (btn) btn.classList.toggle('active', t === name);
+    for (const tabName of TABS) {
+      const view = $(`view-${tabName}`);
+      if (view) view.hidden = tabName !== name;
+      const btn = document.querySelector(`#tabs .tab[data-tab="${tabName}"]`);
+      if (btn) btn.classList.toggle('active', tabName === name);
     }
     $('panel-host').hidden = name === 'twin';
     $('hud-side').classList.toggle('dimmed', name !== 'twin');
-    refresh(name);
+    refresh(name, { tabEnter: true });
   }
 
-  function refresh(tab) {
+  function refresh(tab, opts = {}) {
     if (tab === 'incidents') renderIncidents();
     else if (tab === 'chaos') renderChaos();
     else if (tab === 'reports') renderReports();
     else if (tab === 'funnel') renderFunnel();
-    else if (tab === 'operator') renderOperator();
-    else if (tab === 'admin') refreshAdmin();
+    else if (tab === 'operator') {
+      if (!opts.fromFeed) renderOperator(opts);
+      if (opts.tabEnter) {
+        syncRollCallPolling();
+        if (shouldPollRollCall({
+          activeTab,
+          alertId: opState.rcAlertId,
+          alertState: opState.rcAlertState,
+          isAllClear: opState.rcIsAllClear,
+        })) {
+          opPollRollCallTick();
+        }
+      }
+    } else if (tab === 'admin') {
+      // V-P1-7: NEVER reload admin HTTP endpoints or churn dropdown DOM on WS delta ticks.
+      // Only load when opening the Admin tab, clicking Refresh, or after mutations.
+      if (opts.fromFeed) return;
+      renderAdmin();
+      if (opts.tabEnter) {
+        opLoadTemplates();
+        if (!adminState.busy) adminLoadAll();
+      }
+    }
   }
-  const refreshIfActive = (tab) => {
-    if (activeTab === tab) refresh(tab);
+  const refreshIfActive = (tab, opts = {}) => {
+    if (activeTab === tab) refresh(tab, opts);
   };
 
   document.querySelectorAll('#tabs .tab').forEach((btn) => {
@@ -398,7 +430,8 @@ export function createPanels(deps) {
       ...rows.map((r) => {
         const opt = document.createElement('option');
         opt.value = r.alertId;
-        opt.textContent = `${r.active ? '●' : '○'} ${r.alertId} · ${r.zoneCode} · ${r.severity}${r.active ? '' : ` (${t('funnel.closed')})`}`;
+        const scope = r.scopeLabel || r.zoneCode || 'ALL';
+        opt.textContent = `${r.active ? '●' : '○'} ${r.alertId} · ${scope} · ${r.severity}${r.active ? '' : ` (${t('funnel.closed')})`}`;
         opt.selected = r.alertId === selectedAlertId;
         return opt;
       }),
@@ -419,6 +452,7 @@ export function createPanels(deps) {
         [t('funnel.stage.targeted'), f.targeted, 'fn-targeted'],
         [t('funnel.stage.received'), f.received, 'fn-received'],
         [t('funnel.stage.acknowledged'), f.acknowledged, 'fn-acked'],
+        [t('funnel.stage.userAck'), f.userAcknowledged ?? 0, 'fn-user-ack'],
         [t('funnel.stage.failed'), f.failed, 'fn-failed'],
       ];
       bars.replaceChildren(
@@ -447,6 +481,7 @@ export function createPanels(deps) {
         t('funnel.chip.pending', { count: f.pending }),
         t('funnel.chip.unacked', { count: f.unacked }),
         t('funnel.chip.ackRate', { value: pct(f.ackRate) }),
+        t('funnel.chip.userAckRate', { value: pct(f.userAckRate ?? 0) }),
         t('funnel.chip.failRate', { value: pct(f.failRate) }),
       ]) {
         const chip = document.createElement('span');
@@ -466,14 +501,15 @@ export function createPanels(deps) {
           : '') +
         t('funnel.detail.since', { time: timeOf(f.openedTs) }) +
         (f.closedTs ? t('funnel.detail.closed', { time: timeOf(f.closedTs) }) : '') +
-        t('funnel.detail.zone', { code: f.zoneCode, floor: f.floorNumber });
+        t('funnel.detail.zone', { code: f.scopeLabel || f.zoneCode || 'ALL', floor: f.floorNumber });
     }
     const tbody = $('fn-table').querySelector('tbody');
     tbody.replaceChildren(
       ...rows.map((r) => {
         const tr = document.createElement('tr');
         tr.className = r.active ? `fn-row-${r.severity}` : 'fn-row-closed';
-        for (const text of [r.alertId, r.zoneCode, t(r.active ? 'funnel.active' : 'funnel.closed'), r.targeted, r.received, r.acknowledged, r.failed, pct(r.ackRate)]) {
+        const scope = r.scopeLabel || r.zoneCode || 'ALL';
+        for (const text of [r.alertId, scope, t(r.active ? 'funnel.active' : 'funnel.closed'), r.targeted, r.received, r.acknowledged, r.failed, pct(r.ackRate)]) {
           const td = document.createElement('td');
           td.textContent = String(text);
           tr.append(td);
@@ -542,9 +578,14 @@ export function createPanels(deps) {
     return (override || OP_DEFAULT_BRIDGE).replace(/\/+$/, '');
   })();
   const opState = {
-    busy: false, lastAlertId: null, stats: null, templates: [], zones: [], templatesLoaded: false,
+    busy: false, lastAlertId: null, stats: null, templates: [], zones: [], floors: [],
+    templatesLoaded: false, templatesInFlight: null,
     statusKey: 'operator.idle', statusKind: '',
+    rcAlertId: null, rcAlertState: null, rcIsAllClear: false, rcLastStatus: null,
   };
+  let rcTimer = null;
+  let rcInFlight = false;
+  let rcPollGen = 0;
 
   const opStamp = () => new Date().toLocaleTimeString('en-GB', { hour12: false });
 
@@ -610,11 +651,21 @@ export function createPanels(deps) {
       try { data = raw ? JSON.parse(raw) : null; } catch { /* non-JSON response */ }
       if (!res.ok || data?.ok === false) {
         const detail = data?.error ?? data?.message ?? raw?.slice(0, 200) ?? '';
-        throw new Error(`${path} → HTTP ${res.status}${detail ? ` · ${detail}` : ''}`);
+        const err = new Error(`${path} → HTTP ${res.status}${detail ? ` · ${detail}` : ''}`);
+        err.status = res.status;
+        err.code = data?.code ?? null;
+        err.detail = detail;
+        if (typeof data?.retryAfterSeconds === 'number') err.retryAfterSeconds = data.retryAfterSeconds;
+        throw err;
       }
       return data ?? { ok: true, note: t('operator.emptyResponse') };
     } catch (err) {
-      if (err?.name === 'AbortError') throw new Error(t('operator.timeout', { path }));
+      if (err?.name === 'AbortError') {
+        const timeoutErr = new Error(t('operator.timeout', { path }));
+        timeoutErr.name = 'AbortError';
+        timeoutErr.isTimeout = true;
+        throw timeoutErr;
+      }
       throw err;
     } finally {
       clearTimeout(timer);
@@ -671,31 +722,39 @@ export function createPanels(deps) {
 
   async function opLoadTemplates() {
     if (opState.templatesLoaded) return;
-    try {
-      const data = await opFetch('/api/templates');
-      opState.templates = Array.isArray(data?.templates) ? data.templates : [];
-      opState.zones = Array.isArray(data?.zones) ? data.zones : [];
-      opState.templatesLoaded = true;
-      const sel = $('op-template');
-      if (sel) {
-        const first = document.createElement('option');
-        first.value = '';
-        first.textContent = t('operator.templateNone');
-        sel.replaceChildren(first, ...opState.templates.map((tpl) => {
-          const opt = document.createElement('option');
-          opt.value = tpl.code;
-          opt.textContent = `[${tpl.priority}] ${tpl.code} — ${tpl.titleVi || tpl.titleEn}`;
-          return opt;
-        }));
+    if (opState.templatesInFlight) return opState.templatesInFlight;
+    opState.templatesInFlight = (async () => {
+      try {
+        const data = await opFetch('/api/templates');
+        opState.templates = Array.isArray(data?.templates) ? data.templates : [];
+        opState.zones = Array.isArray(data?.zones) ? data.zones : [];
+        opState.floors = Array.isArray(data?.floors) ? data.floors : [];
+        opState.templatesLoaded = true;
+        const sel = $('op-template');
+        if (sel) {
+          const first = document.createElement('option');
+          first.value = '';
+          first.textContent = t('operator.templateNone');
+          sel.replaceChildren(first, ...opState.templates.map((tpl) => {
+            const opt = document.createElement('option');
+            opt.value = tpl.code;
+            opt.textContent = `[${tpl.priority}] ${tpl.code} — ${tpl.titleVi || tpl.titleEn}`;
+            return opt;
+          }));
+        }
+        opUpdateZoneOptionLabels();
+        adminRenderFloorOptions();
+      } catch { /* bridge offline or legacy bridge */ } finally {
+        opState.templatesInFlight = null;
       }
-      opUpdateZoneOptionLabels();
-    } catch { /* bridge offline or legacy bridge */ }
+    })();
+    return opState.templatesInFlight;
   }
 
   function opUpdateZoneOptionLabels() {
     const floor = $('op-floor')?.value;
     const zoneSel = $('op-zone');
-    if (!zoneSel || !opState.zones.length) return;
+    if (!zoneSel) return;
     for (const opt of zoneSel.options) {
       if (opt.value === 'ALL') continue;
       if (!floor || floor === 'ALL') {
@@ -704,7 +763,8 @@ export function createPanels(deps) {
       }
       const code = `F${String(floor).padStart(2, '0')}-${opt.value}`;
       const match = opState.zones.find((z) => z.zoneCode === code);
-      opt.textContent = match ? `${opt.value} · ${match.label}` : opt.value;
+      const label = match?.label || zoneLabelFor(code);
+      opt.textContent = label ? `${opt.value} · ${label}` : opt.value;
     }
   }
 
@@ -719,24 +779,132 @@ export function createPanels(deps) {
     $('op-instruction').value = tpl.bodyVi || tpl.bodyEn;
   });
 
+  function stopRollCallPolling() {
+    if (rcTimer !== null) {
+      clearInterval(rcTimer);
+      rcTimer = null;
+    }
+    rcPollGen += 1;
+  }
+
+  function syncRollCallPolling() {
+    const shouldPoll = shouldPollRollCall({
+      activeTab,
+      alertId: opState.rcAlertId,
+      alertState: opState.rcAlertState,
+      isAllClear: opState.rcIsAllClear,
+    });
+    if (!shouldPoll) {
+      stopRollCallPolling();
+      return;
+    }
+    if (rcTimer === null) {
+      rcTimer = setInterval(() => {
+        opPollRollCallTick();
+      }, 2000);
+    }
+  }
+
+  async function opPollRollCallTick() {
+    if (!shouldPollRollCall({
+      activeTab,
+      alertId: opState.rcAlertId,
+      alertState: opState.rcAlertState,
+      isAllClear: opState.rcIsAllClear,
+    })) {
+      stopRollCallPolling();
+      return;
+    }
+    if (rcInFlight || opState.busy) return;
+    const id = opState.rcAlertId;
+    const gen = rcPollGen;
+    rcInFlight = true;
+    try {
+      const st = await opFetch('/api/alert-status', { ...opAuth(), alertId: id });
+      if (gen !== rcPollGen || activeTab !== 'operator') return;
+      renderRollCall(st);
+    } catch (err) {
+      // Stop polling immediately on terminal auth/not-found errors to avoid rate-limit storms.
+      if (err?.status === 401 || err?.status === 403 || err?.status === 404) {
+        stopRollCallPolling();
+      }
+    } finally {
+      rcInFlight = false;
+    }
+  }
+
   function renderRollCall(st) {
+    const titleEl = $('op-rc-title');
     const sum = $('op-rc-summary');
     const tbody = $('op-rollcall-table')?.querySelector('tbody');
     if (!tbody) return;
     if (!st || !st.ok) return;
-    if (sum) {
-      sum.textContent = t('operator.rc.summary', {
-        targeted: st.targeted ?? 0, received: st.received ?? 0,
-        acked: st.userAcked ?? 0, failed: st.failed ?? 0,
-      });
+    opState.rcLastStatus = st;
+    const cls = classifyRollCallStatus(st);
+    opState.rcAlertState = cls.state;
+    if (cls.shouldStopPolling) stopRollCallPolling();
+
+    if (titleEl) {
+      titleEl.textContent = cls.isCancelled
+        ? t('operator.rollcallTitleCancelled')
+        : cls.isExpired
+          ? t('operator.rollcallTitleExpired')
+          : t('operator.rollcallTitle');
     }
-    const list = Array.isArray(st.unconfirmed) ? st.unconfirmed : [];
+    if (sum) {
+      if (cls.isCancelled) {
+        sum.textContent = t('operator.rc.summaryCancelled', {
+          targeted: st.targeted ?? 0,
+          acked: st.userAcked ?? 0,
+          cancelled: cls.cancelledDevices.length,
+        });
+      } else {
+        const autoSuffix = rcTimer !== null && !cls.shouldStopPolling ? t('operator.rc.autoLive') : '';
+        sum.textContent = t('operator.rc.summary', {
+          targeted: st.targeted ?? 0, received: st.received ?? 0,
+          acked: st.userAcked ?? 0, failed: st.failed ?? 0,
+        }) + autoSuffix;
+      }
+    }
+
+    if (cls.isCancelled) {
+      const rows = [];
+      const noteTr = document.createElement('tr');
+      const noteTd = document.createElement('td');
+      noteTd.colSpan = 5;
+      noteTd.className = 'hint';
+      noteTd.textContent = t('operator.rc.cancelledNote', { count: cls.cancelledDevices.length });
+      noteTr.append(noteTd);
+      rows.push(noteTr);
+      for (const d of cls.cancelledDevices) {
+        const tr = document.createElement('tr');
+        tr.className = 'rc-cancelled-row';
+        const roomLabel = d.zoneLabel || zoneLabelFor(d.zoneCode);
+        const room = roomLabel ? `${d.zoneCode} · ${roomLabel}` : (d.zoneCode ?? '–');
+        for (const val of [
+          d.deviceCode ?? '–',
+          `F${d.floorNumber ?? '?'} · ${room}`,
+          'CANCELLED',
+          d.received ? t('admin.yes') : t('admin.no'),
+          String(d.attempts ?? 0),
+        ]) {
+          const td = document.createElement('td');
+          td.textContent = val;
+          tr.append(td);
+        }
+        rows.push(tr);
+      }
+      tbody.replaceChildren(...rows);
+      return;
+    }
+
+    const list = cls.unconfirmed;
     if (!list.length) {
       const tr = document.createElement('tr');
       const td = document.createElement('td');
       td.colSpan = 5;
       td.className = 'hint';
-      td.textContent = t('operator.rc.allConfirmed');
+      td.textContent = cls.isExpired ? t('operator.rc.expiredNote') : t('operator.rc.allConfirmed');
       tr.append(td);
       tbody.replaceChildren(tr);
       return;
@@ -744,7 +912,8 @@ export function createPanels(deps) {
     tbody.replaceChildren(...list.map((d) => {
       const tr = document.createElement('tr');
       if (d.state === 'FAILED') tr.className = 'admin-audit-bad';
-      const room = d.zoneLabel ? `${d.zoneCode} · ${d.zoneLabel}` : (d.zoneCode ?? '–');
+      const roomLabel = d.zoneLabel || zoneLabelFor(d.zoneCode);
+      const room = roomLabel ? `${d.zoneCode} · ${roomLabel}` : (d.zoneCode ?? '–');
       for (const val of [
         d.deviceCode ?? '–',
         `F${d.floorNumber ?? '?'} · ${room}`,
@@ -768,8 +937,9 @@ export function createPanels(deps) {
     } catch { /* ignore if non-scoped or bridge offline */ }
   }
 
-  function renderOperator() {
-    opLoadTemplates();
+  function renderOperator(opts = {}) {
+    if (opts.tabEnter || !opState.templatesLoaded && !opts.fromFeed) opLoadTemplates();
+    opUpdateZoneOptionLabels();
     const bridge = $('op-bridge');
     if (bridge) bridge.textContent = t('operator.bridge', { bridge: BRIDGE_BASE });
     const stats = opState.stats;
@@ -785,6 +955,7 @@ export function createPanels(deps) {
       }
     }
     if (opState.statusKey) opSetStatus(opState.statusKey, opState.statusKind ?? '');
+    if (opState.rcLastStatus) renderRollCall(opState.rcLastStatus);
   }
 
   async function opWithBusy(label, fn) {
@@ -819,7 +990,7 @@ export function createPanels(deps) {
 
   $('op-fleet-start').addEventListener('click', () => opWithBusy(t('operator.fleetStart'), async () => {
     const count = Math.max(1, Math.min(500, Number($('op-count').value) || 20));
-    const body = { count, silentFloor: 1 };
+    const body = { ...opAuth(), count, silentFloor: 1 };
     const data = await opFetch('/api/fleet/start', body);
     opLogLine(t('operator.logFleetStartOk', {
       count,
@@ -829,7 +1000,7 @@ export function createPanels(deps) {
   }));
 
   $('op-fleet-stop').addEventListener('click', () => opWithBusy(t('operator.fleetStop'), async () => {
-    const data = await opFetch('/api/fleet/stop', {});
+    const data = await opFetch('/api/fleet/stop', { ...opAuth() });
     opLogLine(t('operator.logFleetStopOk', { data: data ? ` · ${JSON.stringify(data)}` : '' }), 'ok');
     await opShowStats();
   }));
@@ -838,7 +1009,12 @@ export function createPanels(deps) {
     const body = opPublishBody();
     const res = await opFetch('/api/publish', body);
     opRemember(res, body);
-    await opRefreshRollCall(res?.alertId);
+    const id = res?.alertId ?? opState.lastAlertId;
+    opState.rcAlertId = id;
+    opState.rcAlertState = 'ACTIVE';
+    opState.rcIsAllClear = body.category === 'ALL_CLEAR';
+    syncRollCallPolling();
+    await opRefreshRollCall(id);
   }));
 
   $('op-update')?.addEventListener('click', () => opWithBusy(t('operator.update'), async () => {
@@ -847,6 +1023,9 @@ export function createPanels(deps) {
     const body = { ...opAuth(), alertId, title: $('op-title').value.trim(), instruction: $('op-instruction').value.trim() };
     const res = await opFetch('/api/update', body);
     opRemember(res, body);
+    opState.rcAlertId = alertId;
+    opState.rcIsAllClear = false;
+    syncRollCallPolling();
     await opRefreshRollCall(alertId);
   }));
 
@@ -855,21 +1034,34 @@ export function createPanels(deps) {
     const body = {
       ...opAuth(),
       alertId,
-      floor: $('op-floor').value,
-      zone: $('op-zone').value,
       sendNotice: true,
+      // When cancelling a specific alertId, omit floor/zone so WebBridgeServer infers
+      // the cancelled alert's exact scope instead of risking a mismatched dropdown value.
+      ...(alertId ? {} : { floor: $('op-floor').value, zone: $('op-zone').value }),
     };
+    opState.rcIsAllClear = true;
+    stopRollCallPolling();
     const res = await opFetch('/api/all-clear', body);
     opRemember(res, body);
-    if (res?.allClearAlertId) await opRefreshRollCall(res.allClearAlertId);
+    if (res?.allClearAlertId) {
+      opState.rcAlertId = res.allClearAlertId;
+      await opRefreshRollCall(res.allClearAlertId);
+    } else if (alertId) {
+      await opRefreshRollCall(alertId);
+    }
+    stopRollCallPolling();
   }));
 
   $('op-rollcall-btn')?.addEventListener('click', () => opWithBusy(t('operator.rollcallBtn'), async () => {
     const alertId = $('op-alert-id').value.trim() || opState.lastAlertId;
     if (!alertId) throw new Error(t('operator.noAlertId'));
+    opState.rcAlertId = alertId;
+    opState.rcIsAllClear = false;
     const st = await opFetch('/api/alert-status', { ...opAuth(), alertId });
+    opState.rcAlertState = String(st?.state ?? 'ACTIVE').toUpperCase();
+    syncRollCallPolling();
     renderRollCall(st);
-    opLogLine(`ALERT_STATUS · targeted=${st.targeted} · received=${st.received} · userAcked=${st.userAcked} · failed=${st.failed}`, 'ok');
+    opLogLine(`ALERT_STATUS · state=${st.state ?? 'ACTIVE'} · targeted=${st.targeted} · received=${st.received} · userAcked=${st.userAcked} · failed=${st.failed}`, 'ok');
   }));
 
   $('op-retry-demo').addEventListener('click', () => opWithBusy(t('operator.retryDemo'), async () => {
@@ -887,16 +1079,40 @@ export function createPanels(deps) {
     opLogLine(t('operator.logRetryHint'), 'warn');
     const res = await opFetch('/api/publish', body);
     opRemember(res, body);
-    await opRefreshRollCall(res?.alertId);
+    const id = res?.alertId ?? opState.lastAlertId;
+    opState.rcAlertId = id;
+    opState.rcAlertState = 'ACTIVE';
+    opState.rcIsAllClear = false;
+    syncRollCallPolling();
+    await opRefreshRollCall(id);
   }));
 
   $('op-cancel').addEventListener('click', () => opWithBusy(t('operator.cancel'), async () => {
     const alertId = $('op-alert-id').value.trim() || opState.lastAlertId;
     if (!alertId) throw new Error(t('operator.noAlertId'));
+    stopRollCallPolling();
     const body = { ...opAuth(), alertId, reason: 'Operator cancel via dashboard' };
     opRemember(await opFetch('/api/cancel', body), body);
+    opState.rcAlertId = alertId;
+    opState.rcAlertState = 'CANCELLED';
     await opRefreshRollCall(alertId);
+    stopRollCallPolling();
   }));
+
+  function targetZone(detail) {
+    setTab('operator');
+    opLoadTemplates();
+    const parsed = parseZoneCode(detail?.zoneCode);
+    const floorNumber = Number.isFinite(detail?.floorNumber) ? detail.floorNumber : parsed?.floorNumber;
+    const zoneLetter = detail?.zoneLetter || parsed?.zoneLetter;
+    if (floorNumber >= 1 && floorNumber <= 10) $('op-floor').value = String(floorNumber);
+    if (zoneLetter && ['A', 'B', 'C', 'D'].includes(zoneLetter)) $('op-zone').value = zoneLetter;
+    opUpdateZoneOptionLabels();
+    const zc = detail?.zoneCode || (floorNumber && zoneLetter ? `F${String(floorNumber).padStart(2, '0')}-${zoneLetter}` : '');
+    const room = zoneLabelFor(zc, detail?.zoneLabel);
+    opLogLine(t('operator.targetedFrom3d', { zone: zc || 'ALL', room: room ? ` (${room})` : '' }), 'ok');
+    $('op-publish')?.focus();
+  }
 
   function escalateFromSos(report) {
     setTab('operator');
@@ -1106,32 +1322,61 @@ export function createPanels(deps) {
     if (!rows.length) adminEmptyRow(tbody, 5, t('admin.devices.empty'));
   }
 
+  function adminRenderFloorOptions() {
+    const sel = $('admin-grant-floor');
+    if (!sel) return;
+    const prev = sel.value;
+    const floors = opState.floors;
+    const opts = [];
+    const allOpt = document.createElement('option');
+    allOpt.value = '';
+    allOpt.textContent = t('admin.grants.allFloors');
+    opts.push(allOpt);
+    for (let n = 1; n <= 10; n++) {
+      const opt = document.createElement('option');
+      opt.value = String(n);
+      const match = floors.find((f) => Number(f?.floorNumber) === n);
+      const fid = match?.floorId ?? match?.id;
+      if (fid) opt.dataset.floorId = String(fid);
+      const extra = match?.name && !String(match.name).includes(String(n)) ? ` · ${match.name}` : '';
+      opt.textContent = `${t('hud.floorN', { n })}${extra}`;
+      opts.push(opt);
+    }
+    sel.replaceChildren(...opts);
+    if ([...sel.options].some((o) => o.value === prev)) sel.value = prev;
+  }
+
+  function adminFloorDisplay(g, floorId) {
+    const fn = g.floorNumber ?? g.floor_number;
+    if (Number.isInteger(Number(fn)) && Number(fn) > 0) return t('hud.floorN', { n: Number(fn) });
+    if (floorId == null || floorId === '') return t('admin.grants.allFloors');
+    const match = opState.floors.find((f) => (f?.floorId ?? f?.id) === floorId);
+    if (match && Number.isFinite(Number(match.floorNumber))) return t('hud.floorN', { n: Number(match.floorNumber) });
+    return adminText(floorId);
+  }
+
   function adminRenderGrants() {
     const tbody = $('admin-grants-table').querySelector('tbody');
     const usersById = new Map(adminState.users.map((u) => [u.id ?? u.user_id, u.username]));
     const rows = adminState.grants;
-    // Seed once, then preserve the admin's edits across status-feed refreshes.
-    if (rows.length && !adminState.formSeeded) {
+    // Seed buildingId once (preserve user edits); floor uses dropdown values ("" or "1".."10").
+    if (!adminState.formSeeded) {
       const buildingInput = $('admin-grant-building');
-      const floorInput = $('admin-grant-floor');
-      const rawBuilding = adminPick(rows[0], ['building_id', 'buildingId']);
-      const rawFloor = adminPick(rows[0], ['floor_id', 'floorId']);
-      if (!buildingInput.value.trim() && rawBuilding != null && rawBuilding !== '') {
+      const rawBuilding = rows.length ? adminPick(rows[0], ['building_id', 'buildingId']) : buildingId;
+      if (buildingInput && !buildingInput.value.trim() && rawBuilding != null && rawBuilding !== '') {
         buildingInput.value = adminText(rawBuilding);
       }
-      if (!floorInput.value.trim() && rawFloor != null && rawFloor !== '') {
-        floorInput.value = adminText(rawFloor);
-      }
-      adminState.formSeeded = true;
+      if (rows.length || buildingId) adminState.formSeeded = true;
     }
     tbody.replaceChildren(
       ...rows.map((g) => {
         const tr = document.createElement('tr');
         const username = adminText(adminPick(g, ['username', 'userName']) ?? usersById.get(g.user_id ?? g.userId));
-        const buildingId = adminPick(g, ['building_id', 'buildingId']);
+        const bId = adminPick(g, ['building_id', 'buildingId']);
         const floorId = adminPick(g, ['floor_id', 'floorId']);
+        const floorNumber = adminPick(g, ['floor_number', 'floorNumber']);
         const scope = adminPick(g, ['scope']) ?? 'PUBLISH';
-        for (const value of [username, adminText(buildingId), adminText(floorId), adminText(scope), adminText(adminPick(g, ['granted_at', 'grantedAt']))]) {
+        for (const value of [username, adminText(bId), adminFloorDisplay(g, floorId), adminText(scope), adminText(adminPick(g, ['granted_at', 'grantedAt']))]) {
           const td = document.createElement('td');
           td.textContent = value;
           tr.append(td);
@@ -1146,8 +1391,9 @@ export function createPanels(deps) {
         const ownerId = adminPick(g, ['user_id', 'userId']);
         approve.dataset.userId = ownerId == null ? '' : adminText(ownerId);
         approve.dataset.grantId = (g.grantId ?? g.id) == null ? '' : adminText(g.grantId ?? g.id);
-        approve.dataset.buildingId = buildingId == null ? '' : adminText(buildingId);
+        approve.dataset.buildingId = bId == null ? '' : adminText(bId);
         approve.dataset.floorId = floorId == null ? '' : adminText(floorId);
+        approve.dataset.floorNumber = floorNumber == null ? '' : String(floorNumber);
         approve.dataset.scope = adminText(scope);
         const revoke = approve.cloneNode(false);
         revoke.textContent = t('admin.grants.revoke');
@@ -1216,27 +1462,18 @@ export function createPanels(deps) {
     adminRenderAudit();
   }
 
-  function refreshAdmin() {
-    renderAdmin();
-    if (!adminState.busy) adminLoadAll();
-  }
-
-  async function adminLogin() {
-    const { username, password } = opAuth();
-    if (!username || !password) {
-      throw new Error(t('admin.errorCall', {
-        path: ADMIN_ENDPOINTS.login, message: 'SYSTEM_ADMIN credentials required',
-      }));
-    }
-    const data = await opFetch(ADMIN_ENDPOINTS.login, { username, password });
-    adminState.token = data.token;
-    return data;
-  }
+  // Shared single-flight admin login + max-1 retry on HTTP 401 (V-P1-7).
+  const adminClient = createAdminSessionClient({
+    fetchFn: opFetch,
+    getCredentials: opAuth,
+    loginPath: ADMIN_ENDPOINTS.login,
+  });
 
   // A changed operator account must not keep using the previous admin token.
   for (const id of ['op-user', 'op-pass']) {
     const el = $(id);
     if (el) el.addEventListener('input', () => {
+      adminClient.invalidateToken();
       adminState.token = null;
       adminState.loaded = false;
       adminState.users = [];
@@ -1244,24 +1481,48 @@ export function createPanels(deps) {
       adminState.audit = [];
     });
   }
+
   async function adminFetch(path, body, retry = true) {
-    if (!adminState.token) await adminLogin();
     try {
-      return await opFetch(path, body, { Authorization: `Bearer ${adminState.token}` });
+      const res = await adminClient.request(path, body, retry);
+      adminState.token = adminClient.getToken();
+      return res;
     } catch (err) {
-      if (retry && /401/.test(err?.message ?? '')) {
-        adminState.token = null;
-        await adminLogin();
-        return adminFetch(path, body, false);
-      }
-      const offline = err instanceof TypeError || err?.name === 'NetworkError';
-      if (offline) {
+      adminState.token = adminClient.getToken();
+      const cls = classifyBridgeError(err);
+      if (cls.kind === 'offline') {
         const wrapped = new Error(t('admin.bridgeOffline', { bridge: BRIDGE_BASE }));
         wrapped.i18nKey = 'admin.bridgeOffline';
         wrapped.i18nVars = { bridge: BRIDGE_BASE };
         throw wrapped;
       }
-      const message = err?.message ?? String(err);
+      if (cls.kind === 'timeout') {
+        const wrapped = new Error(t('admin.timeout', { path }));
+        wrapped.i18nKey = 'admin.timeout';
+        wrapped.i18nVars = { path };
+        throw wrapped;
+      }
+      if (cls.kind === 'http') {
+        if (cls.status === 429 && cls.retryAfterSeconds > 0) {
+          const wrapped = new Error(t('admin.rateLimited', { seconds: cls.retryAfterSeconds }));
+          wrapped.i18nKey = 'admin.rateLimited';
+          wrapped.i18nVars = { seconds: cls.retryAfterSeconds };
+          throw wrapped;
+        }
+        if (cls.status === 401 || cls.status === 403) {
+          const msg = cls.detail || cls.message;
+          const wrapped = new Error(t('admin.authFailed', { status: cls.status, message: msg }));
+          wrapped.i18nKey = 'admin.authFailed';
+          wrapped.i18nVars = { status: cls.status, message: msg };
+          throw wrapped;
+        }
+        const msg = cls.detail || cls.message;
+        const wrapped = new Error(t('admin.httpError', { status: cls.status, path, message: msg }));
+        wrapped.i18nKey = 'admin.httpError';
+        wrapped.i18nVars = { status: cls.status, path, message: msg };
+        throw wrapped;
+      }
+      const message = cls.message || String(err);
       const wrapped = new Error(t('admin.errorCall', { path, message }));
       wrapped.i18nKey = 'admin.errorCall';
       wrapped.i18nVars = { path, message };
@@ -1449,17 +1710,20 @@ export function createPanels(deps) {
   $('admin-grant-form').addEventListener('submit', (ev) => {
     ev.preventDefault();
     const targetUsername = $('admin-grant-username').value.trim();
-    const buildingId = $('admin-grant-building').value.trim();
-    const floorId = $('admin-grant-floor').value.trim();
-    if (!targetUsername || !buildingId) {
+    const bId = $('admin-grant-building').value.trim() || buildingId;
+    const floorValue = $('admin-grant-floor').value;
+    if (!targetUsername || !bId) {
       adminSetStatus('admin.grants.missing', 'error');
       renderAdmin();
       return;
     }
-    const payload = {
-      username: targetUsername, buildingId, scope: 'PUBLISH',
-    };
-    if (floorId) payload.floorId = floorId;
+    const payload = buildAdminGrantPayload({
+      username: targetUsername,
+      buildingId: bId,
+      floorValue,
+      floors: opState.floors,
+      scope: 'PUBLISH',
+    });
     adminGrant('approve', adminGrantBody(payload));
   });
 
@@ -1473,9 +1737,10 @@ export function createPanels(deps) {
     } else {
       Object.assign(body, {
         buildingId: btn.dataset.buildingId,
-        floorId: btn.dataset.floorId,
         scope: btn.dataset.scope || 'PUBLISH',
       });
+      if (btn.dataset.floorId) body.floorId = btn.dataset.floorId;
+      if (btn.dataset.floorNumber) body.floorNumber = Number(btn.dataset.floorNumber);
     }
     adminGrant(action, body);
   });
@@ -1483,11 +1748,13 @@ export function createPanels(deps) {
   // --- init ------------------------------------------------------------------------
 
   opSetStatus('operator.idle');
+  adminRenderFloorOptions();
   subscribe(() => {
     if (opState.statusKey) opSetStatus(opState.statusKey, opState.statusKind ?? '');
     if (adminState.status.key) {
       adminSetStatus(adminState.status.key, adminState.status.kind, adminState.status.vars);
     }
+    adminRenderFloorOptions();
   });
 
   setTab('twin');
@@ -1496,6 +1763,7 @@ export function createPanels(deps) {
     setFeed,
     selectAlert,
     escalateFromSos,
+    targetZone,
     refresh,
     refreshIfActive,
     updateCursor,

@@ -50,6 +50,15 @@ public final class AlertService {
 
   public record Scope(String buildingId, Integer floorNumber, String floorId, String zoneCode) {}
 
+  /** Wake-up hook carrying optional floor/zone scope for scoped Ed25519 ALERT_HINTs. */
+  @FunctionalInterface
+  public interface HintSink {
+    void emit(String alertId, int revision, Integer floorNumber, String zoneCode);
+  }
+
+  private static final java.util.regex.Pattern ZONE_WITH_FLOOR =
+      java.util.regex.Pattern.compile("(?i)^F(\\d{1,2})-([A-Z0-9]+)$");
+
   /** Keeps every alert far below one frame and readable on a small screen. */
   static final int MAX_TITLE = 120;
   static final int MAX_INSTRUCTION = 1000;
@@ -66,8 +75,8 @@ public final class AlertService {
   private final MetricsRegistry metrics;
   private final StatusNotifier status;
   private final Clock clock;
-  /** Wake-up hook (alertId, revision) fired after a committed publish/update; never fails a command. */
-  private volatile BiConsumer<String, Integer> hintSink = (alertId, revision) -> { };
+  /** Wake-up hook fired after a committed publish/update; never fails a command. */
+  private volatile HintSink hintSink = (alertId, revision, floorNumber, zoneCode) -> { };
 
   public AlertService(AlertRepo alerts, DeliveryRepo deliveries, ServerStore store,
                       TransactionalPublisher publisher, FanoutEngine engine, TargetResolver targets,
@@ -85,6 +94,11 @@ public final class AlertService {
   }
 
   public void setHintSink(BiConsumer<String, Integer> sink) {
+    Objects.requireNonNull(sink);
+    this.hintSink = (alertId, revision, floorNumber, zoneCode) -> sink.accept(alertId, revision);
+  }
+
+  public void setScopedHintSink(HintSink sink) {
     this.hintSink = Objects.requireNonNull(sink);
   }
 
@@ -93,9 +107,9 @@ public final class AlertService {
     this.targets = TargetResolver.of(store.deviceLocations());
   }
 
-  private void fireHint(String alertId, int revision) {
+  private void fireHint(String alertId, int revision, Integer floorNumber, String zoneCode) {
     try {
-      hintSink.accept(alertId, revision);
+      hintSink.emit(alertId, revision, floorNumber, zoneCode);
     } catch (RuntimeException e) {
       LOG.warn("hint sink failed alertId={}", alertId, e); // advisory channel: TLS push still delivers
     }
@@ -104,19 +118,30 @@ public final class AlertService {
   /** Resolves a publish scope to a floorId (RBAC) + device snapshot. */
   public Scope resolveScope(String buildingId, Integer floorNumber, String zoneCode)
       throws SQLException {
+    String cleanZone = (zoneCode == null || zoneCode.isBlank()) ? null : zoneCode.trim().toUpperCase();
+    Integer resolvedFloor = floorNumber;
+    if (cleanZone != null && resolvedFloor == null) {
+      var m = ZONE_WITH_FLOOR.matcher(cleanZone);
+      if (m.matches()) {
+        resolvedFloor = Integer.parseInt(m.group(1));
+        cleanZone = String.format("F%02d-%s", resolvedFloor, m.group(2));
+      } else {
+        throw new Json.BadPayload("zoneCode requires floorNumber or Fxx-Y format: " + zoneCode);
+      }
+    }
     String floorId = null;
-    if (floorNumber != null) {
-      floorId = store.floorId(buildingId, floorNumber).orElse(null);
+    if (resolvedFloor != null) {
+      floorId = store.floorId(buildingId, resolvedFloor).orElse(null);
       if (floorId == null) {
-        throw new Json.BadPayload("unknown floorNumber " + floorNumber + " in " + buildingId);
+        throw new Json.BadPayload("unknown floorNumber " + resolvedFloor + " in " + buildingId);
       }
     }
     // accept both the bare zone letter ("A") and the full zone_code ("F01-A")
-    String normalizedZone = zoneCode;
-    if (zoneCode != null && floorNumber != null && zoneCode.length() == 1) {
-      normalizedZone = String.format("F%02d-%s", floorNumber, zoneCode.toUpperCase());
+    String normalizedZone = cleanZone;
+    if (cleanZone != null && resolvedFloor != null && cleanZone.length() == 1) {
+      normalizedZone = String.format("F%02d-%s", resolvedFloor, cleanZone);
     }
-    return new Scope(buildingId, floorNumber, floorId, normalizedZone);
+    return new Scope(buildingId, resolvedFloor, floorId, normalizedZone);
   }
 
   public List<String> resolveTargets(Scope scope) {
@@ -126,6 +151,9 @@ public final class AlertService {
     }
     if (scope.floorId() != null) {
       return current.resolveFloor(scope.buildingId(), scope.floorId());
+    }
+    if (scope.zoneCode() != null) {
+      throw new Json.BadPayload("zoneCode requires floorNumber: " + scope.zoneCode());
     }
     return current.resolveBuilding(scope.buildingId());
   }
@@ -226,7 +254,7 @@ public final class AlertService {
       }
       metrics.incPublished();
       status.alertsChanged();
-      fireHint(result.alert().id(), 1);
+      fireHint(result.alert().id(), 1, scope.floorNumber(), scope.zoneCode());
       return CommandOutcome.ok(result.alert().id(), 1, result.deliveries().size(), false);
     } catch (SQLException e) {
       LOG.warn("publish failed requestId={}", requestId, e);
@@ -275,7 +303,15 @@ public final class AlertService {
       audit.append(userId, "UPDATE", alert.buildingId(), "OK", correlationId,
           Json.obj().put("requestId", requestId).put("alertId", alertId).put("revision", newRevision));
       status.alertsChanged();
-      fireHint(alertId, newRevision);
+      Integer hintFloor = null;
+      String hintZone = null;
+      try {
+        JsonNode scopeNode = Json.MAPPER.readTree(old.metadataJson() == null ? "{}" : old.metadataJson())
+            .path("scope");
+        if (scopeNode.hasNonNull("floorNumber")) hintFloor = scopeNode.get("floorNumber").asInt();
+        if (scopeNode.hasNonNull("zoneCode")) hintZone = scopeNode.get("zoneCode").asText();
+      } catch (Exception ignored) { }
+      fireHint(alertId, newRevision, hintFloor, hintZone);
       return CommandOutcome.ok(alertId, newRevision, fresh.size(), false);
     } catch (SQLException e) {
       LOG.warn("update failed alertId={}", alertId, e);

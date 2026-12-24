@@ -33,6 +33,10 @@ class EbspClient {
   const uint8_t* hintKey() const { return hasHintKey_ ? hintKey_ : nullptr; }
 
   const String& deviceId() const { return deviceId_; }
+  const String& deviceCode() const { return deviceCode_; }
+  int floorNumber() const { return floorNumber_; }
+  const String& zoneCode() const { return zoneCode_; }
+  const String& zoneLabel() const { return zoneLabel_; }
   uint32_t heartbeatMs() const { return heartbeatMs_; }
   uint32_t retryAfterMs() const { return retryAfterMs_; }
 
@@ -54,6 +58,10 @@ class EbspClient {
   bool hasHintKey_ = false;
   uint8_t hintKey_[32];
   String deviceId_;            // canonical UUID from AUTH_RESULT
+  String deviceCode_;          // device code from AUTH_RESULT
+  int floorNumber_ = 0;        // floor number from AUTH_RESULT (0 if unknown)
+  String zoneCode_;            // zone code from AUTH_RESULT (e.g. "F05-A")
+  String zoneLabel_;           // human-readable zone/room label from AUTH_RESULT
   uint32_t heartbeatMs_ = 10000;
   uint32_t retryAfterMs_ = 0;
   uint32_t lastSentHb_ = 0;

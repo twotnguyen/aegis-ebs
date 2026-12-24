@@ -157,9 +157,9 @@ flowchart LR
 | 9443 | TCP + TLS | EBSP/2.0: handshake, operator commands, ALERT_PUSH/CANCEL_PUSH, ACK, SYNC, HEARTBEAT, STATUS_SUBSCRIBE | Mutual verification via truststore + credential; the only primary channel |
 | 9444 | TCP + WebSocket | `status/1` feed for the dashboard: `STATUS_SNAPSHOT` / `STATUS_DELTA` | Read-only; bridge from the server's EBSP state |
 | 9999 | UDP | `DISCOVER_EBS` / discovery response (serverId, host, tlsPort, nonce echo) | Untrusted; only a hint for finding the server |
-| 9998 | UDP multicast, group `239.10.10.10` (TTL 1) | `ALERT_HINT {alertId, revision, serverId, issuedAt, sig}` | Untrusted; Ed25519 signature checked with the key received over TLS; advisory, never displayed directly |
-| 9445 | TCP + HTTP (loopback) | Python bridge `scripts/web-operator-bridge.py` for the dashboard Operator/Admin tabs; forwards commands over a TLS 9443 session | Local dashboard only |
-| 9446 | TCP, Java RMI (loopback) | Read-only `EbsStatsService` (overview, active alerts, recent audit) — Lesson 9 | `127.0.0.1` only; client uses an `ObjectInputFilter` |
+| 9998 | UDP multicast, group `239.10.10.10` (TTL 1) | `ALERT_HINT {alertId, revision, serverId, issuedAt, sig, floorNumber?, zoneCode?}` | Untrusted; Ed25519 signature covers scope (`floorNumber`/`zoneCode`), checked with the key received over TLS; out-of-scope hints dropped before SYNC |
+| 9445 | TCP + HTTP (loopback) | Built-in Java `WebBridgeServer` (`aegis-server`) for dashboard Operator/Admin tabs; Origin allowlist, background admin heartbeat keepalive, auth on `/api/fleet/*`, forwards over pinned loopback TLS `:9443` | Loopback `127.0.0.1` only; auth/RBAC enforced on TLS `:9443` |
+| 9446 | TCP, Java RMI (loopback) | Read-only `EbsStatsService` / `EbsStatsServer` (overview, active alerts, recent audit) — Lesson 9 | `127.0.0.1` only; JEP 290 `ObjectInputFilter` on both server (`SERVER_FILTER`) and client |
 | 9447 | TCP + HTTP | `/cap/active` (Atom), `/cap/{id}.xml` (CAP 1.2), `/metrics` (Prometheus), `/healthz` | Read-only; GET/HEAD |
 | 5173 | TCP + HTTP | dashboard's Vite dev server (development environment only) | Not a business channel |
 

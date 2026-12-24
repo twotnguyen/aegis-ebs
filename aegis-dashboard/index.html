@@ -250,7 +250,7 @@
             <p class="hint" data-i18n-html="operator.hint">Fleet start dùng <code>count</code> từ ô Count và <code>silentFloor=1</code> (1 device im lặng). Override bridge: <code>?bridge=http://host:port</code>.</p>
           </div>
           <div class="panel">
-            <h2><span data-i18n="operator.rollcallTitle">Điểm danh an toàn (ai chưa xác nhận)</span> <span id="op-rc-summary" class="pill">–</span></h2>
+            <h2><span id="op-rc-title" data-i18n="operator.rollcallTitle">Điểm danh an toàn (ai chưa xác nhận)</span> <span id="op-rc-summary" class="pill">–</span></h2>
             <table class="tbl" id="op-rollcall-table">
               <thead><tr><th data-i18n="operator.rc.device">Thiết bị</th><th data-i18n="operator.rc.room">Phòng / Khu vực</th><th data-i18n="operator.rc.state">Trạng thái</th><th data-i18n="operator.rc.received">Máy nhận</th><th data-i18n="operator.rc.attempts">Lần gửi</th></tr></thead>
               <tbody><tr><td colspan="5" class="hint" data-i18n="operator.rc.empty">Phát cảnh báo hoặc bấm Điểm danh để xem thiết bị chưa xác nhận.</td></tr></tbody>
@@ -286,7 +286,15 @@
             <form id="admin-grant-form" class="op-grid admin-grid">
               <label><span data-i18n="admin.grants.targetUser">Target username</span><input id="admin-grant-username" type="text" autocomplete="off" /></label>
               <label><span data-i18n="admin.grants.buildingId">Building ID</span><input id="admin-grant-building" type="text" autocomplete="off" /></label>
-              <label><span data-i18n="admin.grants.floorId">Floor ID</span><input id="admin-grant-floor" type="text" autocomplete="off" /></label>
+              <label><span data-i18n="admin.grants.floor">Phạm vi tầng</span>
+                <select id="admin-grant-floor">
+                  <option value="" data-i18n="admin.grants.allFloors">Toàn tòa nhà</option>
+                  <option value="1">1</option><option value="2">2</option><option value="3">3</option>
+                  <option value="4">4</option><option value="5">5</option><option value="6">6</option>
+                  <option value="7">7</option><option value="8">8</option><option value="9">9</option>
+                  <option value="10">10</option>
+                </select>
+              </label>
               <label><span data-i18n="admin.grants.scope">Scope</span><span id="admin-grant-scope" class="pill">PUBLISH</span></label>
               <label class="op-wide"><button id="admin-grant-submit" type="submit" data-i18n="admin.grants.approve">Approve grant</button></label>
             </form>

@@ -16,7 +16,10 @@ import java.io.OutputStream;
 import java.net.Socket;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -34,6 +37,15 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public final class OperatorSession implements AutoCloseable {
 
+  /** Invoked at most once when the underlying TLS session drops unexpectedly (EOF, IO error, server kick). */
+  @FunctionalInterface
+  public interface DisconnectListener {
+    void onDisconnect(String reason, Throwable cause);
+  }
+
+  /** Target scope of an alert: null floorNumber = building-wide; null zoneCode = whole floor/building. */
+  public record AlertScope(Integer floorNumber, String zoneCode) {}
+
   private static final ObjectMapper MAPPER = new ObjectMapper();
 
   private final String host;
@@ -50,6 +62,11 @@ public final class OperatorSession implements AutoCloseable {
   private final Object writeLock = new Object();
   private final Map<String, CompletableFuture<Envelope>> waiters = new ConcurrentHashMap<>();
   private final AtomicBoolean open = new AtomicBoolean(true);
+  private final AtomicBoolean closedByUser = new AtomicBoolean(false);
+  private final AtomicBoolean disconnectNotified = new AtomicBoolean(false);
+  private volatile DisconnectListener disconnectListener;
+  private volatile String disconnectReason;
+  private volatile Throwable disconnectCause;
   private final Thread readerThread;
   private final Thread heartbeatThread;
 
@@ -136,15 +153,62 @@ public final class OperatorSession implements AutoCloseable {
   public boolean isAdmin() { return "SYSTEM_ADMIN".equals(role); }
   public boolean isOpen() { return open.get() && !socket.isClosed(); }
 
+  /**
+   * Register a callback for unexpected disconnections (server shutdown, network drop, admin kick).
+   * If the session already dropped before registration, the listener is invoked immediately.
+   * Voluntary {@link #close()} does not invoke this listener.
+   */
+  public void setDisconnectListener(DisconnectListener listener) {
+    this.disconnectListener = listener;
+    if (listener != null && !open.get() && !closedByUser.get()
+        && disconnectNotified.compareAndSet(false, true)) {
+      invokeDisconnectListener(listener,
+          disconnectReason == null ? "connection closed" : disconnectReason, disconnectCause);
+    }
+  }
+
+  /**
+   * Infers target scope ({@code floorNumber}, {@code zoneCode}) from an {@code ALERT_STATUS} reply.
+   * Uses explicit top-level scope fields when available, otherwise inspects {@code unconfirmed} devices
+   * (1 distinct floor + 1 distinct zone -> zone scope; 1 floor + multiple zones -> whole floor;
+   * multiple floors -> building-wide). Returns empty when no scope clues are present.
+   */
+  public static Optional<AlertScope> scopeFromAlertStatus(JsonNode st) {
+    if (st == null || !st.isObject() || !st.path("ok").asBoolean(true)) return Optional.empty();
+    if (st.has("scopeFloorNumber") || st.has("floorNumber")) {
+      int f = st.has("scopeFloorNumber") ? st.path("scopeFloorNumber").asInt(0) : st.path("floorNumber").asInt(0);
+      String z = st.has("scopeZoneCode") ? st.path("scopeZoneCode").asText("") : st.path("zoneCode").asText("");
+      Integer floor = f > 0 ? f : null;
+      String zone = (floor != null && !z.isBlank()) ? z : null;
+      return Optional.of(new AlertScope(floor, zone));
+    }
+    JsonNode unconfirmed = st.path("unconfirmed");
+    if (!unconfirmed.isArray() || unconfirmed.isEmpty()) return Optional.empty();
+    Set<Integer> floors = new LinkedHashSet<>();
+    Set<String> zones = new LinkedHashSet<>();
+    for (JsonNode d : unconfirmed) {
+      int f = d.path("floorNumber").asInt(0);
+      if (f > 0) floors.add(f);
+      String z = d.path("zoneCode").asText("");
+      if (!z.isBlank()) zones.add(z);
+    }
+    if (floors.isEmpty()) return Optional.empty();
+    if (floors.size() > 1) return Optional.of(new AlertScope(null, null));
+    Integer onlyFloor = floors.iterator().next();
+    String onlyZone = zones.size() == 1 ? zones.iterator().next() : null;
+    return Optional.of(new AlertScope(onlyFloor, onlyZone));
+  }
+
   // ---- Operator commands -----------------------------------------------------
 
   public JsonNode listTemplates() throws IOException, FrameException {
     return request("TEMPLATE_LIST", MAPPER.createObjectNode()).payload();
   }
 
-  public JsonNode publish(Integer floorNumber, String zoneCode, String category, String priority,
-                          String title, String instruction, boolean simulation, Integer expiresInMinutes)
-      throws IOException, FrameException {
+  static ObjectNode buildPublishPayload(Integer floorNumber, String zoneCode, String category,
+                                        String priority, String title, String instruction,
+                                        boolean simulation, Integer expiresInMinutes) {
+    // Omit urgency/severity so aegis-server CapXml derives CAP 1.2 defaults from category/priority.
     ObjectNode p = MAPPER.createObjectNode()
         .put("requestId", UUID.randomUUID().toString())
         .put("category", category)
@@ -152,15 +216,20 @@ public final class OperatorSession implements AutoCloseable {
         .put("title", title)
         .put("instruction", instruction)
         .put("simulation", simulation)
-        .put("urgency", "Immediate")
-        .put("severity", "Severe")
         .put("certainty", "Observed");
     if (floorNumber != null) p.put("floorNumber", floorNumber);
     if (zoneCode != null && !zoneCode.isBlank()) p.put("zoneCode", zoneCode);
     if (expiresInMinutes != null && expiresInMinutes > 0) {
       p.put("expiresAt", Instant.now().plusSeconds(expiresInMinutes * 60L).toString());
     }
-    return request("ALERT_PUBLISH", p).payload();
+    return p;
+  }
+
+  public JsonNode publish(Integer floorNumber, String zoneCode, String category, String priority,
+                          String title, String instruction, boolean simulation, Integer expiresInMinutes)
+      throws IOException, FrameException {
+    return request("ALERT_PUBLISH", buildPublishPayload(
+        floorNumber, zoneCode, category, priority, title, instruction, simulation, expiresInMinutes)).payload();
   }
 
   public JsonNode update(String alertId, String title, String instruction) throws IOException, FrameException {
@@ -304,6 +373,8 @@ public final class OperatorSession implements AutoCloseable {
   }
 
   private void readLoop() {
+    Throwable cause = null;
+    String reason = "connection closed";
     try {
       while (open.get() && !socket.isClosed()) {
         Envelope env = codec.readFrame(in);
@@ -320,11 +391,17 @@ public final class OperatorSession implements AutoCloseable {
         }
       }
     } catch (Exception e) {
+      cause = e;
+      reason = (e.getMessage() == null || e.getMessage().isBlank()) ? e.getClass().getSimpleName() : e.getMessage();
       IOException ex = e instanceof IOException io ? io : new IOException(e);
       for (CompletableFuture<Envelope> f : waiters.values()) f.completeExceptionally(ex);
       waiters.clear();
     } finally {
       open.set(false);
+      heartbeatThread.interrupt();
+      if (!closedByUser.get()) {
+        notifyUnexpectedDisconnect(reason, cause);
+      }
     }
   }
 
@@ -341,14 +418,38 @@ public final class OperatorSession implements AutoCloseable {
         sendEnvelope(new Envelope(Protocol.VERSION, "HEARTBEAT", "op-" + UUID.randomUUID(),
             null, Instant.now().toString(),
             MAPPER.createObjectNode().put("sentAt", Instant.now().toString())));
-      } catch (Exception ignored) {
+      } catch (Exception e) {
+        open.set(false);
+        try { socket.close(); } catch (IOException ignored) {}
+        if (!closedByUser.get()) {
+          String msg = e.getMessage() == null || e.getMessage().isBlank() ? "heartbeat failed" : e.getMessage();
+          notifyUnexpectedDisconnect(msg, e);
+        }
         return;
       }
     }
   }
 
+  private void notifyUnexpectedDisconnect(String reason, Throwable cause) {
+    disconnectReason = reason;
+    disconnectCause = cause;
+    DisconnectListener listener = this.disconnectListener;
+    if (listener != null && disconnectNotified.compareAndSet(false, true)) {
+      invokeDisconnectListener(listener, reason, cause);
+    }
+  }
+
+  private static void invokeDisconnectListener(DisconnectListener listener, String reason, Throwable cause) {
+    try {
+      listener.onDisconnect(reason, cause);
+    } catch (Throwable ignored) {
+      // listener failure must not crash reader/heartbeat cleanup
+    }
+  }
+
   @Override
   public void close() {
+    closedByUser.set(true);
     if (!open.compareAndSet(true, false)) return;
     try { socket.close(); } catch (IOException ignored) {}
     readerThread.interrupt();

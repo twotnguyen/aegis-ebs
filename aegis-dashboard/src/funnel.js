@@ -1,23 +1,24 @@
 // ---------------------------------------------------------------------------
 // Aegis EBS — per-alert delivery funnel (targeted/received/acknowledged/failed).
 //
-// Derived from EXISTING status/1 data (no new wire fields): when an alert
-// first appears we snapshot its zone counters as a baseline; the funnel shows
-// the increments since the alert opened:
-//   targeted     = zone.devicesTotal (provisioned devices in the alert zone —
-//                  the alert_targets snapshot size in EBSP terms)
-//   received     = Δzone.received     (clamped to targeted)
-//   acknowledged = Δzone.acknowledged (clamped to received; monotonic per EBSP)
-//   failed       = Δzone.failed       (clamped to received − acknowledged)
-// When the server later exposes exact per-alert delivery counts, only this
-// module needs to change. Closed alerts are kept as history (capped).
+// Uses exact per-alert server counters (targeted, userAcknowledged, failed,
+// unacked) whenever the status/1 activeAlerts[] entry supplies them so real
+// alerts (including whole-floor / whole-building alerts or alerts ACKed in the
+// same tick they open) never falsely drop to 0%.
+//
+// Falls back cleanly to baseline-delta zone counters for legacy/mock alerts
+// without per-alert counts (using the previous observed zone counters as the
+// baseline when a brand-new alert arrives mid-session).
 // ---------------------------------------------------------------------------
 
+import { alertScopeLabel } from './logic.js';
+
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
-const SEVERITY_RANK = { warning: 1, critical: 2 };
+const SEVERITY_RANK = { info: 0, warning: 1, critical: 2 };
 
 export function createFunnelTracker({ limit = 100 } = {}) {
   const records = new Map(); // alertId -> record
+  const prevZones = new Map(); // zoneCode -> last observed zone counters
 
   function zoneOf(state, zoneCode) {
     for (const f of state?.floors ?? []) {
@@ -25,6 +26,23 @@ export function createFunnelTracker({ limit = 100 } = {}) {
       if (z) return z;
     }
     return null;
+  }
+
+  function exactFromAlert(a) {
+    if (typeof a?.targeted !== 'number' || !Number.isFinite(a.targeted)) return null;
+    const targeted = Math.max(0, Math.floor(a.targeted));
+    const failed = clamp(Math.floor(a.failed ?? 0), 0, targeted);
+    const unacked = clamp(Math.floor(a.unacked ?? 0), 0, Math.max(0, targeted - failed));
+    const acknowledged = typeof a.acknowledged === 'number' && Number.isFinite(a.acknowledged)
+      ? clamp(Math.floor(a.acknowledged), 0, targeted)
+      : clamp(targeted - failed - unacked, 0, targeted);
+    const userAcknowledged = typeof a.userAcknowledged === 'number' && Number.isFinite(a.userAcknowledged)
+      ? clamp(Math.floor(a.userAcknowledged), 0, targeted)
+      : 0;
+    const received = typeof a.received === 'number' && Number.isFinite(a.received)
+      ? clamp(Math.floor(a.received), 0, targeted)
+      : clamp(acknowledged + failed + unacked, 0, targeted);
+    return { targeted, received, acknowledged, userAcknowledged, failed, unacked };
   }
 
   /** Observe a full state (snapshot or merged delta). */
@@ -35,29 +53,47 @@ export function createFunnelTracker({ limit = 100 } = {}) {
     for (const a of state.activeAlerts ?? []) {
       active.add(a.alertId);
       const z = zoneOf(state, a.zoneCode);
+      const prevZ = prevZones.get(a.zoneCode);
+      const exact = exactFromAlert(a);
       let r = records.get(a.alertId);
       if (!r) {
+        // When a legacy/mock alert opens mid-session on the same delta where counters
+        // already rose, anchor baseline to the prior tick's counters so real deliveries
+        // aren't subtracted away to 0%. On the very first snapshot (prevZones empty),
+        // anchor to the current zone counters as documented.
+        const baseZ = prevZ ?? z;
         r = {
           alertId: a.alertId,
           zoneCode: a.zoneCode,
           floorNumber: a.floorNumber,
+          scopeLabel: alertScopeLabel(a),
           openedTs: a.ts ?? ts,
           baseline: {
-            received: z?.received ?? 0,
-            acknowledged: z?.acknowledged ?? 0,
-            failed: z?.failed ?? 0,
+            received: baseZ?.received ?? 0,
+            acknowledged: baseZ?.acknowledged ?? 0,
+            failed: baseZ?.failed ?? 0,
+            userAcknowledged: baseZ?.userAcknowledged ?? 0,
           },
-          targeted: z?.devicesTotal ?? 0,
+          targeted: exact ? exact.targeted : (z?.devicesTotal ?? 0),
+          exact,
           closedTs: null,
         };
         records.set(a.alertId, r);
       }
       r.severity = a.severity;
+      r.priority = a.priority ?? null;
+      r.category = a.category ?? null;
+      r.scopeLabel = alertScopeLabel(a);
       r.message = a.message;
       r.lastSeenTs = ts;
       r.active = true;
       r.closedTs = null;
-      if (z) r.targeted = Math.max(r.targeted, z.devicesTotal);
+      if (exact) {
+        r.exact = exact;
+        r.targeted = Math.max(r.targeted, exact.targeted);
+      } else if (z) {
+        r.targeted = Math.max(r.targeted, z.devicesTotal);
+      }
     }
     for (const r of records.values()) {
       if (r.active && !active.has(r.alertId)) {
@@ -71,6 +107,18 @@ export function createFunnelTracker({ limit = 100 } = {}) {
         .sort((a, b) => String(a.closedTs).localeCompare(String(b.closedTs)));
       while (records.size > limit && closed.length) records.delete(closed.shift().alertId);
     }
+    // Snapshot zone counters after processing this frame for future alert baselines.
+    for (const f of state.floors ?? []) {
+      for (const z of f.zones ?? []) {
+        if (!z?.zoneCode) continue;
+        prevZones.set(z.zoneCode, {
+          received: z.received ?? 0,
+          acknowledged: z.acknowledged ?? 0,
+          failed: z.failed ?? 0,
+          userAcknowledged: z.userAcknowledged ?? 0,
+        });
+      }
+    }
   }
 
   /** Compute funnel stages for one alert against the current state. */
@@ -78,6 +126,46 @@ export function createFunnelTracker({ limit = 100 } = {}) {
     const r = records.get(alertId);
     if (!r) return null;
     const z = zoneOf(state, r.zoneCode);
+
+    if (r.exact) {
+      const { targeted, received, acknowledged, userAcknowledged, failed, unacked } = r.exact;
+      const denom = targeted > 0 ? targeted : 0;
+      return {
+        alertId: r.alertId,
+        zoneCode: r.zoneCode,
+        scopeLabel: r.scopeLabel ?? r.zoneCode,
+        floorNumber: r.floorNumber,
+        severity: r.severity ?? 'warning',
+        priority: r.priority,
+        category: r.category,
+        message: r.message ?? '',
+        active: !!r.active,
+        openedTs: r.openedTs,
+        closedTs: r.closedTs,
+        targeted,
+        received,
+        acknowledged,
+        userAcknowledged,
+        failed,
+        pending: Math.max(0, targeted - received),
+        unacked,
+        reachRate: denom > 0 ? received / denom : 0,
+        ackRate: received > 0 ? acknowledged / received : 0,
+        userAckRate: denom > 0 ? userAcknowledged / denom : 0,
+        failRate: received > 0 ? failed / received : 0,
+        zoneTotals: z
+          ? {
+              received: z.received,
+              acknowledged: z.acknowledged,
+              userAcknowledged: z.userAcknowledged ?? 0,
+              failed: z.failed,
+              online: z.online,
+              devicesTotal: z.devicesTotal,
+            }
+          : null,
+      };
+    }
+
     const targeted = Math.max(r.targeted, z?.devicesTotal ?? 0, 1);
     const received = clamp((z?.received ?? r.baseline.received) - r.baseline.received, 0, targeted);
     const acknowledged = clamp(
@@ -85,12 +173,20 @@ export function createFunnelTracker({ limit = 100 } = {}) {
       0,
       received,
     );
+    const userAcknowledged = clamp(
+      (z?.userAcknowledged ?? r.baseline.userAcknowledged ?? 0) - (r.baseline.userAcknowledged ?? 0),
+      0,
+      acknowledged,
+    );
     const failed = clamp((z?.failed ?? r.baseline.failed) - r.baseline.failed, 0, received - acknowledged);
     return {
       alertId: r.alertId,
       zoneCode: r.zoneCode,
+      scopeLabel: r.scopeLabel ?? r.zoneCode,
       floorNumber: r.floorNumber,
       severity: r.severity ?? 'warning',
+      priority: r.priority,
+      category: r.category,
       message: r.message ?? '',
       active: !!r.active,
       openedTs: r.openedTs,
@@ -98,15 +194,24 @@ export function createFunnelTracker({ limit = 100 } = {}) {
       targeted,
       received,
       acknowledged,
+      userAcknowledged,
       failed,
       pending: targeted - received,
       unacked: received - acknowledged - failed,
       reachRate: received / targeted,
       ackRate: received > 0 ? acknowledged / received : 0,
+      userAckRate: targeted > 0 ? userAcknowledged / targeted : 0,
       failRate: received > 0 ? failed / received : 0,
       // cumulative zone counters (current window) — reconcile with alert headline
       zoneTotals: z
-        ? { received: z.received, acknowledged: z.acknowledged, failed: z.failed, online: z.online, devicesTotal: z.devicesTotal }
+        ? {
+            received: z.received,
+            acknowledged: z.acknowledged,
+            userAcknowledged: z.userAcknowledged ?? 0,
+            failed: z.failed,
+            online: z.online,
+            devicesTotal: z.devicesTotal,
+          }
         : null,
     };
   }

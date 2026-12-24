@@ -81,6 +81,11 @@ class CommandCenterProtocolTest {
       }
       assertNotNull(f05aLabel);
       assertNotEquals("Zone F05-A", f05aLabel, "zones must carry realistic office labels");
+
+      JsonNode floors = reply.payload().path("floors");
+      assertTrue(floors.isArray() && floors.size() == 10, "expected 10 floors: " + floors);
+      assertEquals(1, floors.get(0).path("floorNumber").asInt());
+      assertFalse(floors.get(0).path("floorId").asText().isBlank());
     }
   }
 
@@ -173,35 +178,35 @@ class CommandCenterProtocolTest {
       assertFalse(selfLock.payload().path("ok").asBoolean());
       assertEquals("BAD_REQUEST", selfLock.payload().path("code").asText());
 
-      // Disable secops mid-session -> immediate FORBIDDEN
+      // Disable secops mid-session -> immediate socket disconnection (Top 4 #4)
       Envelope lockSecops = admin.request("ADMIN_USER_TOGGLE",
           Json.obj().put("username", "secops").put("enabled", false), 10000);
       assertTrue(lockSecops.payload().path("ok").asBoolean(), lockSecops.payload().toString());
-      Envelope refused = secops.request("ALERT_PUBLISH", Json.obj()
-          .put("requestId", "req-locked-secops").put("floorNumber", 5).put("zoneCode", "B")
-          .put("category", "FIRE").put("priority", "INFO").put("title", "x").put("instruction", "y"), 10000);
-      assertEquals("FORBIDDEN", refused.payload().path("code").asText());
+      secops.awaitClosed(5000);
+      assertTrue(secops.isClosed(), "locked operator socket must be closed immediately");
 
-      // Re-enable secops -> publish works again
+      // Re-enable secops -> fresh login + publish works again
       assertTrue(admin.request("ADMIN_USER_TOGGLE",
           Json.obj().put("username", "secops").put("enabled", true), 10000).payload().path("ok").asBoolean());
 
-      // Disable device -> removed from targets & session closed
-      Envelope disableDev = admin.request("ADMIN_DEVICE_TOGGLE",
-          Json.obj().put("deviceCode", "DEV-A-F05-B-01").put("enabled", false), 10000);
-      assertTrue(disableDev.payload().path("ok").asBoolean(), disableDev.payload().toString());
-      Envelope noTargets = secops.request("ALERT_PUBLISH", Json.obj()
-          .put("requestId", "req-no-targets-f05b").put("floorNumber", 5).put("zoneCode", "B")
-          .put("category", "FIRE").put("priority", "INFO").put("title", "x").put("instruction", "y"), 10000);
-      assertEquals("NO_TARGETS", noTargets.payload().path("code").asText());
+      try (TestTlsClient secopsRe = loginOp("secops", "secops-demo-secret")) {
+        // Disable device -> removed from targets & session closed
+        Envelope disableDev = admin.request("ADMIN_DEVICE_TOGGLE",
+            Json.obj().put("deviceCode", "DEV-A-F05-B-01").put("enabled", false), 10000);
+        assertTrue(disableDev.payload().path("ok").asBoolean(), disableDev.payload().toString());
+        Envelope noTargets = secopsRe.request("ALERT_PUBLISH", Json.obj()
+            .put("requestId", "req-no-targets-f05b").put("floorNumber", 5).put("zoneCode", "B")
+            .put("category", "FIRE").put("priority", "INFO").put("title", "x").put("instruction", "y"), 10000);
+        assertEquals("NO_TARGETS", noTargets.payload().path("code").asText());
 
-      // Re-enable device -> can target again
-      assertTrue(admin.request("ADMIN_DEVICE_TOGGLE",
-          Json.obj().put("deviceCode", "DEV-A-F05-B-01").put("enabled", true), 10000).payload().path("ok").asBoolean());
-      Envelope okAgain = secops.request("ALERT_PUBLISH", Json.obj()
-          .put("requestId", "req-ok-f05b").put("floorNumber", 5).put("zoneCode", "B")
-          .put("category", "FIRE").put("priority", "INFO").put("title", "x").put("instruction", "y"), 10000);
-      assertTrue(okAgain.payload().path("ok").asBoolean(), okAgain.payload().toString());
+        // Re-enable device -> can target again
+        assertTrue(admin.request("ADMIN_DEVICE_TOGGLE",
+            Json.obj().put("deviceCode", "DEV-A-F05-B-01").put("enabled", true), 10000).payload().path("ok").asBoolean());
+        Envelope okAgain = secopsRe.request("ALERT_PUBLISH", Json.obj()
+            .put("requestId", "req-ok-f05b").put("floorNumber", 5).put("zoneCode", "B")
+            .put("category", "FIRE").put("priority", "INFO").put("title", "x").put("instruction", "y"), 10000);
+        assertTrue(okAgain.payload().path("ok").asBoolean(), okAgain.payload().toString());
+      }
     }
   }
 

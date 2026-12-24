@@ -9,6 +9,9 @@ struct DisplayState {
   NetState net = NetState::Booting;
   String host;               // địa chỉ máy chủ đã tìm thấy (rỗng nếu chưa)
   String ip;                 // IP của beacon (rỗng nếu chưa có)
+  String zoneCode;           // mã khu vực từ AUTH_RESULT (vd. "F05-A")
+  String zoneLabel;          // tên phòng/khu vực từ AUTH_RESULT
+  int floorNumber = 0;       // số tầng từ AUTH_RESULT (0 = chưa rõ)
   InboxAlert* alert = nullptr;  // cảnh báo đang hiển thị (nullptr = không có)
   int otherUnacked = 0;      // số cảnh báo khác còn chờ xác nhận
   int sosMode = 0;           // 0 không, 1 đang gửi, 2 đã được server xác nhận

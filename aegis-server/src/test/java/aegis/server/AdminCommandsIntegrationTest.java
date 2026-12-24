@@ -134,4 +134,25 @@ class AdminCommandsIntegrationTest {
       assertTrue(audit.recent(500).stream().anyMatch(e -> e.action().equals("OPERATOR_GRANT_REVOKED")));
     }
   }
+
+  @Test
+  void approveGrantAcceptsFloorNumberAndResolvesFloorId() throws Exception {
+    String floor4 = floorId(4);
+    try (TestTlsClient admin = login("admin", "admin-demo-secret");
+         TestTlsClient floor7 = login("floor7", "floor7-demo-secret")) {
+      assertFalse(publishOnFloor(floor7, "req-fn-0", 4).payload().get("ok").asBoolean());
+
+      Envelope approved = admin.request("ADMIN_GRANT_APPROVE",
+          Json.obj().put("username", "floor7").put("floorNumber", 4), 10000);
+      assertTrue(approved.payload().get("ok").asBoolean(), approved.payload().toString());
+      assertEquals(floor4, approved.payload().path("grant").path("floorId").asText());
+      String grantId = approved.payload().path("grant").path("grantId").asText();
+
+      assertTrue(publishOnFloor(floor7, "req-fn-1", 4).payload().get("ok").asBoolean(),
+          "grant created via floorNumber must allow publishing on that floor");
+
+      Envelope revoked = admin.request("ADMIN_GRANT_REVOKE", Json.obj().put("grantId", grantId), 10000);
+      assertTrue(revoked.payload().get("ok").asBoolean(), revoked.payload().toString());
+    }
+  }
 }

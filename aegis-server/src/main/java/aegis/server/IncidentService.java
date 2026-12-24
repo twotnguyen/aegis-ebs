@@ -3,6 +3,7 @@ package aegis.server;
 import aegis.protocol.Envelope;
 import aegis.protocol.Priority;
 import aegis.protocol.Protocol;
+import aegis.protocol.Role;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -38,12 +39,19 @@ public final class IncidentService {
   private final AuditService audit;
   private final SessionRegistry sessions;
   private final Clock clock;
+  private final RbacService rbac;
 
   public IncidentService(ServerStore store, AuditService audit, SessionRegistry sessions, Clock clock) {
+    this(store, audit, sessions, clock, null);
+  }
+
+  public IncidentService(ServerStore store, AuditService audit, SessionRegistry sessions,
+                         Clock clock, RbacService rbac) {
     this.store = Objects.requireNonNull(store);
     this.audit = Objects.requireNonNull(audit);
     this.sessions = Objects.requireNonNull(sessions);
     this.clock = Objects.requireNonNull(clock);
+    this.rbac = rbac;
   }
 
   public Outcome create(String userId, String buildingId, String kind, String summary,
@@ -101,9 +109,25 @@ public final class IncidentService {
     Envelope event = new Envelope(Protocol.VERSION, "INCIDENT_EVENT", Json.uuid(), correlationId,
         Json.ts(clock.instant()), payload);
     for (ClientSession s : sessions.all()) {
-      if (s.kind() == ClientSession.Kind.OPERATOR && !s.isClosed()) {
+      if (canReceiveEvent(s, buildingId)) {
         s.send(Priority.WARNING, event);
       }
     }
+  }
+
+  private boolean canReceiveEvent(ClientSession s, String buildingId) {
+    if (s.kind() != ClientSession.Kind.OPERATOR || s.isClosed()) return false;
+    Role role = s.role();
+    if (role == null || role == Role.EMPLOYEE || role == Role.DEVICE) return false;
+    if (role == Role.SYSTEM_ADMIN) return true;
+    if (rbac != null && s.userId() != null) {
+      try {
+        return rbac.grantsFor(s.userId()).coversBuilding(buildingId);
+      } catch (SQLException e) {
+        LOG.warn("incident event grant check failed user={}", s.userId(), e);
+        return false; // fail closed
+      }
+    }
+    return s.grants() != null && s.grants().coversBuilding(buildingId);
   }
 }

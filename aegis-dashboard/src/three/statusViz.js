@@ -37,13 +37,12 @@
 import * as THREE from 'three';
 import { BUILDING, STATUS_COLORS, ZONE_CODES, floorY, zoneRect } from './config.js';
 import { makeMaterials } from './materials.js';
-import { deriveSeverity } from '../data.js';
+import { resolveZoneVisualState } from '../logic.js';
 
 const CODE_RE = /^F(\d{1,2})-([A-D])$/;
-const SEVERITIES = ['online', 'warning', 'critical', 'offline'];
 const MAX_PARTICLES = 512;
 const PARK_Y = -1e4; // inactive particles parked far below the scene
-const SEV_EMISSIVE = { online: 0.16, warning: 0.32, critical: 0.42, offline: 0.05 };
+const SEV_EMISSIVE = { online: 0.16, info: 0.26, warning: 0.34, critical: 0.44, offline: 0.05 };
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const hashPhase = (s) => {
@@ -107,7 +106,7 @@ export function build(ctx) {
   // --- state -----------------------------------------------------------------
   const zones = new Map();      // zoneCode -> entry
   const criticalCodes = new Set();
-  const alertByZone = new Map(); // zoneCode -> activeAlert
+  let activeAlerts = [];
   let time = 0;
   let disposed = false;
   let lastStatus = null;
@@ -198,7 +197,7 @@ export function build(ctx) {
       floorNumber: match ? parseInt(match[1], 10) : 0,
       zoneIndex: match ? ZONE_CODES.indexOf(match[2]) : 0,
       phase: hashPhase(code),
-      model: null, prevAck: undefined, severity: 'offline',
+      model: null, prevAck: undefined, prevUserAck: undefined, severity: 'offline',
       geomBox: new THREE.Box3(), worldBox: new THREE.Box3(), frame: null,
       mats: [], originalMaterial: null,
       anchor: new THREE.Group(), heatmap: null,
@@ -307,7 +306,9 @@ export function build(ctx) {
     const walk = (obj) => {
       for (const child of obj.children) {
         if (child === group) continue;
-        if (child.isMesh && typeof child.userData?.zoneCode === 'string' && CODE_RE.test(child.userData.zoneCode)) {
+        // Skip accessory meshes (e.g. safety strobes / evac-route tubes) that carry userData.kind
+        if (child.isMesh && typeof child.userData?.zoneCode === 'string'
+            && CODE_RE.test(child.userData.zoneCode) && !child.userData.kind) {
           consider(child);
         }
         walk(child);
@@ -485,26 +486,45 @@ export function build(ctx) {
 
   // --- per-zone model → visuals ----------------------------------------------------
   function applyModel(entry) {
-    const m = entry.model || {};
-    const sev = SEVERITIES.includes(m.severity) ? m.severity : deriveSeverity(m);
+    const m = entry.model || { zoneCode: entry.code, floorNumber: entry.floorNumber };
+    const vis = resolveZoneVisualState(m, activeAlerts);
+    const sev = vis.severity;
     entry.severity = sev;
     _color.setHex(STATUS_COLORS[sev] ?? STATUS_COLORS.offline);
     for (const mat of entry.mats) {
       mat.color.copy(_color);
       mat.emissive.copy(_color);
-      mat.emissiveIntensity = SEV_EMISSIVE[sev];
+      mat.emissiveIntensity = SEV_EMISSIVE[sev] ?? 0.16;
     }
-    if (sev === 'critical') criticalCodes.add(entry.code);
+    if (vis.pulse) criticalCodes.add(entry.code);
     else criticalCodes.delete(entry.code);
 
-    // heatmap: ack ratio ramp (offline zones go neutral gray)
+    // heatmap: reflects active alert confirmation (userAcknowledged / targeted)
+    // when an alert is pending, calm green on ALL_CLEAR, or ack ratio otherwise.
     const received = m.received ?? 0;
     const ack = m.acknowledged ?? 0;
+    const userAck = m.userAcknowledged ?? 0;
     const ratio = received > 0 ? clamp(ack / received, 0, 1) : 1;
-    if (sev === 'offline') _color2.setHex(STATUS_COLORS.offline);
-    else ackRamp(ratio, _color2);
-    entry.heatmap.material.color.copy(_color2);
-    entry.heatmap.material.opacity = sev === 'offline' ? 0.12 : 0.14 + 0.4 * (1 - ratio);
+    if (vis.hasPendingAlert) {
+      const pa = vis.primaryAlert;
+      const userRatio = (typeof pa?.targeted === 'number' && pa.targeted > 0 && typeof pa?.userAcknowledged === 'number')
+        ? clamp(pa.userAcknowledged / pa.targeted, 0, 1)
+        : (received > 0 ? clamp(userAck / received, 0, 1) : 0);
+      _color2.setHex(STATUS_COLORS[sev] ?? STATUS_COLORS.critical);
+      entry.heatmap.material.color.copy(_color2);
+      entry.heatmap.material.opacity = sev === 'info'
+        ? 0.18 + 0.22 * (1 - userRatio)
+        : 0.24 + 0.34 * (1 - userRatio);
+    } else if (vis.allClear && sev === 'online') {
+      _color2.setHex(STATUS_COLORS.online);
+      entry.heatmap.material.color.copy(_color2);
+      entry.heatmap.material.opacity = 0.2;
+    } else {
+      if (sev === 'offline') _color2.setHex(STATUS_COLORS.offline);
+      else ackRamp(ratio, _color2);
+      entry.heatmap.material.color.copy(_color2);
+      entry.heatmap.material.opacity = sev === 'offline' ? 0.12 : 0.14 + 0.4 * (1 - ratio);
+    }
 
     // instanced device markers
     const total = Math.max(0, Math.floor(m.devicesTotal ?? 0));
@@ -521,11 +541,9 @@ export function build(ctx) {
     }
     entry.markers.count = total;
 
-    // alert beacon (warning/critical zones; alert severity wins for color)
-    const alert = alertByZone.get(entry.code);
-    entry.beaconWanted = sev === 'warning' || sev === 'critical';
-    entry.beaconSeverity =
-      alert && (alert.severity === 'critical' || alert.severity === 'warning') ? alert.severity : sev;
+    // alert beacon (active pending alerts or zone warnings/failures)
+    entry.beaconWanted = vis.beacon;
+    entry.beaconSeverity = vis.beaconSeverity;
     if (entry.beaconWanted) {
       ensureBeacon(entry);
       _color.setHex(STATUS_COLORS[entry.beaconSeverity] ?? STATUS_COLORS.critical);
@@ -534,13 +552,15 @@ export function build(ctx) {
       entry.beaconRingMat.color.copy(_color);
     }
 
-    // ACK particles on acknowledged increase (monotonic counter; first
-    // snapshot only sets the baseline, resync decreases never spawn)
-    if (typeof entry.prevAck === 'number' && ack > entry.prevAck) {
-      spawnAck(entry, Math.min(ack - entry.prevAck, 10));
-    }
+    // ACK particles on acknowledged or userAcknowledged increase
+    const ackGain = (typeof entry.prevAck === 'number' && ack > entry.prevAck) ? ack - entry.prevAck : 0;
+    const userAckGain = (typeof entry.prevUserAck === 'number' && userAck > entry.prevUserAck) ? userAck - entry.prevUserAck : 0;
+    const sparkCount = Math.min(ackGain + userAckGain * 2, 10);
+    if (sparkCount > 0) spawnAck(entry, sparkCount);
     entry.prevAck = ack;
+    entry.prevUserAck = userAck;
     entry.mesh.userData.zoneStatus = m; // additive tag for ui.js tooltips
+    entry.mesh.userData.visualState = vis;
   }
 
   // Copy the zone mesh's world transform into the anchor (overlays follow
@@ -569,13 +589,19 @@ export function build(ctx) {
   }
 
   // --- public API -------------------------------------------------------------------
+  const expectedZones = BUILDING.floors * BUILDING.zonesPerFloor;
+  function needsRescan() {
+    if (zones.size < expectedZones) return true;
+    for (const e of zones.values()) if (e.isProxy) return true;
+    return false;
+  }
+
   function setStatus(status) {
     if (disposed || !status) return;
     lastStatus = status;
-    rescan();
+    if (needsRescan()) rescan();
     if (Array.isArray(status.activeAlerts)) {
-      alertByZone.clear();
-      for (const a of status.activeAlerts) if (a && a.zoneCode) alertByZone.set(a.zoneCode, a);
+      activeAlerts = status.activeAlerts;
     }
     for (const f of status.floors ?? []) {
       for (const z of f?.zones ?? []) {
@@ -631,7 +657,7 @@ export function build(ctx) {
     group.removeFromParent();
     zones.clear();
     criticalCodes.clear();
-    alertByZone.clear();
+    activeAlerts = [];
     lastStatus = null;
   }
 

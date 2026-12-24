@@ -141,4 +141,95 @@ class LabDatagramCodecTest {
     String revZero = "{\"type\":\"ALERT_HINT\",\"alertId\":\"a\",\"revision\":0,\"serverId\":\"s\"}";
     assertThrows(LabCodecException.class, () -> codec.decodeHint(revZero.getBytes(StandardCharsets.UTF_8)));
   }
+
+  @Test
+  void scopedAlertHintRoundTripAndJsonOmissionRules() throws Exception {
+    AlertHint full = new AlertHint("alert-1", 2, "srv-1", 0L, null, 5, "F05-A");
+    byte[] fullBytes = codec.encode(full);
+    String fullJson = new String(fullBytes, StandardCharsets.UTF_8);
+    assertTrue(fullJson.contains("\"floorNumber\":5"), fullJson);
+    assertTrue(fullJson.contains("\"zoneCode\":\"F05-A\""), fullJson);
+    assertEquals(full, codec.decodeHint(fullBytes));
+
+    // floor-only omits zoneCode even when blank
+    byte[] floorBytes = codec.encode(new AlertHint("alert-1", 2, "srv-1", 0L, null, 1, "   "));
+    String floorJson = new String(floorBytes, StandardCharsets.UTF_8);
+    assertTrue(floorJson.contains("\"floorNumber\":1"), floorJson);
+    assertFalse(floorJson.contains("zoneCode"), floorJson);
+    AlertHint floorDecoded = codec.decodeHint(floorBytes);
+    assertEquals(1, floorDecoded.floorNumber());
+    assertNull(floorDecoded.zoneCode());
+
+    // zone-only omits floorNumber even when 0
+    String maxZone = "Z".repeat(64);
+    byte[] zoneBytes = codec.encode(new AlertHint("alert-1", 2, "srv-1", 0L, null, 0, maxZone));
+    String zoneJson = new String(zoneBytes, StandardCharsets.UTF_8);
+    assertFalse(zoneJson.contains("floorNumber"), zoneJson);
+    assertTrue(zoneJson.contains("\"zoneCode\":\"" + maxZone + "\""), zoneJson);
+    AlertHint zoneDecoded = codec.decodeHint(zoneBytes);
+    assertNull(zoneDecoded.floorNumber());
+    assertEquals(maxZone, zoneDecoded.zoneCode());
+
+    // upper boundary floorNumber=1000 and safe punctuation in zoneCode
+    AlertHint maxFloor = new AlertHint("alert-1", 2, "srv-1", 0L, null, 1000, "BLD_1:F10.A-2");
+    assertEquals(maxFloor, codec.decodeHint(codec.encode(maxFloor)));
+
+    // unscoped omits both
+    byte[] unscopedBytes = codec.encode(new AlertHint("alert-1", 2, "srv-1", 0L, null, -2, ""));
+    String unscopedJson = new String(unscopedBytes, StandardCharsets.UTF_8);
+    assertFalse(unscopedJson.contains("floorNumber"), unscopedJson);
+    assertFalse(unscopedJson.contains("zoneCode"), unscopedJson);
+    AlertHint unscopedDecoded = codec.decodeHint(unscopedBytes);
+    assertNull(unscopedDecoded.floorNumber());
+    assertNull(unscopedDecoded.zoneCode());
+  }
+
+  @Test
+  void rejectsInvalidScopeFieldsAndUnknownFieldsOnScopedHint() {
+    // decode invalid floorNumber
+    String[] badFloors = {
+        "{\"type\":\"ALERT_HINT\",\"alertId\":\"a\",\"revision\":1,\"serverId\":\"s\",\"floorNumber\":0}",
+        "{\"type\":\"ALERT_HINT\",\"alertId\":\"a\",\"revision\":1,\"serverId\":\"s\",\"floorNumber\":-1}",
+        "{\"type\":\"ALERT_HINT\",\"alertId\":\"a\",\"revision\":1,\"serverId\":\"s\",\"floorNumber\":1001}",
+        "{\"type\":\"ALERT_HINT\",\"alertId\":\"a\",\"revision\":1,\"serverId\":\"s\",\"floorNumber\":\"5\"}",
+        "{\"type\":\"ALERT_HINT\",\"alertId\":\"a\",\"revision\":1,\"serverId\":\"s\",\"floorNumber\":5.5}",
+        "{\"type\":\"ALERT_HINT\",\"alertId\":\"a\",\"revision\":1,\"serverId\":\"s\",\"floorNumber\":null}",
+        "{\"type\":\"ALERT_HINT\",\"alertId\":\"a\",\"revision\":1,\"serverId\":\"s\",\"floorNumber\":9999999999}"
+    };
+    for (String bad : badFloors) {
+      assertThrows(LabCodecException.class, () -> codec.decodeHint(bad.getBytes(StandardCharsets.UTF_8)), bad);
+    }
+
+    // decode invalid zoneCode
+    String tooLongZone = "A".repeat(65);
+    String[] badZones = {
+        "{\"type\":\"ALERT_HINT\",\"alertId\":\"a\",\"revision\":1,\"serverId\":\"s\",\"zoneCode\":\"\"}",
+        "{\"type\":\"ALERT_HINT\",\"alertId\":\"a\",\"revision\":1,\"serverId\":\"s\",\"zoneCode\":\"   \"}",
+        "{\"type\":\"ALERT_HINT\",\"alertId\":\"a\",\"revision\":1,\"serverId\":\"s\",\"zoneCode\":\"F05 A\"}",
+        "{\"type\":\"ALERT_HINT\",\"alertId\":\"a\",\"revision\":1,\"serverId\":\"s\",\"zoneCode\":\"F05|A\"}",
+        "{\"type\":\"ALERT_HINT\",\"alertId\":\"a\",\"revision\":1,\"serverId\":\"s\",\"zoneCode\":\"<script>\"}",
+        "{\"type\":\"ALERT_HINT\",\"alertId\":\"a\",\"revision\":1,\"serverId\":\"s\",\"zoneCode\":\"" + tooLongZone + "\"}",
+        "{\"type\":\"ALERT_HINT\",\"alertId\":\"a\",\"revision\":1,\"serverId\":\"s\",\"zoneCode\":null}",
+        "{\"type\":\"ALERT_HINT\",\"alertId\":\"a\",\"revision\":1,\"serverId\":\"s\",\"zoneCode\":123}"
+    };
+    for (String bad : badZones) {
+      assertThrows(LabCodecException.class, () -> codec.decodeHint(bad.getBytes(StandardCharsets.UTF_8)), bad);
+    }
+
+    // unknown field still rejected alongside valid scope fields
+    String unknownWithScope =
+        "{\"type\":\"ALERT_HINT\",\"alertId\":\"a\",\"revision\":1,\"serverId\":\"s\",\"floorNumber\":5,\"zoneCode\":\"F05-A\",\"evil\":1}";
+    assertThrows(LabCodecException.class,
+        () -> codec.decodeHint(unknownWithScope.getBytes(StandardCharsets.UTF_8)));
+
+    // encode rejects out-of-range floorNumber and invalid zoneCode
+    assertThrows(LabCodecException.class,
+        () -> codec.encode(new AlertHint("a", 1, "s", 0L, null, 1001, null)));
+    assertThrows(LabCodecException.class,
+        () -> codec.encode(new AlertHint("a", 1, "s", 0L, null, 5, "F05|A")));
+    assertThrows(LabCodecException.class,
+        () -> codec.encode(new AlertHint("a", 1, "s", 0L, null, 5, "F05 A")));
+    assertThrows(LabCodecException.class,
+        () -> codec.encode(new AlertHint("a", 1, "s", 0L, null, 5, tooLongZone)));
+  }
 }

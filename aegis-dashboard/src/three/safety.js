@@ -6,6 +6,7 @@
 import * as THREE from 'three';
 import * as configNS from './config.js';
 import { makeMaterials } from './materials.js';
+import { resolveZoneVisualState } from '../logic.js';
 
 export function build(ctx) {
   const T = ctx.THREE || THREE;
@@ -421,19 +422,32 @@ export function build(ctx) {
   //   - bình thường → sáng mờ ổn định.
   // ---------------------------------------------------------------------------
   let clock = 0;
+  let lastStatusRef = null;
+  let anyCritical = false;
   const criticalSet = new Set();
+  const zoneByCode = new Map();
   function update(status, dt) {
     const step = Math.min(Math.max(dt ?? 0.016, 0), 0.1);
     clock += step;
-    criticalSet.clear();
-    let anyCritical = false;
-    for (const f of status?.floors ?? []) {
-      for (const z of f.zones ?? []) {
-        if (z.severity === 'critical') { criticalSet.add(z.zoneCode); anyCritical = true; }
+    if (status !== lastStatusRef) {
+      lastStatusRef = status;
+      criticalSet.clear();
+      zoneByCode.clear();
+      anyCritical = false;
+      for (const f of status?.floors ?? []) {
+        for (const z of f.zones ?? []) {
+          if (z?.zoneCode) zoneByCode.set(z.zoneCode, { ...z, floorNumber: f.floorNumber ?? z.floorNumber });
+        }
       }
-    }
-    for (const a of status?.activeAlerts ?? []) {
-      if (a.severity === 'critical' && a.zoneCode) { criticalSet.add(a.zoneCode); anyCritical = true; }
+      const alerts = status?.activeAlerts ?? [];
+      for (const s of strobes) {
+        const z = zoneByCode.get(s.zoneCode) ?? { zoneCode: s.zoneCode };
+        const vis = resolveZoneVisualState(z, alerts);
+        if (vis.strobe) {
+          criticalSet.add(s.zoneCode);
+          anyCritical = true;
+        }
+      }
     }
     for (const s of strobes) {
       if (criticalSet.has(s.zoneCode)) {

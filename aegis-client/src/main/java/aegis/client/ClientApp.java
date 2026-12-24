@@ -33,16 +33,18 @@ import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.Region;
 import javafx.scene.layout.VBox;
+import javafx.stage.Modality;
 import javafx.stage.Stage;
 
 import java.awt.Toolkit;
 import java.time.Clock;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
+import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Random;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * AEGIS desktop workstation client — SIMULATION / TRAINING ONLY.
@@ -62,6 +64,35 @@ public class ClientApp extends Application {
 
   private static final ButtonType ACKNOWLEDGE = new ButtonType("Xác nhận an toàn (ACK_USER)", ButtonBar.ButtonData.OK_DONE);
   private static final ButtonType LATER = new ButtonType("Để sau", ButtonBar.ButtonData.CANCEL_CLOSE);
+
+  enum PopupDecision { SKIP_DUPLICATE, SHOW_NEW, REPLACE_ACTIVE }
+
+  /**
+   * Pure popup coordination state (unit-testable headless): prevents duplicate popups for the
+   * same {@code alertId#revision} and ensures at most one non-modal alert popup is open at a time.
+   */
+  static final class PopupTracker {
+    private final Set<String> shownKeys = new HashSet<>();
+    private String activeAlertId;
+
+    PopupDecision onIncoming(String alertId, long revision) {
+      String key = alertId + "#" + revision;
+      if (!shownKeys.add(key)) return PopupDecision.SKIP_DUPLICATE;
+      boolean replacing = activeAlertId != null;
+      activeAlertId = alertId;
+      return replacing ? PopupDecision.REPLACE_ACTIVE : PopupDecision.SHOW_NEW;
+    }
+
+    boolean onClosedOrCancelled(String alertId) {
+      if (activeAlertId != null && activeAlertId.equals(alertId)) {
+        activeAlertId = null;
+        return true;
+      }
+      return false;
+    }
+
+    String activeAlertId() { return activeAlertId; }
+  }
 
   static final class AlertRow {
     final AlertRecord record;
@@ -89,15 +120,20 @@ public class ClientApp extends Application {
     }
   }
 
-  private ClientConfig cfg;
+  private volatile ClientConfig cfg;
   private InboxStore inbox;
-  private AlertClientEngine engine;
+  private volatile AlertClientEngine engine;
   private final ObservableList<AlertRow> rows = FXCollections.observableArrayList();
-  private final Map<String, Alert> openPopups = new ConcurrentHashMap<>();
+  private final PopupTracker popupTracker = new PopupTracker();
+  private final AtomicBoolean closed = new AtomicBoolean(false);
+  private Alert activePopup;
+  private AlertRow activePopupRow;
+  private boolean closingPopupProgrammatically;
 
   private Label statusBadge;
   private Label locationLabel;
   private Label channelLabel;
+  private Label errorLabel;
   private Label sosStatusLabel;
   private CheckBox soundBox;
   private TableView<AlertRow> table;
@@ -111,28 +147,23 @@ public class ClientApp extends Application {
   private Button heroAckBtn;
   private AlertRow displayedHero;
 
-  private MulticastWakeup wakeup;
-  private MulticastHintSubscriber hintSubscriber;
-  private String discoveryNote = "";
+  private volatile MulticastWakeup wakeup;
+  private volatile MulticastHintSubscriber hintSubscriber;
+  private volatile String discoveryNote = "";
 
   @Override
   public void start(Stage stage) {
     List<String> raw = getParameters().getRaw();
     cfg = ClientConfig.fromArgs(raw.toArray(new String[0]));
-    if (cfg.autoDiscover()) cfg = discover(cfg);
     System.out.println("AEGIS client (SIMULATION/TRAINING) device=" + cfg.deviceId()
         + " target=" + cfg.host() + ":" + cfg.port() + " inbox=" + cfg.inboxDb());
     inbox = new InboxStore(cfg.inboxDb(), cfg.deviceId());
-    engine = new AlertClientEngine(cfg, inbox,
-        (host, port) -> TlsSupport.clientContext(cfg.truststore(), cfg.truststorePassword())
-            .getSocketFactory().createSocket(host, port),
-        Thread::sleep, Clock.systemUTC(), new Random(), new EngineListener());
 
     Label banner = new Label("⚠ SIMULATION / TRAINING ONLY — TRẠM NHẬN CẢNH BÁO KHẨN CẤP AEGIS-EBS ⚠");
     banner.setStyle("-fx-background-color:#991b1b;-fx-text-fill:white;-fx-font-weight:bold;-fx-padding:8 14;");
     banner.setMaxWidth(Double.MAX_VALUE);
 
-    statusBadge = new Label("ĐANG KẾT NỐI...");
+    statusBadge = new Label(cfg.autoDiscover() ? "ĐANG TÌM MÁY CHỦ..." : "ĐANG KẾT NỐI...");
     statusBadge.setStyle("-fx-background-color:#d97706;-fx-text-fill:white;-fx-font-weight:bold;-fx-padding:4 10;-fx-background-radius:6;");
     locationLabel = new Label("Thiết bị: " + cfg.deviceId() + " → " + cfg.host() + ":" + cfg.port());
     locationLabel.setStyle("-fx-text-fill:#f8fafc;-fx-font-size:13;-fx-font-weight:bold;");
@@ -142,10 +173,15 @@ public class ClientApp extends Application {
     headerRow.setAlignment(Pos.CENTER_LEFT);
     headerRow.setPadding(new Insets(8, 14, 4, 14));
 
-    channelLabel = new Label();
-    channelLabel.setStyle("-fx-padding:0 14 8 14;-fx-font-size:11;-fx-text-fill:#94a3b8;");
+    channelLabel = new Label("Fast channel: đang khởi tạo kênh multicast Ed25519...");
+    channelLabel.setStyle("-fx-padding:0 14 4 14;-fx-font-size:11;-fx-text-fill:#94a3b8;");
     channelLabel.setWrapText(true);
-    startMulticastWakeup();
+
+    errorLabel = new Label("");
+    errorLabel.setStyle("-fx-padding:0 14 6 14;-fx-font-size:11;-fx-text-fill:#fbbf24;");
+    errorLabel.setWrapText(true);
+    errorLabel.setVisible(false);
+    errorLabel.setManaged(false);
 
     heroCard = buildHeroCard();
 
@@ -178,7 +214,13 @@ public class ClientApp extends Application {
 
     Button syncButton = new Button("Đồng bộ ngay (SYNC)");
     syncButton.setStyle("-fx-background-color:#334155;-fx-text-fill:white;-fx-background-radius:6;-fx-padding:7 12;");
-    syncButton.setOnAction(ev -> engine.requestSync());
+    syncButton.setOnAction(ev -> {
+      AlertClientEngine eng = engine;
+      if (eng == null) return;
+      syncButton.setDisable(true);
+      eng.requestSyncAsync().whenComplete((ok, err) ->
+          Platform.runLater(() -> syncButton.setDisable(false)));
+    });
 
     sosStatusLabel = new Label("");
     sosStatusLabel.setStyle("-fx-text-fill:#fde047;-fx-font-size:12;-fx-font-weight:bold;");
@@ -198,7 +240,7 @@ public class ClientApp extends Application {
     center.setPadding(new Insets(8, 14, 8, 14));
     BorderPane root = new BorderPane();
     root.setStyle("-fx-background-color:#0f172a;-fx-font-family:'SF Pro Text','Segoe UI',sans-serif;");
-    VBox top = new VBox(banner, headerRow, channelLabel);
+    VBox top = new VBox(banner, headerRow, channelLabel, errorLabel);
     top.setStyle("-fx-background-color:#1e293b;-fx-border-color:#334155;-fx-border-width:0 0 1 0;");
     root.setTop(top);
     root.setCenter(center);
@@ -211,7 +253,35 @@ public class ClientApp extends Application {
     stage.setOnCloseRequest(ev -> shutdown());
     stage.show();
 
-    engine.start();
+    // Run blocking UDP discovery, multicast join, and TLS connect off the JavaFX Application Thread
+    Thread.ofVirtual().name("aegis-client-bootstrap").start(this::bootstrapConnection);
+  }
+
+  private void bootstrapConnection() {
+    ClientConfig activeCfg = cfg;
+    if (activeCfg.autoDiscover()) {
+      activeCfg = discover(activeCfg);
+      if (closed.get()) return;
+      cfg = activeCfg;
+      ClientConfig resolved = activeCfg;
+      Platform.runLater(() -> {
+        statusBadge.setText("ĐANG KẾT NỐI...");
+        locationLabel.setText("Thiết bị: " + formatLocation() + " → " + resolved.host() + ":" + resolved.port());
+      });
+    }
+    if (closed.get()) return;
+    final ClientConfig finalCfg = activeCfg;
+    AlertClientEngine eng = new AlertClientEngine(finalCfg, inbox,
+        (host, port) -> TlsSupport.clientContext(finalCfg.truststore(), finalCfg.truststorePassword())
+            .getSocketFactory().createSocket(host, port),
+        Thread::sleep, Clock.systemUTC(), new Random(), new EngineListener());
+    engine = eng;
+    startMulticastWakeup(finalCfg);
+    if (closed.get()) {
+      eng.close();
+      return;
+    }
+    eng.start();
   }
 
   private VBox buildHeroCard() {
@@ -321,9 +391,10 @@ public class ClientApp extends Application {
   }
 
   private void triggerUserAck(AlertRow row) {
-    if (row.userAcked.get()) return;
+    AlertClientEngine eng = engine;
+    if (row.userAcked.get() || eng == null) return;
     heroAckBtn.setDisable(true);
-    engine.ackUserAsync(row.alertId.get(), cfg.userId()).thenAccept(ok -> Platform.runLater(() -> {
+    eng.ackUserAsync(row.alertId.get(), cfg.userId()).thenAccept(ok -> Platform.runLater(() -> {
       if (Boolean.TRUE.equals(ok)) {
         row.userAcked.set(true);
         closePopup(row.alertId.get());
@@ -334,6 +405,11 @@ public class ClientApp extends Application {
   }
 
   private void openSosDialog() {
+    AlertClientEngine eng = engine;
+    if (eng == null) {
+      sosStatusLabel.setText("Chưa kết nối tới máy chủ.");
+      return;
+    }
     Dialog<String> dlg = new Dialog<>();
     dlg.setTitle("Báo sự cố khẩn cấp (DEVICE_SOS)");
     dlg.setHeaderText("Gửi tín hiệu SOS từ " + formatLocation() + " tới Phòng trực An ninh (SIMULATION)");
@@ -359,7 +435,7 @@ public class ClientApp extends Application {
 
     dlg.showAndWait().ifPresent(note -> {
       sosStatusLabel.setText("Đang gửi SOS...");
-      engine.sendSos(note).thenAccept(res -> Platform.runLater(() -> {
+      eng.sendSos(note).thenAccept(res -> Platform.runLater(() -> {
         if (res.path("ok").asBoolean(false)) {
           sosStatusLabel.setText("✓ Đã gửi SOS tới Phòng trực (id: " + res.path("sosId").asText() + ")");
         } else {
@@ -370,17 +446,73 @@ public class ClientApp extends Application {
   }
 
   private String formatLocation() {
-    if (engine != null && engine.floorNumber() > 0) {
-      String lbl = engine.zoneLabel().isBlank() ? engine.zoneCode() : engine.zoneCode() + " · " + engine.zoneLabel();
-      return cfg.deviceId() + " (Tầng " + engine.floorNumber() + " · " + lbl + ")";
+    AlertClientEngine eng = engine;
+    if (eng != null && eng.floorNumber() > 0) {
+      String lbl = eng.zoneLabel().isBlank() ? eng.zoneCode() : eng.zoneCode() + " · " + eng.zoneLabel();
+      return cfg.deviceId() + " (Tầng " + eng.floorNumber() + " · " + lbl + ")";
     }
     return cfg.deviceId();
   }
 
+  private void showAlertPopup(AlertRow row) {
+    AlertRecord alert = row.record;
+    boolean allClear = "ALL_CLEAR".equalsIgnoreCase(alert.category());
+    Alert.AlertType wantedType = allClear ? Alert.AlertType.INFORMATION : Alert.AlertType.WARNING;
+    String title = allClear ? "SIMULATION — Đã an toàn (All-Clear)" : "SIMULATION — Cảnh báo khẩn cấp";
+    String header = (allClear ? "✓ ĐÃ AN TOÀN — " : "⚠ " + alert.priority() + " — ") + alert.title();
+    String body = (alert.instruction() == null ? "" : alert.instruction() + "\n\n")
+        + "Alert: " + alert.alertId() + " rev " + alert.revision()
+        + " | Mức độ: " + alert.priority() + " | Loại: " + alert.category()
+        + "\nHết hạn: " + (alert.expiresAt() == null ? "—" : alert.expiresAt())
+        + "\n\nSIMULATION / TRAINING — Bấm Xác nhận để ghi nhận ACK_USER về máy chủ.";
+
+    if (activePopup != null && activePopup.isShowing() && activePopup.getAlertType() == wantedType) {
+      // Reuse the single open non-modal popup in place instead of stacking multiple windows
+      activePopupRow = row;
+      activePopup.setTitle(title);
+      activePopup.setHeaderText(header);
+      activePopup.setContentText(body);
+      return;
+    }
+    closeActivePopupInternal();
+    Alert popup = new Alert(wantedType, body, ACKNOWLEDGE, LATER);
+    popup.initModality(Modality.NONE);
+    popup.setTitle(title);
+    popup.setHeaderText(header);
+    activePopup = popup;
+    activePopupRow = row;
+    popup.setOnHidden(ev -> {
+      if (activePopup == popup) {
+        AlertRow target = activePopupRow;
+        ButtonType choice = popup.getResult();
+        activePopup = null;
+        activePopupRow = null;
+        if (target != null) popupTracker.onClosedOrCancelled(target.alertId.get());
+        if (!closingPopupProgrammatically && choice == ACKNOWLEDGE && target != null) {
+          triggerUserAck(target);
+        }
+      }
+    });
+    popup.show();
+  }
+
   private void closePopup(String alertId) {
-    Alert popup = openPopups.remove(alertId);
-    if (popup != null && popup.isShowing()) {
-      popup.close();
+    if (!popupTracker.onClosedOrCancelled(alertId)) return;
+    closeActivePopupInternal();
+  }
+
+  private void closeActivePopupInternal() {
+    Alert popup = activePopup;
+    if (popup == null) return;
+    activePopup = null;
+    activePopupRow = null;
+    if (popup.isShowing()) {
+      closingPopupProgrammatically = true;
+      try {
+        popup.close();
+      } finally {
+        closingPopupProgrammatically = false;
+      }
     }
   }
 
@@ -388,12 +520,12 @@ public class ClientApp extends Application {
   public void stop() { shutdown(); }
 
   private void shutdown() {
-    for (Alert a : openPopups.values()) {
-      try { Platform.runLater(a::close); } catch (Throwable ignored) {}
-    }
-    openPopups.clear();
-    if (hintSubscriber != null) hintSubscriber.close();
-    if (engine != null) engine.close();
+    closed.set(true);
+    try { Platform.runLater(this::closeActivePopupInternal); } catch (Throwable ignored) {}
+    MulticastHintSubscriber sub = hintSubscriber;
+    if (sub != null) sub.close();
+    AlertClientEngine eng = engine;
+    if (eng != null) eng.close();
     if (inbox != null) inbox.close();
   }
 
@@ -411,28 +543,57 @@ public class ClientApp extends Application {
     }
   }
 
-  private void startMulticastWakeup() {
-    if (!cfg.multicastEnabled()) {
-      channelLabel.setText("Fast channel: multicast tắt — cảnh báo đến qua TLS push" + discoveryNote);
+  private void startMulticastWakeup(ClientConfig activeCfg) {
+    if (!activeCfg.multicastEnabled()) {
+      Platform.runLater(() -> channelLabel.setText(
+          "Fast channel: multicast tắt — cảnh báo đến qua TLS push" + discoveryNote));
       return;
     }
-    String where = cfg.multicastGroup() + ":" + cfg.multicastPort();
-    wakeup = new MulticastWakeup(inbox::knownRevisions, () -> engine.requestSync(),
-        hint -> Platform.runLater(() -> channelLabel.setText("Fast channel: multicast " + where
-            + " — signed hints " + wakeup.hintsReceived() + " (giả bị chặn " + wakeup.hintsRejected()
-            + "), SYNC đánh thức " + wakeup.syncsTriggered()
-            + " — cuối " + hint.alertId() + " rev " + hint.revision() + " lúc "
-            + LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss")) + discoveryNote)),
-        () -> engine.hintPublicKey(), System::currentTimeMillis);
+    String where = activeCfg.multicastGroup() + ":" + activeCfg.multicastPort();
+    MulticastWakeup w = new MulticastWakeup(
+        inbox::knownRevisions,
+        () -> {
+          AlertClientEngine e = engine;
+          return e != null && e.requestSync();
+        },
+        hint -> Platform.runLater(() -> {
+          MulticastWakeup cur = wakeup;
+          long recv = cur == null ? 0 : cur.hintsReceived();
+          long rej = cur == null ? 0 : cur.hintsRejected();
+          long syncs = cur == null ? 0 : cur.syncsTriggered();
+          long skipped = cur == null ? 0 : cur.hintsIgnoredOutOfScope();
+          String scopeNote = skipped > 0 ? ", khác tầng bỏ qua " + skipped : "";
+          channelLabel.setText("Fast channel: multicast " + where
+              + " — signed hints " + recv + " (giả bị chặn " + rej + scopeNote
+              + "), SYNC đánh thức " + syncs
+              + " — cuối " + hint.alertId() + " rev " + hint.revision() + " lúc "
+              + LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss")) + discoveryNote);
+        }),
+        () -> {
+          AlertClientEngine e = engine;
+          return e == null ? null : e.hintPublicKey();
+        },
+        System::currentTimeMillis,
+        () -> {
+          AlertClientEngine e = engine;
+          return (e != null && e.floorNumber() > 0) ? e.floorNumber() : null;
+        },
+        () -> {
+          AlertClientEngine e = engine;
+          return (e != null && !e.zoneCode().isBlank()) ? e.zoneCode() : null;
+        });
+    wakeup = w;
     try {
-      String nif = cfg.multicastInterface() != null ? cfg.multicastInterface()
-          : MulticastSupport.interfaceToward(cfg.host());
-      hintSubscriber = new MulticastHintSubscriber(new MulticastConfig(cfg.multicastGroup(),
-          cfg.multicastPort(), 1, nif, true), wakeup);
-      channelLabel.setText("Fast channel: multicast " + where + " đã tham gia — chờ hint ký Ed25519" + discoveryNote);
+      String nif = activeCfg.multicastInterface() != null ? activeCfg.multicastInterface()
+          : MulticastSupport.interfaceToward(activeCfg.host());
+      hintSubscriber = new MulticastHintSubscriber(new MulticastConfig(activeCfg.multicastGroup(),
+          activeCfg.multicastPort(), 1, nif, true), w);
+      Platform.runLater(() -> channelLabel.setText(
+          "Fast channel: multicast " + where + " đã tham gia — chờ hint ký Ed25519" + discoveryNote));
     } catch (Exception e) {
-      channelLabel.setText("Fast channel: multicast không khả dụng (" + e.getMessage()
-          + ") — TLS push vẫn bảo đảm giao" + discoveryNote);
+      Platform.runLater(() -> channelLabel.setText(
+          "Fast channel: multicast không khả dụng (" + e.getMessage()
+              + ") — TLS push vẫn bảo đảm giao" + discoveryNote));
     }
   }
 
@@ -503,7 +664,12 @@ public class ClientApp extends Application {
         statusBadge.setStyle("-fx-background-color:" + bg
             + ";-fx-text-fill:white;-fx-font-weight:bold;-fx-padding:4 10;-fx-background-radius:6;");
         locationLabel.setText("Thiết bị: " + formatLocation() + " → " + cfg.host() + ":" + cfg.port());
-        if (newState == AlertClientEngine.State.ONLINE) reloadFromInbox();
+        if (newState == AlertClientEngine.State.ONLINE) {
+          errorLabel.setText("");
+          errorLabel.setVisible(false);
+          errorLabel.setManaged(false);
+          reloadFromInbox();
+        }
       });
     }
 
@@ -519,23 +685,10 @@ public class ClientApp extends Application {
         if (soundBox.isSelected()) {
           try { Toolkit.getDefaultToolkit().beep(); } catch (Throwable ignored) { }
         }
-        closePopup(alert.alertId());
-        boolean allClear = "ALL_CLEAR".equalsIgnoreCase(alert.category());
-        Alert popup = new Alert(allClear ? Alert.AlertType.INFORMATION : Alert.AlertType.WARNING,
-            (alert.instruction() == null ? "" : alert.instruction() + "\n\n")
-                + "Alert: " + alert.alertId() + " rev " + alert.revision()
-                + " | Mức độ: " + alert.priority() + " | Loại: " + alert.category()
-                + "\nHết hạn: " + (alert.expiresAt() == null ? "—" : alert.expiresAt())
-                + "\n\nSIMULATION / TRAINING — Bấm Xác nhận để ghi nhận ACK_USER về máy chủ.",
-            ACKNOWLEDGE, LATER);
-        popup.setTitle(allClear ? "SIMULATION — Đã an toàn (All-Clear)" : "SIMULATION — Cảnh báo khẩn cấp");
-        popup.setHeaderText((allClear ? "✓ ĐÃ AN TOÀN — " : "⚠ " + alert.priority() + " — ") + alert.title());
-        openPopups.put(alert.alertId(), popup);
-        popup.resultProperty().addListener((obs, was, choice) -> {
-          openPopups.remove(alert.alertId(), popup);
-          if (choice == ACKNOWLEDGE) triggerUserAck(row);
-        });
-        popup.show();
+        PopupDecision decision = popupTracker.onIncoming(alert.alertId(), alert.revision());
+        if (decision != PopupDecision.SKIP_DUPLICATE) {
+          showAlertPopup(row);
+        }
       });
     }
 
@@ -550,8 +703,13 @@ public class ClientApp extends Application {
 
     @Override
     public void onError(String context, Throwable error) {
-      Platform.runLater(() -> channelLabel.setText("Lỗi (" + context + "): "
-          + (error == null || error.getMessage() == null ? "" : error.getMessage())));
+      Platform.runLater(() -> {
+        // Keep multicast Ed25519 channelLabel intact; report transient network errors on errorLabel.
+        errorLabel.setText("Lỗi mạng (" + context + "): "
+            + (error == null || error.getMessage() == null ? "" : error.getMessage()));
+        errorLabel.setVisible(true);
+        errorLabel.setManaged(true);
+      });
     }
   }
 

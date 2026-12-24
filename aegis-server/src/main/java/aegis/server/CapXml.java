@@ -3,6 +3,7 @@ package aegis.server;
 import aegis.persistence.Alert;
 import aegis.persistence.AlertRevision;
 import aegis.persistence.AlertState;
+import aegis.protocol.Priority;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
@@ -87,6 +88,27 @@ public final class CapXml {
     return CAP_TIME.format(t.truncatedTo(ChronoUnit.SECONDS));
   }
 
+  public static String defaultUrgency(String category, Priority priority) {
+    if ("ALL_CLEAR".equals(category)) return "Past";
+    if (priority == null) return "Immediate";
+    return switch (priority) {
+      case CRITICAL, EMERGENCY -> "Immediate";
+      case WARNING -> "Expected";
+      case INFO -> "Future";
+    };
+  }
+
+  public static String defaultSeverity(String category, Priority priority) {
+    if ("ALL_CLEAR".equals(category)) return "Minor";
+    if (priority == null) return "Severe";
+    return switch (priority) {
+      case CRITICAL -> "Extreme";
+      case EMERGENCY -> "Severe";
+      case WARNING -> "Moderate";
+      case INFO -> "Minor";
+    };
+  }
+
   /**
    * One CAP alert for the CURRENT revision. {@code previous} (oldest first, may be empty) builds
    * the CAP {@code <references>} chain required for Update/Cancel messages.
@@ -124,8 +146,8 @@ public final class CapXml {
     text(d, info, "event", a.category());
     String responseType = RESPONSE_TYPE.get(a.category());
     if (responseType != null) text(d, info, "responseType", responseType);
-    text(d, info, "urgency", pick(meta, "urgency", URGENCY, "Immediate"));
-    text(d, info, "severity", pick(meta, "severity", SEVERITY, "Severe"));
+    text(d, info, "urgency", pick(meta, "urgency", URGENCY, defaultUrgency(a.category(), a.priority())));
+    text(d, info, "severity", pick(meta, "severity", SEVERITY, defaultSeverity(a.category(), a.priority())));
     text(d, info, "certainty", pick(meta, "certainty", CERTAINTY, "Observed"));
     if (a.expiresAt() != null) text(d, info, "expires", time(a.expiresAt()));
     text(d, info, "senderName", "AEGIS-EBS " + a.buildingId());

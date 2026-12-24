@@ -16,7 +16,8 @@ void hwLedsBegin() {
 
 void hwLedsConfirm() { confirmUntil = millis() + 1000; }
 
-void hwLedsUpdate(NetState net, int alertRank, bool acked, int sosMode, int holdState) {
+void hwLedsUpdate(NetState net, int alertRank, bool acked, int sosMode, int holdState,
+                  bool allClear) {
   uint32_t t = millis();
   auto blink = [&](uint32_t periodMs) { return (t / periodMs) % 2 == 0; };
 
@@ -26,6 +27,11 @@ void hwLedsUpdate(NetState net, int alertRank, bool acked, int sosMode, int hold
   if ((int32_t)(confirmUntil - t) > 0) { set(false, false, true); return; }
 
   if (alertRank > 0) {
+    if (allClear) {
+      // ALL_CLEAR: LED xanh lá sáng báo an toàn, không bật LED vàng/đỏ cảnh báo.
+      set(false, false, true);
+      return;
+    }
     bool red = alertRank >= 3;
     if (acked) { set(red, !red, false); return; }
     uint32_t period = alertRank >= 4 ? 120 : alertRank == 3 ? 200 : alertRank == 2 ? 400 : 800;

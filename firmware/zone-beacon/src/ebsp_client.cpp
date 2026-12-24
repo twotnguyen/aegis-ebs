@@ -58,7 +58,16 @@ LinkResult EbspClient::connect(const String& host, uint16_t port) {
     close();
     return LinkResult::NetError;
   }
-  captureHeartbeat(env["payload"]);
+  JsonVariantConst helloPayload = env["payload"];
+  captureHeartbeat(helloPayload);
+  // Sync system UTC directly from the pinned TLS server's SERVER_HELLO.serverTime so offline
+  // LAN deployments (without Internet NTP) still get exact second-level UTC for Ed25519 hints.
+  const char* serverTime = helloPayload["serverTime"] | "";
+  if (serverTime[0] != '\0') {
+    if (!clockSyncFromIsoUtc(serverTime)) {
+      Serial.printf("[clock] ignoring invalid SERVER_HELLO.serverTime '%s'\n", serverTime);
+    }
+  }
 
   JsonDocument auth;
   auth["deviceCode"] = AEGIS_DEVICE_CODE;
@@ -87,10 +96,15 @@ LinkResult EbspClient::connect(const String& host, uint16_t port) {
   hasHintKey_ = hintDecodeKey(p["hintPublicKey"] | "", hintKey_);
   if (!hasHintKey_) Serial.println("[mcast] no usable hintPublicKey, multicast hints ignored");
   deviceId_ = (const char*)(p["deviceId"] | AEGIS_DEVICE_CODE);
+  deviceCode_ = (const char*)(p["deviceCode"] | AEGIS_DEVICE_CODE);
+  floorNumber_ = p["floorNumber"] | 0;
+  zoneCode_ = (const char*)(p["zoneCode"] | "");
+  zoneLabel_ = (const char*)(p["zoneLabel"] | "");
   online_ = true;
   lastFrameAt_ = lastSentHb_ = millis();
-  Serial.printf("[ebsp] ONLINE as %s (uuid %s), heartbeat %lu ms\n", AEGIS_DEVICE_CODE,
-                deviceId_.c_str(), (unsigned long)heartbeatMs_);
+  Serial.printf("[ebsp] ONLINE as %s (uuid %s, floor %d, zone %s \"%s\"), heartbeat %lu ms\n",
+                deviceCode_.c_str(), deviceId_.c_str(), floorNumber_, zoneCode_.c_str(),
+                zoneLabel_.c_str(), (unsigned long)heartbeatMs_);
   for (int k = 0; k < MAX_PENDING; k++) pendingMsg_[k] = "";
   requestSync();  // authoritative state on first connect and on every reconnect
   resendPending();

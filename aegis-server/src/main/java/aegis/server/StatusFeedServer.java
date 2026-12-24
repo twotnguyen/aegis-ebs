@@ -35,19 +35,27 @@ public final class StatusFeedServer {
   private static final String WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
   /** Subscriber cap (S-05): bounds memory/threads of the unauthenticated read plane. */
   static final int MAX_SUBSCRIBERS = 64;
+  static final int DEFAULT_HANDSHAKE_TIMEOUT_MS = 10_000;
 
   private final int port;
   private final StatusFeedService feed;
   private final Executor executor;
   private final boolean lan;
+  private final int handshakeTimeoutMs;
   private volatile ServerSocket serverSocket;
   private volatile boolean running = false;
 
   public StatusFeedServer(int port, boolean lan, StatusFeedService feed, Executor executor) {
+    this(port, lan, feed, executor, DEFAULT_HANDSHAKE_TIMEOUT_MS);
+  }
+
+  StatusFeedServer(int port, boolean lan, StatusFeedService feed, Executor executor,
+                   int handshakeTimeoutMs) {
     this.port = port;
     this.lan = lan;
     this.feed = feed;
     this.executor = executor;
+    this.handshakeTimeoutMs = Math.max(50, handshakeTimeoutMs);
   }
 
   public void start() throws IOException {
@@ -69,8 +77,17 @@ public final class StatusFeedServer {
         Socket socket = serverSocket.accept();
         executor.execute(() -> handle(socket));
       } catch (IOException e) {
-        if (running) LOG.warn("status accept failed: {}", e.toString());
-        return;
+        ServerSocket ss = serverSocket;
+        if (!running || ss == null || ss.isClosed()) {
+          return;
+        }
+        LOG.warn("status accept failed (continuing): {}", e.toString());
+        try {
+          Thread.sleep(50);
+        } catch (InterruptedException ie) {
+          Thread.currentThread().interrupt();
+          return;
+        }
       }
     }
   }
@@ -79,6 +96,7 @@ public final class StatusFeedServer {
     WsConnection conn = null;
     try {
       socket.setTcpNoDelay(true);
+      socket.setSoTimeout(handshakeTimeoutMs);
       BufferedReader reader = new BufferedReader(
           new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
       String requestLine = reader.readLine();
@@ -119,6 +137,7 @@ public final class StatusFeedServer {
           + "Sec-WebSocket-Accept: " + accept + "\r\n\r\n";
       out.write(response.getBytes(StandardCharsets.UTF_8));
       out.flush();
+      socket.setSoTimeout(0);
 
       conn = new WsConnection(socket);
       feed.subscribe(conn); // sends STATUS_SNAPSHOT immediately

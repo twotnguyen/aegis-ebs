@@ -120,4 +120,34 @@ class SessionRegistryTest {
       s.close();
     }
   }
+
+  @Test
+  void closeUserDisconnectsAllOpenSessionsForTargetUserOnly() throws Exception {
+    SessionRegistry registry = new SessionRegistry();
+    MutableClock clock = new MutableClock();
+    try (TestSupport.SocketPair p1 = TestSupport.socketPair();
+         TestSupport.SocketPair p2 = TestSupport.socketPair();
+         TestSupport.SocketPair p3 = TestSupport.socketPair()) {
+      var exec = Executors.newVirtualThreadPerTaskExecutor();
+      ClientSession op1 = new ClientSession(Json.uuid(), p1.sessionSide(), new FrameCodecImpl(),
+          256, clock, exec, registry::unregister, x -> x.close());
+      ClientSession op2 = new ClientSession(Json.uuid(), p2.sessionSide(), new FrameCodecImpl(),
+          256, clock, exec, registry::unregister, x -> x.close());
+      ClientSession other = new ClientSession(Json.uuid(), p3.sessionSide(), new FrameCodecImpl(),
+          256, clock, exec, registry::unregister, x -> x.close());
+      registry.register(op1);
+      registry.register(op2);
+      registry.register(other);
+      op1.bindOperator("user-lock", Role.SECURITY_OPERATOR, Grants.none());
+      op2.bindOperator("user-lock", Role.SECURITY_OPERATOR, Grants.none());
+      other.bindOperator("user-keep", Role.SYSTEM_ADMIN, Grants.none());
+
+      int closed = registry.closeUser("user-lock");
+      assertEquals(2, closed);
+      assertTrue(op1.isClosed());
+      assertTrue(op2.isClosed());
+      assertFalse(other.isClosed());
+      other.close();
+    }
+  }
 }

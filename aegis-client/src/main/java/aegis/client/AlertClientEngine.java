@@ -58,6 +58,29 @@ public final class AlertClientEngine implements AutoCloseable {
 
   public enum State { NEW, CONNECTING, ONLINE, RECONNECTING, STOPPED, FAILED }
 
+  /** Parsed floor/zone fallback from a standard device code (e.g. DEV-A-F05-B-01 -> 5, F05-B). */
+  public record DeviceScope(int floorNumber, String zoneCode) {}
+
+  private static final java.util.regex.Pattern DEVICE_CODE_SCOPE_RE =
+      java.util.regex.Pattern.compile("(?:^|[-_])F(\\d{1,3})-([A-Za-z0-9]+)(?:[-_]|$)",
+          java.util.regex.Pattern.CASE_INSENSITIVE);
+
+  /** Infer (floorNumber, zoneCode) from a device code when an older server omits them in AUTH_RESULT. */
+  public static DeviceScope parseScopeFromDeviceCode(String deviceCode) {
+    if (deviceCode == null || deviceCode.isBlank()) return new DeviceScope(0, "");
+    java.util.regex.Matcher m = DEVICE_CODE_SCOPE_RE.matcher(deviceCode.trim());
+    if (!m.find()) return new DeviceScope(0, "");
+    try {
+      int floor = Integer.parseInt(m.group(1));
+      if (floor < 1 || floor > 1000) return new DeviceScope(0, "");
+      String zoneLetter = m.group(2).toUpperCase(java.util.Locale.ROOT);
+      String zone = String.format("F%02d-%s", floor, zoneLetter);
+      return new DeviceScope(floor, zone);
+    } catch (NumberFormatException ignored) {
+      return new DeviceScope(0, "");
+    }
+  }
+
   /** Transport injection: TLS in production, plain loopback in logic tests. */
   public interface ConnectionFactory { Socket connect(String host, int port) throws IOException; }
 
@@ -243,6 +266,19 @@ public final class AlertClientEngine implements AutoCloseable {
     }
   }
 
+  /** Non-blocking SYNC_REQUEST for UI threads (runs socket write on a virtual thread). */
+  public CompletableFuture<Boolean> requestSyncAsync() {
+    CompletableFuture<Boolean> fut = new CompletableFuture<>();
+    Thread.ofVirtual().name("aegis-client-sync").start(() -> {
+      try {
+        fut.complete(requestSync());
+      } catch (Throwable t) {
+        fut.complete(false);
+      }
+    });
+    return fut;
+  }
+
   // ---- controller loop ----
 
   private void runLoop() {
@@ -327,8 +363,18 @@ public final class AlertClientEngine implements AutoCloseable {
     }
     authenticatedDeviceId = result.payload().hasNonNull("deviceId")
         ? result.payload().get("deviceId").asText() : cfg.deviceId();
-    floorNumber = result.payload().path("floorNumber").asInt(0);
-    zoneCode = result.payload().path("zoneCode").asText("");
+    String deviceCode = result.payload().path("deviceCode").asText(cfg.deviceId());
+    int authFloor = result.payload().path("floorNumber").asInt(0);
+    String authZone = result.payload().path("zoneCode").asText("");
+    DeviceScope fallback = parseScopeFromDeviceCode(deviceCode);
+    floorNumber = authFloor > 0 ? authFloor : fallback.floorNumber();
+    if (!authZone.isBlank()) {
+      zoneCode = authZone;
+    } else if (authFloor <= 0 || authFloor == fallback.floorNumber()) {
+      zoneCode = fallback.zoneCode();
+    } else {
+      zoneCode = "";
+    }
     zoneLabel = result.payload().path("zoneLabel").asText(zoneCode);
     captureHintKey(result.payload());
   }

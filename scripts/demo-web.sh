@@ -126,7 +126,7 @@ CP="$JREPO/aegis-server/target/classes"
 for module in persistence core protocol network-lab; do
   CP="$CP$CP_SEP$JREPO/aegis-$module/target/classes"
 done
-CP="$CP$CP_SEP$(tr -d '\n' < "$REPO/aegis-server/cp.txt")"
+CP="$CP$CP_SEP$(tr -d '\r\n' < "$REPO/aegis-server/cp.txt")"
 
 # ---- 2. database + TLS identity --------------------------------------------
 if [ ! -f aegis.db ]; then

@@ -1,0 +1,443 @@
+// ---------------------------------------------------------------------------
+// Aegis EBS — pure dashboard logic helpers (headless / node --test safe).
+//
+// Exports:
+//  - ZONE_LABELS / zoneLabelFor / parseZoneCode (40 real office room names)
+//  - alertCoversZone / alertVisualKind / isAlertPending / resolveZoneVisualState
+//  - alertScopeLabel
+//  - createAdminSessionClient / classifyBridgeError (single-flight login + 401 retry)
+//  - buildAdminGrantPayload
+//  - shouldPollRollCall / classifyRollCallStatus
+// ---------------------------------------------------------------------------
+
+import { SEVERITIES, deriveSeverity } from './data.js';
+
+const ZONE_CODE_RE = /^F(\d{1,2})-([A-D])$/i;
+const SINGLE_ZONE_RE = /^([A-D])$/i;
+
+/** 40 real office room labels matching ServerStore.officeZoneLabel() verbatim. */
+export const ZONE_LABELS = Object.freeze({
+  'F01-A': 'Sảnh lễ tân & Cửa chính',
+  'F01-B': 'Phòng trực An ninh',
+  'F01-C': 'Phòng Kỹ thuật điện & UPS',
+  'F01-D': 'Khu thang máy & Hầm xe',
+  'F02-A': 'Khu Dịch vụ khách hàng',
+  'F02-B': 'Phòng Hành chính & Pháp lý',
+  'F02-C': 'Phòng họp lớn 2C',
+  'F02-D': 'Khu tiếp khách & Thang bộ B',
+  'F03-A': 'Phòng Kế toán & Tài chính',
+  'F03-B': 'Phòng Nhân sự (HR)',
+  'F03-C': 'Phòng lưu trữ hồ sơ',
+  'F03-D': 'Khu Pantry tầng 3',
+  'F04-A': 'Phòng Marketing & Truyền thông',
+  'F04-B': 'Phòng Thiết kế sáng tạo',
+  'F04-C': 'Studio & Phòng họp 4C',
+  'F04-D': 'Khu nghỉ giải lao tầng 4',
+  'F05-A': 'Phòng Kỹ thuật & Hành lang A',
+  'F05-B': 'Văn phòng Kinh doanh',
+  'F05-C': 'Phòng họp 5C',
+  'F05-D': 'Khu Pantry & Thang bộ B',
+  'F06-A': 'Phòng Phát triển Phần mềm A',
+  'F06-B': 'Phòng Kiểm thử (QA/QC)',
+  'F06-C': 'Phòng Lab Thiết bị IoT',
+  'F06-D': 'Khu sinh hoạt chung tầng 6',
+  'F07-A': 'Phòng Vận hành Hệ thống (IT Ops)',
+  'F07-B': 'Phòng An ninh mạng (SOC)',
+  'F07-C': 'Phòng họp kỹ thuật 7C',
+  'F07-D': 'Khu hành lang & Thang bộ B',
+  'F08-A': 'Khối Nghiên cứu & Phát triển (R&D)',
+  'F08-B': 'Phòng Phân tích Dữ liệu',
+  'F08-C': 'Phòng Đào tạo nội bộ',
+  'F08-D': 'Khu Pantry tầng 8',
+  'F09-A': 'Hội trường lớn tầng 9',
+  'F09-B': 'Phòng Hội thảo & Tiếp đón',
+  'F09-C': 'Phòng Điều khiển Âm thanh',
+  'F09-D': 'Sảnh chờ & Lối thoát hiểm B',
+  'F10-A': 'Văn phòng Ban Giám đốc',
+  'F10-B': 'Phòng họp Hội đồng',
+  'F10-C': 'Trung tâm Dữ liệu (Server Room)',
+  'F10-D': 'Lối lên sân thượng & Kỹ thuật',
+});
+
+export function parseZoneCode(zoneCode) {
+  if (typeof zoneCode !== 'string') return null;
+  const m = ZONE_CODE_RE.exec(zoneCode.trim());
+  if (!m) return null;
+  return { floorNumber: Number(m[1]), zoneLetter: m[2].toUpperCase() };
+}
+
+export function zoneLabelFor(zoneCode, explicitLabel) {
+  if (typeof explicitLabel === 'string' && explicitLabel.trim()) return explicitLabel.trim();
+  if (typeof zoneCode !== 'string') return '';
+  return ZONE_LABELS[zoneCode.trim().toUpperCase()] ?? '';
+}
+
+// --- V-P0-3: alert scope + 3D zone visual state resolution -------------------
+
+const ALERT_KIND_RANK = { all_clear: 0, info: 1, warning: 2, critical: 3 };
+
+function normalizeScopeZone(rawZone, scopeFloor) {
+  const s = typeof rawZone === 'string' ? rawZone.trim().toUpperCase() : '';
+  if (!s || s === 'ALL') return '';
+  if (ZONE_CODE_RE.test(s)) return s;
+  if (SINGLE_ZONE_RE.test(s) && Number.isFinite(scopeFloor) && scopeFloor > 0) {
+    return `F${String(scopeFloor).padStart(2, '0')}-${s}`;
+  }
+  return s;
+}
+
+/**
+ * Returns true if `alert` covers `zone`.
+ * Scope rules (with safe fallback for legacy/mock alerts):
+ *   scopeFloor = alert.scopeFloorNumber ?? alert.floorNumber
+ *   scopeZone  = alert.scopeZoneCode ?? alert.zoneCode
+ *   covers iff scopeFloor === 0, or (scopeFloor === zone.floorNumber && !scopeZone),
+ *   or scopeZone === zone.zoneCode.
+ */
+export function alertCoversZone(alert, zone) {
+  if (!alert || !zone) return false;
+  const zCode = typeof zone.zoneCode === 'string' ? zone.zoneCode.trim().toUpperCase() : '';
+  const parsed = parseZoneCode(zCode);
+  const zFloor = Number.isFinite(zone.floorNumber) ? zone.floorNumber : (parsed?.floorNumber ?? null);
+
+  const rawFloor = alert.scopeFloorNumber ?? alert.floorNumber;
+  const scopeFloor = typeof rawFloor === 'number' && Number.isFinite(rawFloor) ? rawFloor : null;
+  const rawZone = alert.scopeZoneCode ?? alert.zoneCode;
+  const scopeZone = normalizeScopeZone(rawZone, scopeFloor);
+
+  if (scopeZone && zCode && scopeZone === zCode) return true;
+  if (scopeFloor === 0 && !scopeZone) return true;
+  if (scopeFloor !== null && scopeFloor > 0 && !scopeZone && zFloor !== null && scopeFloor === zFloor) {
+    return true;
+  }
+  return false;
+}
+
+/** Visual tier for an active alert: 'all_clear' | 'critical' | 'warning' | 'info'. */
+export function alertVisualKind(alert) {
+  if (!alert) return 'info';
+  const cat = String(alert.category ?? '').trim().toUpperCase();
+  if (cat === 'ALL_CLEAR') return 'all_clear';
+  const prio = String(alert.priority ?? '').trim().toUpperCase();
+  if (prio === 'CRITICAL' || prio === 'EMERGENCY') return 'critical';
+  if (prio === 'WARNING') return 'warning';
+  if (prio === 'INFO') return 'info';
+  // Legacy / mock fallback when priority is absent
+  const sev = String(alert.severity ?? '').trim().toLowerCase();
+  if (sev === 'critical') return 'critical';
+  if (sev === 'warning') return 'warning';
+  if (sev === 'info') return 'info';
+  return 'warning';
+}
+
+/**
+ * True when an alert has NOT yet finished human confirmation (or still has failures).
+ * ALL_CLEAR is always calm (never pending alarm).
+ * Legacy/mock alerts lacking targeted/userAcknowledged counts are treated as pending.
+ */
+export function isAlertPending(alert) {
+  if (!alert) return false;
+  if (alertVisualKind(alert) === 'all_clear') return false;
+  const hasTargeted = typeof alert.targeted === 'number' && Number.isFinite(alert.targeted);
+  const hasUserAck = typeof alert.userAcknowledged === 'number' && Number.isFinite(alert.userAcknowledged);
+  if (!hasTargeted || !hasUserAck) return true;
+  const targeted = alert.targeted;
+  const userAck = alert.userAcknowledged;
+  const failed = typeof alert.failed === 'number' && Number.isFinite(alert.failed) ? alert.failed : 0;
+  if (targeted <= 0) return true;
+  return userAck < targeted || failed > 0;
+}
+
+/**
+ * Combine base status/1 zone counters with activeAlerts[] to determine the 3D
+ * visual severity, strobe/pulse/beacon flags, and covering alert metadata.
+ */
+export function resolveZoneVisualState(zone, activeAlerts) {
+  const z = zone || {};
+  const baseSeverity = SEVERITIES.includes(z.severity) ? z.severity : deriveSeverity(z);
+  const list = Array.isArray(activeAlerts) ? activeAlerts : [];
+  const coveringAlerts = list.filter((a) => alertCoversZone(a, z));
+
+  const allClearAlerts = [];
+  const pendingAlerts = [];
+  const confirmedAlerts = [];
+  for (const a of coveringAlerts) {
+    const kind = alertVisualKind(a);
+    if (kind === 'all_clear') allClearAlerts.push(a);
+    else if (isAlertPending(a)) pendingAlerts.push(a);
+    else confirmedAlerts.push(a);
+  }
+
+  let primaryPending = null;
+  let pendingRank = 0;
+  for (const a of pendingAlerts) {
+    const r = ALERT_KIND_RANK[alertVisualKind(a)] ?? 1;
+    if (r > pendingRank) {
+      pendingRank = r;
+      primaryPending = a;
+    }
+  }
+  const pendingKind = primaryPending ? alertVisualKind(primaryPending) : null;
+
+  let severity = baseSeverity;
+  let pulse = baseSeverity === 'critical';
+  let strobe = baseSeverity === 'critical';
+  let beacon = baseSeverity === 'warning' || baseSeverity === 'critical';
+  let beaconSeverity = baseSeverity;
+  let allClear = false;
+
+  if (pendingKind === 'critical') {
+    severity = 'critical';
+    pulse = true;
+    strobe = true;
+    beacon = true;
+    beaconSeverity = 'critical';
+  } else if (pendingKind === 'warning') {
+    if (baseSeverity === 'critical') {
+      severity = 'critical';
+      pulse = true;
+      strobe = true;
+      beacon = true;
+      beaconSeverity = 'critical';
+    } else {
+      severity = 'warning';
+      pulse = false;
+      strobe = false;
+      beacon = true;
+      beaconSeverity = 'warning';
+    }
+  } else if (pendingKind === 'info') {
+    if (baseSeverity === 'critical') {
+      severity = 'critical';
+      pulse = true;
+      strobe = true;
+      beacon = true;
+      beaconSeverity = 'critical';
+    } else if (baseSeverity === 'warning') {
+      severity = 'warning';
+      pulse = false;
+      strobe = false;
+      beacon = true;
+      beaconSeverity = 'warning';
+    } else {
+      severity = 'info';
+      pulse = false;
+      strobe = false;
+      beacon = true;
+      beaconSeverity = 'info';
+    }
+  } else if (allClearAlerts.length > 0 || confirmedAlerts.length > 0) {
+    // All active alerts covering this zone are confirmed (ACK_USER >= targeted && failed === 0)
+    // or ALL_CLEAR → calm safe green for online zones; offline stays offline.
+    allClear = allClearAlerts.length > 0;
+    const isOnline = (Number(z.online) || 0) > 0 || baseSeverity !== 'offline';
+    severity = isOnline ? 'online' : 'offline';
+    pulse = false;
+    strobe = false;
+    beacon = false;
+    beaconSeverity = severity;
+  }
+
+  return {
+    severity,
+    baseSeverity,
+    pulse,
+    strobe,
+    beacon,
+    beaconSeverity,
+    allClear,
+    hasPendingAlert: Boolean(primaryPending),
+    primaryAlert: primaryPending ?? allClearAlerts[0] ?? confirmedAlerts[0] ?? null,
+    coveringAlerts,
+    pendingAlerts,
+  };
+}
+
+/** Human-readable scope label for an alert (building / floor / zone). */
+export function alertScopeLabel(alert) {
+  if (!alert) return '–';
+  const rawFloor = alert.scopeFloorNumber ?? alert.floorNumber;
+  const scopeFloor = typeof rawFloor === 'number' && Number.isFinite(rawFloor) ? rawFloor : null;
+  const scopeZone = normalizeScopeZone(alert.scopeZoneCode ?? alert.zoneCode, scopeFloor);
+  if (scopeZone) return scopeZone;
+  if (scopeFloor === 0) return 'ALL';
+  if (scopeFloor != null && scopeFloor > 0) return `F${String(scopeFloor).padStart(2, '0')}`;
+  return alert.zoneCode || 'ALL';
+}
+
+// --- V-P1-7: Admin single-flight login + 401 retry + error classification ----
+
+/**
+ * Classify fetch / bridge errors without misreporting HTTP 4xx/5xx as "Bridge offline".
+ */
+export function classifyBridgeError(err) {
+  if (!err) return { kind: 'unknown', status: null, code: null, detail: '', message: '' };
+  if (err.name === 'AbortError' || err.isTimeout) {
+    return {
+      kind: 'timeout',
+      status: null,
+      code: 'TIMEOUT',
+      detail: err.message || 'timeout',
+      message: err.message || 'timeout',
+    };
+  }
+  if (typeof err.status === 'number' && Number.isFinite(err.status)) {
+    return {
+      kind: 'http',
+      status: err.status,
+      code: err.code ?? null,
+      detail: err.detail ?? err.message ?? `HTTP ${err.status}`,
+      retryAfterSeconds: err.retryAfterSeconds ?? null,
+      message: err.message ?? `HTTP ${err.status}`,
+    };
+  }
+  if (err instanceof TypeError || err.name === 'NetworkError') {
+    return {
+      kind: 'offline',
+      status: null,
+      code: 'NETWORK_ERROR',
+      detail: err.message ?? '',
+      message: err.message ?? 'Network error',
+    };
+  }
+  return {
+    kind: 'unknown',
+    status: null,
+    code: err.code ?? null,
+    detail: err.message ?? String(err),
+    message: err.message ?? String(err),
+  };
+}
+
+/**
+ * Coalesces concurrent admin logins behind one shared in-flight promise (`loginInFlight`)
+ * and performs at most 1 clean re-login retry on HTTP 401.
+ */
+export function createAdminSessionClient({ fetchFn, getCredentials, loginPath = '/api/admin/login' }) {
+  let token = null;
+  let loginInFlight = null;
+
+  function invalidateToken(expectedToken) {
+    if (expectedToken === undefined || token === expectedToken) {
+      token = null;
+    }
+  }
+
+  async function ensureLogin() {
+    if (token) return token;
+    if (!loginInFlight) {
+      loginInFlight = (async () => {
+        const creds = getCredentials?.() ?? {};
+        const username = String(creds.username ?? '').trim();
+        const password = String(creds.password ?? '');
+        if (!username || !password) {
+          const err = new Error('SYSTEM_ADMIN credentials required');
+          err.status = 401;
+          err.code = 'MISSING_CREDENTIALS';
+          err.detail = 'SYSTEM_ADMIN credentials required';
+          throw err;
+        }
+        const data = await fetchFn(loginPath, { username, password }, {});
+        if (!data?.token) {
+          const err = new Error('Admin login returned no session token');
+          err.status = 401;
+          err.code = 'NO_TOKEN';
+          err.detail = 'Admin login returned no session token';
+          throw err;
+        }
+        token = data.token;
+        return token;
+      })().finally(() => {
+        loginInFlight = null;
+      });
+    }
+    return loginInFlight;
+  }
+
+  async function request(path, body, retry = true) {
+    const usedToken = await ensureLogin();
+    try {
+      return await fetchFn(path, body, { Authorization: `Bearer ${usedToken}` });
+    } catch (err) {
+      if (err?.status === 401) {
+        invalidateToken(usedToken);
+        if (retry) {
+          await ensureLogin();
+          return request(path, body, false);
+        }
+      }
+      throw err;
+    }
+  }
+
+  return {
+    request,
+    ensureLogin,
+    invalidateToken,
+    getToken: () => token,
+  };
+}
+
+// --- V-P1-9 + P2: Admin Grant payload & Roll-Call helpers --------------------
+
+/**
+ * Build POST /api/admin/grants/approve payload from the dropdown selection.
+ * Sends floorNumber (1..10) and also attaches floorId if known from /api/templates.
+ */
+export function buildAdminGrantPayload({ username, buildingId, floorValue, floors = [], scope = 'PUBLISH' }) {
+  const payload = {
+    username: String(username ?? '').trim(),
+    buildingId: String(buildingId ?? '').trim(),
+    scope: scope || 'PUBLISH',
+  };
+  const raw = String(floorValue ?? '').trim();
+  if (!raw || raw.toUpperCase() === 'ALL') return payload;
+  const num = Number(raw);
+  if (Number.isInteger(num) && num >= 1 && num <= 100) {
+    payload.floorNumber = num;
+    if (Array.isArray(floors)) {
+      const match = floors.find((f) => Number(f?.floorNumber) === num);
+      const fid = match?.floorId ?? match?.id;
+      if (typeof fid === 'string' && fid.trim()) payload.floorId = fid.trim();
+    }
+  } else {
+    // Fallback if a raw floorId string is ever passed directly (e.g. table row re-approve)
+    payload.floorId = raw;
+  }
+  return payload;
+}
+
+const TERMINAL_ALERT_STATES = new Set(['CANCELLED', 'EXPIRED', 'RESOLVED', 'CLOSED']);
+
+/** True iff the 2-second Roll-Call auto-poller should run. */
+export function shouldPollRollCall({ activeTab, alertId, alertState, isAllClear } = {}) {
+  if (activeTab !== 'operator') return false;
+  if (typeof alertId !== 'string' || !alertId.trim()) return false;
+  if (isAllClear) return false;
+  const state = String(alertState ?? 'ACTIVE').trim().toUpperCase();
+  if (TERMINAL_ALERT_STATES.has(state)) return false;
+  return true;
+}
+
+/**
+ * Separate CANCELLED/EXPIRED roll-call state from genuinely unconfirmed devices
+ * so CANCELLED devices are never mislabeled under "chưa xác nhận".
+ */
+export function classifyRollCallStatus(st) {
+  const state = String(st?.state ?? 'ACTIVE').trim().toUpperCase();
+  const isCancelled = state === 'CANCELLED';
+  const isExpired = state === 'EXPIRED';
+  const raw = Array.isArray(st?.unconfirmed) ? st.unconfirmed : [];
+  const cancelledDevices = raw.filter((d) => String(d?.state ?? '').trim().toUpperCase() === 'CANCELLED');
+  const unconfirmed = isCancelled
+    ? []
+    : raw.filter((d) => String(d?.state ?? '').trim().toUpperCase() !== 'CANCELLED');
+  return {
+    state: state || 'ACTIVE',
+    isCancelled,
+    isExpired,
+    shouldStopPolling: TERMINAL_ALERT_STATES.has(state),
+    unconfirmed,
+    cancelledDevices,
+  };
+}

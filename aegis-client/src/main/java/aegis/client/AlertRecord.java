@@ -5,6 +5,9 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
+
 /**
  * One ALERT_PUSH delivery as stored in the durable local inbox.
  * Mirrors the EBSP/2.0 ALERT_PUSH payload fixture (protocol_examples.json).
@@ -42,6 +45,16 @@ public record AlertRecord(
         !p.has("simulation") || p.get("simulation").asBoolean(true),
         text(p, "urgency"), text(p, "severity"), text(p, "certainty"), text(p, "expiresAt"),
         messageId, correlationId, sentAt, receivedAt);
+  }
+
+  /** True when {@code expiresAt} is a valid ISO-8601 instant at or before {@code now}. */
+  public boolean isExpiredAt(Instant now) {
+    if (expiresAt == null || expiresAt.isBlank()) return false;
+    try {
+      return !Instant.parse(expiresAt).isAfter(now);
+    } catch (DateTimeParseException ignored) {
+      return false;
+    }
   }
 
   /** Rebuild the ALERT_PUSH payload (for persistence / re-display). */

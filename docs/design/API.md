@@ -37,10 +37,10 @@
 | Type | Hướng | Payload chính |
 |---|---|---|
 | HELLO | C→S | clientType (DEVICE/OPERATOR/DASHBOARD), deviceId?, supportedVersions[], nonce |
-| SERVER_HELLO | S→C | serverId, challenge, heartbeatIntervalMs, nonce echo |
+| SERVER_HELLO | S→C | version, sessionId, heartbeatIntervalMs, maxMissedHeartbeats, `serverTime` (UTC ISO-8601 — ESP32 dùng đồng bộ giờ LAN offline), statusFeed |
 | AUTH_DEVICE | C→S | deviceCode, credential |
 | AUTH_OPERATOR | C→S | username, password |
-| AUTH_RESULT | S→C | ok, sessionId, permissions, reason?; thiết bị: `hintPublicKey` (Ed25519, Base64); bị chặn: `code=RATE_LIMITED`, `retryAfterSeconds` |
+| AUTH_RESULT | S→C | ok, sessionId, heartbeatIntervalMs; operator: `userId`, `role`; thiết bị: `deviceId`, `deviceCode`, `buildingId`, `floorId`, `floorNumber`, `zoneCode`, `zoneLabel`, `hintPublicKey` (Ed25519, Base64); bị chặn: `code=RATE_LIMITED`, `retryAfterSeconds` |
 | LOGOUT | C→S | — |
 | ERROR | S→C | code, message (sanitized) |
 
@@ -53,9 +53,15 @@
 | ALERT_PUBLISH | alertId, revision |
 | ALERT_UPDATE | requestId, alertId, revision mới, nội dung |
 | ALERT_CANCEL | requestId, alertId, reason |
-| COMMAND_RESULT | ok, alertId/incidentId, duplicate?, code? |
-| ADMIN_GRANT_APPROVE | username, buildingId?, floorId?, scope?=PUBLISH — chỉ `SYSTEM_ADMIN`; trả `COMMAND_RESULT{ok, grant, duplicate, auditId}` |
+| ALERT_STATUS | alertId — điểm danh an toàn (`targeted`, `received`, `userAcked`, `failed`, `unconfirmed[]` tối đa 200 thiết bị) |
+| TEMPLATE_LIST | `{}` — trả `buildingId`, `templates[{code,category,priority,titleVi,bodyVi,titleEn,bodyEn}]`, `floors[{floorId,floorNumber,label}]`, `zones[{floorNumber,floorId,zoneCode,label}]` |
+| COMMAND_RESULT | ok, alertId/incidentId, duplicate?, code?, message?, trường mở rộng theo lệnh |
+| ADMIN_GRANT_APPROVE | username, buildingId?, floorId?, floorNumber?, scope?=PUBLISH — chỉ `SYSTEM_ADMIN`; trả `COMMAND_RESULT{ok, grant, duplicate, auditId}` |
 | ADMIN_GRANT_REVOKE | grantId — chỉ `SYSTEM_ADMIN`; trả `COMMAND_RESULT{ok, grant, auditId}` |
+| ADMIN_QUERY | `kind` (`OVERVIEW\|USERS\|GRANTS\|DEVICES\|AUDIT`), `onlyEnabled?`, `limit?`, `action?`, `outcome?` — chỉ `SYSTEM_ADMIN`; lọc sạch `password_hash`/`credential_hash` |
+| ADMIN_DEVICE_ENROLL | `deviceCode`, `buildingId?`, `floorNumber?`, `zoneCode` — chỉ `SYSTEM_ADMIN`; trả `{ok, device, oneTimeSecret, auditId}` (secret 1 lần duy nhất) |
+| ADMIN_DEVICE_TOGGLE | `deviceId\|deviceCode`, `enabled` — chỉ `SYSTEM_ADMIN`; tắt sẽ gọi `SessionRegistry.closeDevice()` ngắt socket ngay |
+| ADMIN_USER_TOGGLE | `userId\|username`, `enabled` — chỉ `SYSTEM_ADMIN` (chặn tự khóa); tắt sẽ gọi `SessionRegistry.closeUser()` ngắt socket operator ngay (đo 3,5 ms) |
 
 ### Delivery / Client
 | Type | Hướng | Payload chính |
@@ -69,14 +75,16 @@
 | SYNC_RESULT | S→C | alerts[] (active latest revision), tombstones[] (cancelled/expired) |
 | HEARTBEAT | C→S / S→C | ts |
 | HEARTBEAT_ACK | trả lời | ts |
+| DEVICE_SOS | C→S | `deviceId`, `note?` — chỉ phiên thiết bị; vị trí lấy từ phiên TLS, khử trùng 30s; trả `COMMAND_RESULT{ok, duplicate, sosId}` |
 
-### Kênh UDP và HTTP (ngoài khung EBSP)
+### Kênh UDP, HTTP và RMI (ngoài khung EBSP)
 | Kênh | Nội dung |
 |---|---|
 | UDP 9999 discovery | `DISCOVER_EBS{nonce,version}` → `{serverHost,tlsPort,nonce,serverId}` |
-| Multicast 239.10.10.10:9998 | `ALERT_HINT{alertId,revision,serverId,issuedAt,sig}`, ký Ed25519 trên `ALERT_HINT\|alertId\|revision\|serverId\|issuedAt` |
-| HTTP 9447 (GET/HEAD) | `/cap/active` (Atom), `/cap/{id}.xml` (CAP 1.2), `/metrics` (Prometheus 0.0.4), `/healthz` (`{"status":"UP","db":true}` hoặc 503) |
-| RMI 9446 (loopback) | `rmi://127.0.0.1:9446/EbsStats`: `overview()`, `activeAlerts()`, `recentAudit(n)` |
+| Multicast 239.10.10.10:9998 | `ALERT_HINT{alertId,revision,serverId,issuedAt,sig,floorNumber?,zoneCode?}`, ký Ed25519 bao phủ phạm vi; client lọc ngoài tầng/zone trước khi `SYNC_REQUEST` |
+| HTTP 9445 (loopback Java `WebBridgeServer`) | Cầu nối tích hợp sẵn cho Web Command Center: kiểm Origin allowlist, heartbeat nền giữ phiên Admin, yêu cầu auth (Bearer admin / operator) cho `/api/fleet/*`, chuyển tiếp qua `LoopbackEbspClient` TLS `:9443` |
+| HTTP 9447 (GET/HEAD) | `/cap/active` (Atom), `/cap/{id}.xml` (CAP 1.2 có `<responseType>` & default urgency/severity), `/metrics` (Prometheus 0.0.4), `/healthz` (`{"status":"UP","db":true}` hoặc 503) |
+| RMI 9446 (loopback) | `rmi://127.0.0.1:9446/EbsStats`: `overview()`, `activeAlerts()`, `recentAudit(n)` — gắn JEP 290 `ObjectInputFilter` cả **server (`SERVER_FILTER`) lẫn client** |
 
 ### Dashboard status feed (WS `ws://host:9444/`, feed `status/1`)
 | Type | Payload |

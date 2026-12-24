@@ -50,6 +50,11 @@ class OperatorSessionTest {
       assertTrue(tpls.path("templates").size() >= 8);
       assertEquals(40, tpls.path("zones").size());
 
+      JsonNode pubPayload = OperatorSession.buildPublishPayload(5, "A", "POWER_OUTAGE", "WARNING",
+          "Cup dien tang 5", "Luu cong viec", true, null);
+      assertFalse(pubPayload.has("urgency"), "publish must omit urgency so server CapXml applies priority default");
+      assertFalse(pubPayload.has("severity"), "publish must omit severity so server CapXml applies priority default");
+
       JsonNode pub = op.publish(5, "A", "POWER_OUTAGE", "WARNING",
           "Cup dien tang 5", "Luu cong viec", true, null);
       assertTrue(pub.path("ok").asBoolean(), pub.toString());
@@ -101,5 +106,37 @@ class OperatorSessionTest {
       assertFalse(adminDenied.path("ok").asBoolean());
       assertEquals("FORBIDDEN", adminDenied.path("code").asText());
     }
+  }
+
+  @Test
+  void disconnectListenerFiresPromptlyWhenServerDropsConnection() throws Exception {
+    java.util.concurrent.CountDownLatch disconnected = new java.util.concurrent.CountDownLatch(1);
+    java.util.concurrent.atomic.AtomicReference<String> reasonRef = new java.util.concurrent.atomic.AtomicReference<>();
+    try (OperatorSession op = OperatorSession.connect("127.0.0.1", server.tlsPort(),
+        truststore, "changeit", "admin", "admin-demo-secret")) {
+      op.setDisconnectListener((reason, cause) -> {
+        reasonRef.set(reason);
+        disconnected.countDown();
+      });
+      assertTrue(op.isOpen());
+      server.close();
+      server = null;
+      assertTrue(disconnected.await(5, java.util.concurrent.TimeUnit.SECONDS),
+          "disconnect listener must fire immediately when server closes socket");
+      assertFalse(op.isOpen());
+      assertFalse(reasonRef.get() == null || reasonRef.get().isBlank());
+    }
+  }
+
+  @Test
+  void voluntaryCloseDoesNotFireUnexpectedDisconnectListener() throws Exception {
+    java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
+    OperatorSession op = OperatorSession.connect("127.0.0.1", server.tlsPort(),
+        truststore, "changeit", "admin", "admin-demo-secret");
+    op.setDisconnectListener((reason, cause) -> calls.incrementAndGet());
+    op.close();
+    Thread.sleep(150);
+    assertFalse(op.isOpen());
+    assertEquals(0, calls.get(), "voluntary close() must not trigger unexpected disconnect callback");
   }
 }

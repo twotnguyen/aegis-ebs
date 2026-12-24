@@ -13,3 +13,7 @@ struct ServerInfo {
 
 // One discovery round: sends a request and waits up to timeoutMs for a matching reply.
 bool discoverOnce(ServerInfo& out, uint32_t timeoutMs);
+
+// Static fallback when UDP broadcast (:9999) is blocked on the LAN: uses optional
+// compile-time AEGIS_FALLBACK_HOST / AEGIS_FALLBACK_PORT (default 9443) from secrets.h.
+bool discoverFallback(ServerInfo& out);

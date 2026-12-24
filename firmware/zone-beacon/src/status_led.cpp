@@ -4,9 +4,14 @@
 static NetState state = NetState::Booting;
 static int alertRank = 0;
 static bool alertAcked = false;
+static bool alertAllClear = false;
 static uint32_t confirmUntil = 0;
 
-void ledAlert(int rank, bool acked) { alertRank = rank; alertAcked = acked; }
+void ledAlert(int rank, bool acked, bool allClear) {
+  alertRank = rank;
+  alertAcked = acked;
+  alertAllClear = allClear;
+}
 void ledFlashConfirm() { confirmUntil = millis() + 300; }
 static int sosMode = 0;
 void ledSos(int mode) { sosMode = mode; }
@@ -39,6 +44,10 @@ void ledTick() {
   if (sosMode == 1) { on = (t / 150) % 2; rgb(on ? 0 : 40, on ? 0 : 40, 60); return; }  // blue/white
   if (sosMode == 2) { rgb(0, 0, 60); return; }                                          // solid blue
   if (alertRank > 0) {
+    if (alertAllClear) {
+      rgb(0, alertAcked ? 18 : 55, 0);  // ALL_CLEAR: calm solid green
+      return;
+    }
     bool red = alertRank >= 3;  // EMERGENCY / CRITICAL
     uint8_t r = red ? 60 : 45, g = red ? 0 : 25;
     if (alertAcked) { rgb(r / 6, g / 6, 0); return; }               // steady dim: handled

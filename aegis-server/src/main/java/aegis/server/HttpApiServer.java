@@ -80,7 +80,7 @@ final class HttpApiServer {
   }
 
   private void handle(HttpExchange ex) throws IOException {
-    try (ex) {
+    try {
       if (!"GET".equals(ex.getRequestMethod()) && !"HEAD".equals(ex.getRequestMethod())) {
         ex.getResponseHeaders().set("Allow", "GET, HEAD");
         send(ex, 405, "text/plain", "method not allowed\n");
@@ -104,6 +104,8 @@ final class HttpApiServer {
       } catch (IOException ignored) {
         // client already gone
       }
+    } finally {
+      ex.close();
     }
   }
 

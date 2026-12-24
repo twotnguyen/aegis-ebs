@@ -50,9 +50,10 @@ def reset(devices):
     if missing:
         sys.exit("unknown device code(s): " + ", ".join(missing))
     cleaned_inboxes = 0
-    for stale in Path(ebsp.REPO).glob("client-inbox-*.db*"):
-        stale.unlink(missing_ok=True)
-        cleaned_inboxes += 1
+    if DB.resolve().parent == Path(ebsp.REPO).resolve():
+        for stale in Path(ebsp.REPO).glob("client-inbox-*.db*"):
+            stale.unlink(missing_ok=True)
+            cleaned_inboxes += 1
     if cleaned_inboxes:
         print(f"removed {cleaned_inboxes} stale JavaFX client-inbox file(s)")
     print("ready. enabled devices:", ", ".join(sorted(found)))

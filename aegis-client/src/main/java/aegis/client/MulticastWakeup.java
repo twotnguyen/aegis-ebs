@@ -29,7 +29,10 @@ public final class MulticastWakeup implements HintListener {
   private final Consumer<AlertHint> observer;
   private final Supplier<PublicKey> hintKey;
   private final LongSupplier clockMillis;
+  private final Supplier<Integer> deviceFloor;
+  private final Supplier<String> deviceZone;
   private final AtomicLong rejected = new AtomicLong();
+  private final AtomicLong ignoredOutOfScope = new AtomicLong();
   private final Set<String> seen = ConcurrentHashMap.newKeySet();
   private final AtomicLong hints = new AtomicLong();
   private final AtomicLong syncs = new AtomicLong();
@@ -37,11 +40,20 @@ public final class MulticastWakeup implements HintListener {
   public MulticastWakeup(Supplier<Map<String, Long>> knownRevisions, BooleanSupplier requestSync,
                          Consumer<AlertHint> observer, Supplier<PublicKey> hintKey,
                          LongSupplier clockMillis) {
+    this(knownRevisions, requestSync, observer, hintKey, clockMillis, () -> null, () -> null);
+  }
+
+  public MulticastWakeup(Supplier<Map<String, Long>> knownRevisions, BooleanSupplier requestSync,
+                         Consumer<AlertHint> observer, Supplier<PublicKey> hintKey,
+                         LongSupplier clockMillis,
+                         Supplier<Integer> deviceFloor, Supplier<String> deviceZone) {
     this.knownRevisions = Objects.requireNonNull(knownRevisions);
     this.requestSync = Objects.requireNonNull(requestSync);
     this.observer = Objects.requireNonNull(observer);
     this.hintKey = Objects.requireNonNull(hintKey);
     this.clockMillis = Objects.requireNonNull(clockMillis);
+    this.deviceFloor = Objects.requireNonNull(deviceFloor);
+    this.deviceZone = Objects.requireNonNull(deviceZone);
   }
 
   @Override
@@ -51,6 +63,10 @@ public final class MulticastWakeup implements HintListener {
     if (key == null) return; // not authenticated yet: the reconnect SYNC covers this alert
     if (!HintSigner.verify(hint, key, clockMillis.getAsLong())) {
       rejected.incrementAndGet(); // forged, tampered, unsigned or replayed
+      return;
+    }
+    if (!hint.matchesScope(deviceFloor.get(), deviceZone.get())) {
+      ignoredOutOfScope.incrementAndGet(); // different floor/zone: skip SYNC_REQUEST
       return;
     }
     if (!seen.add(hint.alertId() + "#" + hint.revision())) return; // UDP duplicate
@@ -68,4 +84,5 @@ public final class MulticastWakeup implements HintListener {
   public long hintsReceived() { return hints.get(); }
   public long syncsTriggered() { return syncs.get(); }
   public long hintsRejected() { return rejected.get(); }
+  public long hintsIgnoredOutOfScope() { return ignoredOutOfScope.get(); }
 }

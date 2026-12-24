@@ -94,8 +94,39 @@ class UdpChannelsIntegrationTest {
       assertEquals(server.config().buildingId(), hint.serverId());
       assertEquals(1, server.hintsSent());
       assertTrue(hint.signed(), "production hints are Ed25519-signed");
+      assertEquals(1, hint.floorNumber(), "zone-scoped hint must carry floorNumber");
+      assertEquals("F01-A", hint.zoneCode(), "zone-scoped hint must carry zoneCode");
+      assertTrue(hint.matchesScope(1, "F01-A"));
+      assertTrue(!hint.matchesScope(5, "F05-A"), "out-of-scope devices must ignore hint");
       assertTrue(HintSigner.verify(hint, hintKey, System.currentTimeMillis()),
           "signature verifies with the key from AUTH_RESULT (TLS)");
+
+      // Update preserves scope on rev 2 hint
+      Envelope upd = op.request("ALERT_UPDATE", Json.obj()
+          .put("requestId", "req-udp-upd-1").put("alertId", alertId)
+          .put("title", "SIMULATION — updated hint test"), 15000);
+      assertTrue(upd.payload().get("ok").asBoolean(), upd.payload().toString());
+      TestSupport.until("rev 2 multicast hint received", () -> got.size() >= 2, 5000);
+      AlertHint rev2 = got.get(1);
+      assertEquals(alertId, rev2.alertId());
+      assertEquals(2, rev2.revision());
+      assertEquals(1, rev2.floorNumber());
+      assertEquals("F01-A", rev2.zoneCode());
+      assertTrue(HintSigner.verify(rev2, hintKey, System.currentTimeMillis()));
+
+      // Building-wide publish carries null floor/zone (matches all devices)
+      Envelope wide = op.request("ALERT_PUBLISH", Json.obj()
+          .put("requestId", "req-udp-wide")
+          .put("category", "FIRE").put("priority", "WARNING")
+          .put("title", "SIMULATION — wide").put("instruction", "SIMULATION")
+          .put("simulation", true), 15000);
+      assertTrue(wide.payload().get("ok").asBoolean(), wide.payload().toString());
+      TestSupport.until("building-wide hint received", () -> got.size() >= 3, 5000);
+      AlertHint wideHint = got.get(2);
+      assertEquals(null, wideHint.floorNumber());
+      assertEquals(null, wideHint.zoneCode());
+      assertTrue(wideHint.matchesScope(7, "F07-B"));
+      assertTrue(HintSigner.verify(wideHint, hintKey, System.currentTimeMillis()));
     }
   }
 

@@ -3,7 +3,8 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { DICT, langList, getLang, setLang, t, applyStatic, subscribe } from '../src/i18n.js';
@@ -100,4 +101,28 @@ test('every data-i18n key in index.html exists in the dictionary', () => {
   const known = new Set([...Object.keys(DICT.vi), ...Object.keys(DICT.en)]);
   const unknown = [...new Set(attrs.filter((key) => !known.has(key)))];
   assert.deepEqual(unknown, []);
+});
+
+test('every literal t(...) key referenced in src/**/*.js exists in DICT.vi and DICT.en', () => {
+  const srcRoot = fileURLToPath(new URL('../src', import.meta.url));
+  const files = [];
+  const walk = (dir) => {
+    for (const ent of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, ent.name);
+      if (ent.isDirectory()) walk(full);
+      else if (ent.isFile() && ent.name.endsWith('.js')) files.push(full);
+    }
+  };
+  walk(srcRoot);
+  const missing = [];
+  for (const file of files) {
+    const src = readFileSync(file, 'utf8');
+    for (const m of src.matchAll(/\bt\(\s*'([a-zA-Z0-9._-]+)'/g)) {
+      const key = m[1];
+      if (!Object.hasOwn(DICT.vi, key) || !Object.hasOwn(DICT.en, key)) {
+        missing.push(`${file}: ${key}`);
+      }
+    }
+  }
+  assert.deepEqual(missing, []);
 });

@@ -37,7 +37,12 @@ void buzzerBegin() {
   digitalWrite(PIN_BUZZER, LOW);
 }
 
-void buzzerAlert(int rank, bool acked, const String& key) {
+void buzzerStop() {
+  oneActive = false;
+  digitalWrite(PIN_BUZZER, LOW);
+}
+
+void buzzerAlert(int rank, bool acked, const String& key, bool allClear) {
   if (rank <= 0 || acked) {
     alertActive = false;
     alertKey = "";
@@ -47,6 +52,10 @@ void buzzerAlert(int rank, bool acked, const String& key) {
   alertKey = key;
   alertActive = true;
   alertStart = millis();
+  if (allClear) {
+    alertPat = {2, 70, 90, 0};  // ALL_CLEAR: 2 tiếng bíp ngắn nhẹ báo bình an, không lặp
+    return;
+  }
   switch (rank) {
     case 4: alertPat = {5, 120, 120, 3000}; break;  // CRITICAL: 5 tiếng nhanh, lặp mỗi 3 giây
     case 3: alertPat = {3, 220, 220, 3000}; break;  // EMERGENCY: 3 tiếng vừa

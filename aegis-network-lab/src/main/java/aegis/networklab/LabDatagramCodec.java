@@ -21,10 +21,12 @@ import java.util.regex.Pattern;
  */
 public final class LabDatagramCodec {
   public static final int MAX_DATAGRAM_BYTES = 1024;
+  private static final int MAX_FLOOR_NUMBER = 1000;
   private static final Pattern NONCE = Pattern.compile("[A-Za-z0-9_-]{8,128}");
   /** Base64 of a 64-byte Ed25519 signature is 88 chars; allow a little slack, nothing else. */
   private static final Pattern SIG = Pattern.compile("[A-Za-z0-9+/=]{16,128}");
   private static final Pattern ID = Pattern.compile("[A-Za-z0-9._:-]{1,128}");
+  private static final Pattern ZONE_CODE = Pattern.compile("[A-Za-z0-9._:-]{1,64}");
   private static final Pattern HOST = Pattern.compile("[A-Za-z0-9._:-]{1,253}");
   private final ObjectMapper mapper;
 
@@ -75,6 +77,18 @@ public final class LabDatagramCodec {
       n.put("issuedAt", h.issuedAtMillis());
       n.put("sig", h.signature());
     }
+    if (h.floorNumber() != null && h.floorNumber() > 0) {
+      if (h.floorNumber() > MAX_FLOOR_NUMBER) {
+        throw new LabCodecException("floorNumber out of range (1..1000): " + h.floorNumber());
+      }
+      n.put("floorNumber", h.floorNumber());
+    }
+    if (h.zoneCode() != null && !h.zoneCode().isBlank()) {
+      if (!ZONE_CODE.matcher(h.zoneCode()).matches()) {
+        throw new LabCodecException("invalid zoneCode format");
+      }
+      n.put("zoneCode", h.zoneCode());
+    }
     return finish(n);
   }
 
@@ -111,7 +125,8 @@ public final class LabDatagramCodec {
   public AlertHint decodeHint(byte[] datagram) throws LabCodecException {
     JsonNode root = parse(datagram);
     requireType(root, AlertHint.TYPE);
-    requireOnlyFields(root, "type", "alertId", "revision", "serverId", "issuedAt", "sig");
+    requireOnlyFields(root, "type", "alertId", "revision", "serverId", "issuedAt", "sig",
+        "floorNumber", "zoneCode");
     String alertId = requireText(root, "alertId");
     requireId(alertId, "alertId");
     JsonNode r = root.get("revision");
@@ -119,12 +134,38 @@ public final class LabDatagramCodec {
     if (r.longValue() < 1) throw new LabCodecException("revision must be >= 1: " + r.longValue());
     String serverId = requireText(root, "serverId");
     requireId(serverId, "serverId");
-    if (!root.has("sig") && !root.has("issuedAt")) return new AlertHint(alertId, r.longValue(), serverId);
+    Integer floorNumber = null;
+    if (root.has("floorNumber")) {
+      JsonNode f = root.get("floorNumber");
+      if (f == null || !f.isInt()) {
+        throw new LabCodecException("floorNumber must be an integer");
+      }
+      int fv = f.intValue();
+      if (fv < 1 || fv > MAX_FLOOR_NUMBER) {
+        throw new LabCodecException("floorNumber out of range (1..1000): " + fv);
+      }
+      floorNumber = fv;
+    }
+    String zoneCode = null;
+    if (root.has("zoneCode")) {
+      JsonNode z = root.get("zoneCode");
+      if (z == null || !z.isTextual()) {
+        throw new LabCodecException("zoneCode must be a string");
+      }
+      String zv = z.asText();
+      if (!ZONE_CODE.matcher(zv).matches()) {
+        throw new LabCodecException("invalid zoneCode format");
+      }
+      zoneCode = zv;
+    }
+    if (!root.has("sig") && !root.has("issuedAt")) {
+      return new AlertHint(alertId, r.longValue(), serverId, 0L, null, floorNumber, zoneCode);
+    }
     JsonNode at = root.get("issuedAt");
     if (at == null || !at.isIntegralNumber()) throw new LabCodecException("signed hint needs integer issuedAt");
     String sig = requireText(root, "sig");
     if (!SIG.matcher(sig).matches()) throw new LabCodecException("invalid signature encoding");
-    return new AlertHint(alertId, r.longValue(), serverId, at.longValue(), sig);
+    return new AlertHint(alertId, r.longValue(), serverId, at.longValue(), sig, floorNumber, zoneCode);
   }
 
   /** Peek the discriminator without full validation (for routing/probe filtering). */

@@ -108,4 +108,52 @@ class MulticastWakeupTest {
     assertEquals(0, syncCalls.get());
     assertEquals(0, wakeup.hintsRejected());
   }
+
+  @Test
+  void outOfScopeFloorAndZoneHintsAreIgnoredWithoutSync() {
+    MulticastWakeup scoped = new MulticastWakeup(() -> known,
+        () -> { syncCalls.incrementAndGet(); return online.get(); }, observed::add, key::get, () -> NOW,
+        () -> 5, () -> "F05-B");
+
+    // Different floor -> skip SYNC_REQUEST
+    scoped.onHint(server.sign("A-F7", 1, "BLD", NOW, 7, null));
+    // Same floor, different zone -> skip SYNC_REQUEST
+    scoped.onHint(server.sign("A-F5A", 1, "BLD", NOW, 5, "F05-A"));
+    assertEquals(0, syncCalls.get());
+    assertEquals(0, scoped.syncsTriggered());
+    assertEquals(0, scoped.hintsReceived());
+    assertEquals(0, scoped.hintsRejected());
+    assertEquals(2, scoped.hintsIgnoredOutOfScope());
+    assertEquals(0, observed.size());
+
+    // Exact zone match -> SYNC
+    scoped.onHint(server.sign("A-F5B", 1, "BLD", NOW, 5, "F05-B"));
+    // Whole-floor match -> SYNC
+    scoped.onHint(server.sign("A-F5ALL", 1, "BLD", NOW, 5, null));
+    // Building-wide match -> SYNC
+    scoped.onHint(server.sign("A-BLD", 1, "BLD", NOW, null, null));
+    assertEquals(3, syncCalls.get());
+    assertEquals(3, scoped.syncsTriggered());
+    assertEquals(3, observed.size());
+    assertEquals(2, scoped.hintsIgnoredOutOfScope());
+  }
+
+  @Test
+  void unknownDeviceScopeFailsOpenForLifeSafetyAndForgedScopedHintStillRejected() {
+    MulticastWakeup unknownLoc = new MulticastWakeup(() -> known,
+        () -> { syncCalls.incrementAndGet(); return online.get(); }, observed::add, key::get, () -> NOW,
+        () -> null, () -> null);
+
+    unknownLoc.onHint(server.sign("A-F7", 1, "BLD", NOW, 7, "F07-A"));
+    assertEquals(1, syncCalls.get());
+    assertEquals(0, unknownLoc.hintsIgnoredOutOfScope());
+
+    MulticastWakeup scoped = new MulticastWakeup(() -> known,
+        () -> { syncCalls.incrementAndGet(); return online.get(); }, observed::add, key::get, () -> NOW,
+        () -> 5, () -> "F05-B");
+    AlertHint forged = new HintSigner().sign("A-FORGED", 1, "BLD", NOW, 7, "F07-A");
+    scoped.onHint(forged);
+    assertEquals(1, scoped.hintsRejected(), "forged hint must be rejected even if out of scope");
+    assertEquals(0, scoped.hintsIgnoredOutOfScope());
+  }
 }

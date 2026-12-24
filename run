@@ -22,13 +22,13 @@ if [ "${1:-}" = "operator" ]; then
     MINGW*|MSYS*|CYGWIN*|Windows_NT) SEP=';'; R="$(cygpath -m "$DIR")" ;;
     *) SEP=':'; R="$DIR" ;;
   esac
-  if [ ! -f aegis-client/target/classes/aegis/client/OperatorCli.class ] || [ ! -f aegis-client/cp.txt ]; then
+  if [ ! -f "$DIR/aegis-client/target/classes/aegis/client/OperatorCli.class" ] || [ ! -f "$DIR/aegis-client/cp.txt" ]; then
     mvn -q -pl aegis-client -am -Dmaven.test.skip=true install
     mvn -q -pl aegis-client dependency:build-classpath -Dmdep.outputFile=cp.txt -Dmdep.includeScope=runtime
   fi
   CP="$R/aegis-client/target/classes"
   for m in protocol core network-lab; do CP="$CP$SEP$R/aegis-$m/target/classes"; done
-  exec java -cp "$CP$SEP$(tr -d '\n' < aegis-client/cp.txt)" aegis.client.OperatorCli "$@"
+  exec java -cp "$CP$SEP$(tr -d '\r\n' < "$DIR/aegis-client/cp.txt")" aegis.client.OperatorCli "$@"
 fi
 if [ "${1:-}" = "demo" ]; then
   shift
@@ -42,6 +42,6 @@ if [ "${1:-}" = "rmi" ]; then
   esac
   CP="$R/aegis-server/target/classes"
   for m in persistence core protocol; do CP="$CP$SEP$R/aegis-$m/target/classes"; done
-  exec java -cp "$CP$SEP$(tr -d '\n' < "$DIR/aegis-server/cp.txt")" aegis.server.RmiStatsMain "$@"
+  exec java -cp "$CP$SEP$(tr -d '\r\n' < "$DIR/aegis-server/cp.txt")" aegis.server.RmiStatsMain "$@"
 fi
 exec bash "$DIR/scripts/demo-web.sh" "$@"

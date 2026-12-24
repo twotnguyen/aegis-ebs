@@ -18,7 +18,6 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.time.Clock;
-import java.time.Instant;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
@@ -28,6 +27,9 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -40,9 +42,13 @@ final class WebBridgeServer {
   private static final Logger LOG = LoggerFactory.getLogger(WebBridgeServer.class);
   private static final int MAX_BODY = 65_536;
   private static final long ADMIN_TTL_MS = 30 * 60_000L;
+  private static final long CLEANUP_INTERVAL_SEC = 60L;
   private static final SecureRandom RANDOM = new SecureRandom();
   private static final Pattern SECRET_RE = Pattern.compile(
-      "(?i)(password(?:_hash|Hash)?|credential|secret|token|api[_-]?key)\\s*[=:]\\s*[\\w.-]+");
+      "(?i)(\"?(?:password(?:_hash|Hash)?|credential(?:_hash|Hash)?|secret|token|api[_-]?key)\"?\\s*[=:]\\s*)(?:\"[^\"]*\"|'[^']*'|[^\\s,;}]+)");
+  private static final Pattern ARGON2_RE = Pattern.compile(
+      "\\$argon2(?:id|i|d)\\$(?:v=\\d+\\$)?[A-Za-z0-9_=,-]+\\$[A-Za-z0-9+/=_-]+(?:\\$[A-Za-z0-9+/=_-]+)?|\\$argon2(?:id|i|d)\\$[^\\s\"';}]+");
+  private static final Pattern ZONE_WITH_FLOOR_RE = Pattern.compile("(?i)^F(\\d{1,2})-[A-D]$");
 
   private final ServerConfig config;
   private final int tlsPort;
@@ -58,8 +64,10 @@ final class WebBridgeServer {
   private JavaFleetManager fleet;
   private HttpServer http;
   private ExecutorService executor;
+  private ScheduledExecutorService janitor;
 
-  private record AdminSession(LoopbackEbspClient client, String username, String role, long expiresAtMs) {}
+  private record AdminSession(String token, LoopbackEbspClient client, String username,
+                              String role, long expiresAtMs) {}
 
   WebBridgeServer(ServerConfig config, int tlsPort, ServerStore store, aegis.persistence.Db db,
                   AlertService alertService, StatusFeedService status, Clock clock) {
@@ -89,6 +97,13 @@ final class WebBridgeServer {
   int start(int port) throws Exception {
     this.ssl = LoopbackEbspClient.pinnedContext(config.keystore(), config.keystorePassword());
     this.executor = Executors.newVirtualThreadPerTaskExecutor();
+    this.janitor = Executors.newSingleThreadScheduledExecutor(r -> {
+      Thread t = new Thread(r, "aegis-bridge-janitor");
+      t.setDaemon(true);
+      return t;
+    });
+    this.janitor.scheduleAtFixedRate(this::cleanupAdminSessions,
+        CLEANUP_INTERVAL_SEC, CLEANUP_INTERVAL_SEC, TimeUnit.SECONDS);
     this.fleet = new JavaFleetManager(ssl, tlsPort, store, db, alertService, status, executor);
     this.http = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), port), 64);
     this.http.setExecutor(executor);
@@ -101,14 +116,27 @@ final class WebBridgeServer {
 
   void stop() {
     if (http != null) http.stop(0);
+    if (janitor != null) janitor.shutdownNow();
     if (fleet != null) fleet.stop();
     for (AdminSession s : adminSessions.values()) s.client().close();
     adminSessions.clear();
     if (executor != null) executor.shutdownNow();
   }
 
-  private void handle(HttpExchange ex) throws IOException {
-    try (ex) {
+  void cleanupAdminSessions() {
+    long now = clock.millis();
+    for (Map.Entry<String, AdminSession> entry : adminSessions.entrySet()) {
+      AdminSession s = entry.getValue();
+      if (now >= s.expiresAtMs() || s.client().isClosed()) {
+        if (adminSessions.remove(entry.getKey(), s)) {
+          s.client().close();
+        }
+      }
+    }
+  }
+
+  private void handle(HttpExchange ex) {
+    try {
       String origin = ex.getRequestHeaders().getFirst("Origin");
       addCors(ex, origin);
       String method = ex.getRequestMethod();
@@ -131,15 +159,18 @@ final class WebBridgeServer {
         sendJson(ex, 405, Json.obj().put("ok", false).put("error", "method not allowed"));
       }
     } catch (BadRequest e) {
-      sendJson(ex, 400, Json.obj().put("ok", false).put("error", scrub(e.getMessage())));
+      safeSendJson(ex, 400, Json.obj().put("ok", false).put("error", scrub(e.getMessage())));
     } catch (LoopbackEbspClient.AuthFailure e) {
       int code = "RATE_LIMITED".equals(e.code) ? 429 : 401;
-      ObjectNode err = Json.obj().put("ok", false).put("code", e.code).put("error", "authentication rejected: " + e.code);
+      ObjectNode err = Json.obj().put("ok", false).put("code", e.code)
+          .put("error", "authentication rejected: " + e.code);
       if (e.retryAfterSeconds > 0) err.put("retryAfterSeconds", e.retryAfterSeconds);
-      sendJson(ex, code, err);
+      safeSendJson(ex, code, err);
     } catch (Exception e) {
       LOG.warn("web bridge error: {}", e.toString());
-      sendJson(ex, 500, Json.obj().put("ok", false).put("error", scrub(e.getMessage())));
+      safeSendJson(ex, 500, Json.obj().put("ok", false).put("error", scrub(e.getMessage())));
+    } finally {
+      ex.close();
     }
   }
 
@@ -158,13 +189,15 @@ final class WebBridgeServer {
       case "/api/templates" -> {
         ObjectNode o = Json.obj().put("ok", true).put("buildingId", config.buildingId());
         o.set("templates", store.listTemplates());
+        o.set("floors", store.listFloors(config.buildingId()));
         o.set("zones", store.listZones(config.buildingId()));
         sendJson(ex, 200, o);
       }
       case "/api/admin/overview" -> {
         AdminSession s = requireAdmin(ex);
         if (s == null) return;
-        Envelope rep = s.client().request("ADMIN_QUERY", Json.obj().put("kind", "OVERVIEW"));
+        Envelope rep = adminRequest(ex, s, "ADMIN_QUERY", Json.obj().put("kind", "OVERVIEW"));
+        if (rep == null) return;
         if (!rep.payload().path("ok").asBoolean(false)) { forwardDenied(ex, rep); return; }
         ObjectNode out = ((ObjectNode) rep.payload()).deepCopy();
         out.set("fleet", fleet.stats());
@@ -194,11 +227,15 @@ final class WebBridgeServer {
   private void routePost(HttpExchange ex, String path, JsonNode body) throws Exception {
     switch (path) {
       case "/api/fleet/start" -> {
+        if (!requireFleetAuth(ex, body)) return;
         int count = intField(body, "count", 20, 1, 200);
         int silentFloor = intField(body, "silentFloor", 0, 0, 10);
         sendJson(ex, 200, fleet.start(count, silentFloor));
       }
-      case "/api/fleet/stop" -> sendJson(ex, 200, Json.obj().put("ok", true).put("stopped", fleet.stop()));
+      case "/api/fleet/stop" -> {
+        if (!requireFleetAuth(ex, body)) return;
+        sendJson(ex, 200, Json.obj().put("ok", true).put("stopped", fleet.stop()));
+      }
       case "/api/admin/login" -> handleAdminLogin(ex, body);
       case "/api/admin/grants/approve" -> forwardAdminCommand(ex, "ADMIN_GRANT_APPROVE", buildGrantApprove(body));
       case "/api/admin/grants/revoke" -> forwardAdminCommand(ex, "ADMIN_GRANT_REVOKE",
@@ -229,7 +266,33 @@ final class WebBridgeServer {
     }
   }
 
+  /**
+   * Fleet start/stop requires either a valid admin Bearer session token OR valid operator
+   * username/password credentials (EMPLOYEE/DEVICE rejected with 403).
+   */
+  private boolean requireFleetAuth(HttpExchange ex, JsonNode body) throws Exception {
+    String auth = ex.getRequestHeaders().getFirst("Authorization");
+    if (auth != null && auth.startsWith("Bearer ")) {
+      return requireAdmin(ex) != null;
+    }
+    String username = optText(body, "username", null);
+    String password = optText(body, "password", null);
+    if (username == null || password == null) {
+      sendJson(ex, 401, Json.obj().put("ok", false).put("error", "authentication required"));
+      return false;
+    }
+    try (LoopbackEbspClient op = LoopbackEbspClient.openOperator(ssl, tlsPort, username, password)) {
+      if ("EMPLOYEE".equals(op.role()) || "DEVICE".equals(op.role())) {
+        sendJson(ex, 403, Json.obj().put("ok", false).put("code", "FORBIDDEN")
+            .put("error", "operator role required"));
+        return false;
+      }
+      return true;
+    }
+  }
+
   private void handleAdminLogin(HttpExchange ex, JsonNode body) throws Exception {
+    cleanupAdminSessions();
     String username = reqText(body, "username");
     String password = reqText(body, "password");
     LoopbackEbspClient client = LoopbackEbspClient.openOperator(ssl, tlsPort, username, password);
@@ -242,7 +305,7 @@ final class WebBridgeServer {
     byte[] raw = new byte[24];
     RANDOM.nextBytes(raw);
     String token = Base64.getUrlEncoder().withoutPadding().encodeToString(raw);
-    adminSessions.put(token, new AdminSession(client, username, client.role(),
+    adminSessions.put(token, new AdminSession(token, client, username, client.role(),
         clock.millis() + ADMIN_TTL_MS));
     sendJson(ex, 200, Json.obj()
         .put("ok", true)
@@ -257,12 +320,9 @@ final class WebBridgeServer {
     boolean silent = body.path("silent").asBoolean(false);
     Integer floor = optFloor(body.get("floor"));
     if (floor == null) floor = optFloor(body.get("floorNumber"));
-    String zone = optZone(body.get("zone"));
-    if (zone == null) zone = optZone(body.get("zoneCode"));
-    if (silent && fleet.silentCode() == null) {
-      int sf = floor == null ? 1 : floor;
-      fleet.start(12, sf);
-    }
+    JsonNode rawZone = body.hasNonNull("zone") ? body.get("zone") : body.get("zoneCode");
+    if (floor == null) floor = floorFromZoneNode(rawZone);
+    String zone = optZone(rawZone);
     ObjectNode p = Json.obj()
         .put("requestId", optText(body, "requestId", UUID.randomUUID().toString()))
         .put("category", optText(body, "category", "FIRE_DRILL"))
@@ -270,9 +330,11 @@ final class WebBridgeServer {
         .put("title", reqText(body, "title"))
         .put("instruction", optText(body, "instruction", "SIMULATION."))
         .put("simulation", body.path("simulation").asBoolean(true))
-        .put("urgency", optText(body, "urgency", "Immediate"))
-        .put("severity", optText(body, "severity", "Severe"))
         .put("certainty", optText(body, "certainty", "Observed"));
+    String urgency = optText(body, "urgency", null);
+    if (urgency != null) p.put("urgency", urgency);
+    String severity = optText(body, "severity", null);
+    if (severity != null) p.put("severity", severity);
     if (floor != null) p.put("floorNumber", floor);
     if (zone != null) p.put("zoneCode", zone);
     int expiresMin = body.path("expiresInMinutes").asInt(0);
@@ -280,6 +342,11 @@ final class WebBridgeServer {
       p.put("expiresAt", Json.ts(clock.instant().plusSeconds(expiresMin * 60L)));
     }
     try (LoopbackEbspClient op = LoopbackEbspClient.openOperator(ssl, tlsPort, username, password)) {
+      if (silent && fleet.silentCode() == null
+          && !"EMPLOYEE".equals(op.role()) && !"DEVICE".equals(op.role())) {
+        int sf = floor == null ? 1 : floor;
+        fleet.start(12, sf);
+      }
       Envelope rep = op.request("ALERT_PUBLISH", p);
       forwardCommandReply(ex, rep);
     }
@@ -322,8 +389,9 @@ final class WebBridgeServer {
     boolean sendNotice = !body.has("sendNotice") || body.get("sendNotice").asBoolean(true);
     Integer floor = optFloor(body.get("floor"));
     if (floor == null) floor = optFloor(body.get("floorNumber"));
-    String zone = optZone(body.get("zone"));
-    if (zone == null) zone = optZone(body.get("zoneCode"));
+    JsonNode rawZone = body.hasNonNull("zone") ? body.get("zone") : body.get("zoneCode");
+    if (floor == null) floor = floorFromZoneNode(rawZone);
+    String zone = optZone(rawZone);
 
     try (LoopbackEbspClient op = LoopbackEbspClient.openOperator(ssl, tlsPort, username, password)) {
       String cancelledId = null;
@@ -337,6 +405,15 @@ final class WebBridgeServer {
           return;
         }
         cancelledId = alertId;
+        // Infer scope from the cancelled alert when caller omitted floor/zone
+        // so ALL_CLEAR is never sent to the wrong floor or entire building.
+        if (floor == null && zone == null) {
+          var inferred = store.alertScope(alertId);
+          if (inferred.isPresent()) {
+            floor = inferred.get().floorNumber();
+            zone = inferred.get().zoneCode();
+          }
+        }
       }
       String allClearId = null;
       int deliveryCount = 0;
@@ -390,26 +467,41 @@ final class WebBridgeServer {
     String token = auth.substring(7).trim();
     AdminSession s = adminSessions.get(token);
     if (s == null || clock.millis() >= s.expiresAtMs() || s.client().isClosed()) {
-      if (s != null) {
-        adminSessions.remove(token);
-        s.client().close();
-      }
+      if (s != null) evictAdminSession(token, s);
       sendJson(ex, 401, Json.obj().put("ok", false).put("error", "admin session expired"));
       return null;
     }
     return s;
   }
 
+  private void evictAdminSession(String token, AdminSession s) {
+    adminSessions.remove(token, s);
+    s.client().close();
+  }
+
+  private Envelope adminRequest(HttpExchange ex, AdminSession s, String type, ObjectNode payload)
+      throws Exception {
+    try {
+      return s.client().request(type, payload);
+    } catch (IOException e) {
+      evictAdminSession(s.token(), s);
+      sendJson(ex, 401, Json.obj().put("ok", false).put("error", "admin session expired"));
+      return null;
+    }
+  }
+
   private void forwardAdminQuery(HttpExchange ex, ObjectNode payload) throws Exception {
     AdminSession s = requireAdmin(ex);
     if (s == null) return;
-    forwardCommandReply(ex, s.client().request("ADMIN_QUERY", payload));
+    Envelope rep = adminRequest(ex, s, "ADMIN_QUERY", payload);
+    if (rep != null) forwardCommandReply(ex, rep);
   }
 
   private void forwardAdminCommand(HttpExchange ex, String type, ObjectNode payload) throws Exception {
     AdminSession s = requireAdmin(ex);
     if (s == null) return;
-    forwardCommandReply(ex, s.client().request(type, payload));
+    Envelope rep = adminRequest(ex, s, type, payload);
+    if (rep != null) forwardCommandReply(ex, rep);
   }
 
   private ObjectNode buildGrantApprove(JsonNode body) {
@@ -418,7 +510,18 @@ final class WebBridgeServer {
         .put("buildingId", optText(body, "buildingId", config.buildingId()))
         .put("scope", optText(body, "scope", "PUBLISH"));
     String floorId = optText(body, "floorId", null);
-    if (floorId != null && !floorId.isBlank()) p.put("floorId", floorId);
+    if (floorId != null && !floorId.isBlank()) {
+      p.put("floorId", floorId);
+    } else {
+      Integer floorNumber = optFloor(body.get("floorNumber"));
+      if (floorNumber == null) floorNumber = optFloor(body.get("floor"));
+      if (floorNumber != null) {
+        if (floorNumber < 1 || floorNumber > 10) {
+          throw new BadRequest("floorNumber out of range 1..10");
+        }
+        p.put("floorNumber", floorNumber);
+      }
+    }
     return p;
   }
 
@@ -488,6 +591,14 @@ final class WebBridgeServer {
     }
   }
 
+  private static void safeSendJson(HttpExchange ex, int status, JsonNode payload) {
+    try {
+      sendJson(ex, status, payload);
+    } catch (IOException ignored) {
+      // client already gone
+    }
+  }
+
   private static Map<String, String> parseQuery(String raw) {
     Map<String, String> out = new HashMap<>();
     if (raw == null || raw.isBlank()) return out;
@@ -554,6 +665,12 @@ final class WebBridgeServer {
     catch (NumberFormatException e) { throw new BadRequest("invalid floor: " + s); }
   }
 
+  private static Integer floorFromZoneNode(JsonNode v) {
+    if (v == null || v.isNull() || !v.isTextual()) return null;
+    Matcher m = ZONE_WITH_FLOOR_RE.matcher(v.asText().trim());
+    return m.matches() ? Integer.parseInt(m.group(1)) : null;
+  }
+
   private static String optZone(JsonNode v) {
     if (v == null || v.isNull()) return null;
     String s = v.asText().trim().toUpperCase();
@@ -565,9 +682,10 @@ final class WebBridgeServer {
     return s;
   }
 
-  private static String scrub(String msg) {
+  static String scrub(String msg) {
     if (msg == null) return "error";
-    String clean = SECRET_RE.matcher(msg).replaceAll("$1=***").replace('\n', ' ');
+    String clean = ARGON2_RE.matcher(msg).replaceAll("***");
+    clean = SECRET_RE.matcher(clean).replaceAll("$1***").replace('\n', ' ');
     return clean.length() > 300 ? clean.substring(0, 300) : clean;
   }
 
