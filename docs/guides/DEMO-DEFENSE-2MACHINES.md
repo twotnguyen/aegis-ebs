@@ -99,7 +99,7 @@ run.cmd client DEV-A-F05-B-01 auto
 | **TV1** — Điều phối & Kiến trúc | Slide **1, 3, 6, 7** *(Phụ lục 2, 11)* | Điều khiển màn hình chiếu **3D Digital Twin** trên MacBook (di chuột xem tooltip 40 phòng, click phòng 3D chọn đích Operator, chuyển tab Web khi cần) |
 | **TV2** — Chức năng & Điều hành | Slide **4, 5** *(Phụ lục 9)* | Thao tác `OperatorApp` trên **Laptop Windows** (Cảnh 1+2: Mẫu SOP `WARNING`, `Escalate`, `UPDATE`, `ALL-CLEAR`; Cảnh 4: Admin Enroll & Toggle khóa user tức thì) |
 | **TV3** — Nhân viên & Phần cứng ESP32 | *(Phụ lục 12)* | Giơ board **ESP32-S3** cho giảng viên thấy LED/còi/màn hình xanh `ALL_CLEAR`; bấm nút SOS/ACK thật & thao tác `ClientApp` (`Văn phòng Kinh doanh`) trên Laptop 2 |
-| **TV4** — Ưu điểm, Đánh giá & Kiểm chứng | Slide **13, 14, 15, 16, 17** *(Phụ lục 8, 10)* | Dẫn Cảnh 3 (Retry/SYNC, Java Fleet 20, Fast channel) & Cảnh 4 (`./run rmi`, `/cap/active`, `/metrics`), báo cáo số đo **545 test** & E1–E5 |
+| **TV4** — Ưu điểm, Đánh giá & Kiểm chứng | Slide **13, 14, 15, 16, 17** *(Phụ lục 8, 10)* | Dẫn Cảnh 3 (Retry/SYNC, Java Fleet 20, Fast channel) & Cảnh 4 (`./run rmi`, `/cap/active`, `/metrics`), báo cáo số đo **579 test** & E1–E5 |
 
 ---
 

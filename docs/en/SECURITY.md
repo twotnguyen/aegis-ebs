@@ -20,7 +20,7 @@ For academic honesty, every measure is labeled with its status at the time of wr
 | 🟡 **Partial / demo** | Code exists but parameters or scope are demo-level and need tuning for real deployment. |
 | 🔧 **Needs hardening** | Demo-level code exists but needs production configuration/tests (per-second frame quota, absolute TTL, central log masking, dual approval). No longer means "gateway missing". |
 
-**Current-state note:** `aegis-server` now ships `TlsGateway` + `MessageRouter` + `ServerMain`: auth gate before every application message, RBAC reloaded from the DB on every privileged command (revocation is immediate), and ACK_USER validated against a real enabled user and exposed separately as `userAcknowledged` in the status feed. Core modules currently have 57 + 76 + 59 tests. The 🔧 items below are **production hardening gaps**, not unimplemented designs.
+**Current-state note (updated 2026-12-24):** `aegis-server` ships `TlsGateway` + `MessageRouter` + `ServerMain` + built-in `WebBridgeServer` (`:9445`, max 32 admin sessions, `POST /api/admin/logout`, Origin allowlist, auth on `/api/fleet/*`, constant-time HMAC password check for Roll-Call session reuse) + `EbsStatsServer` (RMI with JEP 290 `SERVER_FILTER`): auth gate before every application message, RBAC reloaded from the DB on every privileged command (strict isolation between building-wide `floorId == null` and floor-scoped grants), disabling a user/device (`ADMIN_USER_TOGGLE` / `ADMIN_DEVICE_TOGGLE`) calls `SessionRegistry.closeUser()` / `closeDevice()` to close open TLS sockets immediately (measured **3.5 ms**), bounded WebSocket HTTP upgrade headers (64 lines / 16 KiB) and RFC 6455 control frames (`<= 125 B`), and durable `DEVICE_SOS` reports persisted in `audit_events` and reloaded within a 30-minute window across server restarts. The full suite passes **579/579 automated tests** (`511 Java across 76 XML + 43 Dashboard + 25 Python`, `docs/evidence/verify/verify-2026-12-24.log`). The 🔧 items below are **production hardening gaps**, not unimplemented designs.
 
 ---
 
@@ -47,7 +47,7 @@ For academic honesty, every measure is labeled with its status at the time of wr
 
 ### 1.2. Hard assumptions
 
-- A single server node → **single point of failure**; crash recovery ≠ high availability (no HA claim).
+- A single server node → **single point of failure**; crash recovery (`RecoveryScanner` for alerts/deliveries plus 30-minute `DEVICE_SOS` reload from `audit_events` in `StatusFeedService.init()`) ≠ high availability (no HA claim).
 - TLS uses a **self-signed** certificate for the demo (see §6); not a public CA.
 - Demo devices use a shared credential (`device-demo-secret`) — **lab only** (see §6.5).
 - No real sirens, elevators, doors or locks are controlled; scenarios affect only authorized demo clients.
@@ -60,7 +60,7 @@ Method: list actors/vectors → threatened assets → impact → countermeasures
 
 | ID | Threat | STRIDE | Vector / actor | Assets & impact | Countermeasure (see §3) | Status | Tests |
 |---|---|---|---|---|---|---|---|
-| **T1** | **Rogue LAN spoof discovery** — an attacker on the LAN forges `DISCOVER_EBS`/`ALERT_HINT` responses to redirect clients to a fake server | S, T | Unauthenticated UDP unicast/broadcast 9999; multicast 239.10.10.10:9998 | Client connects to attacker server → credential leak, fake alert display | Hints advisory only; client must verify TLS via pinned truststore + hostname/SAN + `CN==serverId` + nonce echo (`DiscoveryClient.discoverTrusted()`); authoritative content only over TLS; `ALERT_HINT` is Ed25519-signed, the public key travels only in `AUTH_RESULT` over TLS, and clients drop unsigned/foreign-key/tampered/>30 s skewed hints (replay window) | ✅ | T-24, T-25; C13, C14; `DiscoveryTrustTest`, `DiscoveryNonceEchoTest`, `VerifiedAlertSubscriberTest`, `HintSignerTest`, `MulticastWakeupTest`, `UdpChannelsIntegrationTest` |
+| **T1** | **Rogue LAN spoof discovery** — an attacker on the LAN forges `DISCOVER_EBS`/`ALERT_HINT` responses to redirect clients to a fake server | S, T | Unauthenticated UDP unicast/broadcast 9999; multicast 239.10.10.10:9998 | Client connects to attacker server → credential leak, fake alert display | Hints advisory only; production LAN clients (`ClientApp`, `OperatorApp`, `OperatorCli`) use `DiscoveryClient.discoverUntrusted()` to find the LAN IP/port and then verify the server via **single self-signed leaf-cert pinning** in the truststore (any rogue server lacking the private key fails TLS with `PKIX path building failed`); the lab reference client (`DiscoveryClient.discoverTrusted()` in `aegis-network-lab`) additionally enforces hostname/SAN + `CN==serverId` + TLS nonce echo; authoritative content only over TLS; `ALERT_HINT` is Ed25519-signed over `floorNumber`/`zoneCode`, the public key travels only in `AUTH_RESULT` over TLS, and clients drop unsigned/foreign-key/tampered/out-of-scope/>30 s skewed hints | ✅ | T-24, T-25; C13, C14; `DiscoveryTrustTest`, `DiscoveryNonceEchoTest`, `VerifiedAlertSubscriberTest`, `HintSignerTest`, `AlertHintScopeTest`, `MulticastWakeupTest`, `UdpChannelsIntegrationTest` |
 | **T2** | **Stolen device credential** — credential theft (inbox file, memory, logs, network) to impersonate a device | S, I | `device-secret` leak; DB `credential_hash` read | Impersonate device to receive/send false ACKs; escalate to operator session | Argon2id (memory-hard, unique salt) instead of plaintext/fast SHA; wipe char arrays; `enabled=0` accounts cannot authenticate; credential revoke/rotate; no secrets in logs; TLS against eavesdropping | ✅ 🟡 | T-05, T-06; `AuthService`, `Argon2idHasher`; C09 |
 | **T3** | **Session replay** — capture and replay frames/sessionId to reuse a session or old ACK | S, R | TCP sniffing (without TLS); replay of `ALERT_PUSH`/ACK; guess sessionId | Old alerts replayed; fake ACKs; session impersonation | TLS against transport eavesdropping/replay; sessionId UUIDv4 (122-bit entropy, CSPRNG); session expiry (idle + absolute); `deviceOnline()` closes old sessions on reconnect; ACK only advances state (rank guard); dedup `(alertId,revision,deviceId)`; tombstones prevent stale redisplay | ✅ 🔧 | T-13..17; C03, C05, C12; `AckLedgerTest`, `DedupIndexTest`, `InboxStoreTest` |
 | **T4** | **Role escalation** — operator/device elevates privileges (edits role/grant in payload, calls commands above its role) | E, T | Client sends self-declared role/floor; EMPLOYEE/DEVICE calls `ALERT_PUBLISH` | Unauthorized alert broadcast; self privilege modification | Server derives scope from DB (`RbacService.grantsFor`), ignores client role; `ScopedRBAC.canPublish` deny-by-default; router validates message types against authenticated role; EMPLOYEE/DEVICE never publish; no self-service privilege change | ✅ 🔧 | T-07; C08; `ScopedRBACTest` |
@@ -77,13 +77,14 @@ Method: list actors/vectors → threatened assets → impact → countermeasures
 
 ### 3.1. Server authentication via TLS truststore (against T1, T2, T3)
 
-- **Client authenticates the server, never trust-all.** `aegis.client.TlsSupport.clientContext(truststore, password)` loads `KeyStore` → `TrustManagerFactory` → `SSLContext("TLS")`, **trusting only the certificate in the truststore** (pinned). No empty `X509TrustManager` / trust-all in the demo default (NFR-009).
-- **Hostname/SAN check**: the demo certificate has `SAN=dns:localhost,ip:127.0.0.1`; the client must match the connected host against the SAN (see §6 for a 2-machine demo).
-- **Server identity binding in the lab** (`aegis-network-lab`, ✅): `DiscoveryClient.discoverTrusted()` returns a `TrustedServer` only when all 4 conditions hold:
-  1. the discovery response's nonce matches the sent nonce;
-  2. TLS handshake with pinned truststore succeeds + hostname/SAN verification;
-  3. certificate `CN` == advertised `serverId`;
-  4. `SERVER_HELLO` echoes the discovery nonce correctly **over that same TLS session**.
+- **Client authenticates the server via leaf-certificate pinning (pinned truststore), never trust-all.** `aegis.client.TlsSupport.clientContext(truststore, password)` loads `KeyStore` → `TrustManagerFactory` → `SSLContext("TLS")`, **trusting only the single self-signed leaf certificate in the truststore** (pinned). No empty `X509TrustManager` / trust-all exists in any demo or production path (NFR-009). On the **ESP32-S3** hardware beacon (`firmware/zone-beacon/src/ebsp_client.cpp`), the server certificate is embedded as the sole trust anchor (never calls `setInsecure()`); on an offline LAN without Internet NTP, the firmware uses compile-time fallback for the initial cert-validity check and immediately synchronizes exact UTC from `SERVER_HELLO.serverTime` inside the pinned TLS session.
+- **Honest distinction — production LAN clients vs. lab verification client:**
+  - **Production LAN clients** (`ClientApp`, `OperatorApp`, `OperatorCli`, `AlertClientEngine` with `--host auto`) call `DiscoveryClient.discoverUntrusted()` to resolve the server's dynamic LAN IP/port and then open a raw `SSLSocket` protected by **strict single leaf-cert pinning** (`TlsSupport.clientContext`): a rogue LAN server without the matching private key is rejected immediately (`PKIX path building failed`). Endpoint hostname/SAN verification (`SSLParameters.setEndpointIdentificationAlgorithm("HTTPS")`) is intentionally **not** enabled on raw LAN `SSLSocket`s so clients can connect to dynamic hotspot/LAN IPs without regenerating the demo cert (`SAN=dns:localhost,ip:127.0.0.1`) per subnet. Production deployments must replace the self-signed cert with internal PKI/mTLS matching internal DNS/SANs and enable explicit hostname verification (§6.4–§6.5).
+  - **Lab verification client (`aegis-network-lab`, ✅):** `DiscoveryClient.discoverTrusted()` is the stricter lab reference that returns a `TrustedServer` only when all 4 conditions hold:
+    1. the discovery response's nonce matches the sent nonce;
+    2. TLS handshake with pinned truststore succeeds + hostname/SAN verification;
+    3. certificate `CN` == advertised `serverId`;
+    4. `SERVER_HELLO` echoes the discovery nonce correctly **over that same TLS session**.
 - **Authoritative content only over TLS**: `VerifiedAlertSubscriber` receives a hint → fetches over TLS → the sink sees only the real revision from the server, **ignoring the revision in the hint**.
 - **Server keystore**: `TlsSupport.serverContext(keystore, password)` (PKCS12/JKS by file extension) for the gateway and test fixtures.
 - 🔧 Gateway must enable `SSLServerSocket` with `setNeedClientAuth(false)` (application authentication via `AUTH_DEVICE`/`AUTH_OPERATOR` after TLS) and **reject every application message before authentication** (FR-001).
@@ -96,7 +97,7 @@ Method: list actors/vectors → threatened assets → impact → countermeasures
   - `FLOOR_MANAGER` → only the granted floor within the granted building;
   - `EMPLOYEE`, `DEVICE` → **never** publish.
 - **Immutable grants** (`aegis.core.Grants`): defensive copy in the constructor, accessors return unmodifiable views → mutating the source collection after creation cannot change scope.
-- **Scope from DB, not client** (`aegis.server.RbacService.grantsFor(userId)` ✅): loads `role_grants` → `Grants`. `BUILDING_WIDE_FLOOR = "*"` is the placeholder for building-wide scope (does not match a specific floor grant).
+- **Scope from DB, not client** (`aegis.server.RbacService.grantsFor(userId)` ✅): loads `role_grants` → `Grants`, strictly isolating building-wide grants (`floor_id IS NULL`) from floor-specific grants so a floor manager can never widen scope or inspect another floor's view.
 - **Immutable target snapshot** (`TargetResolver` + `TransactionalPublisher` ✅): resolve devices from the DB at activation time; no out-of-scope devices; snapshot unchanged after activation (FR-009, T-08).
 - ✅ **Router enforces per message** (`MessageRouter.requireOperator`/`requireDevice` + `freshGrants`): `MessageType` is checked against the authenticated role/scope **before** services run; every denial → FORBIDDEN/INVALID_SCOPE + audit (FR-006, FR-020, NFR-008).
 - **No self-elevation**: an operator cannot change its own role/grants (Security Operator persona, blueprint §1.1); grant administration belongs to SYSTEM_ADMIN only.
@@ -120,7 +121,7 @@ Method: list actors/vectors → threatened assets → impact → countermeasures
 - **Replay with the same requestId** → returns the ORIGINAL alert, no second fanout (`AlertService.publish` ✅: `findOperationByRequestId` → `CommandOutcome.ok(..., duplicate=true)` + `PUBLISH_DUPLICATE` audit).
 - **Concurrent race**: `UNIQUE request_id` collision → re-read the winner and return the idempotent result (✅ catches `SQLException duplicateRace`).
 - **UPDATE/CANCEL**: `ServerStore.insertOperation` writes `request_id` + `payload_hash` (canonical sha256) ✅; replay returns the original result.
-- **Distinguishing CONFLICT** (blueprint UC-01/§5): same requestId but **different payload** → `CONFLICT`. 🟡 `payload_hash` is already stored for detection; returning `CONFLICT` on a different fingerprint is a router/service contract still to be completed (current code prefers returning the original for a duplicate requestId).
+- **Distinguishing CONFLICT** (blueprint UC-01/§5) ✅: same requestId with a **different payload** (canonical sha256 `payload_hash` mismatch) → `AlertService.publish` returns `CONFLICT` + audit (on both pre-check and `UNIQUE` race paths); reusing a requestId across different commands also returns `CONFLICT`. Only identical payloads return the original (`PUBLISH_DUPLICATE`).
 - **Idempotent delivery**: each delivery has a stable `deliveryId` + `alertId` + `revision`; each transport attempt uses a new `messageId`; ACK only advances state (PROTOCOL.md, `DeliveryRepo.recordAck` rank guard).
 
 ### 3.5. 64KiB frame cap + depth limits (against T6)
@@ -140,7 +141,7 @@ Method: list actors/vectors → threatened assets → impact → countermeasures
   - full & no eviction possible → `REJECTED_SLOW` → caller **disconnects the slow client** (`ClientSession.onSlowClient`).
 - **One writer thread/session** (`ClientSession.writerLoop` ✅): all server→client frames go through one queue + one writer → **no interleaving of different frames' bytes** on the same Socket (blueprint §6.4).
 - **Global priority scheduling** (`PriorityScheduler` + `FanoutEngine` ✅): `CRITICAL > EMERGENCY > WARNING > INFO` (ascending `Priority` ordinal), bounded burst + fairness (process at most 8 higher-tier items then consider a lower tier — blueprint §7.6); critical jobs are never silently dropped; INFO may be delayed/coalesced under a documented policy.
-- **Metrics**: queue depth per priority/session, high-water mark, `evictedCount()` (NFR-011, NFR-014).
+- **Metrics**: queue depth per priority/session, high-water mark, `evictedCount()`, and `aegis_slow_client_drops_total` wired from `ClientSession` (NFR-011, NFR-014).
 - **Network I/O outside DB transactions** (blueprint §7.6, §8.3): enqueue only after commit; retry scheduling idempotent.
 
 ### 3.7. Session expiry & session management (against T3)
@@ -164,7 +165,7 @@ Method: list actors/vectors → threatened assets → impact → countermeasures
 
 - **Typed error codes** (PROTOCOL §7.3): `AUTH_REQUIRED, ACCESS_DENIED, INVALID_SCOPE, INVALID_FRAME, INVALID_VERSION, MESSAGE_TOO_LARGE, RATE_LIMITED, CONFLICT, EXPIRED, SERVER_BUSY, INTERNAL_ERROR` — with `correlationId` for tracing without leaking internals (NFR-017).
 - **Strict error payload** ✅ (`Json.BadPayload`): missing/wrong-typed fields → `BadPayload` with the field name, mapped to `ERROR/BAD_PAYLOAD` on the wire.
-- 🟡 **Gap to fix**: `AlertService.publish/update/cancel` currently returns `CommandOutcome.error("INTERNAL", "publish failed: " + e.getMessage())` — **leaking internal exception messages** (may contain SQL details/paths). 🔧 The gateway must **sanitize**: map to `INTERNAL_ERROR` + generic message + `correlationId`, writing full details **only to the server log** (never to the client), as required by NFR-017.
+- ✅ **Sanitized exceptions** (S-04): `AlertService.publish/update/cancel` return generic `INTERNAL` error messages without appending `e.getMessage()`, while full SQL/path details stay in the server log (`LOG.warn(..., e)` with `requestId`/`alertId`), matching NFR-017.
 - **No stack traces/paths/SQL exposed to clients**; authentication errors do not distinguish "user does not exist" from "wrong password" (avoid user enumeration) — `AuthService` returns `Optional.empty()` for both.
 
 ### 3.10. Audit, tamper-evidence & additional controls
@@ -172,11 +173,13 @@ Method: list actors/vectors → threatened assets → impact → countermeasures
 - **Append-only audit** ✅ (`AuditService` + `audit_events`): all high-risk actions (PUBLISH, UPDATE, CANCEL, DENIED, RETRY, DELIVERY_FAILED, SUPERSEDED, DEDUP_SUPPRESS, ALERT_FULLY_ACKED) record actor/scope/outcome/correlationId. Best-effort: an audit write error is logged but **does not break the command path** (this trade-off needs review for real deployment — see §7).
 - **Dual operator approval** (blueprint §9, 🔧 optional): for non-emergency training workflows; a demo may require 2 approvals before publishing a simulation scenario to a wide target set. **Not** a rule for real emergency alerts without an approved safety process.
 - **Tamper-evidence hash chain** (blueprint §9, stretch 🔧): add `previous_hash` + `event_hash` to the incident event log; unauthorized modification is detected when the **chain head is anchored outside the DB**. **Limitation**: a *standalone* hash chain is not immutable and cannot stop an administrator from rewriting the whole DB.
-- **Connection limits** ✅: `TlsGateway` rejects connections beyond `maxConnections` (default 512); unauthenticated sessions close after `preAuthTimeoutMs` (10 s).
+- **Connection & handshake resource bounds** ✅: `TlsGateway` rejects connections beyond `maxConnections` (default 512), cleanly closes `SSLSocket` on handshake failures, and closes unauthenticated sessions after `preAuthTimeoutMs` (10 s). `StatusFeedServer`/`WsConnection` cap HTTP upgrade headers at 64 lines / 16 KiB and enforce RFC 6455 control frames `<= 125 B` (closing with 1002 on negative 64-bit lengths).
 - **Password-guessing throttle** ✅ (`AuthRateLimiter`): per-source-IP token bucket charged only for **failed** `AUTH_OPERATOR`/`AUTH_DEVICE` (capacity 10, refill 1 token/3 s); checked before Argon2id so attackers cannot burn server CPU; throttled attempts get `RATE_LIMITED` + `retryAfterSeconds` and are audited. Devices behind one NAT that log in correctly are unaffected. Tests: `AuthRateLimiterTest`, `AuthRateLimitIntegrationTest`.
 - **Per-second frame quota** (blueprint §9, 🔧): not yet; today there is a frame size cap, bounded writer queues and the connection cap.
-- **Server-side admin commands** ✅: `ADMIN_GRANT_APPROVE`/`ADMIN_GRANT_REVOKE` are SYSTEM_ADMIN only; grant and audit commit in one `BEGIN IMMEDIATE` transaction; the web bridge forwards them over the admin's TLS session instead of writing SQLite. Test: `AdminCommandsIntegrationTest`.
-- **Filtered Java serialization** ✅: `AlertArchive` (Lesson 6) and the RMI client (Lesson 9) install an `ObjectInputFilter` allow-list with depth/byte limits; unknown classes are rejected (`AlertArchiveTest`, `RmiStatsIntegrationTest`). The primary channel never deserializes Java objects.
+- **Server-side admin commands & immediate session termination** ✅: `ADMIN_GRANT_APPROVE`/`ADMIN_GRANT_REVOKE`, `ADMIN_QUERY` (strips all credential hashes), `ADMIN_DEVICE_ENROLL` (generates one-time Argon2id secret), `ADMIN_DEVICE_TOGGLE`, and `ADMIN_USER_TOGGLE` are `SYSTEM_ADMIN` only and commit with audit in one `BEGIN IMMEDIATE` transaction. Disabling a device or user calls `SessionRegistry.closeDevice()` / `closeUser()` immediately (measured **3.5 ms**). Built-in Java `WebBridgeServer` (`127.0.0.1:9445`) enforces Origin allowlist, caps active admin sessions (`<= 32`), supports `POST /api/admin/logout`, requires auth on `/api/fleet/*`, reuses Roll-Call read sessions via constant-time HMAC password check, and forwards commands over `LoopbackEbspClient` TLS `:9443`. Tests: `AdminCommandsIntegrationTest`, `CommandCenterProtocolTest`, `WebBridgeServerTest`, `Tier1PolishTest`.
+- **Durable `DEVICE_SOS` reports across server restart** ✅: incoming `DEVICE_SOS` reports persist structured JSON in `audit_events` (unchanged 26-table SQLite schema) and `StatusFeedService.init()` reloads them within a 30-minute window (`SOS_TTL`) on restart while preserving `FLOOR_MANAGER` floor scoping (`Tier1PolishTest`).
+- **Filtered Java serialization (JEP 290)** ✅: `AlertArchive` (Lesson 6) and **both server (`EbsStatsServer.SERVER_FILTER`) and client (`RmiStatsMain`)** of RMI (Lesson 9) install an `ObjectInputFilter` allow-list with depth/byte limits; unknown classes are rejected at both ends (`AlertArchiveTest`, `RmiStatsIntegrationTest`). The primary channel never deserializes Java objects.
+- **Scoped Ed25519 multicast** ✅: `ALERT_HINT` includes `floorNumber`/`zoneCode` inside the Ed25519 signature; clients drop forged, >30 s skewed, or out-of-scope hints before issuing `SYNC_REQUEST`.
 - **PII minimization** (blueprint §9): collect only the personal data needed for ACK_USER accountability; bounded retention (NFR-012).
 - **Credential rotation/revocation** (FR-003): devices/users can rotate credentials and be disabled; `enabled=0` blocks authentication immediately.
 
@@ -212,7 +215,7 @@ Cell convention: **✓** = allowed; **✗** = denied (deny-by-default); **S** = 
 | `ALERT_UPDATE`, `ALERT_CANCEL` | ✓ | S | S | ✗ | ✗ | Must match the scope of the alert being edited/cancelled — *router check* |
 | `STATUS_SUBSCRIBE` (dashboard read) | ✓ | S | S | ✗ | ✗ | Read in scope; Instructor/Observer read-only demo mode |
 | `ACK_RECEIVED` | ✗ | ✗ | ✗ | ✗ | ✓ | Only for the **authenticated device's own** delivery |
-| `ACK_USER` | ✗ | ✗ | ✗ | ✓ | ✓ | Human gesture; real user identity if accountability is needed |
+| `ACK_USER` | ✗ | ✗ | ✗ | ✗ | ✓ | Human gesture over an authenticated device session (`userId` in payload ignored under shared lab secret; tracked separately via `userAcknowledged`) |
 | `ACK_CANCEL` | ✗ | ✗ | ✗ | ✗ | ✓ | Cancellation receipt to the correct device |
 | `SYNC_REQUEST` | ✗ | ✗ | ✗ | ✗ | ✓ | Own device state only |
 | `HEARTBEAT` | ✓ | ✓ | ✓ | ✗ | ✓ | Keepalive of an authenticated session |
@@ -264,7 +267,7 @@ Cell convention: **✓** = allowed; **✗** = denied (deny-by-default); **S** = 
 ### 6.1. Quick way (existing script)
 
 ```bash
-cd /Users/twot/Documents/CODE/LTM/CMP180/aegis-ebs
+cd <repo-root>   # root directory of the aegis-ebs repository
 # arguments: [output-dir=certs] [store-password=aegis-demo]
 bash scripts/gen-server-cert.sh certs aegis-demo
 ```
@@ -327,9 +330,11 @@ java ... aegis.client.ClientApp \
 
 > ⚠️ **Passwords must match.** `ClientConfig.defaults()` uses `truststore.p12` / `"changeit"`, while the cert script uses `"aegis-demo"`. Pass the correct `--truststore` and `--truststore-password` for the files you created, or the handshake fails. `TlsSupport.storeType` selects `JKS` for `.jks`/`.keystore` extensions, otherwise `PKCS12`.
 
-### 6.4. Real 2-machine LAN demo (multicast)
+### 6.4. Real 2-machine LAN demo (Leaf-cert pin & production SAN guidance)
 
-The default certificate has only `SAN=dns:localhost,ip:127.0.0.1` → it **cannot** authenticate when a client on another machine connects via a LAN IP. Regenerate the cert with a SAN containing the server's real hostname/IP:
+The default certificate from `scripts/gen-server-cert.sh` has `SAN=dns:localhost,ip:127.0.0.1`. In the 2-machine LAN demo (`docs/guides/DEMO-DEFENSE-2MACHINES.md`), Machine 2 clients (`run.cmd operator-ui auto`, `run.cmd client ... auto`) use `DiscoveryClient.discoverUntrusted()` to resolve the server's LAN IP and then verify the server via **single self-signed leaf-cert pinning** against the copied public `certs/aegis-truststore.p12` (just like the ESP32-S3 embedded anchor — no trust-all, works across changing Wi-Fi/hotspot IPs).
+
+When deploying with strict hostname/SAN verification enabled (`setEndpointIdentificationAlgorithm("HTTPS")`) or fixed internal DNS/IPs, regenerate the cert with a SAN containing the server's real hostname/IP:
 
 ```bash
 keytool -genkeypair -alias aegis-server \
@@ -341,7 +346,7 @@ keytool -genkeypair -alias aegis-server \
 # then exportcert + importcert as in §6.2, distribute aegis-server.crt to machine 2
 ```
 
-Machine 2 client: `--host 192.168.1.10 --truststore <imported-file> --truststore-password <password>`. In the lab, `DiscoveryClient.discoverTrusted()` additionally checks `CN == serverId` and nonce echo (§3.1).
+Machine 2 client: `--host 192.168.1.10 --truststore <imported-file> --truststore-password <password>`. In the lab module (`aegis-network-lab`), `DiscoveryClient.discoverTrusted()` additionally verifies hostname/SAN, `CN == serverId`, and nonce echo over TLS (§3.1).
 
 ### 6.5. Limitations of the self-signed truststore (MUST be stated in the defense)
 
@@ -370,7 +375,7 @@ Status: **Met** ✅ · **Partial/demo** 🟡 · **Designed (awaiting gateway)** 
 | A5 | Do not trust client-supplied role/scope | Server derives scope from DB, ignores client metadata | ✅ | blueprint §7.2; `TargetResolver` |
 | A6 | Log authorization violations (attributable) | DENIED audit + actor/scope/correlationId | ✅ | `AuditService`; router records DENIED |
 | A7 | Fail safely on check errors | `Objects.requireNonNull`; null grants → none | ✅ | `ScopedRBAC`, `Grants` |
-| A8 | Test deny-by-default + abnormal conditions | `ScopedRBACTest` (T-07, C08) | ✅ | 73 core tests |
+| A8 | Test deny-by-default + abnormal conditions | `ScopedRBACTest`, `RbacServiceTest` (T-07, C08) | ✅ | 76 core tests + 8 RbacService tests |
 | A9 | Separate authentication ≠ authorization | `AuthService` (identity) ≠ `RbacService` (scope) | ✅ | two separate services |
 
 ### 7.2. OWASP Session Management Cheat Sheet
@@ -416,7 +421,7 @@ Status: **Met** ✅ · **Partial/demo** 🟡 · **Designed (awaiting gateway)** 
 8. 🟡 **Public demo credentials + shared device secret** → lab only, not production.
 9. 🔧 **Dual-approval, hash-chain tamper-evidence, pepper** are designs/stretch goals, not implemented. The Ed25519 hint-signing key is regenerated at every server start (not persisted or rotated on a schedule).
 10. **Self-signed TLS** is not a public CA, no OCSP/CRL (§6.5).
-11. **Single-node** → no HA; best-effort audit may lose events if an audit write fails (trade-off to revisit).
+11. **Single-node** → no HA (though both committed alerts/deliveries via `RecoveryScanner` and `DEVICE_SOS` reports via 30-min `audit_events` reload survive server restart); best-effort audit may lose events if an audit write fails (trade-off to revisit).
 12. **Not a certified life-safety system**; every scenario is SIMULATION/TRAINING.
 
 ---

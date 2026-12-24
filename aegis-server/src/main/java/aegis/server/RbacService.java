@@ -40,13 +40,30 @@ public final class RbacService {
       if (!"PUBLISH".equals(g.scope())) continue;
       if (g.buildingId() == null) continue;
       if (g.floorId() == null) {
+        // Building-wide grant ONLY: floor grants must NEVER populate Grants.buildings
+        // (prevents escalating a single-floor grant via ScopedRBAC.coversBuilding).
         buildings.add(g.buildingId());
       } else {
-        buildings.add(g.buildingId());
         floors.computeIfAbsent(g.buildingId(), k -> new HashSet<>()).add(g.floorId());
       }
     }
     return Grants.of(buildings, floors);
+  }
+
+  /**
+   * True when {@code grants} carries ANY grant in {@code buildingId} (building-wide OR
+   * floor-scoped). Used for read/event visibility (STATUS_SUBSCRIBE, INCIDENT_EVENT)
+   * without widening {@link Grants#coversBuilding(String)}.
+   */
+  public static boolean hasAnyGrantInBuilding(Grants grants, String buildingId) {
+    if (grants == null || buildingId == null) return false;
+    if (grants.coversBuilding(buildingId)) return true;
+    Set<String> floors = grants.floorsByBuilding().get(buildingId);
+    return floors != null && !floors.isEmpty();
+  }
+
+  public boolean hasAnyGrantInBuilding(String userId, String buildingId) throws SQLException {
+    return hasAnyGrantInBuilding(grantsFor(userId), buildingId);
   }
 
   public boolean canPublish(Role role, Grants grants, String buildingId, String floorId) {

@@ -22,13 +22,13 @@
 | **TV1** — Điều phối & Kiến trúc | **1, 3, 6, 7** (2m10s) | 2, 11 | Điều khiển màn hình chiếu **3D Digital Twin** (MacBook), click phòng 3D chọn đích, giới thiệu kiến trúc |
 | **TV2** — Chức năng & Điều hành | **4, 5** (1m25s) | 9 | Thao tác `OperatorApp` trên **Laptop Windows** (SOP `WARNING`, `Escalate`, `UPDATE`, `ALL-CLEAR`, Admin Enroll/Toggle) |
 | **TV3** — Nhân viên & Phần cứng ESP32 | *(hỗ trợ chuyển cảnh)* | 12 | Giơ board **ESP32-S3** thật cho Hội đồng xem đèn/còi/màn hình xanh `ALL_CLEAR`; bấm ACK/SOS thật & thao tác `ClientApp` (`Văn phòng Kinh doanh`) |
-| **TV4** — Ưu điểm, Đánh giá & Kiểm chứng | **13, 14, 15, 16, 17** (2m25s) | 8, 10 | Dẫn Cảnh 3 (Retry/SYNC, Java Fleet 20, Fast channel) & Cảnh 4 (`./run rmi`, `/cap/active`, `/metrics`), trả lời số đo **545 test** & E1–E5 |
+| **TV4** — Ưu điểm, Đánh giá & Kiểm chứng | **13, 14, 15, 16, 17** (2m25s) | 8, 10 | Dẫn Cảnh 3 (Retry/SYNC, Java Fleet 20, Fast channel) & Cảnh 4 (`./run rmi`, `/cap/active`, `/metrics`), trả lời số đo **579 test** & E1–E5 |
 
 **Đối chiếu 4 câu hỏi bắt buộc của giảng viên:**
 1. **Mô hình của dự án là gì?** → **Slide 3** (*TV1 — Mô hình Client–Server 4 mặt phẳng, 100% Java end-to-end trên một kênh TLS EBSP/2.0 `:9443` duy nhất*).
-2. **Chức năng chính & nâng cao có tính thực tế, ứng dụng cao?** → **Slide 4** (*TV2 — 6 yêu cầu cốt lõi*), **Slide 5** (*TV2 — 4 mức ưu tiên hằng ngày → khẩn cấp, 9 mẫu SOP khớp `ServerStore.java`, 40 nhãn phòng thật, vòng 2 chiều SOS → Escalate → Roll-Call → Update → All-Clear*), cùng Phụ lục **Slide 11–12** (*4 giao diện + ESP32-S3 thật*).
+2. **Chức năng chính & nâng cao có tính thực tế, ứng dụng cao?** → **Slide 4** (*TV2 — 6 yêu cầu cốt lõi*), **Slide 5** (*TV2 — 4 mức ưu tiên hằng ngày → khẩn cấp, 9 mẫu SOP khớp `ServerStore.java`, 40 nhãn phòng thật, vòng 2 chiều SOS → Escalate → Roll-Call → Update → All-Clear, SOS bền vững qua server restart*), cùng Phụ lục **Slide 11–12** (*4 giao diện + ESP32-S3 thật*).
 3. **Ưu điểm nổi bật của dự án là gì?** → **Slide 13** (*TV4 — Bảng so sánh trực diện 3 cột: App Socket/UDP cơ bản · Cloud Push / MQTT Broker · AEGIS-EBS*).
-4. **Đánh giá mức độ hoàn thiện (70% Nền tảng LTM · 30% Hoàn thiện, Giao diện, Thực tế)?** → **Slide 14** (*TV4 — 70% Bài 1–9*), **Slide 15** (*TV4 — 30% Hoàn thiện: **545 test** xanh, E1 `CRITICAL` 176,5 ms vs `INFO` 10,9 s, E2 150 client p95 0,50 s, E5 SYNC 0,27 s, ESP32 TLS 325 ms*), **Slide 16** (*TV4 — Hạn chế trung thực & Hướng phát triển*).
+4. **Đánh giá mức độ hoàn thiện (70% Nền tảng LTM · 30% Hoàn thiện, Giao diện, Thực tế)?** → **Slide 14** (*TV4 — 70% Bài 1–9*), **Slide 15** (*TV4 — 30% Hoàn thiện: **579 test** xanh, E1 `CRITICAL` 176,5 ms vs `INFO` 10,9 s, E2 150 client p95 0,50 s, E5 SYNC 0,27 s, ESP32 TLS 325 ms*), **Slide 16** (*TV4 — Hạn chế trung thực & Hướng phát triển*).
 
 ---
 
@@ -44,7 +44,7 @@
 | 6 | 03:00 – 03:35 | **Slide 7:** Một cảnh báo đi qua hệ thống & ACK 2 tầng (E1 `176,5 ms`) | 35s | **TV1** | **70% LTM** (6/10) |
 | 7 | 03:35 – 04:10 | **Slide 13:** Ưu điểm nổi bật của AEGIS-EBS (so sánh 3 cột) | 35s | **TV4** | **Câu hỏi 3** (7/10) |
 | 8 | 04:10 – 04:40 | **Slide 14:** Đánh giá Nền tảng LTM — 70% (Bài 1 đến Bài 9) | 30s | **TV4** | **Câu hỏi 4A** (8/10) |
-| 9 | 04:40 – 05:10 | **Slide 15:** Đánh giá Mức độ hoàn thiện — 30% (**545 test** · E1–E5 · ESP32) | 30s | **TV4** | **Câu hỏi 4B** (9/10) |
+| 9 | 04:40 – 05:10 | **Slide 15:** Đánh giá Mức độ hoàn thiện — 30% (**579 test** · E1–E5 · ESP32) | 30s | **TV4** | **Câu hỏi 4B** (9/10) |
 | 10 | 05:10 – 05:30 | **Slide 16:** Hạn chế trung thực & Hướng phát triển | 20s | **TV4** | **Câu hỏi 4C** (10/10) |
 | — | **05:30 – 09:00** | **Demo Cảnh 1+2 (gộp):** `WARNING` Roll-Call `2/2` → `SOS` ESP32 → `Escalate` `CRITICAL` → 3D nhấp nháy + click phòng → `UPDATE` rev 2 → `ALL-CLEAR` | **3,5p** | **TV1, TV2, TV3** | **Demo sống** |
 | — | **09:00 – 10:30** | **Demo Cảnh 3:** Tắt `ClientApp` / Java Fleet 20 + Retry `3s/6s/12s` → `FAILED` → Mở lại `SYNC` + dẫn chứng E1/E2/E5 & Multicast `en0` | **1,5p** | **TV4, TV3** | **Demo sống** |
@@ -117,11 +117,11 @@
 
 ### Slide 8 `[Phụ lục / Q&A]` — Gửi lại idempotent & Khôi phục sự cố *(TV4)*
 - Timeline 4 attempt: `Lần 1 (0s)` → `Lần 2 (+3s+jitter)` → `Lần 3 (+6s+jitter)` → `Lần 4 (+12s+jitter)` → `FAILED`.
-- 3 cơ chế bảo vệ: Giãn dần chống dồn tải · Chống trùng & Tombstone (`deliveryId` + `DedupIndex` + rank guard SQL chỉ tiến) · Sống qua `kill -9` (`RecoveryScanner`) & Reconnect `SYNC` (E3: `kill -9` giữa lần thử 2 vẫn giao xong ở lần 3; E5: `SYNC` 1.000 tin cũ + 100 đang hoạt động trong **0,27 s**).
+- 3 cơ chế bảo vệ: Giãn dần chống dồn tải (`FanoutEngine.resumeDevice` chỉ mục O(k) đẩy retry ngay khi nối lại) · Chống trùng & Tombstone (`deliveryId` + `DedupIndex` + rank guard SQL + guard `AND state='ACTIVE'`) · Sống qua `kill -9` (`RecoveryScanner` + **tái nạp `DEVICE_SOS` bền vững từ `audit_events` trong cửa sổ 30 phút**) & Reconnect `SYNC` (E3: `kill -9` giữa lần thử 2 vẫn giao xong ở lần 3; E5: `SYNC` 1.000 tin cũ + 100 đang hoạt động trong **0,27 s**).
 
 ### Slide 9 `[Phụ lục / Q&A]` — Phân quyền RBAC, Quản trị thiết bị & Bảo mật *(TV2)*
 - Bảng kiểm soát truy cập: `floor7` tầng 7 (OK) vs tầng 5/toàn tòa (`FORBIDDEN`), `employee` (`FORBIDDEN`), sai mật khẩu >10 lần (`RATE_LIMITED` trước Argon2id), **Admin khóa user/device (`ADMIN_*_TOGGLE`) đóng socket TLS ngay lập tức (`SessionRegistry.closeUser()` đo 3,5 ms)**.
-- 4 lớp phòng thủ: **TLS ghim chứng chỉ** · **Enroll Argon2id secret 1-lần + lọc sạch hash** · **Scoped Multicast Ed25519 (lọc tầng/zone)** · **Chống quá tải + RMI JEP 290 `ObjectInputFilter` cả server & client + `/api/fleet/*` có auth**.
+- 4 lớp phòng thủ: **TLS ghim leaf-cert** (client LAN `discoverUntrusted()` + truststore pin; lab `discoverTrusted()` thêm hostname/SAN + `CN==serverId` + nonce echo) · **Enroll Argon2id secret 1-lần + tách bạch RBAC toàn tòa/tầng + `adminSessions <= 32` & `/api/admin/logout`** · **Scoped Multicast Ed25519 (lọc tầng/zone)** · **Chống quá tải (WS header ≤64 dòng/16 KiB, RFC 6455 control ≤125 B) + RMI JEP 290 `ObjectInputFilter` cả server & client + `/api/fleet/*` có auth**.
 
 ### Slide 10 `[Phụ lục / Q&A]` — UDP Discovery & Multicast (Bài 7–8) *(TV4)*
 - 2 biểu đồ cột đo thật trên interface **`en0`** (`docs/evidence/benchmark/fanout-report.json`, 2026-12-24, 8 subscriber × 200 tin × 512 B): **1.600 → 200 lần gửi (−87,5%)** và **824 KB (`823.872 B`) → 18 KB (`17.892 B`, −97,8%)**, nhận đủ **1.600/1.600**.
@@ -129,9 +129,9 @@
 
 ### Slide 11 `[Phụ lục / Q&A]` — Hệ sinh thái 4 giao diện theo vai trò *(TV1)*
 - Ảnh thật **3D Digital Twin LIVE** (`twin-enlarged-live.png`: 10 tầng × 4 zone · 241k tam giác) + 3 thẻ:
-  1. **Web 3D Digital Twin & Command v2:** Zone đổi màu **đỏ nhấp nháy + beacon** theo `activeAlerts`/`userAcknowledged`, **tooltip 40 phòng thật**, **click trực tiếp phòng trên mô hình 3D để chọn đích Operator**; cầu nối Java `:9445` giữ sống phiên Admin bằng heartbeat nền.
-  2. **Desktop JavaFX `OperatorApp`:** 3 tab tiếng Việt tối màu (`1. Phát lệnh & Điểm danh`, `2. Báo cáo SOS`, `3. Quản trị hệ thống (Admin)`), chạy Laptop Windows qua `run.cmd operator-ui auto`.
-  3. **Desktop JavaFX `ClientApp` & ESP32-S3:** Hero Card đổi màu ưu tiên, nhãn phòng thật (`Văn phòng Kinh doanh`), tự đóng popup khi All-Clear, nút `🆘 BÁO SỰ CỐ / SOS`.
+  1. **Web 3D Digital Twin & Command v2 (43/43 test PASS):** Zone đổi màu **đỏ nhấp nháy + beacon** theo `activeAlerts`/`userAcknowledged`, **tooltip 40 phòng thật**, **click trực tiếp phòng 3D chọn đích Operator**, HUD `aria-pressed` độc lập, 1 Legend 5 trạng thái có `INFO #38bdf8`, 100% song ngữ VI/EN; cầu nối Java `:9445` giữ sống phiên Admin bằng heartbeat nền.
+  2. **Desktop JavaFX `OperatorApp`:** 3 tab tiếng Việt tối màu (`1. Phát lệnh & Điểm danh` với `"— Toàn tầng —"`, `2. Báo cáo SOS`, `3. Quản trị hệ thống (Admin)`), chạy Laptop Windows qua `run.cmd operator-ui auto`.
+  3. **Desktop JavaFX `ClientApp` & ESP32-S3:** Hero Card đổi màu ưu tiên, giữ ưu tiên popup khi `SYNC`, nhãn phòng thật (`Văn phòng Kinh doanh`), tự đóng popup khi All-Clear, nút `🆘 BÁO SỰ CỐ / SOS`.
 
 ### Slide 12 `[Phụ lục / Q&A]` — Thiết bị thật: Zone Beacon trên ESP32-S3 *(TV3)*
 - Hình minh họa mô phỏng giao diện Zone Beacon (`zone-beacon-simulator.png`, chú thích rõ không phải ảnh chụp) + 3 thẻ:
@@ -160,13 +160,13 @@
 
 ### Slide 15 — Đánh giá Mức độ hoàn thiện — 30% & Số liệu đo thật *(Trọng tâm · Câu hỏi 4B · TV4 · 04:40–05:10)*
 - 4 thẻ KPI lớn:
-  - **`545`** — *test tự động, 0 lỗi (`487 Java · 34 Web · 24 Python`)*
+  - **`579`** — *test tự động, 0 lỗi (`511 Java / 76 XML · 43 Web · 25 Python`)*
   - **`177 ms`** — *trung vị `CRITICAL` vượt 10.000 `INFO` (10,9 s, E1)*
   - **`100%`** — *`ACK_RECEIVED` ở tải 100 & 150 client, 0 rơi gói (E2)*
   - **`325 ms`** — *TLS handshake ESP32-S3 thật (`150 client p95: 0,50 s`)*
 - 2 thẻ dưới:
-  - **Độ tin cậy & Bảo mật đo sống (E3–E5 · Chaos · Smoke 24/12):** `kill -9` giữa retry vẫn giao xong; `SYNC` 1.000 tin cũ **0,27 s**; `adminUserToggle(false)` ngắt socket trong **3,5 ms**; Chaos C01–C05 chạy thật + C06–C16 unit/integration.
-  - **Hoàn thiện sản phẩm & Chuẩn mở:** 100% Java + Windows `run.cmd` (auto-skip build); OASIS CAP 1.2 (XSD) & Prometheus `/metrics`; ESP32-S3 RAM **17,9%** / Flash **20,7%**; bằng chứng lưu tại `docs/evidence/verify/verify-2026-12-24.log` & `docs/evidence/benchmark/fanout-report.json`.
+  - **Độ tin cậy & Bảo mật đo sống (E3–E5 · Chaos · Hardening P2):** `kill -9` giữa retry vẫn giao xong & **SOS bền vững 30p qua restart** (`audit_events`); `SYNC` 1.000 tin cũ **0,27 s**; `adminUserToggle(false)` ngắt socket trong **3,5 ms**; đánh sạch lỗi biên P2 server (`Tier1PolishTest`); Chaos C01–C05 chạy thật + C06–C16 unit/integration.
+  - **Hoàn thiện sản phẩm & Chuẩn mở:** 100% Java + Windows `run.cmd` (auto-skip build); 3D Twin 100% VI/EN (`43/43` test); OASIS CAP 1.2 (XSD) & Prometheus `/metrics` (`aegis_slow_client_drops_total`); ESP32-S3 RAM **17,9%** / Flash **20,7%**; bằng chứng lưu tại `docs/evidence/verify/verify-2026-12-24.log` & `docs/evidence/benchmark/fanout-report.json`.
 
 ### Slide 16 — Hạn chế trung thực & Hướng phát triển *(Trọng tâm · Câu hỏi 4C · TV4 · 05:10–05:30)*
 - 4 thẻ ngắn gọn, thẳng thắn:
@@ -178,7 +178,7 @@
 ### Slide 17 — Kết luận & Mời Hội đồng đặt câu hỏi *(Kết luận · TV4 · 11:30–12:00)*
 - Navy Hero slide tổng kết 3 trụ cột:
   - **70% Nền tảng LTM:** Tự thiết kế & cài đặt trọn vẹn EBSP/2.0 trên TCP/TLS, phủ đủ Bài 1–9 (UDP discovery, Scoped Multicast Ed25519, Serialization filter, Java RMI JEP 290 server+client filter).
-  - **30% Hoàn thiện & Chuyên nghiệp:** 100% Java từ Server tới 2 đầu Client, 4 giao diện (3D Twin nhấp nháy & click chọn phòng), ESP32-S3 chạy 100% LAN offline, **545 test tự động xanh 100%** và số đo E1–E5.
+  - **30% Hoàn thiện & Chuyên nghiệp:** 100% Java từ Server tới 2 đầu Client, 4 giao diện (3D Twin nhấp nháy & click chọn phòng, 100% VI/EN), ESP32-S3 chạy 100% LAN offline, **579 test tự động xanh 100%**, SOS bền vững qua restart và số đo E1–E5.
   - **Tính ứng dụng thực tế cao:** Vận hành tòa nhà hằng ngày (4 mức ưu tiên, 9 SOP) kết hợp vòng khép kín `SOS → Escalate → Roll-Call → Update → All-Clear` chuẩn CAP 1.2.
 - Nút cam: **`Em xin mời thầy/cô đặt câu hỏi`**.
 
@@ -218,7 +218,7 @@
 > Xem [`docs/adr/0002-all-clear-compound-pattern.md`](../adr/0002-all-clear-compound-pattern.md): giữ tương thích ngược 100% với firmware ESP32-S3 và máy trạng thái DB, tắt còi/đóng popup khẩn cấp ngay nhờ tombstone, đồng thời hiện màn hình xanh lá tự hết hạn sau 10 phút và khớp chuẩn CAP 1.2 `<responseType>AllClear</responseType>`.
 
 **Q7. Nếu server trung tâm chết thì sao?**
-> Nhờ transactional outbox trên SQLite WAL (`TransactionalPublisher` + `RecoveryScanner`), mọi cảnh báo đã commit không bị mất và tự gửi tiếp sau restart (đã đo E3). Tuy nhiên server đơn nút **không phải HA** — nhóm thừa nhận thẳng thắn và nêu lộ trình HA ở Slide 16.
+> Nhờ transactional outbox trên SQLite WAL (`TransactionalPublisher` + `RecoveryScanner`), mọi cảnh báo đã commit không bị mất và tự gửi tiếp sau restart (đã đo E3); đồng thời báo cáo **`DEVICE_SOS` nay cũng bền vững qua server restart** (lưu JSON trong `audit_events` và `StatusFeedService.init()` tái nạp trong cửa sổ 30 phút, giữ nguyên 26 bảng SQLite). Tuy nhiên server đơn nút **không phải HA** — nhóm thừa nhận thẳng thắn và nêu lộ trình HA ở Slide 16.
 
 **Q8. Thiết bị tự phát cảnh báo giả bằng nút SOS thì sao?**
 > `DEVICE_SOS` **không bao giờ tự broadcast**. Server lấy vị trí từ phiên TLS đã xác thực (không tin payload), khử trùng 30 giây, đẩy vào tab `2. Báo cáo SOS` để **Operator có thẩm quyền** xác minh rồi mới bấm `Escalate` và `Phát cảnh báo (PUBLISH)`.

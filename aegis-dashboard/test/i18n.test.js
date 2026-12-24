@@ -126,3 +126,19 @@ test('every literal t(...) key referenced in src/**/*.js exists in DICT.vi and D
   }
   assert.deepEqual(missing, []);
 });
+
+test('DICT.en contains zero Vietnamese diacritics and panels.js has no hardcoded Vietnamese strings', () => {
+  const viDiacritic = /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i;
+  const leakedEn = Object.entries(DICT.en)
+    .filter(([, val]) => viDiacritic.test(val))
+    .map(([k, val]) => `${k}: ${val}`);
+  assert.deepEqual(leakedEn, []);
+
+  const panelsSrc = readFileSync(fileURLToPath(new URL('../src/panels.js', import.meta.url)), 'utf8');
+  const leakedPanels = panelsSrc
+    .split('\n')
+    .map((line, i) => [i + 1, line.trim()])
+    .filter(([, line]) => line && !line.startsWith('//') && !line.startsWith('*') && viDiacritic.test(line))
+    .map(([ln, line]) => `panels.js:${ln}: ${line}`);
+  assert.deepEqual(leakedPanels, []);
+});

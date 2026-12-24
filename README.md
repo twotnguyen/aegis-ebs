@@ -28,7 +28,7 @@ Một trung tâm chỉ huy phát cảnh báo khẩn cấp tới hàng trăm clie
 | Tiêu chí | Cách đáp ứng | Tài liệu |
 |---|---|---|
 | **Nền tảng LTM (70%)** | Bài 1–9: TCP/UDP, luồng I/O, đa luồng, `InetAddress`, `Socket`/`ServerSocket`, đa client và tuần tự hóa đối tượng, `DatagramSocket`, `MulticastSocket`, RMI. Giao thức ứng dụng EBSP/2.0 tự cài đặt trên Java Socket, không dùng broker | `docs/report/COURSE-MAP.md` (bài, class, test, lệnh demo) |
-| **Hoàn thiện, chuyên nghiệp (30%)** | Giao diện: dashboard 3D digital twin (đỏ nhấp nháy + beacon theo `activeAlerts`, tooltip 40 phòng, click phòng chọn đích), desktop JavaFX `OperatorApp` & `ClientApp`, màn hình cảm ứng + màn xanh `ALL_CLEAR` trên ESP32-S3 chạy 100% LAN offline. Chất lượng: **545/545 test tự động**, CI, bằng chứng đo thật, tài liệu song ngữ, hardening bảo mật | `docs/evidence/`, `docs/report/BAO-CAO.md` |
+| **Hoàn thiện, chuyên nghiệp (30%)** | Giao diện: dashboard 3D digital twin (đỏ nhấp nháy + beacon theo `activeAlerts`, tooltip 40 phòng, click phòng chọn đích, HUD `aria-pressed`, 1 Legend 5 trạng thái có `INFO #38bdf8`, 100% song ngữ VI/EN), desktop JavaFX `OperatorApp` & `ClientApp`, màn hình cảm ứng + màn xanh `ALL_CLEAR` trên ESP32-S3 chạy 100% LAN offline. Chất lượng: **579/579 test tự động**, CI, bằng chứng đo thật, SOS bền vững qua restart, hardening bảo mật P2 | `docs/evidence/`, `docs/report/BAO-CAO.md` |
 | **Kỹ thuật ngoài môn** | TLS ghim chứng chỉ, Ed25519, CAP 1.2, Prometheus, Argon2id, WebSocket tự cài đặt, SQLite WAL, virtual threads, chaos lab, vi điều khiển ESP32-S3 | `docs/report/COURSE-MAP.md` mục 2 |
 
 ### Hình ảnh
@@ -48,11 +48,11 @@ Video demo 12 phút: [`docs/evidence/video/aegis-ebs-demo.mp4`](docs/evidence/vi
 - 4 mức ưu tiên `CRITICAL > EMERGENCY > WARNING > INFO`, lập lịch fairness chống starvation.
 - **ACK 2 tầng tách biệt:** `ACK_RECEIVED` (client lưu bền vững) ≠ `ACK_USER` (người bấm xác nhận).
 - Retry idempotent (3s/6s/12s + jitter, tối đa 3 lần) với `deliveryId` ổn định, `messageId` mới mỗi attempt; chống trùng lặp + tombstone hủy/hết hạn.
-- Reconnect + SYNC (latest revision, không hồi sinh bản tin cũ); crash recovery từ SQLite WAL.
-- RBAC theo scope (building/floor) kiểm ở server mỗi lệnh; audit append-only; metrics p50/p95/p99.
+- Reconnect + SYNC (latest revision, không hồi sinh bản tin cũ); crash recovery từ SQLite WAL (`RecoveryScanner` cho alerts/deliveries + **SOS bền vững qua server restart**: `DEVICE_SOS` lưu JSON trong `audit_events` và `StatusFeedService.init()` tái nạp trong cửa sổ 30 phút, giữ nguyên 26 bảng).
+- RBAC theo scope (tách bạch hoàn toàn building-wide `floorId == null` với quyền theo tầng) kiểm ở server mỗi lệnh; audit append-only; metrics p50/p95/p99 + `aegis_slow_client_drops_total`.
 
 **Showcase (P1):**
-- **Digital twin 3D** (Three.js): 10 tầng × 4 zone đổi màu **đỏ nhấp nháy + beacon** theo `activeAlerts`/`userAcknowledged`, **tooltip 40 phòng thật**, **click trực tiếp phòng 3D chọn đích Operator**; timeline/replay sự cố; chaos panel; reports/export; delivery funnel.
+- **Digital twin 3D** (Three.js): 10 tầng × 4 zone đổi màu **đỏ nhấp nháy + beacon** theo `activeAlerts`/`userAcknowledged`, **tooltip 40 phòng thật**, **click trực tiếp phòng 3D chọn đích Operator**, HUD `aria-pressed` độc lập, 1 Legend 5 trạng thái có `INFO #38bdf8`, 100% song ngữ VI/EN; timeline/replay sự cố; chaos panel; reports/export; delivery funnel nhận `received`/`acknowledged` thật.
 - **Network Chaos Lab:** drop/delay/duplicate ACK, disconnect, server restart — đo lường tái lập bằng seed.
 - **Multicast trên luồng chính (Bài 8):** mỗi lần publish/update, server phát đúng 1 gói **scoped `ALERT_HINT`** (kèm `floorNumber`/`zoneCode` ký Ed25519) tới `239.10.10.10:9998` (TTL 1). Client (`ClientApp` & ESP32-S3) lọc bỏ hint ngoài phạm vi của mình (chống bão `SYNC_REQUEST`) và kéo nội dung qua TLS khi đúng phạm vi. Hint không mang nội dung và không được tin; TLS push + ACK/retry vẫn là đường dự phòng khi mạng chặn UDP. Client JavaFX có dòng **Fast channel** đếm hint/SYNC để thấy được khi demo.
 - **UDP discovery (Bài 7):** `--host auto` broadcast `DISCOVER_EBS` lên cổng 9999. Server trả IP LAN và cổng TLS; kết nối TLS có pin truststore mới là cổng tin cậy.
@@ -74,14 +74,14 @@ Modular monolith Java, 4 plane: **command** (dashboard/operator) · **delivery**
 | `aegis-protocol` | EBSP/2.0: framing length-prefix + DTO + validation | 57 |
 | `aegis-core` | AckLedger, RetryPolicy, DedupIndex, ScopedRBAC, TargetResolver, PriorityScheduler | 76 |
 | `aegis-persistence` | SQLite WAL, migration 26 bảng, transactional publish (outbox), recovery | 59 |
-| `aegis-server` | TLS gateway, auth/RBAC, `SessionRegistry.closeUser()`/`closeDevice()`, incident/alert, fanout, ACK/retry, sync, recovery, audit/metrics, WS status, built-in Java `WebBridgeServer` (`:9445` + heartbeat Admin + auth `/api/fleet/*`) + `JavaFleetManager`, `EbsStatsServer` (RMI JEP 290) | 144 |
-| `aegis-client` | JavaFX desktop `ClientApp` (dark hero card + SOS) & `OperatorApp` (Operator + SOS Inbox + Admin qua TLS), durable inbox, ACK 2 tầng, scoped multicast wakeup, reconnect | 79 |
+| `aegis-server` | TLS gateway (đóng sạch `SSLSocket` handshake lỗi), auth/RBAC (tách bạch building-wide vs floor-only), `SessionRegistry.closeUser()`/`closeDevice()`, incident/alert (`AND state='ACTIVE'`), O(k) fanout, ACK/retry, sync, recovery + SOS bền vững 30p qua restart, audit/metrics (`aegis_slow_client_drops_total`), WS status (header ≤64 dòng/16 KiB, RFC 6455 control ≤125B), built-in Java `WebBridgeServer` (`:9445`, `adminSessions <= 32`, `/api/admin/logout`, auth `/api/fleet/*`, HMAC tái dùng phiên Roll-Call) + `JavaFleetManager`, `EbsStatsServer` (RMI JEP 290) | 165 |
+| `aegis-client` | JavaFX desktop `ClientApp` (dark Hero Card + giữ ưu tiên popup khi SYNC + SOS) & `OperatorApp` (Operator `"— Toàn tầng —"` + SOS Inbox + Admin qua TLS), durable inbox, ACK 2 tầng, scoped multicast wakeup, reconnect | 82 |
 | `aegis-simulator` | Headless 100-agent smoke (200 alert), fault injection; chấp nhận 1–1000 agent | 20 |
 | `aegis-network-lab` | UDP discovery + trust gate, scoped multicast `ALERT_HINT` Ed25519, `AlertArchive` (Bài 6), benchmark TCP vs multicast | 52 |
-| `aegis-dashboard` | Web Vite + Three.js 3D twin (nhấp nháy theo activeAlert, tooltip 40 phòng, click phòng 3D chọn đích), Command Center v2 (SOP, Roll-Call, All-Clear, SOS escalate, Admin), timeline/chaos/reports/funnel (Node) | 34 |
+| `aegis-dashboard` | Web Vite + Three.js 3D twin (nhấp nháy theo activeAlert, tooltip 40 phòng, click phòng 3D chọn đích, HUD `aria-pressed`, 1 Legend có `INFO #38bdf8`, 100% VI/EN), Command Center v2 (SOP, Roll-Call, All-Clear, SOS escalate, Admin), timeline/chaos/reports/funnel (Node) | 43 |
 | `firmware/zone-beacon` | Thiết bị ESP32-S3 (C++/PlatformIO, RAM 17,9%, Flash 20,7%): client EBSP/2.0, đồng bộ UTC offline từ `SERVER_HELLO.serverTime`, TLS 325 ms, inbox LittleFS, màn hình xanh `ALL_CLEAR`, còi, LED, nút ACK/SOS, tự thử lại sau `AuthFailed`. Thử thủ công `H01–H09, H11–H12 (trừ H10 chưa thử)` | — |
 
-**Kiểm định mới nhất ngày 2026-12-24 (`docs/evidence/verify/verify-2026-12-24.log`):** **487 test Java**, 0 failure/error/skip (`mvn -B -ntp verify`, 74 surefire XML) + **34 test dashboard** (Vite 8.3.8 build OK) + **24 test Python** (`test-admin-bridge.py` 11 + `test-task2.py` 13) = **545/545 test tự động PASS** + nạp & kết nối sống thành công ESP32-S3 thật. Cổng: TLS `9443` · WS status `9444` · cầu nối Java Operator `9445` (loopback, tích hợp sẵn trong server — không cần Python khi chạy `./run`) · RMI stats `9446` (loopback, JEP 290 server+client filter) · HTTP CAP/metrics `9447` · UDP discovery `9999` · multicast `239.10.10.10:9998` · Vite `5173`.
+**Kiểm định mới nhất ngày 2026-12-24 (`docs/evidence/verify/verify-2026-12-24.log`):** **511 test Java**, 0 failure/error/skip (`mvn -B -ntp verify`, **76 surefire XML**) + **43 test dashboard** (`8 i18n + 35 logic`, Vite 8.3.8 build OK) + **25 test Python** (`test-admin-bridge.py` 11 + `test-task2.py` 14) = **579/579 test tự động PASS** + biên dịch & kiểm chứng sống ESP32-S3 thật. Cổng: TLS `9443` · WS status `9444` · cầu nối Java Operator `9445` (loopback, tích hợp sẵn trong server — không cần Python khi chạy `./run`) · RMI stats `9446` (loopback, JEP 290 server+client filter) · HTTP CAP/metrics `9447` · UDP discovery `9999` · multicast `239.10.10.10:9998` · Vite `5173`.
 
 ## 3. Công nghệ
 
@@ -188,7 +188,7 @@ brew install maven          # Java 24+ (Temurin), Maven 3.10
 ### Build + test + DB
 ```bash
 bash scripts/dev.sh            # mvn -DskipTests package
-bash scripts/test.sh           # mvn test  (487 test Java trên macOS)
+bash scripts/test.sh           # mvn test  (511 test Java trên 76 surefire XML)
 bash scripts/initdb.sh         # tạo aegis.db: 26 bảng, foreign_key_check sạch
 ```
 
@@ -269,7 +269,7 @@ mvn -q -pl aegis-network-lab compile exec:java \
 - Test plan: `docs/report/TEST-PLAN.md` (30 acceptance + 16 chaos scenario C01–C16).
 - Peer-review độc lập từng module: `docs/reviews/` (verdict + issues + khuyến nghị).
 - Metrics đo thật (server monotonic p50/p95/p99, tách timeout); benchmark multicast đo thật ngày 2026-12-24 trên `en0` (8 subscriber × 200 message × 512 B): **TCP 1.600 writes / 823.872 B vs Multicast 200 writes / 17.892 B (−87,5% lượt ghi / −97,8% byte ở link nguồn, nhận đủ 1.600/1.600)** — số liệu application-level (hint chỉ chứa metadata, chưa tính TLS fetch), lưu tại [`docs/evidence/benchmark/fanout-report.json`](docs/evidence/benchmark/fanout-report.json).
-- Bằng chứng đo đạc lưu tại `docs/evidence/`: `verify/verify-2026-12-24.log` (**545/545 test**: 487 Java + 34 Dashboard + 24 Python, smoke sống 5/5 + ESP32-S3 325 ms + `closeUser` 3,5 ms; cùng các bản lưu trữ lịch sử 347/407), `benchmark/` (`fanout-report.json` + 100/150 client), `core/cdc4c40107b1.json` (E1–E5), `chaos/` (5 preset C01–C05 + runs), `dashboard/` (ảnh LIVE + `web-only-demo-live.png`), `fresh-install/fresh-1795688539/` (T-30: clone→ready 451 s), `simulator/sim150-1795689017/` (fleet 150, seed 42), `video/aegis-ebs-demo.mp4` (video thuyết trình 12 phút, 720,05 s). Mỗi bộ kèm runId/commit SHA/máy đo; `scripts/make-demo-video.py` tái tạo video từ evidence thật.
+- Bằng chứng đo đạc lưu tại `docs/evidence/`: `verify/verify-2026-12-24.log` (**579/579 test**: 511 Java trên 76 XML + 43 Dashboard + 25 Python, SOS bền vững qua restart + hardening P2 + ESP32-S3 RAM 17,9%/Flash 20,7%/TLS 325 ms + `closeUser` 3,5 ms; cùng các bản lưu trữ lịch sử 347/407), `benchmark/` (`fanout-report.json` + 100/150 client), `core/cdc4c40107b1.json` (E1–E5), `chaos/` (5 preset C01–C05 + runs), `dashboard/` (ảnh LIVE + `web-only-demo-live.png`), `fresh-install/fresh-1795688539/` (T-30: clone→ready 451 s), `simulator/sim150-1795689017/` (fleet 150, seed 42), `video/aegis-ebs-demo.mp4` (video thuyết trình 12 phút, 720,05 s). Mỗi bộ kèm runId/commit SHA/máy đo; `scripts/make-demo-video.py` tái tạo video từ evidence thật.
 - **Demo web-only (`scripts/demo-web.sh`):** bằng chứng `docs/evidence/dashboard/web-only-demo-live.{png}` + `web-only-demo-meta.json` — Fleet Start 20 → publish F05 (12 delivery, ACK) → Retry F01-A (11 RECEIVED + 1 FAILED attempt_count=4) → Cancel, thao tác 100% trên tab Operator.
 - **Không bịa số liệu** — mọi kết quả báo cáo đều từ lần chạy thật kèm runId/commit SHA/máy đo.
 

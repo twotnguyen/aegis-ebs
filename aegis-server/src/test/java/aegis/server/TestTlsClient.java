@@ -44,10 +44,15 @@ final class TestTlsClient implements AutoCloseable {
     this.auto = auto;
     this.autoHeartbeat = autoHeartbeat;
     this.socket = (SSLSocket) TestSupport.trustAllContext().getSocketFactory()
-        .createSocket("localhost", port);
-    this.socket.setUseClientMode(true);
-    this.socket.setTcpNoDelay(true);
-    this.socket.startHandshake();
+        .createSocket(java.net.InetAddress.getLoopbackAddress(), port);
+    try {
+      this.socket.setUseClientMode(true);
+      this.socket.setTcpNoDelay(true);
+      this.socket.startHandshake();
+    } catch (Throwable t) {
+      try { this.socket.close(); } catch (IOException ignored) { }
+      throw t;
+    }
     if (auto) {
       reader = new Thread(this::readLoop, "test-tls-reader");
       reader.setDaemon(true);

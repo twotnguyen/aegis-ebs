@@ -237,28 +237,34 @@ final class JavaFleetManager {
 
     void connectAndStart() throws Exception {
       SSLSocket s = (SSLSocket) ssl.getSocketFactory().createSocket("127.0.0.1", tlsPort);
-      s.setTcpNoDelay(true);
-      s.setSoTimeout(15_000);
-      s.startHandshake();
-      this.socket = s;
-      InputStream in = s.getInputStream();
-      OutputStream out = s.getOutputStream();
+      try {
+        s.setTcpNoDelay(true);
+        s.setSoTimeout(15_000);
+        s.startHandshake();
+        InputStream in = s.getInputStream();
+        OutputStream out = s.getOutputStream();
 
-      write(out, "HELLO", null, Json.obj().put("clientType", "DEVICE").put("deviceId", code)
-          .set("supportedVersions", Json.MAPPER.createArrayNode().add(Protocol.VERSION)));
-      Envelope sh = codec.readFrame(in);
-      if (!"SERVER_HELLO".equals(sh.type())) throw new IOException("expected SERVER_HELLO");
+        write(out, "HELLO", null, Json.obj().put("clientType", "DEVICE").put("deviceId", code)
+            .set("supportedVersions", Json.MAPPER.createArrayNode().add(Protocol.VERSION)));
+        Envelope sh = codec.readFrame(in);
+        if (!"SERVER_HELLO".equals(sh.type())) throw new IOException("expected SERVER_HELLO");
 
-      write(out, "AUTH_DEVICE", null, Json.obj().put("deviceCode", code).put("credential", DEMO_DEVICE_SECRET));
-      Envelope ar = codec.readFrame(in);
-      if (!"AUTH_RESULT".equals(ar.type()) || !ar.payload().path("ok").asBoolean(false)) {
-        s.close();
-        throw new IOException("virtual fleet auth rejected for " + code + ": " + ar.payload().path("code").asText());
+        write(out, "AUTH_DEVICE", null, Json.obj().put("deviceCode", code).put("credential", DEMO_DEVICE_SECRET));
+        Envelope ar = codec.readFrame(in);
+        if (!"AUTH_RESULT".equals(ar.type()) || !ar.payload().path("ok").asBoolean(false)) {
+          throw new IOException("virtual fleet auth rejected for " + code + ": " + ar.payload().path("code").asText());
+        }
+        this.deviceId = ar.payload().path("deviceId").asText(code);
+        this.socket = s;
+        s.setSoTimeout(0);
+        running.set(true);
+        executor.execute(() -> readLoop(s, in, out));
+      } catch (Throwable t) {
+        running.set(false);
+        this.socket = null;
+        try { s.close(); } catch (IOException ignored) { }
+        throw t;
       }
-      this.deviceId = ar.payload().path("deviceId").asText(code);
-      s.setSoTimeout(0);
-      running.set(true);
-      executor.execute(() -> readLoop(s, in, out));
     }
 
     private void readLoop(SSLSocket s, InputStream in, OutputStream out) {
@@ -299,6 +305,7 @@ final class JavaFleetManager {
         // stopped or server closed
       } finally {
         running.set(false);
+        try { s.close(); } catch (IOException ignored) { }
       }
     }
 

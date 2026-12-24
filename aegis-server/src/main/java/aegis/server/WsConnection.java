@@ -94,12 +94,19 @@ public final class WsConnection {
     }
   }
 
+  private static final int MAX_CONTROL_PAYLOAD = 125; // RFC 6455 §5.5
+
   private void sendPong(byte[] payload) {
+    if (payload == null || payload.length > MAX_CONTROL_PAYLOAD) {
+      sendClose(1002);
+      close();
+      return;
+    }
     try {
       synchronized (writeLock) {
         if (closed) return;
         out.write(0x8A); // FIN + pong
-        out.write(payload.length); // ping payloads are <= 125 per RFC
+        out.write(payload.length); // guaranteed <= 125 per RFC 6455 §5.5
         out.write(payload);
         out.flush();
       }
@@ -121,6 +128,22 @@ public final class WsConnection {
     }
   }
 
+  private void sendClose(int statusCode) {
+    try {
+      synchronized (writeLock) {
+        if (closed) return;
+        out.write(0x88);
+        out.write(2);
+        out.write((statusCode >>> 8) & 0xFF);
+        out.write(statusCode & 0xFF);
+        out.flush();
+        try { socket.shutdownOutput(); } catch (IOException ignored) { }
+      }
+    } catch (IOException ignored) {
+      // peer already gone
+    }
+  }
+
   /**
    * Blocking read loop. Returns when the peer closes or the link breaks.
    * Text frames from the client are ignored except "resync" (contract: the
@@ -133,6 +156,7 @@ public final class WsConnection {
         if (b0 < 0) return;
         int b1 = in.read();
         if (b1 < 0) return;
+        boolean fin = (b0 & 0x80) != 0;
         int opcode = b0 & 0x0F;
         boolean masked = (b1 & 0x80) != 0;
         long len = b1 & 0x7F;
@@ -140,6 +164,13 @@ public final class WsConnection {
           len = in.readUnsignedShort();
         } else if (len == 127) {
           len = in.readLong();
+        }
+        // RFC 6455 §5.5: all control frames (0x8..0xF) MUST have payload 0..125 bytes and FIN=1.
+        boolean isControl = (opcode & 0x08) != 0;
+        if (isControl && (len < 0 || len > MAX_CONTROL_PAYLOAD || !fin)) {
+          sendClose(1002);
+          close();
+          return;
         }
         if (len < 0 || len > MAX_FRAME) {
           close();

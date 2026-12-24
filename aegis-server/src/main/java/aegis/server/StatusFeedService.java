@@ -12,8 +12,10 @@ import org.slf4j.LoggerFactory;
 
 import java.sql.SQLException;
 import java.time.Clock;
-import java.util.ArrayList;
+import java.time.Instant;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -44,10 +46,17 @@ public final class StatusFeedService implements StatusNotifier {
   private final MetricsRegistry metrics;
   private final Clock clock;
 
-  private final Map<String, ServerStore.DeviceInfo> deviceInfo = new ConcurrentHashMap<>();
-  private final Map<Integer, List<String>> zonesByFloor = new java.util.LinkedHashMap<>();
-  private final Map<String, Integer> devicesTotalByZone = new ConcurrentHashMap<>();
-  private final Map<String, String> zoneLabels = new ConcurrentHashMap<>();
+  /** Immutable topology snapshot swapped atomically so readers never observe cleared maps (P2-G). */
+  private record Topology(
+      Map<String, ServerStore.DeviceInfo> deviceInfo,
+      Map<String, String> deviceCodes,
+      Map<String, Integer> devicesTotalByZone,
+      Map<String, String> zoneLabels) {
+    static final Topology EMPTY = new Topology(Map.of(), Map.of(), Map.of(), Map.of());
+  }
+
+  private volatile Topology topology = Topology.EMPTY;
+  private volatile Map<Integer, List<String>> zonesByFloor = Map.of();
   private final Map<String, Counters> counters = new ConcurrentHashMap<>();
   private final List<WsConnection> subscribers = new CopyOnWriteArrayList<>();
   private volatile ArrayNode alertCache;
@@ -59,7 +68,6 @@ public final class StatusFeedService implements StatusNotifier {
   static final int SOS_MAX = 10;
   static final java.time.Duration SOS_TTL = java.time.Duration.ofMinutes(30);
   private final java.util.Deque<ObjectNode> sosReports = new java.util.concurrent.ConcurrentLinkedDeque<>();
-  private final Map<String, String> deviceCodes = new ConcurrentHashMap<>();
 
   public StatusFeedService(String buildingId, ServerStore store, AlertRepo alerts,
                            SessionRegistry sessions, MetricsRegistry metrics, Clock clock) {
@@ -71,30 +79,58 @@ public final class StatusFeedService implements StatusNotifier {
     this.clock = Objects.requireNonNull(clock);
   }
 
-  /** Loads topology + device placement once at startup. */
+  /** Loads topology + device placement + recent SOS reports from durable audit_events at startup. */
   public void init() throws SQLException {
-    synchronized (zonesByFloor) {
-      zonesByFloor.clear();
-      zonesByFloor.putAll(store.zonesByFloor(buildingId));
+    Map<Integer, List<String>> rawFloors = store.zonesByFloor(buildingId);
+    Map<Integer, List<String>> orderedFloors = new LinkedHashMap<>();
+    for (Map.Entry<Integer, List<String>> entry : rawFloors.entrySet()) {
+      orderedFloors.put(entry.getKey(), List.copyOf(entry.getValue()));
     }
+    this.zonesByFloor = Collections.unmodifiableMap(orderedFloors);
     refreshTopology();
+    restoreSosReports();
     rebuildAlertCache();
   }
 
-  /** Refreshes enabled device counts, labels, and device placement after enroll/toggle. */
+  /** Refreshes enabled device counts, labels, and device placement atomically after enroll/toggle. */
   public void refreshTopology() throws SQLException {
-    Map<String, ServerStore.DeviceInfo> info = store.deviceInfoMap();
-    Map<String, String> codes = store.deviceCodeMap();
-    Map<String, Integer> totals = store.deviceCountByZone(buildingId);
-    Map<String, String> labels = store.zoneLabels(buildingId);
-    deviceInfo.clear();
-    deviceInfo.putAll(info);
-    deviceCodes.clear();
-    deviceCodes.putAll(codes);
-    devicesTotalByZone.clear();
-    devicesTotalByZone.putAll(totals);
-    zoneLabels.clear();
-    zoneLabels.putAll(labels);
+    Map<String, ServerStore.DeviceInfo> info = Map.copyOf(store.deviceInfoMap());
+    Map<String, String> codes = Map.copyOf(store.deviceCodeMap());
+    Map<String, Integer> totals = Map.copyOf(store.deviceCountByZone(buildingId));
+    Map<String, String> labels = Map.copyOf(store.zoneLabels(buildingId));
+    this.topology = new Topology(info, codes, totals, labels);
+  }
+
+  /** Rebuilds in-memory sosReports from audit_events within SOS_TTL (30 min) after restart. */
+  private void restoreSosReports() throws SQLException {
+    sosReports.clear();
+    Instant cutoff = clock.instant().minus(SOS_TTL);
+    List<ObjectNode> recent = store.recentSosReports(cutoff, SOS_MAX);
+    Topology topo = this.topology;
+    for (ObjectNode raw : recent) {
+      ObjectNode r = raw.deepCopy();
+      String deviceId = r.path("deviceId").asText("");
+      ServerStore.DeviceInfo info = topo.deviceInfo().get(deviceId);
+      if (info != null && !buildingId.equals(info.buildingId())) continue;
+      if (!r.hasNonNull("deviceCode") || r.path("deviceCode").asText("").isBlank()) {
+        r.put("deviceCode", topo.deviceCodes().getOrDefault(deviceId, deviceId));
+      }
+      if (!r.hasNonNull("floorNumber") && info != null) {
+        r.put("floorNumber", info.floorNumber());
+      }
+      String zoneCode = r.path("zoneCode").asText("");
+      if (zoneCode.isBlank() && info != null && info.zoneCode() != null) {
+        zoneCode = info.zoneCode();
+        r.put("zoneCode", zoneCode);
+      }
+      if (!zoneCode.isBlank()
+          && (!r.hasNonNull("zoneLabel") || r.path("zoneLabel").asText("").isBlank())) {
+        r.put("zoneLabel", topo.zoneLabels().getOrDefault(zoneCode, zoneCode));
+      }
+      if (sosReports.size() < SOS_MAX) {
+        sosReports.addLast(r);
+      }
+    }
   }
 
   private Counters counters(String zoneCode) {
@@ -102,7 +138,7 @@ public final class StatusFeedService implements StatusNotifier {
   }
 
   private String zoneOf(String deviceId) {
-    ServerStore.DeviceInfo info = deviceInfo.get(deviceId);
+    ServerStore.DeviceInfo info = topology.deviceInfo().get(deviceId);
     return info == null ? null : info.zoneCode();
   }
 
@@ -164,19 +200,35 @@ public final class StatusFeedService implements StatusNotifier {
 
   public void sosReported(String sosId, String deviceId, int floorNumber, String zoneCode,
                           String note, java.time.Instant at) {
+    recordSos(sosId, deviceId, floorNumber, zoneCode, null, note, at);
+  }
+
+  /** Records an SOS report (with optional kind) and returns its canonical structured JSON. */
+  public ObjectNode recordSos(String sosId, String deviceId, int floorNumber, String zoneCode,
+                              String kind, String note, java.time.Instant at) {
+    ObjectNode r = formatSos(sosId, deviceId, floorNumber, zoneCode, kind, note, at);
+    sosReports.addFirst(r);
+    while (sosReports.size() > SOS_MAX) sosReports.pollLast();
+    return r.deepCopy();
+  }
+
+  /** Formats the canonical SOS report JSON using current topology (never contains secrets). */
+  public ObjectNode formatSos(String sosId, String deviceId, int floorNumber, String zoneCode,
+                              String kind, String note, java.time.Instant at) {
+    Topology topo = this.topology;
     ObjectNode r = Json.obj();
     r.put("sosId", sosId);
     r.put("deviceId", deviceId);
-    r.put("deviceCode", deviceCodes.getOrDefault(deviceId, deviceId));
+    r.put("deviceCode", topo.deviceCodes().getOrDefault(deviceId, deviceId));
     r.put("floorNumber", floorNumber);
-    if (zoneCode != null) {
+    if (zoneCode != null && !zoneCode.isBlank()) {
       r.put("zoneCode", zoneCode);
-      r.put("zoneLabel", zoneLabels.getOrDefault(zoneCode, zoneCode));
+      r.put("zoneLabel", topo.zoneLabels().getOrDefault(zoneCode, zoneCode));
     }
+    if (kind != null && !kind.isBlank()) r.put("kind", kind);
     if (note != null && !note.isBlank()) r.put("note", note);
     r.put("at", Json.ts(at));
-    sosReports.addFirst(r);
-    while (sosReports.size() > SOS_MAX) sosReports.pollLast();
+    return r;
   }
 
   private ArrayNode sosNode() {
@@ -204,29 +256,31 @@ public final class StatusFeedService implements StatusNotifier {
   }
 
   private ArrayNode floorsNode(boolean full) {
+    Topology topo = this.topology;
+    Map<Integer, List<String>> floorMap = this.zonesByFloor;
     Map<String, Integer> onlineByZone = onlineByZone();
     ArrayNode floors = Json.MAPPER.createArrayNode();
-    for (Map.Entry<Integer, List<String>> floor : zonesByFloor.entrySet()) {
+    for (Map.Entry<Integer, List<String>> floor : floorMap.entrySet()) {
       ObjectNode f = floors.addObject();
       f.put("floorNumber", floor.getKey());
       ArrayNode zones = f.putArray("zones");
       for (String zoneCode : floor.getValue()) {
-        zones.add(zoneNode(zoneCode, onlineByZone.getOrDefault(zoneCode, 0)));
+        zones.add(zoneNode(topo, zoneCode, onlineByZone.getOrDefault(zoneCode, 0)));
       }
     }
     return floors;
   }
 
-  private ObjectNode zoneNode(String zoneCode, int online) {
+  private ObjectNode zoneNode(Topology topo, String zoneCode, int online) {
     Counters c = counters.get(zoneCode);
     long received = c == null ? 0 : c.received.get();
     long acknowledged = c == null ? 0 : c.acknowledged.get();
     long userAcknowledged = c == null ? 0 : c.userAcknowledged.get();
     long failed = c == null ? 0 : c.failed.get();
-    int total = devicesTotalByZone.getOrDefault(zoneCode, 0);
+    int total = topo.devicesTotalByZone().getOrDefault(zoneCode, 0);
     ObjectNode z = Json.obj();
     z.put("zoneCode", zoneCode);
-    String label = zoneLabels.get(zoneCode);
+    String label = topo.zoneLabels().get(zoneCode);
     if (label != null) z.put("zoneLabel", label);
     z.put("devicesTotal", total);
     z.put("online", online);
@@ -399,10 +453,11 @@ public final class StatusFeedService implements StatusNotifier {
       String zoneCode = scopeZoneCode;
       if (zoneCode.isEmpty()) {
         // building/floor-wide alert: anchor to the first target device's zone
+        Map<String, ServerStore.DeviceInfo> infoMap = this.topology.deviceInfo();
         List<String> deviceIds = alerts.targets(alert.id(), alert.currentRevision()).stream()
             .map(aegis.persistence.AlertTarget::deviceId).toList();
         for (String deviceId : deviceIds) {
-          ServerStore.DeviceInfo info = deviceInfo.get(deviceId);
+          ServerStore.DeviceInfo info = infoMap.get(deviceId);
           if (info != null && info.zoneCode() != null) {
             floorNumber = info.floorNumber();
             zoneCode = info.zoneCode();

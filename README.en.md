@@ -28,7 +28,7 @@ A command center broadcasts emergency alerts to hundreds of clients on a LAN, **
 | Criterion | How it is met | Docs |
 |---|---|---|
 | **Networking fundamentals (70%)** | Lessons 1–9: TCP/UDP, I/O streams, threads, `InetAddress`, `Socket`/`ServerSocket`, multi-client and object serialization, `DatagramSocket`, `MulticastSocket`, RMI. The EBSP/2.0 application protocol is hand-built on Java sockets, no broker | `docs/report/COURSE-MAP.md` (Vietnamese: lesson, class, test, demo command) |
-| **Completeness and professionalism (30%)** | Interface: 3D digital-twin dashboard, JavaFX client, admin console, touch screen on the real device. Functionality across the whole alert lifecycle (publish, update, cancel, expire, sync). Quality: 450+ automated tests, CI, measured evidence, bilingual docs, security hardening | `docs/evidence/`, `docs/en/BAO-CAO-SUMMARY.md` |
+| **Completeness and professionalism (30%)** | Interface: 3D digital-twin dashboard (active-alert red flash + beacon, 40-room tooltips, click-to-target, independent HUD `aria-pressed`, unified 5-state legend with `INFO #38bdf8`, 100% VI/EN), desktop JavaFX `OperatorApp` & `ClientApp`, touch screen + green `ALL_CLEAR` on real ESP32-S3 running 100% LAN offline. Quality: **579/579 automated tests**, CI, measured evidence, bilingual docs, durable SOS across restarts, Tier-1 security & P2 hardening | `docs/evidence/`, `docs/en/BAO-CAO-SUMMARY.md` |
 | **Techniques beyond the course** | Pinned-certificate TLS, Ed25519, CAP 1.2, Prometheus, Argon2id, hand-written WebSocket, SQLite WAL, virtual threads, chaos lab, ESP32-S3 microcontroller | `docs/report/COURSE-MAP.md` section 2 |
 
 ### Screenshots
@@ -48,22 +48,22 @@ A command center broadcasts emergency alerts to hundreds of clients on a LAN, **
 - 4 priority levels `CRITICAL > EMERGENCY > WARNING > INFO`, with anti-starvation fairness scheduling.
 - **Separated two-layer ACK:** `ACK_RECEIVED` (client persisted durably) ≠ `ACK_USER` (a human pressed acknowledge).
 - Idempotent retries (3s/6s/12s + jitter, at most 3 attempts) with a stable `deliveryId` and a new `messageId` per attempt; duplicate suppression + cancel/expire tombstones.
-- Reconnect + SYNC (latest revision only; stale messages are not resurrected); crash recovery from SQLite WAL.
-- Scoped RBAC (building/floor) enforced on the server for every command; append-only audit; p50/p95/p99 metrics.
+- Reconnect + SYNC (latest revision only; stale messages are not resurrected); crash recovery from SQLite WAL (`RecoveryScanner` for alerts/deliveries + durable `DEVICE_SOS` reload from `audit_events` within 30 min across server restarts, unchanged 26-table schema).
+- Scoped RBAC (building/floor, with strict isolation between building-wide `floorId == null` and floor-scoped grants) enforced on the server for every command; append-only audit; p50/p95/p99 metrics.
 
 **Showcase (P1):**
-- **3D digital twin** (Three.js): 10 floors x 4 zones change color with real status; incident timeline/replay; chaos panel; reports/export; delivery funnel.
+- **3D digital twin** (Three.js): 10 floors x 4 zones with active-alert red flash + beacon, 40-room tooltips, click-to-target 3D rooms, independent HUD `aria-pressed` toggles, unified 5-state legend including `INFO #38bdf8`, 100% VI/EN localization; incident timeline/replay; chaos panel; reports/export; delivery funnel.
 - **Network Chaos Lab:** drop/delay/duplicate ACK, disconnect, server restart — reproducible measurements with a fixed seed.
-- **Multicast on the main path (Lesson 8):** on every publish/update the server sends exactly one `ALERT_HINT` datagram to `239.10.10.10:9998` (TTL 1). A client that receives a hint for a revision it lacks pulls the content over TLS (`SYNC_REQUEST`) at once. Hints carry no content and are not trusted; TLS push + ACK/retry remains the fallback when the network blocks UDP. The JavaFX client shows a **Fast channel** line counting hints/SYNCs for the demo.
+- **Multicast on the main path (Lesson 8):** on every publish/update the server sends exactly one scoped `ALERT_HINT` (`floorNumber`/`zoneCode` signed with Ed25519) to `239.10.10.10:9998` (TTL 1). Clients (`ClientApp` & ESP32-S3) drop out-of-scope or invalid hints before issuing `SYNC_REQUEST` over TLS (preventing building-wide SYNC storms). Hints carry no content and are not trusted; TLS push + ACK/retry remains the fallback when the network blocks UDP. The JavaFX client shows a **Fast channel** line counting hints/SYNCs for the demo.
 - **UDP discovery (Lesson 7):** `--host auto` broadcasts `DISCOVER_EBS` to port 9999. The server replies with its LAN IP and TLS port; only the pinned-truststore TLS connection is trusted.
 - **Serialization (Lesson 6):** `AlertArchive` sends `ArrayList<AlertContent>` with `ObjectOutputStream` over TCP; the receiver reads with `ObjectInputStream` behind an `ObjectInputFilter` allow-list (blocks gadgets). Deliberately kept off the main (JSON) protocol. Run: `LabMain archive-serve` / `archive-fetch`.
-- **RMI (Lesson 9):** the server exports the read-only remote object `EbsStatsService` (overview, per-alert delivery status, recent audit) at `rmi://127.0.0.1:9446/EbsStats`. Loopback only, no write methods, the CLI client enables an `ObjectInputFilter`. Run: `./run rmi` while `./run` is up.
-- **Ed25519-signed multicast:** every `ALERT_HINT` is signed by the server; the public key reaches devices only over TLS (`AUTH_RESULT`); clients drop forged, tampered or >30 s old hints before syncing.
-- **CAP 1.2 + Prometheus:** `http://localhost:9447/cap/active` (Atom feed) and `/cap/{id}.xml` publish OASIS CAP 1.2 alerts (drills = `Exercise`, validated against the official XSD); `/metrics` in Prometheus format, `/healthz` for orchestrators.
-- **Password-guessing throttle:** per-IP token bucket for failed logins (10 attempts, then 1 per 3 s), checked before Argon2id.
+- **RMI (Lesson 9):** the server exports the read-only remote object `EbsStatsService` (overview, per-alert delivery status, recent audit) at `rmi://127.0.0.1:9446/EbsStats`. Loopback only, no write methods, with **JEP 290 `ObjectInputFilter` on both server (`EbsStatsServer.SERVER_FILTER`) and client (`RmiStatsMain`)**. Run: `./run rmi` while `./run` is up.
+- **Scoped Ed25519-signed multicast:** every `ALERT_HINT` is signed by the server covering `floorNumber`/`zoneCode`; the public key reaches devices only over TLS (`AUTH_RESULT`); clients drop forged, tampered, out-of-scope or >30 s old hints before syncing.
+- **CAP 1.2 + Prometheus:** `http://localhost:9447/cap/active` (Atom feed) and `/cap/{id}.xml` publish OASIS CAP 1.2 alerts (drills = `Exercise`, `<responseType>`, validated against the official XSD); `/metrics` in Prometheus format (including `aegis_slow_client_drops_total`), `/healthz` for orchestrators.
+- **Password-guessing throttle & immediate session lockout:** per-IP token bucket for failed logins (10 attempts, then 1 per 3 s), checked before Argon2id; disabling a user/device calls `SessionRegistry.closeUser()`/`closeDevice()` to close open TLS sockets immediately (measured **3.5 ms**).
 - **Course map:** `docs/report/COURSE-MAP.md` maps Lessons 1–9 and each beyond-curriculum technique to classes, tests and demo commands.
-- **Real Zone Beacon device (ESP32-S3):** an EBSP/2.0 client on a microcontroller with a touch screen, 3 LEDs, a buzzer and an SOS button. Alerts are shown by priority (buzzer pattern, light colour) until a person acknowledges; an acknowledgement made while offline is kept and sent after reconnect. Tested against the real server (CRITICAL/WARNING/INFO, ACK, SOS, cancel, server stop/restart): `docs/en/ZONE-BEACON.md`.
-- **Multicast lab:** TCP fanout vs multicast comparison (measured: multicast reduces ~87.5% of packets / ~97.8% of bytes on the source link).
+- **Real Zone Beacon device (ESP32-S3 — 100% LAN offline):** an EBSP/2.0 client on a microcontroller (RAM **17.9%** `58,556 B`, Flash **20.7%** `1,358,187 B`, TLS handshake **325 ms**) that **synchronizes UTC from `SERVER_HELLO.serverTime`** so it runs **100% LAN offline without Internet NTP** (still strictly pinned, never `setInsecure()`), with optional static IP fallback (`AEGIS_FALLBACK_HOST`), durable LittleFS inbox, touch screen with `zoneLabel` + full evacuation text + green `ALL_CLEAR`, 3 LEDs, buzzer, and ACK/SOS buttons. Tested against the real server (`H01–H09, H11–H12`, `H10` not tested): `docs/en/ZONE-BEACON.md`.
+- **Multicast lab:** TCP fanout vs real `en0` multicast comparison (`docs/evidence/benchmark/fanout-report.json`: **−87.5% publisher writes / −97.8% publisher bytes**, 1,600/1,600 received).
 
 ## 2. Architecture
 
@@ -74,14 +74,14 @@ Java modular monolith with 4 planes: **command** (dashboard/operator) · **deliv
 | `aegis-protocol` | EBSP/2.0: length-prefix framing + DTO + validation | 57 |
 | `aegis-core` | AckLedger, RetryPolicy, DedupIndex, ScopedRBAC, TargetResolver, PriorityScheduler | 76 |
 | `aegis-persistence` | SQLite WAL, 26-table migration, transactional publish (outbox), recovery | 59 |
-| `aegis-server` | TLS gateway, auth/RBAC, incident/alert, fanout, ACK/retry, sync, recovery, audit/metrics, WS status | 97 |
-| `aegis-client` | JavaFX desktop, durable inbox, two-layer ACK, reconnect, popup | 56 |
-| `aegis-simulator` | Headless 100-agent smoke (200 alerts), accepts 1–1000 agents | 20 |
-| `aegis-network-lab` | UDP discovery + trust gate, multicast ALERT_HINT, TCP vs multicast benchmark | 43 |
-| `aegis-dashboard` | Web Vite + Three.js 3D twin, timeline/chaos/reports/funnel, VI/EN i18n (Node) | 23 |
-| `firmware/zone-beacon` | ESP32-S3 device (C++/PlatformIO): EBSP/2.0 client, NVS inbox, screen, buzzer, LEDs, buttons. Tested by hand H01–H10 (`docs/en/TEST-PLAN.md`), no automated tests yet | — |
+| `aegis-server` | TLS gateway, auth/RBAC (strict building-wide vs floor isolation), `SessionRegistry.closeUser()`/`closeDevice()`, incident/alert (`ACTIVE` guard), O(k) fanout, ACK/retry, sync, recovery + durable 30-min SOS reload, audit/metrics, bounded WS status, built-in Java `WebBridgeServer` (`:9445`, `adminSessions <= 32`, `/api/admin/logout`, auth `/api/fleet/*`) + `JavaFleetManager`, `EbsStatsServer` (RMI JEP 290) | 165 |
+| `aegis-client` | JavaFX desktop `ClientApp` (dark Hero Card + priority popup sync + SOS) & `OperatorApp` (Operator + SOS Inbox + Admin over TLS, `"— Toàn tầng —"`), durable inbox, two-layer ACK, scoped multicast wakeup, reconnect | 82 |
+| `aegis-simulator` | Headless 100-agent smoke (200 alerts), fault injection; accepts 1–1000 agents | 20 |
+| `aegis-network-lab` | UDP discovery + trust gate, scoped Ed25519 multicast `ALERT_HINT`, `AlertArchive` (Lesson 6), TCP vs multicast benchmark | 52 |
+| `aegis-dashboard` | Web Vite + Three.js 3D twin (active-alert flash, 40-room tooltips, click-to-target, independent HUD `aria-pressed`, unified 5-state legend with `INFO #38bdf8`), Command Center v2 (100% VI/EN), timeline/chaos/reports/funnel (Node) | 43 |
+| `firmware/zone-beacon` | ESP32-S3 device (C++/PlatformIO, RAM 17.9%, Flash 20.7%): EBSP/2.0 client, offline UTC sync from `SERVER_HELLO.serverTime`, TLS 325 ms, LittleFS inbox, green `ALL_CLEAR`, buzzer, LEDs, ACK/SOS buttons. Tested by hand `H01–H09, H11–H12 (H10 not tested)` | — |
 
-**Re-run on 2026-12-22 (Windows 11, JDK 24): 408 Java tests run, 0 failures/errors, 1 skipped (a macOS-only test) + 23 dashboard tests + 19 Python tests (`scripts/test-*.py`).** The earlier logged verify run (2026-12-01, 407 Java + 22 dashboard) is archived in `docs/evidence/verify/`; see `docs/guides/BUILD.md`. Ports: TLS `9443` · status WS `9444` · Operator bridge `9445` · RMI stats `9446` (loopback) · HTTP CAP/metrics `9447` · UDP discovery `9999` · multicast `239.10.10.10:9998` · Vite `5173`.
+**Latest verification on 2026-12-24 (`docs/evidence/verify/verify-2026-12-24.log`):** **511 Java tests** across **76 surefire XML** files (`mvn -B -ntp verify`, 0 failures/errors/skips) + **43 dashboard tests** (`8 i18n + 35 logic`, Vite 8.3.8 build OK) + **25 Python tests** (`test-admin-bridge.py` 11 + `test-task2.py` 14) = **579/579 automated tests PASS** + real ESP32-S3 compile/live check. Archived verify runs (347 / 407) remain in `docs/evidence/verify/`; see `docs/en/BUILD.md`. Ports: TLS `9443` · status WS `9444` · built-in Java Operator bridge `9445` (loopback — no Python needed at runtime for `./run`) · RMI stats `9446` (loopback, JEP 290 server+client filter) · HTTP CAP/metrics `9447` · UDP discovery `9999` · multicast `239.10.10.10:9998` · Vite `5173`.
 
 ## 3. Technology
 
@@ -167,7 +167,7 @@ brew install maven          # Java 24+ (Temurin), Maven 3.10
 ### Build + test + DB
 ```bash
 bash scripts/dev.sh            # mvn -DskipTests package
-bash scripts/test.sh           # mvn test  (408 Java tests, 1 skipped on Windows)
+bash scripts/test.sh           # mvn test  (511 Java tests across 76 XML files)
 bash scripts/initdb.sh         # creates aegis.db: 26 tables, clean foreign_key_check
 ```
 
@@ -247,8 +247,8 @@ mvn -q -pl aegis-network-lab compile exec:java \
 - `mvn verify` runs the whole reactor; exact figures come from `target/surefire-reports/*.xml`.
 - Test plan: `docs/report/TEST-PLAN.md` (30 acceptance tests + 16 chaos scenarios C01–C16).
 - Independent per-module peer reviews: `docs/reviews/` (verdict + issues + recommendations).
-- Measured metrics (server monotonic p50/p95/p99, timeouts separated); multicast benchmark measured 2026-11-21 (8 subscribers x 200 messages, macOS loopback): **−87.5% publisher writes/datagrams / −97.8% publisher bytes** — application-level counters (hints carry advisory metadata only, excluding the TLS fetch), not a packet capture — `target/lab-report/fanout-report.{json,md}`.
-- Measurement evidence is stored in `docs/evidence/`: `verify/` (archived capture: 347 Java tests in 52 XML files; current counts in §2), `benchmark/` (100 clients), `chaos/` (5 presets C01–C05 + runs), `dashboard/` (LIVE screenshots + `web-only-demo-live.png` and metadata for the 100% web-based demo flow), `fresh-install/fresh-1795688539/` (T-30: clone-to-ready 451 s), `simulator/sim150-1795689017/` (150-agent fleet, seed 42), `video/aegis-ebs-demo.mp4` (12-minute presentation video, 720,05 s). Benchmark/chaos/verify sets include runId/commit SHA/measurement machine; the video set has only generation metadata. `scripts/make-demo-video.py` regenerates the video from real evidence.
+- Measured metrics (server monotonic p50/p95/p99, timeouts separated); multicast benchmark measured 2026-12-24 on `en0` (8 subscribers × 200 messages × 512 B): **TCP 1,600 writes / 823,872 B vs Multicast 200 writes / 17,892 B (−87.5% publisher writes / −97.8% publisher bytes, 1,600/1,600 received)** — application-level counters (hints carry advisory metadata only, excluding the TLS fetch), stored at [`docs/evidence/benchmark/fanout-report.json`](docs/evidence/benchmark/fanout-report.json).
+- Measurement evidence is stored in `docs/evidence/`: `verify/verify-2026-12-24.log` (**579/579 automated tests**: 511 Java across 76 XML + 43 Dashboard + 25 Python; plus archived 347/407 runs), `benchmark/` (`fanout-report.json` + 100/150 clients), `core/cdc4c40107b1.json` (E1–E5), `chaos/` (5 presets C01–C05 + runs), `dashboard/` (LIVE screenshots + `web-only-demo-live.png`), `fresh-install/fresh-1795688539/` (T-30: clone-to-ready 451 s), `simulator/sim150-1795689017/` (150-agent fleet, seed 42), `video/aegis-ebs-demo.mp4` (12-minute presentation video, 720.05 s). Benchmark/chaos/verify sets include runId/commit SHA/measurement machine; `scripts/make-demo-video.py` regenerates the video from real evidence.
 - **Web-only demo (`scripts/demo-web.sh`):** evidence `docs/evidence/dashboard/web-only-demo-live.{png}` + `web-only-demo-meta.json` — Fleet Start 20 → publish F05 (12 deliveries, ACKs) → Retry F01-A (11 RECEIVED + 1 FAILED with attempt_count=4) → Cancel, all actions performed in the Operator tab.
 - **No invented figures** — every reported result comes from an actual run with runId/commit SHA/measurement machine.
 

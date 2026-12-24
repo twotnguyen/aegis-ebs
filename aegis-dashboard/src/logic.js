@@ -407,7 +407,7 @@ export function buildAdminGrantPayload({ username, buildingId, floorValue, floor
   return payload;
 }
 
-const TERMINAL_ALERT_STATES = new Set(['CANCELLED', 'EXPIRED', 'RESOLVED', 'CLOSED']);
+const TERMINAL_ALERT_STATES = new Set(['CANCELLED', 'EXPIRED', 'RESOLVED', 'CLOSED', 'ALL_CLEAR']);
 
 /** Roll-Call auto-poll cadence (ms). 5 s keeps /api/alert-status load low. */
 export const ROLLCALL_POLL_MS = 5000;
@@ -446,24 +446,80 @@ export function shouldPollRollCall({ activeTab, alertId, alertState, isAllClear 
 }
 
 /**
- * Separate CANCELLED/EXPIRED roll-call state from genuinely unconfirmed devices
- * so CANCELLED devices are never mislabeled under "chưa xác nhận".
+ * Separate CANCELLED/EXPIRED/ALL_CLEAR roll-call state from genuinely unconfirmed
+ * devices so CANCELLED or ALL_CLEAR devices are never listed under "unconfirmed".
  */
 export function classifyRollCallStatus(st) {
   const state = String(st?.state ?? 'ACTIVE').trim().toUpperCase();
-  const isCancelled = state === 'CANCELLED';
-  const isExpired = state === 'EXPIRED';
+  const isAllClear = Boolean(st?.allClear)
+    || state === 'ALL_CLEAR'
+    || String(st?.category ?? '').trim().toUpperCase() === 'ALL_CLEAR';
+  const isCancelled = !isAllClear && state === 'CANCELLED';
+  const isExpired = !isAllClear && state === 'EXPIRED';
   const raw = Array.isArray(st?.unconfirmed) ? st.unconfirmed : [];
-  const cancelledDevices = raw.filter((d) => String(d?.state ?? '').trim().toUpperCase() === 'CANCELLED');
-  const unconfirmed = isCancelled
+  const cancelledDevices = isAllClear
+    ? []
+    : raw.filter((d) => String(d?.state ?? '').trim().toUpperCase() === 'CANCELLED');
+  const unconfirmed = (isAllClear || isCancelled)
     ? []
     : raw.filter((d) => String(d?.state ?? '').trim().toUpperCase() !== 'CANCELLED');
   return {
-    state: state || 'ACTIVE',
+    state: isAllClear ? 'ALL_CLEAR' : (state || 'ACTIVE'),
+    isAllClear,
     isCancelled,
     isExpired,
-    shouldStopPolling: TERMINAL_ALERT_STATES.has(state),
+    shouldStopPolling: isAllClear || TERMINAL_ALERT_STATES.has(state),
     unconfirmed,
     cancelledDevices,
   };
+}
+
+/** Pick localized SOP template title & body for lang ('vi' | 'en') with safe fallback. */
+export function pickTemplateTexts(tpl, lang = 'vi') {
+  if (!tpl || typeof tpl !== 'object') return { title: '', body: '' };
+  const isEn = lang === 'en';
+  const title = (isEn
+    ? (tpl.titleEn || tpl.titleVi)
+    : (tpl.titleVi || tpl.titleEn)) || tpl.code || '';
+  const body = (isEn
+    ? (tpl.bodyEn || tpl.bodyVi)
+    : (tpl.bodyVi || tpl.bodyEn)) || '';
+  return { title: String(title), body: String(body) };
+}
+
+/** Build localized SOS escalation prefill strings via i18n translate function `t`. */
+export function buildSosEscalation(report, translate) {
+  const zc = String(report?.zoneCode ?? '').trim();
+  const label = zoneLabelFor(zc, report?.zoneLabel);
+  const room = zc && label ? `${zc} (${label})` : (zc || label || '–');
+  const device = String(report?.deviceCode ?? '–');
+  const note = typeof report?.note === 'string' ? report.note.trim() : '';
+  return {
+    room,
+    title: translate('sos.escalateTitle', { room }),
+    instruction: note
+      ? translate('sos.escalateInstructionNote', { device, note })
+      : translate('sos.escalateInstruction', { device }),
+    log: translate('sos.escalateLog', { device, room }),
+  };
+}
+
+const FLOOR_PREFIX_RE = /^F\d{1,2}-/i;
+
+/**
+ * Format the Room / Zone table column concisely without duplicating the floor
+ * prefix when `zoneCode` already begins with `F05-` (e.g. `F05-A · Room`).
+ */
+export function formatRoomColumn({ floorNumber, zoneCode, zoneLabel } = {}) {
+  const zc = typeof zoneCode === 'string' ? zoneCode.trim() : '';
+  const label = zoneLabelFor(zc, zoneLabel);
+  if (zc && FLOOR_PREFIX_RE.test(zc)) {
+    return label ? `${zc} · ${label}` : zc;
+  }
+  const hasFloor = Number.isFinite(Number(floorNumber)) && Number(floorNumber) > 0;
+  const parts = [];
+  if (hasFloor) parts.push(`F${Number(floorNumber)}`);
+  if (zc) parts.push(zc);
+  if (label) parts.push(label);
+  return parts.length ? parts.join(' · ') : '–';
 }

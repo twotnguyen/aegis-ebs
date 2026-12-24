@@ -36,7 +36,7 @@ import { resolveZoneVisualState, zoneLabelFor, parseZoneCode } from '../logic.js
 
 const ROOT_ID = 'at3-hud';
 const STYLE_ID = 'at3-hud-style';
-const SEVS = ['online', 'warning', 'critical', 'offline'];
+const SEVS = ['online', 'info', 'warning', 'critical', 'offline'];
 const SEV_RANK = { online: 0, offline: 1, info: 1.5, warning: 2, critical: 3 };
 const RANK_MAP = [
   [0, 'online'],
@@ -91,7 +91,7 @@ const CSS = `
 /* --- floor selector --- */
 .at3-root .at3-floors{position:absolute;top:calc(var(--at3-top) + 76px);left:14px;width:134px;
   padding:10px;display:flex;flex-direction:column;gap:7px;pointer-events:auto;
-  max-height:calc(100vh - var(--at3-top) - var(--at3-bottom) - 176px);}
+  max-height:calc(100vh - var(--at3-top) - var(--at3-bottom) - 246px);}
 .at3-root .at3-floor-list{display:flex;flex-direction:column;gap:3px;overflow-y:auto;padding-right:2px;
   scrollbar-width:thin;scrollbar-color:rgba(120,140,190,.35) transparent;}
 .at3-root .at3-floor-list::-webkit-scrollbar{width:5px}
@@ -108,10 +108,10 @@ const CSS = `
 .at3-root .at3-floor-dot{width:8px;height:8px;border-radius:50%;flex:none;background:#64748b;}
 
 /* --- legend --- */
-.at3-root .at3-legend{position:absolute;left:14px;bottom:var(--at3-bottom);width:214px;
+.at3-root .at3-legend{position:absolute;left:14px;bottom:var(--at3-bottom);width:236px;
   padding:10px 12px;pointer-events:none;}
-.at3-root .at3-legend-grid{display:grid;grid-template-columns:1fr 1fr;gap:6px 10px;margin-top:8px;}
-.at3-root .at3-legend-item{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--at3-muted);}
+.at3-root .at3-legend-grid{display:flex;flex-direction:column;gap:5px;margin-top:8px;}
+.at3-root .at3-legend-item{display:flex;align-items:center;gap:7px;font-size:11px;color:var(--at3-muted);}
 .at3-root .at3-sw{width:10px;height:10px;border-radius:3px;flex:none;}
 .at3-root .at3-legend-count{margin-left:auto;font-weight:700;color:var(--text,#dbe4f5);
   font-variant-numeric:tabular-nums;}
@@ -181,8 +181,8 @@ const CSS = `
 
 /* --- mid-width: lift view bar above the bottom-left legend --- */
 @media (min-width:761px) and (max-width:1020px){
-  .at3-root .at3-views{bottom:calc(var(--at3-bottom) + 88px);}
-  .at3-root .at3-sel{bottom:calc(var(--at3-bottom) + 142px);}
+  .at3-root .at3-views{bottom:calc(var(--at3-bottom) + 166px);}
+  .at3-root .at3-sel{bottom:calc(var(--at3-bottom) + 220px);}
 }
 
 /* --- small screens: stack the HUD under the header, keep the bottom free --- */
@@ -200,7 +200,7 @@ const CSS = `
     justify-content:center;flex-wrap:wrap;border-radius:14px;}
   .at3-root .at3-view-btn{padding:6px 10px;font-size:10px;}
   .at3-root .at3-legend{top:calc(var(--at3-top) + var(--at3-m3,172px));bottom:auto;left:8px;right:8px;width:auto;padding:8px 12px;}
-  .at3-root .at3-legend-grid{grid-template-columns:repeat(4,1fr);gap:6px;margin-top:6px;}
+  .at3-root .at3-legend-grid{flex-direction:row;flex-wrap:wrap;gap:6px 10px;margin-top:6px;}
   .at3-root .at3-legend-item{font-size:10px;gap:4px;}
 }
 
@@ -259,9 +259,13 @@ export function build(ctx = {}) {
   let cameraApi = null;
   let lastStatus = null;
   let selectedZone = null;
+  let selectedFloor = null;
+  let lastTooltipArgs = null;
+  const viewState = { cutaway: false, explode: false, night: false };
   const sevLabels = {};
   const ttLabels = {};
   const viewLabels = new Map();
+  const sevLabel = (sev) => (SEVS.includes(sev) ? t(`sev.${sev}`) : String(sev ?? '').toUpperCase());
 
   // --- title bar ---------------------------------------------------------------
   const title = el('section', 'at3-card at3-title');
@@ -414,7 +418,7 @@ export function build(ctx = {}) {
 
     selCode.textContent = code;
     selRoom.textContent = room ? `· ${room}` : '';
-    selChip.textContent = vis.allClear ? t('sev.allClear') : t(`sev.${sev}`);
+    selChip.textContent = vis.allClear ? t('sev.allClear') : sevLabel(sev);
     selChip.style.color = c;
 
     const total = Number(z.devicesTotal) || 0;
@@ -477,16 +481,39 @@ export function build(ctx = {}) {
     return false;
   }
 
+  function syncFloorButtons() {
+    for (const [key, { btn }] of floorBtns) {
+      btn.setAttribute('aria-pressed', String(key === (selectedFloor === null ? 'all' : selectedFloor)));
+    }
+  }
+
+  function syncViewButtons() {
+    if (typeof cameraApi?.getState === 'function') {
+      try {
+        const st = cameraApi.getState();
+        if (st && typeof st === 'object') {
+          if (typeof st.cutaway === 'boolean') viewState.cutaway = st.cutaway;
+          if (typeof st.explode === 'boolean') viewState.explode = st.explode;
+        }
+      } catch { /* keep local state */ }
+    }
+    const isOverview = !viewState.cutaway && !viewState.explode && selectedFloor === null;
+    viewBtns.get('overview')?.setAttribute('aria-pressed', String(isOverview));
+    viewBtns.get('cutaway')?.setAttribute('aria-pressed', String(viewState.cutaway));
+    viewBtns.get('explode')?.setAttribute('aria-pressed', String(viewState.explode));
+    viewBtns.get('night')?.setAttribute('aria-pressed', String(viewState.night));
+  }
+
   function selectFloor(i) {
     if (disposed) return;
-    for (const [key, { btn }] of floorBtns) {
-      btn.setAttribute('aria-pressed', String(key === (i === null ? 'all' : i)));
-    }
+    selectedFloor = i;
+    syncFloorButtons();
     if (i === null) {
       if (!callCamera(['showAll', 'showAllFloors', 'resetView', 'reset'])) callCamera(['focusFloor'], null);
     } else {
       callCamera(['focusFloor', 'setFloor', 'flyToFloor', 'isolateFloor'], i);
     }
+    syncViewButtons();
     const detail = { floor: i, floorNumber: i === null ? null : i + 1 };
     try { helpers.onFloorChange?.(detail); } catch (err) { console.warn('[at3-hud] onFloorChange failed:', err); }
     window.dispatchEvent(new CustomEvent('aegis-ui:floor', { detail }));
@@ -494,10 +521,42 @@ export function build(ctx = {}) {
 
   function selectView(id) {
     if (disposed) return;
-    for (const [vid, btn] of viewBtns) btn.setAttribute('aria-pressed', String(vid === id));
-    if (!callCamera(['setView', 'setMode'], id)) callCamera([id]);
-    try { helpers.onViewChange?.(id); } catch (err) { console.warn('[at3-hud] onViewChange failed:', err); }
-    window.dispatchEvent(new CustomEvent('aegis-ui:view', { detail: { view: id } }));
+    let emitView = id;
+    if (id === 'overview') {
+      selectedFloor = null;
+      viewState.cutaway = false;
+      viewState.explode = false;
+      viewState.night = false;
+      syncFloorButtons();
+      if (!callCamera(['resetView', 'reset'])) {
+        callCamera(['setCutaway'], false);
+        callCamera(['setExplode'], false);
+        if (!callCamera(['setView', 'setMode'], 'overview')) callCamera(['overview']);
+      }
+    } else if (id === 'cutaway') {
+      viewState.cutaway = !viewState.cutaway;
+      if (!callCamera(['setCutaway'], viewState.cutaway)) {
+        if (!callCamera(['toggleCutaway'])) {
+          if (!callCamera(['setView', 'setMode'], 'cutaway')) callCamera(['cutaway']);
+        }
+      }
+    } else if (id === 'explode') {
+      viewState.explode = !viewState.explode;
+      if (!callCamera(['setExplode'], viewState.explode)) {
+        if (!callCamera(['toggleExplode'])) {
+          if (!callCamera(['setView', 'setMode'], 'explode')) callCamera(['explode']);
+        }
+      }
+    } else if (id === 'night') {
+      viewState.night = !viewState.night;
+      emitView = viewState.night ? 'night' : 'day';
+      if (!callCamera(['setView', 'setMode'], emitView)) callCamera([emitView]);
+    } else {
+      if (!callCamera(['setView', 'setMode'], id)) callCamera([id]);
+    }
+    syncViewButtons();
+    try { helpers.onViewChange?.(emitView); } catch (err) { console.warn('[at3-hud] onViewChange failed:', err); }
+    window.dispatchEvent(new CustomEvent('aegis-ui:view', { detail: { view: emitView, state: { ...viewState } } }));
   }
 
   // --- public API ---------------------------------------------------------------------
@@ -505,7 +564,7 @@ export function build(ctx = {}) {
     if (disposed || !Array.isArray(status?.floors)) return;
     lastStatus = status;
     const alerts = status.activeAlerts ?? [];
-    const counts = { online: 0, warning: 0, critical: 0, offline: 0 };
+    const counts = { online: 0, info: 0, warning: 0, critical: 0, offline: 0 };
     const worst = new Map(); // 0-based floor index -> rank
     let refreshedSelected = null;
     status.floors.forEach((f, fi) => {
@@ -514,8 +573,7 @@ export function build(ctx = {}) {
         const zWithFloor = Number.isFinite(z?.floorNumber) ? z : { ...z, floorNumber: idx + 1 };
         const vis = resolveZoneVisualState(zWithFloor, alerts);
         const s = vis.severity;
-        // Legend tracks the 4 base buckets; 'info' zones are online rooms with a notice
-        counts[SEVS.includes(s) ? s : 'online'] += 1;
+        counts[SEVS.includes(s) ? s : 'offline'] += 1;
         const r = SEV_RANK[s] ?? SEV_RANK.offline;
         if (r > (worst.get(idx) ?? -1)) worst.set(idx, r);
         if (selectedZone && z?.zoneCode === selectedZone.zoneCode) {
@@ -557,7 +615,7 @@ export function build(ctx = {}) {
       const cls = vis.severity === 'critical' ? 'is-critical'
         : vis.severity === 'warning' ? 'is-warning' : 'is-info';
       box.className = `at3-tt-alert ${cls}`;
-      const tag = [pa.priority, pa.category].filter(Boolean).join(' · ') || String(pa.severity ?? '').toUpperCase();
+      const tag = [pa.priority, pa.category].filter(Boolean).join(' · ') || sevLabel(pa.severity);
       const ackPart = (typeof pa.targeted === 'number' && pa.targeted > 0)
         ? ` · ACK_USER ${fmt(pa.userAcknowledged ?? 0)}/${fmt(pa.targeted)}` : '';
       const extra = vis.pendingAlerts.length > 1
@@ -583,6 +641,7 @@ export function build(ctx = {}) {
 
   function showTooltip(zoneData, x, y, alertsOverride) {
     if (disposed || !zoneData) return;
+    lastTooltipArgs = [zoneData, x, y, alertsOverride];
     const code = zoneData.zoneCode
       ?? (Number.isFinite(zoneData.floor) && Number.isFinite(zoneData.zone)
         ? zoneCode(zoneData.floor, zoneData.zone) : 'ZONE');
@@ -593,7 +652,7 @@ export function build(ctx = {}) {
     ttCode.textContent = code;
     ttRoom.textContent = room;
     ttRoom.hidden = !room;
-    ttChip.textContent = vis.allClear ? t('sev.allClear') : sev.toUpperCase();
+    ttChip.textContent = vis.allClear ? t('sev.allClear') : sevLabel(sev);
     ttChip.style.color = c;
     const total = Number(zoneData.devicesTotal) || 0;
     const online = Number(zoneData.online) || 0;
@@ -647,6 +706,7 @@ export function build(ctx = {}) {
 
   function hideTooltip() {
     tt.hidden = true;
+    lastTooltipArgs = null;
   }
 
   /** Re-translate every dynamic HUD label (called on VI/EN switch). */
@@ -666,7 +726,7 @@ export function build(ctx = {}) {
       btn.title = key === 'all' ? t('hud.showAllFloors') : t('hud.floorN', { n: Number(key) + 1 });
     }
     legendLabel.textContent = t('hud.zoneStatus');
-    for (const s of SEVS) sevLabels[s].textContent = t(`sev.${s}`);
+    for (const s of SEVS) sevLabels[s].textContent = t(`legend.${s}`);
     viewsBar.setAttribute('aria-label', t('hud.viewMode'));
     for (const { btn, label, key } of viewLabels.values()) {
       const text = t(key);
@@ -681,12 +741,14 @@ export function build(ctx = {}) {
     selClose.setAttribute('aria-label', t('zoneCard.close'));
     if (selectedZone) renderSelectedCard();
     if (lastStatus) setStatus(lastStatus);
+    if (!tt.hidden && lastTooltipArgs) showTooltip(...lastTooltipArgs);
   }
   refreshTexts();
   const unsubscribeI18n = subscribe(() => refreshTexts());
 
   function bindCamera(api) {
     cameraApi = api ?? null;
+    syncViewButtons();
   }
 
   // --- responsive layout + tab awareness ------------------------------------------------

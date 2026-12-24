@@ -11,8 +11,8 @@ CI chạy `mvn verify`, tạo cert + classpath, chạy test Python bridge rồi 
 | Bước | Thời gian ước tính |
 |---|---|
 | Cài JDK 24+ + Maven + Node 26 + sqlite3 | 5–10 phút |
-| `mvn -B -ntp verify` lần đầu (tải dependency + 487 test toàn reactor) | 5–10 phút |
-| `npm ci && npm test && npm run build` (dashboard, 22 test) | 1–2 phút |
+| `mvn -B -ntp verify` lần đầu (tải dependency + 511 test Java trên 76 XML toàn reactor) | 5–10 phút |
+| `npm ci && npm test && npm run build` (dashboard, 43 test) | 1–2 phút |
 | `scripts/initdb.sh` (26 bảng) + `scripts/gen-server-cert.sh` | < 5 giây |
 | Smoke test server (seed thế giới demo 480 device) | < 1 phút |
 
@@ -62,14 +62,14 @@ Làm lần lượt; mỗi bước có **cổng kiểm chứng** — chỉ bướ
   ```bash
   mvn -B -ntp verify
   ```
-  **Cổng:** `BUILD SUCCESS`; **487 test Java, 0 failure/error/skip** (bảng §3; log kiểm định mới nhất: `docs/evidence/verify/verify-2026-12-24.log`).
+  **Cổng:** `BUILD SUCCESS`; **511 test Java trên 76 surefire XML, 0 failure/error/skip** (bảng §3; log kiểm định mới nhất: `docs/evidence/verify/verify-2026-12-24.log` — tổng **579/579** test tự động).
   Toàn bộ test chạy headless — không cần màn hình/X server.
 - [ ] **Bước 3 — Dashboard** (~1–2 phút):
   ```bash
   cd aegis-dashboard && npm ci && npm test && npm run build && cd ..
   ```
-  **Cổng:** `dist/` có index.html + assets (cảnh báo chunk > 500 kB của Three.js là benign);
-  `node --test` báo **pass 22 / fail 0**. CI chạy cùng lệnh này.
+  **Cổng:** `dist/` có index.html + assets (Vite 8.3.8; cảnh báo chunk > 500 kB của Three.js là benign);
+  `node --test` báo **pass 43 / fail 0** (`35 logic + 8 i18n`). CI chạy cùng lệnh này.
 - [ ] **Bước 4 — DB demo** (< 1 giây):
   ```bash
   bash scripts/initdb.sh        # tạo aegis.db ở gốc repo (đã gitignore)
@@ -210,18 +210,18 @@ Từ thư mục gốc repo. Dùng `-am` (also-make) để Maven tự build modul
 hoặc `mvn -DskipTests install` một lần rồi bỏ `-am`. **Không chạy `-pl aegis-server` thiếu `-am`
 khi jar `~/.m2` cũ** — kết quả sẽ âm thầm lệch working tree.
 
-| Module | Lệnh | Test (surefire XML, verify gần nhất) |
+| Module | Lệnh | Test (surefire XML, verify 24/12/2026) |
 |---|---|---|
-| aegis-protocol | `mvn -B -ntp -pl aegis-protocol test` | 57 (FrameCodec fixture/stream/validation + timestamp) |
-| aegis-core | `mvn -B -ntp -pl aegis-core -am test` | 76 (AckLedger revision, RetryPolicy, DedupIndex, RBAC, TargetResolver, PriorityScheduler) |
-| aegis-persistence | `mvn -B -ntp -pl aegis-persistence -am test` | 59 (Db pragmas/WAL, MigrationRunner 26 bảng, TransactionalPublisher, RecoveryScanner, repos) |
-| aegis-server | `mvn -B -ntp -pl aegis-server -am test` | 96 (unit + FanoutEngine + TlsLoopbackIntegration + ServerSecurityFixes + UDP channels, admin commands, RMI, rate limit, CAP/HTTP) |
-| aegis-client | `mvn -B -ntp -pl aegis-client -am test` | 56 (AlertRecord, ClientConfig, InboxStore, AlertClientEngine, TLS smoke, MulticastWakeup chữ ký) |
-| aegis-simulator | `mvn -B -ntp -pl aegis-simulator -am test` | 20 (SimulatorConfig, FaultInjector deterministic, SimAgent, stats) |
-| aegis-network-lab | `mvn -B -ntp -pl aegis-network-lab -am test` | 43 (UDP discovery trust gate, multicast hint, benchmark, HintSigner Ed25519, AlertArchive) |
-| **Toàn reactor** | `mvn -B -ntp verify` (hoặc `bash scripts/test.sh`) | **487** (log mới nhất: `docs/evidence/verify/verify-2026-12-24.log` — tổng **545 test** gồm 487 Java + 34 Dashboard + 24 Python; bản lưu trữ cũ: 347 / 407) |
-| aegis-dashboard | `cd aegis-dashboard && npm test` | 22 (`node --test test/logic.test.js test/i18n.test.js`) |
-| scripts (offline) | `python3 scripts/test-task2.py && python3 scripts/test-admin-bridge.py` | 17 (7 script + 10 bridge) |
+| aegis-protocol | `mvn -B -ntp -pl aegis-protocol test` | 57 (3 XML: FrameCodec fixture/stream/validation + timestamp) |
+| aegis-core | `mvn -B -ntp -pl aegis-core -am test` | 76 (6 XML: AckLedger revision, RetryPolicy, DedupIndex, RBAC, TargetResolver, PriorityScheduler) |
+| aegis-persistence | `mvn -B -ntp -pl aegis-persistence -am test` | 59 (19 XML: Db pragmas/WAL, MigrationRunner 26 bảng, TransactionalPublisher, RecoveryScanner, repos) |
+| aegis-server | `mvn -B -ntp -pl aegis-server -am test` | 165 (23 XML: TLS gateway, FanoutEngine, WebBridgeServer, closeUser, SOS bền vững, Tier1PolishTest, RMI JEP 290, rate limit, CAP/HTTP) |
+| aegis-client | `mvn -B -ntp -pl aegis-client -am test` | 82 (11 XML: AlertRecord, ClientConfig, InboxStore, AlertClientEngine, OperatorSession/App, TLS smoke, MulticastWakeup chữ ký) |
+| aegis-simulator | `mvn -B -ntp -pl aegis-simulator -am test` | 20 (3 XML: SimulatorConfig, FaultInjector deterministic, SimAgent, 100-agent smoke) |
+| aegis-network-lab | `mvn -B -ntp -pl aegis-network-lab -am test` | 52 (11 XML: UDP discovery trust gate, scoped multicast hint, benchmark, HintSigner Ed25519, AlertArchive) |
+| **Toàn reactor (Java)** | `mvn -B -ntp verify` (hoặc `bash scripts/test.sh`) | **511** trên **76 XML** (`docs/evidence/verify/verify-2026-12-24.log` — tổng **579/579** gồm 511 Java + 43 Dashboard + 25 Python; bản lưu trữ cũ: 347 / 407) |
+| aegis-dashboard | `cd aegis-dashboard && npm test && npm run build` | **43** (`node --test test/logic.test.js test/i18n.test.js`: 35 logic + 8 i18n; Vite 8.3.8) |
+| scripts (Python) | `python3 scripts/test-admin-bridge.py && python3 scripts/test-task2.py` | **25** (11 admin-bridge + 14 task2) |
 
 Đếm test chính xác: `-q` ẩn số liệu — đọc XML trong `<module>/target/surefire-reports/`:
 
@@ -237,7 +237,7 @@ contract WS: [`aegis-dashboard/docs/status-contract.md`](../../aegis-dashboard/d
 `aegis-client` phụ thuộc JavaFX 24 (`javafx-controls`, `javafx-graphics`) để chạy GUI
 (`mvn -pl aegis-client javafx:run` — cần màn hình thật; plugin fork với working dir =
 `aegis-client/` nên đường dẫn truststore trong lệnh chạy là `../certs/…`).
-**Toàn bộ 45 test hiện tại của aegis-client không khởi động JavaFX toolkit**
+**Toàn bộ 82 test hiện tại của aegis-client không khởi động JavaFX toolkit**
 (chỉ test logic/config/store/engine/TLS), nên `mvn verify` chạy tốt trên
 `ubuntu-latest` headless — đã kiểm chứng, không cần X server.
 

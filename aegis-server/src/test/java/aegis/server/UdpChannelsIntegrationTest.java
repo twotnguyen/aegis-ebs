@@ -40,7 +40,7 @@ class UdpChannelsIntegrationTest {
     }
     ServerConfig config = ServerConfig.builder(tmp.resolve("aegis.db"),
             TestSupport.generateKeystore(tmp), "changeit")
-        .tlsPort(0).wsPort(0).devicesPerZone(1).argon2(1, 4096, 1)
+        .tlsPort(0).tlsBindHost("127.0.0.1").wsPort(0).devicesPerZone(1).argon2(1, 4096, 1)
         .multicast(GROUP, mcastPort, null)
         .discovery(0, "127.0.0.1")
         .build();
