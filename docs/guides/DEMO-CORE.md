@@ -5,12 +5,12 @@ Mỗi cảnh chứng minh một yêu cầu của đề tài. Lệnh chạy từ 
 ## Chuẩn bị
 
 1. Máy chạy server và ESP32 chung một mạng 2.4 GHz (`include/secrets.h`; đổi mạng thì phải nạp lại firmware).
-2. Đang chạy `./run` thì tắt. Rồi `./run demo reset`: database cũ được giữ lại dưới tên `aegis.db.bak-…`, database mới chỉ bật ba thiết bị `DEV-A-F05-A-01`, `DEV-A-F05-A-02` (ESP32), `DEV-A-F05-B-01`.
+2. Đang chạy `./run` thì tắt. Rồi chạy `./run demo reset` (bật 3 thiết bị `DEV-A-F05-A-01`, `DEV-A-F05-A-02` [ESP32], `DEV-A-F05-B-01` [*Văn phòng Kinh doanh*]; hoặc truyền danh sách mã cụ thể như `./run demo reset DEV-A-F05-A-02 DEV-A-F05-B-01` cho kịch bản 2 thiết bị bảo vệ). Database cũ được giữ lại dưới tên `aegis.db.bak-…`.
 3. `./run`, chờ dòng `READY`. Server chỉ lấy địa chỉ IP lúc khởi động.
 4. Mở hai client: `./run client DEV-A-F05-A-01 auto` và `./run client DEV-A-F05-B-01 auto`.
 5. Cắm ESP32 và chờ màn hình báo đã kết nối; nếu không, bấm nút reset trên board.
 
-Tab Operator trên dashboard giả lập thêm nhiều thiết bị khác; sau `demo reset` chúng bị tắt, nên demo này phát bằng dòng lệnh.
+Tab Operator trên dashboard dùng `JavaFleetManager` (tự động bật các thiết bị mô phỏng khi bấm *Fleet Start* và giữ nguyên 3 thiết bị tầng 5), nên các cảnh dưới đây phát bằng dòng lệnh để giữ đúng tập 3 thiết bị tầng 5 sạch.
 
 ## Sáu cảnh
 

@@ -35,11 +35,11 @@ Blueprint §6.3 đề xuất cây package tham chiếu; repository hiện thực
 | `aegis-protocol` | Java, Jackson | Hợp đồng wire EBSP/2.0: `FrameCodec`, `Envelope`, `MessageType`, `Priority`, `Role`; framing length-prefix, validation. |
 | `aegis-core` | Java (thuần, không I/O) | Logic dùng chung hai phía server/client: `ScopedRBAC`, `TargetResolver`, `PriorityScheduler`, `RetryPolicy`, `DedupIndex`, `AckLedger`, `Grants`. |
 | `aegis-persistence` | Java, sqlite-jdbc | `Db` (WAL + pragmas), `MigrationRunner` (001 + 002), các repo, `TransactionalPublisher`, `RecoveryScanner`, `DeliveryEnqueuer`. |
-| `aegis-server` | Java, SLF4J/Logback, Argon2-jvm | Gateway TLS, `ClientSession`, `SessionRegistry`, `BoundedWriterQueue`, `FanoutEngine`, `AuthService`/`RbacService`, `AlertService`, `IncidentService`, `SyncService`, `AuditService`, `MetricsRegistry`, `StatusNotifier`, `ServerStore`; `AdminService` (lệnh duyệt/thu hồi grant), `AuthRateLimiter`, `HttpApiServer` + `CapXml` (CAP 1.2, Prometheus), `EbsStatsServer` (RMI chỉ đọc). |
-| `aegis-client` | Java, JavaFX, sqlite-jdbc | Device client / operator UI: `AlertClientEngine` (headless engine), `InboxStore` (inbox bền vững), `ClientApp` (JavaFX), `TlsSupport`, reconnect + ACK; `MulticastWakeup` (nhận hint đã ký → SYNC), tự tìm server bằng `--host auto`. |
-| `aegis-simulator` | Java | Tác nhân thiết bị headless số lượng lớn (mục tiêu 100 client bắt buộc, 200–500 mở rộng) + fault injection, chạy ở chế độ simulation tường minh. |
-| `aegis-network-lab` | Java | UDP discovery (`DiscoveryServer`/`DiscoveryClient`), multicast/unicast hint (`MulticastHintPublisher`/`Subscriber`, `UnicastHintPublisher`/`Subscriber`), TLS lab (`LabTlsServer`/`LabTlsClient`), benchmark (`FanoutBenchmark`), `HintSigner` (Ed25519), `AlertArchive` (Bài 6, `ObjectOutputStream` có filter). Server và client dùng lại các lớp này trên luồng chính. |
-| `aegis-dashboard` | Node, Vite, Three.js | Digital twin web 2D/3D; client tham chiếu của feed `status/1` (`src/data.js`, `src/ws.js`); không phải backend thứ hai. |
+| `aegis-server` | Java, SLF4J/Logback, Argon2-jvm | Gateway TLS, `ClientSession`, `SessionRegistry` (ngắt tức thì `closeDevice`/`closeUser`), `BoundedWriterQueue`, `FanoutEngine`, `AuthService`/`RbacService`, `AlertService`, `IncidentService`, `SyncService`, `AuditService`, `MetricsRegistry`, `StatusNotifier`, `StatusFeedService`, `ServerStore`; `AdminService` (grant/enroll/toggle), `AuthRateLimiter`, `WebBridgeServer` (`:9445` Java loopback TLS + heartbeat Admin + auth `/api/fleet/*`), `JavaFleetManager`, `HttpApiServer` + `CapXml` (CAP 1.2, Prometheus), `EbsStatsServer` (RMI chỉ đọc + JEP 290 `SERVER_FILTER`). |
+| `aegis-client` | Java, JavaFX, sqlite-jdbc | `AlertClientEngine` (headless engine + SOS), `InboxStore` (inbox bền vững), `ClientApp` (JavaFX dark-mode Hero Card + phòng thật + SOS), `OperatorSession` & `OperatorApp` (JavaFX Operator/SOS/Admin Console 3 tab qua TLS `--host auto`), `OperatorCli`, `TlsSupport`, `MulticastWakeup` (nhận scoped Ed25519 hint → SYNC). |
+| `aegis-simulator` | Java | Tác nhân thiết bị headless số lượng lớn (mục tiêu 100 client bắt buộc, 150–500 mở rộng) + fault injection, chạy ở chế độ simulation tường minh. |
+| `aegis-network-lab` | Java | UDP discovery (`DiscoveryServer`/`DiscoveryClient`), scoped multicast/unicast hint (`MulticastHintPublisher`/`Subscriber`, `UnicastHintPublisher`/`Subscriber`), TLS lab (`LabTlsServer`/`LabTlsClient`), benchmark (`FanoutBenchmark`), `HintSigner` (Ed25519 kèm `floorNumber`/`zoneCode`), `AlertArchive` (Bài 6, `ObjectOutputStream` có filter). Server, client và firmware ESP32-S3 dùng chung hợp đồng này. |
+| `aegis-dashboard` | Node, Vite, Three.js | Digital twin web 3D (đỏ nhấp nháy + beacon theo `activeAlerts`/`userAcknowledged`, tooltip 40 phòng, click phòng 3D chọn đích) & Command Center v2; client tham chiếu của feed `status/1` (`src/data.js`, `src/ws.js`); không phải backend thứ hai. |
 
 Quan hệ phụ thuộc Maven: `protocol ← core ← {persistence, server, client, simulator}`; `server ← {protocol, core, persistence}`; `network-lab ← protocol`; `{server, client} ← network-lab` (discovery, multicast, chữ ký hint). Dashboard độc lập (Node), chỉ giao tiếp qua WebSocket `status/1`.
 
@@ -49,9 +49,9 @@ Quan hệ phụ thuộc Maven: `protocol ← core ← {persistence, server, clie
 
 ### 2.1 Command plane — mặt phẳng lệnh
 
-Chịu trách nhiệm **điều khiển có thẩm quyền**: đăng nhập operator, xác thực danh tính và phạm vi (scope), tạo / chuyển trạng thái incident, tạo / phát / cập nhật / hủy alert. Mọi lệnh đi qua EBSP/2.0 trên TLS (`AUTH_OPERATOR`, `INCIDENT_CREATE`, `INCIDENT_TRANSITION`, `ALERT_CREATE`, `ALERT_PUBLISH`, `ALERT_UPDATE`, `ALERT_CANCEL`) và được trả lời bằng `COMMAND_RESULT` với mã lỗi typed.
+Chịu trách nhiệm **điều khiển và quản trị có thẩm quyền**: đăng nhập operator, xác thực danh tính và phạm vi (scope), tạo / chuyển trạng thái incident, tạo / phát / cập nhật / hủy alert, điểm danh (`ALERT_STATUS`), tải mẫu SOP (`TEMPLATE_LIST`) và toàn bộ thao tác quản trị (`ADMIN_GRANT_*`, `ADMIN_QUERY`, `ADMIN_DEVICE_ENROLL`, `ADMIN_DEVICE_TOGGLE`, `ADMIN_USER_TOGGLE`). Mọi lệnh đi qua duy nhất EBSP/2.0 trên TLS `:9443` (ADR 0001) từ cả JavaFX `OperatorApp` lẫn Web Command Center (qua cầu nối Java `WebBridgeServer :9445`) và được trả lời bằng `COMMAND_RESULT` với mã lỗi typed.
 
-Hiện thực: `AuthService` + `RbacService` (server) gọi `ScopedRBAC` (core); `IncidentService` quản lý vòng đời incident; `AlertService` điều phối publish/update/cancel trên `TransactionalPublisher`. **RBAC được thực thi trước khi dịch vụ alert chạy**; scope target suy ra từ DB (`TargetResolver`), không bao giờ từ metadata role/floor do client gửi lên. Lệnh ngoài phạm vi bị từ chối (`ACCESS_DENIED` / `INVALID_SCOPE`) và ghi audit.
+Hiện thực: `AuthService` + `RbacService` (server) gọi `ScopedRBAC` (core); `IncidentService` quản lý vòng đời incident; `AlertService` điều phối publish/update/cancel trên `TransactionalPublisher`; `AdminService` quản trị grant/enroll/toggle. **RBAC được thực thi trước khi dịch vụ alert chạy**; scope target suy ra từ DB (`TargetResolver`), không bao giờ từ metadata role/floor do client gửi lên. Lệnh ngoài phạm vi hoặc sai quyền bị từ chối bằng `FORBIDDEN` và ghi audit; khóa user/device gọi `SessionRegistry.closeUser()` / `closeDevice()` ngắt socket TLS ngay lập tức.
 
 ### 2.2 Delivery plane — mặt phẳng phân phối
 
@@ -155,9 +155,9 @@ flowchart LR
 | 9443 | TCP + TLS | EBSP/2.0: handshake, lệnh operator, ALERT_PUSH/CANCEL_PUSH, ACK, SYNC, HEARTBEAT, STATUS_SUBSCRIBE | Xác thực hai chiều qua truststore + credential; kênh chính duy nhất |
 | 9444 | TCP + WebSocket | Feed `status/1` cho dashboard: `STATUS_SNAPSHOT` / `STATUS_DELTA` | Chỉ đọc; cầu nối từ trạng thái EBSP của server |
 | 9999 | UDP | `DISCOVER_EBS` / phản hồi discovery (serverId, host, tlsPort, nonce echo) | Không tin cậy; chỉ là gợi ý tìm server |
-| 9998 | UDP multicast, nhóm `239.10.10.10` (TTL 1) | `ALERT_HINT {alertId, revision, serverId, issuedAt, sig}` | Không tin cậy; chữ ký Ed25519 kiểm bằng khóa nhận qua TLS; advisory, không hiển thị trực tiếp |
-| 9445 | TCP + HTTP (loopback) | Bridge Python `scripts/web-operator-bridge.py` cho tab Operator/Admin của dashboard; chuyển lệnh qua phiên TLS 9443 | Chỉ phục vụ dashboard cục bộ |
-| 9446 | TCP, Java RMI (loopback) | `EbsStatsService` chỉ đọc (tổng quan, alert đang hoạt động, audit gần nhất) — Bài 9 | Chỉ `127.0.0.1`; client có `ObjectInputFilter` |
+| 9998 | UDP multicast, nhóm `239.10.10.10` (TTL 1) | `ALERT_HINT {alertId, revision, serverId, issuedAt, sig, floorNumber?, zoneCode?}` | Không tin cậy; chữ ký Ed25519 bao phủ cả phạm vi `floorNumber`/`zoneCode`, kiểm bằng khóa nhận qua TLS; lọc ngoài phạm vi trước khi SYNC |
+| 9445 | TCP + HTTP (loopback) | Cầu nối Java tích hợp sẵn **`WebBridgeServer`** (`aegis-server`) cho tab Operator/Admin của dashboard; kiểm Origin allowlist, giữ sống phiên Admin bằng heartbeat nền, yêu cầu auth cho `/api/fleet/*`, chuyển lệnh qua `LoopbackEbspClient` TLS `:9443` | Chỉ nghe `127.0.0.1`; xác thực/RBAC thực thi tại TLS `:9443` |
+| 9446 | TCP, Java RMI (loopback) | `EbsStatsService` / `EbsStatsServer` chỉ đọc (tổng quan, alert đang hoạt động, audit gần nhất) — Bài 9 | Chỉ `127.0.0.1`; JEP 290 `ObjectInputFilter` cả **server (`SERVER_FILTER`) lẫn client** |
 | 9447 | TCP + HTTP | `/cap/active` (Atom), `/cap/{id}.xml` (CAP 1.2), `/metrics` (Prometheus), `/healthz` | Chỉ đọc; GET/HEAD |
 | 5173 | TCP + HTTP | Vite dev server của dashboard (chỉ môi trường phát triển) | Không phải kênh nghiệp vụ |
 
@@ -169,7 +169,7 @@ Cấu hình mặc định của server (`ServerConfig`): `tlsPort=9443`, `wsPort
 - **Simulator bắt buộc chạy chế độ simulation tường minh**, dùng credential phi sản xuất và định danh chỉ dành cho kiểm thử; UI và nội dung luôn hiển thị dấu SIMULATION / TRAINING. Cờ `simulation` trong payload **không phải ranh giới bảo mật** — demo mode của server và allowlist thiết bị riêng mới là kiểm soát bảo mật.
 - **Multicast cần LAN thật hỗ trợ multicast** (TTL 1, chọn interface bằng `--multicast-if`; tắt bằng `--no-multicast` ngoài lab kiểm soát); multicast qua tunnel kiểu Tailscale thường thất bại. Khi multicast không tới được, TLS push + ACK/retry vẫn giao đủ. Trên một host macOS duy nhất, dùng fallback unicast (`UnicastHintPublisher` / `UnicastHintSubscriber`) để demo hint bus.
 - **Dashboard** là ứng dụng web (Vite + Three.js) render digital twin từ feed `status/1`; không mở backend riêng. Client dashboard có backoff reconnect 1 s → 15 s + jitter và chế độ MOCK sau 3 lần kết nối thất bại (badge `MOCK FEED`), tự chuyển về LIVE khi nối lại được server.
-- Không điều khiển thiết bị vật lý thật (còi, thang máy, cửa, khóa); kịch bản chỉ tác động các client demo được cấp quyền.
+- Không điều khiển thiết bị cơ điện tòa nhà thật (thang máy, cửa từ, hệ PCCC chứng nhận); nguyên mẫu phần cứng vật lý duy nhất của đồ án là board **ESP32-S3 Zone Beacon** (`firmware/zone-beacon`) chạy chung giao thức EBSP/2.0 TLS ghim chứng chỉ và đồng bộ UTC từ `SERVER_HELLO.serverTime` (chạy 100% LAN offline) phục vụ mô phỏng/huấn luyện.
 
 ---
 

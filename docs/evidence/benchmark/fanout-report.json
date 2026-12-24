@@ -1,0 +1,58 @@
+{
+  "generatedAt" : "2026-12-23T23:40:12.890007Z",
+  "environment" : "Mac OS X 15.7.3 (aarch64), Java 25.0.5.1, host Macbook-Tinh",
+  "config" : {
+    "subscribers" : 8,
+    "messages" : 200,
+    "payloadBytes" : 512,
+    "mcast" : {
+      "group" : "239.10.10.10",
+      "port" : 9998,
+      "ttl" : 1,
+      "interfaceName" : "en0",
+      "loop" : true
+    }
+  },
+  "probe" : {
+    "available" : true,
+    "detail" : "multicast loopback verified on 239.10.10.10:56202 (ttl=1, attempt 1)",
+    "interfaceUsed" : "en0"
+  },
+  "modes" : [ {
+    "mode" : "TCP_FANOUT",
+    "publisherPackets" : 1600,
+    "publisherBytes" : 823872,
+    "receivedCopies" : 1600,
+    "receivedBytes" : 823872,
+    "latencyAvgNanos" : 15134891,
+    "latencyP50Nanos" : 15100750,
+    "latencyP95Nanos" : 19395458,
+    "latencyMaxNanos" : 20358000,
+    "fanoutWallMillis" : 36,
+    "note" : "Publisher writes N full-content EBSP ALERT_PUSH copies over N TCP connections (reliable, connection-oriented; TLS excluded from this transport-level bench)."
+  }, {
+    "mode" : "MULTICAST",
+    "publisherPackets" : 200,
+    "publisherBytes" : 17892,
+    "receivedCopies" : 1600,
+    "receivedBytes" : 143136,
+    "latencyAvgNanos" : 21607835,
+    "latencyP50Nanos" : 23788875,
+    "latencyP95Nanos" : 31852917,
+    "latencyMaxNanos" : 32782042,
+    "fanoutWallMillis" : 25,
+    "note" : "Real MulticastSocket 239.10.10.10:9998 ttl=1 iface=en0: 1 copy on the source link; replication in network/kernel (Bài 8, Hình 8.1). Advisory ALERT_HINT only — authoritative content still fetched over TLS per subscriber (not counted here)."
+  }, {
+    "mode" : "UNICAST_UDP_FALLBACK",
+    "publisherPackets" : 1600,
+    "publisherBytes" : 143136,
+    "receivedCopies" : 1600,
+    "receivedBytes" : 143136,
+    "latencyAvgNanos" : 56505,
+    "latencyP50Nanos" : 52125,
+    "latencyP95Nanos" : 94583,
+    "latencyMaxNanos" : 483959,
+    "fanoutWallMillis" : 13,
+    "note" : "Unicast UDP fallback — the mode FallbackHintBus uses when the multicast probe fails (here also run for comparison; probe said: multicast loopback verified on 239.10.10.10:56202 (ttl=1, attempt 1)). N copies on the source link like TCP fanout, but connectionless — no handshake/retransmission overhead."
+  } ]
+}

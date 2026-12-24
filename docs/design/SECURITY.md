@@ -18,7 +18,7 @@
 | 🟡 **Một phần / demo** | Đã có mã nhưng tham số hoặc phạm vi còn ở mức demo, cần hiệu chỉnh khi triển khai thật. |
 | 🔧 **Cần hardening** | Đã có mã ở mức demo nhưng cần cấu hình/kiểm thử thêm cho production (quota frame/giây, TTL tuyệt đối, masking log tập trung, dual approval…). Không còn mang nghĩa "chưa có gateway". |
 
-**Ghi chú hiện trạng:** `aegis-server` hiện có `TlsGateway` + `MessageRouter` + `ServerMain`: auth gate trước mọi lệnh ứng dụng, RBAC nạp lại từ DB mỗi lệnh có quyền (revoke có hiệu lực ngay), ACK_USER được kiểm tra `userId` có thật và phát riêng lên status feed (`userAcknowledged`). Các module lõi đã kiểm thử (hiện tại 57 + 76 + 59 test). Các mục 🔧 bên dưới là **khoảng cách cần hardening cho production**, không phải tuyên bố chưa hiện thực.
+**Ghi chú hiện trạng (cập nhật 24/12/2026):** `aegis-server` hiện có `TlsGateway` + `MessageRouter` + `ServerMain` + `WebBridgeServer` (`:9445` tích hợp sẵn) + `EbsStatsServer` (RMI có JEP 290 `SERVER_FILTER`): auth gate trước mọi lệnh ứng dụng, RBAC nạp lại từ DB mỗi lệnh có quyền (revoke có hiệu lực ngay), khóa tài khoản hoặc thiết bị (`ADMIN_USER_TOGGLE` / `ADMIN_DEVICE_TOGGLE`) gọi `SessionRegistry.closeUser()` / `closeDevice()` **đóng socket TLS đang mở ngay lập tức** (đo sống **3,5 ms**), và `ACK_USER` thuộc về danh tính **thiết bị đã xác thực** (trường `userId` trong payload được `MessageRouter` bỏ qua vì thiết bị mẫu dùng chung credential; tiến độ xác nhận con người vẫn được tách riêng lên status feed qua `userAcknowledged` và bảng `ALERT_STATUS`). Toàn hệ thống đạt **545/545 test tự động** (`487 Java + 34 Dashboard + 24 Python`, `docs/evidence/verify/verify-2026-12-24.log`). Các mục 🔧 bên dưới là **khoảng cách cần hardening cho production**, không phải tuyên bố chưa hiện thực.
 
 ---
 
@@ -75,8 +75,8 @@ Phương pháp: liệt kê tác nhân/vector → tài sản bị đe dọa → t
 
 ### 3.1. Xác thực server bằng TLS truststore (chống T1, T2, T3)
 
-- **Client xác thực server, không trust-all.** `aegis.client.TlsSupport.clientContext(truststore, password)` nạp `KeyStore` → `TrustManagerFactory` → `SSLContext("TLS")`, **chỉ tin đúng chứng chỉ trong truststore** (pinned). Không có `X509TrustManager` rỗng / trust-all trong mặc định demo (NFR-009).
-- **Kiểm tra hostname/SAN**: chứng chỉ demo có `SAN=dns:localhost,ip:127.0.0.1`; client phải khớp host kết nối với SAN (xem §6 về demo 2 máy).
+- **Client xác thực server bằng ghim leaf certificate (pinned truststore), không trust-all.** `aegis.client.TlsSupport.clientContext(truststore, password)` nạp `KeyStore` → `TrustManagerFactory` → `SSLContext("TLS")`, **chỉ tin đúng chứng chỉ lá (leaf certificate) trong truststore** (pinned). Không có `X509TrustManager` rỗng / trust-all trong bất kỳ cấu hình demo hay production nào (NFR-009). Trên phần cứng **ESP32-S3** (`firmware/zone-beacon/src/ebsp_client.cpp`), chứng chỉ server được nhúng làm trust anchor duy nhất (không bao giờ gọi `setInsecure()`); khi mạng LAN không có Internet NTP, firmware dùng mốc thời gian biên dịch để kiểm hạn cert ban đầu rồi đồng bộ giờ UTC chính xác từ `SERVER_HELLO.serverTime` ngay sau bắt tay TLS.
+- **Giải thích trung thực về TLS leaf-cert pin trên mạng LAN (Hostname/SAN verification):** Chứng chỉ tự ký mặc định của demo mang `SAN=dns:localhost,ip:127.0.0.1`. Trên Java `SSLSocket` thô (`ClientApp`, `OperatorSession`, `OperatorCli`, `LoopbackEbspClient`), cơ chế bảo vệ hiện tại dựa vào **leaf-cert pinning tuyệt đối** (chỉ duy nhất cặp khóa riêng của server thật mới vượt qua bắt tay TLS — máy chủ giả mạo trên LAN không có private key tương ứng sẽ bị từ chối ngay với `PKIX path building failed`), và **chưa bật** `SSLParameters.setEndpointIdentificationAlgorithm("HTTPS")` để client kết nối được theo IP LAN động tìm thấy qua UDP discovery mà không cần cấp phát lại chứng chỉ cho từng IP Wi-Fi. Trong môi trường production, cần thay chứng chỉ tự ký bằng PKI nội bộ/mTLS có đúng SAN/DNS nội bộ và bật hostname verification tường minh (xem §6.4–§6.5).
 - **Ràng buộc danh tính server trong lab** (`aegis-network-lab`, ✅): `DiscoveryClient.discoverTrusted()` chỉ trả `TrustedServer` khi đủ 4 điều kiện:
   1. nonce trong phản hồi discovery khớp nonce đã gửi;
   2. handshake TLS với truststore pinned thành công + hostname/SAN verification;
@@ -173,8 +173,9 @@ Phương pháp: liệt kê tác nhân/vector → tài sản bị đe dọa → t
 - **Giới hạn kết nối** ✅: `TlsGateway` từ chối kết nối vượt `maxConnections` (mặc định 512); phiên chưa xác thực bị đóng sau `preAuthTimeoutMs` (10 s).
 - **Chống dò mật khẩu** ✅ (`AuthRateLimiter`): token bucket theo IP nguồn chỉ trừ cho đăng nhập **sai** (`AUTH_OPERATOR`/`AUTH_DEVICE`), sức chứa 10, hồi 1 token/3 s; kiểm tra trước Argon2id nên không đốt được CPU server; vượt ngưỡng trả `RATE_LIMITED` + `retryAfterSeconds` và ghi audit. Thiết bị sau cùng NAT đăng nhập đúng không bị ảnh hưởng. Test: `AuthRateLimiterTest`, `AuthRateLimitIntegrationTest`.
 - **Quota frame/giây** (blueprint §9, 🔧): chưa có; hiện mới chặn kích thước frame, hàng đợi writer bounded và giới hạn kết nối.
-- **Lệnh quản trị phía server** ✅: `ADMIN_GRANT_APPROVE`/`ADMIN_GRANT_REVOKE` chỉ cho `SYSTEM_ADMIN`, grant và audit ghi trong cùng một transaction `BEGIN IMMEDIATE`; bridge web chuyển tiếp lệnh qua phiên TLS của admin, không ghi thẳng SQLite. Test: `AdminCommandsIntegrationTest`.
-- **Tuần tự hóa Java có filter** ✅: `AlertArchive` (Bài 6) và client RMI (Bài 9) bật `ObjectInputFilter` allow-list, giới hạn độ sâu/số byte; class lạ bị từ chối (`AlertArchiveTest`, `RmiStatsIntegrationTest`). Kênh chính không deserialize object Java.
+- **Lệnh quản trị phía server & Ngắt phiên tức thời** ✅: `ADMIN_GRANT_APPROVE`/`ADMIN_GRANT_REVOKE`, `ADMIN_QUERY` (lọc sạch hash tại `ServerStore`), `ADMIN_DEVICE_ENROLL` (sinh secret Argon2id ngẫu nhiên trả về **1 lần**), `ADMIN_DEVICE_TOGGLE` và `ADMIN_USER_TOGGLE` chỉ cho `SYSTEM_ADMIN`, ghi cùng audit trong một transaction `BEGIN IMMEDIATE`. Vô hiệu hóa thiết bị hoặc người dùng gọi ngay `SessionRegistry.closeDevice()` / `SessionRegistry.closeUser()` cắt socket TLS đang mở (đo sống **3,5 ms**). Cầu nối Java `WebBridgeServer` (`127.0.0.1:9445`) kiểm Origin allowlist, yêu cầu xác thực cho `/api/fleet/*`, che bí mật/Argon2id hash khi scrub lỗi và chuyển tiếp mọi lệnh qua `LoopbackEbspClient` TLS `:9443`. Test: `AdminCommandsIntegrationTest`, `CommandCenterProtocolTest`, `WebBridgeServerTest`.
+- **Tuần tự hóa Java có filter (JEP 290)** ✅: `AlertArchive` (Bài 6) và **cả server (`EbsStatsServer.SERVER_FILTER` trong `UnicastRemoteObject.exportObject`) lẫn client (`RmiStatsMain`)** của RMI (Bài 9) đều bật `ObjectInputFilter` allow-list, giới hạn độ sâu/số byte; mọi class lạ bị từ chối ở cả hai đầu (`AlertArchiveTest`, `RmiStatsIntegrationTest`). Kênh chính không deserialize object Java.
+- **Scoped Multicast Ed25519** ✅: `ALERT_HINT` mang phạm vi `floorNumber`/`zoneCode` được ký chung trong chữ ký Ed25519 (`HintSigner` & `hint_listener.cpp`); client bỏ hint giả, hết hạn >30 s hoặc ngoài tầng/zone trước khi gửi `SYNC_REQUEST`.
 - **PII minimization** (blueprint §9): chỉ thu thập dữ liệu cá nhân tối thiểu cần cho quy trách nhiệm ACK_USER; retention bounded (NFR-012).
 - **Credential rotation/revocation** (FR-003): thiết bị/user có thể rotate credential và disable; `enabled=0` chặn xác thực ngay.
 
@@ -210,7 +211,7 @@ Quy ước ô: **✓** = được phép; **✗** = từ chối (deny-by-default)
 | `ALERT_UPDATE`, `ALERT_CANCEL` | ✓ | S | S | ✗ | ✗ | Phải đúng scope của alert đang sửa/hủy — *router kiểm tra* |
 | `STATUS_SUBSCRIBE` (dashboard đọc) | ✓ | S | S | ✗ | ✗ | Đọc trong scope; Instructor/Observer chế độ demo chỉ đọc |
 | `ACK_RECEIVED` | ✗ | ✗ | ✗ | ✗ | ✓ | Chỉ delivery của **chính thiết bị** đã xác thực |
-| `ACK_USER` | ✗ | ✗ | ✗ | ✓ | ✓ | Cử chỉ người dùng; identity người thật nếu quy trách nhiệm |
+| `ACK_USER` | ✗ | ✗ | ✗ | ✗ | ✓ | Xác nhận của con người qua phiên thiết bị đã xác thực (`userId` trong payload bị bỏ qua do shared lab secret; ghi riêng `userAcknowledged`) |
 | `ACK_CANCEL` | ✗ | ✗ | ✗ | ✗ | ✓ | Xác nhận hủy tới đúng thiết bị |
 | `SYNC_REQUEST` | ✗ | ✗ | ✗ | ✗ | ✓ | Chỉ trạng thái của chính thiết bị |
 | `HEARTBEAT` | ✓ | ✓ | ✓ | ✗ | ✓ | Keepalive phiên đã xác thực |
@@ -325,9 +326,11 @@ java ... aegis.client.ClientApp \
 
 > ⚠️ **Mật khẩu phải khớp.** Mặc định `ClientConfig.defaults()` là `truststore.p12` / `"changeit"`, trong khi script sinh cert dùng `"aegis-demo"`. Phải truyền `--truststore` và `--truststore-password` đúng file/mật khẩu đã tạo, nếu không handshake sẽ fail. `TlsSupport.storeType` chọn `JKS` nếu đuôi `.jks`/`.keystore`, ngược lại `PKCS12`.
 
-### 6.4. Demo 2 máy LAN thật (multicast)
+### 6.4. Demo 2 máy LAN thật (Leaf-cert pin & khuyến nghị SAN cho production)
 
-Chứng chỉ mặc định chỉ có `SAN=dns:localhost,ip:127.0.0.1` → **không** xác thực được khi client máy khác kết nối qua IP LAN. Phải sinh lại cert với SAN chứa hostname/IP thật của server:
+Chứng chỉ mặc định sinh bởi `scripts/gen-server-cert.sh` có `SAN=dns:localhost,ip:127.0.0.1`. Trong mô hình demo 2 máy LAN (`DEMO-DEFENSE-2MACHINES.md`), client máy 2 (`run.cmd operator-ui auto`, `run.cmd client ... auto`) và ESP32-S3 dùng **leaf-cert pinning** với đúng tệp công khai `certs/aegis-truststore.p12` (chỉ tin duy nhất chứng chỉ của server thật, không trust-all) nên kết nối an toàn tới IP LAN của MacBook ngay cả khi đổi điểm phát Wi-Fi.
+
+Khi triển khai có bật kiểm tra hostname/SAN chặt (`setEndpointIdentificationAlgorithm("HTTPS")`) hoặc cố định IP/DNS nội bộ, sinh lại cert với SAN chứa hostname/IP thật của server:
 
 ```bash
 keytool -genkeypair -alias aegis-server \
