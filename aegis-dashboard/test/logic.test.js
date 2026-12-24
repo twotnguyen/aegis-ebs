@@ -33,6 +33,9 @@ import {
   buildAdminGrantPayload,
   shouldPollRollCall,
   classifyRollCallStatus,
+  ROLLCALL_POLL_MS,
+  isRollCallTerminalError,
+  resetAdminStateForAccountChange,
 } from '../src/logic.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -785,4 +788,63 @@ test('statusViz + safety 3D modules turn online zone RED + beacon/strobe on acti
   viz.dispose();
   safety.dispose();
   ui.dispose();
+});
+
+// --- micro-fix #3/#4: funnel received, roll-call poll cadence, admin state reset ---
+
+test('funnel exact path reads server received and falls back to targeted - unacked - failed', () => {
+  const zone = { zoneCode: 'F03-A', devicesTotal: 4, online: 2, received: 2, acknowledged: 2, userAcknowledged: 0, failed: 1, severity: 'critical' };
+  const base = {
+    version: 1, type: 'STATUS_SNAPSHOT', buildingId: 'AEGIS-BLD-A', ts: '2026-12-24T07:00:00Z',
+    floors: [{ floorNumber: 3, zones: [zone] }],
+    metrics: { connected: 2, p50: 10, p95: 20, p99: 30, retryCount: 0 },
+  };
+  // No `received` from server: 4 targeted, 1 FAILED, 1 still unacked (offline) -> 2 received, not 100%.
+  const tracker = createFunnelTracker();
+  const s1 = { ...base, activeAlerts: [{ alertId: 'AL-OFF', severity: 'critical', floorNumber: 3, zoneCode: 'F03-A', targeted: 4, failed: 1, unacked: 1, userAcknowledged: 0, message: 'm', ts: base.ts }] };
+  tracker.update(s1);
+  const f = tracker.funnelFor('AL-OFF', s1);
+  assert.equal(f.targeted, 4);
+  assert.equal(f.received, 2);
+  assert.equal(f.reachRate, 0.5);
+  assert.equal(f.pending, 2);
+  assert.ok(f.acknowledged <= f.received);
+
+  // Server-provided `received` wins (clamped to targeted).
+  const t2 = createFunnelTracker();
+  const s2 = { ...base, activeAlerts: [{ alertId: 'AL-RCV', severity: 'critical', floorNumber: 3, zoneCode: 'F03-A', targeted: 4, received: 3, acknowledged: 3, failed: 1, unacked: 0, userAcknowledged: 1, message: 'm', ts: base.ts }] };
+  t2.update(s2);
+  const g = t2.funnelFor('AL-RCV', s2);
+  assert.equal(g.received, 3);
+  assert.equal(g.reachRate, 0.75);
+
+  // Degenerate counts never go negative.
+  const t3 = createFunnelTracker();
+  const s3 = { ...base, activeAlerts: [{ alertId: 'AL-NEG', severity: 'critical', floorNumber: 3, zoneCode: 'F03-A', targeted: 2, failed: 5, unacked: 5, message: 'm', ts: base.ts }] };
+  t3.update(s3);
+  assert.equal(t3.funnelFor('AL-NEG', s3).received, 0);
+});
+
+test('roll-call auto-poll runs every 5 s and stops on 401/403/404/429', () => {
+  assert.equal(ROLLCALL_POLL_MS, 5000);
+  for (const status of [401, 403, 404, 429]) assert.equal(isRollCallTerminalError({ status }), true, String(status));
+  for (const status of [500, 502, undefined]) assert.equal(isRollCallTerminalError({ status }), false, String(status));
+  assert.equal(isRollCallTerminalError(null), false);
+});
+
+test('account change wipes every cached admin view including devices/overview/fleet', () => {
+  const st = {
+    token: 'tok', loaded: true, overview: { users: 3 }, fleet: { online: 9 },
+    users: [{ id: 1 }], grants: [{ id: 2 }], devices: [{ deviceCode: 'DEV-1' }], audit: [{ id: 3 }],
+  };
+  const out = resetAdminStateForAccountChange(st);
+  assert.equal(out, st);
+  assert.equal(st.token, null);
+  assert.equal(st.loaded, false);
+  assert.equal(st.overview, null);
+  assert.equal(st.fleet, null);
+  assert.deepEqual(st.users, []);
+  assert.deepEqual(st.grants, []);
+  assert.deepEqual(st.devices, []);
+  assert.deepEqual(st.audit, []);
 });

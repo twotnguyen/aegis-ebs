@@ -939,6 +939,10 @@ public final class ServerStore {
     };
   }
 
+  /** Short enough for the ESP32-S3 TFT title line without reflashing firmware. */
+  static final String ALL_CLEAR_TITLE_VI = "ĐÃ AN TOÀN — Hủy cảnh báo";
+  private static final String LEGACY_ALL_CLEAR_TITLE_VI = "ĐÃ AN TOÀN (ALL-CLEAR) — SỰ CỐ ĐÃ ĐƯỢC KHẮC PHỤC";
+
   private record SopSeed(String code, String category, String priority,
                          String titleVi, String bodyVi, String titleEn, String bodyEn) {}
 
@@ -984,7 +988,7 @@ public final class ServerStore {
           "INFO — SCHEDULED POWER / NETWORK MAINTENANCE",
           "Scheduled infrastructure maintenance window. Please save your work and acknowledge this notice. (SIMULATION)"),
       new SopSeed("ALL_CLEAR", "ALL_CLEAR", "INFO",
-          "ĐÃ AN TOÀN (ALL-CLEAR) — SỰ CỐ ĐÃ ĐƯỢC KHẮC PHỤC",
+          ALL_CLEAR_TITLE_VI,
           "Tình huống khẩn cấp trước đó đã được xử lý an toàn. Nhân viên có thể quay trở lại vị trí làm việc bình thường. (MÔ PHỎNG)",
           "ALL CLEAR — INCIDENT RESOLVED",
           "The previous emergency has been cleared. Personnel may safely resume normal operations. (SIMULATION)")
@@ -1010,6 +1014,16 @@ public final class ServerStore {
       }
       insertLocale(c, actualId, "vi", seed.titleVi(), seed.bodyVi());
       insertLocale(c, actualId, "en", seed.titleEn(), seed.bodyEn());
+      if ("ALL_CLEAR".equals(seed.code())) {
+        // Upgrade only the untouched legacy long title on existing databases.
+        try (PreparedStatement ps = c.prepareStatement(
+            "UPDATE alert_template_locales SET title=? WHERE template_id=? AND locale='vi' AND title=?")) {
+          ps.setString(1, ALL_CLEAR_TITLE_VI);
+          ps.setString(2, actualId);
+          ps.setString(3, LEGACY_ALL_CLEAR_TITLE_VI);
+          ps.executeUpdate();
+        }
+      }
     }
   }
 

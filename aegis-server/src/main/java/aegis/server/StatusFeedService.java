@@ -374,6 +374,11 @@ public final class StatusFeedService implements StatusNotifier {
       int targeted = 0;
       for (int count : alertStat.values()) targeted += count;
       int userAcknowledged = alertStat.getOrDefault(DeliveryState.ACKNOWLEDGED, 0);
+      // Funnel (Cảnh 3): a delivery has really reached the device only once the device
+      // confirmed it — ACK_RECEIVED -> RECEIVED, ACK_USER -> ACKNOWLEDGED. SENT/PENDING/
+      // RETRY_SCHEDULED/FAILED devices are not counted, so offline devices keep received < targeted.
+      int acknowledged = alertStat.getOrDefault(DeliveryState.RECEIVED, 0) + userAcknowledged;
+      int received = acknowledged;
       int failed = alertStat.getOrDefault(DeliveryState.FAILED, 0);
       int unacked = alertStat.getOrDefault(DeliveryState.PENDING, 0)
           + alertStat.getOrDefault(DeliveryState.SENT, 0)
@@ -410,6 +415,8 @@ public final class StatusFeedService implements StatusNotifier {
       a.put("floorNumber", floorNumber);
       a.put("zoneCode", zoneCode);
       a.put("targeted", targeted);
+      a.put("received", received);
+      a.put("acknowledged", acknowledged);
       a.put("userAcknowledged", userAcknowledged);
       a.put("failed", failed);
       a.put("unacked", unacked);

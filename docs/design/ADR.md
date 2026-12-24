@@ -106,7 +106,7 @@ Môn học yêu cầu hiểu **I/O byte stream** và framing thủ công (`DataI
 
 **Tiêu cực / đánh đổi:**
 - JSON text tốn băng thông hơn binary (Protobuf); chi phí parse cao hơn deserialize nhị phân.
-- Giới hạn độ sâu JSON hiện dựa vào mặc định Jackson `StreamReadConstraints` (maxNestingDepth=1000) + hard cap 64 KiB; **chưa cấu hình tường minh chặt hơn** — ghi nhận là khoảng trống 🟡 (`docs/design/SECURITY.md` §3.5, §8 mục 4).
+- Giới hạn độ sâu JSON ✅ cấu hình tường minh trong `FrameCodecImpl.java` bằng `StreamReadConstraints(maxNestingDepth=32, maxStringLength=65536, maxNumberLength=64)` + hard cap 64 KiB (`docs/design/SECURITY.md` §3.5, §8 mục 4).
 - Phải tự xử lý partial/coalesced read và strict UTF-8 (đã hiện thực + kiểm thử `FrameCodecStreamTest`, `FrameCodecValidationTest`).
 
 ### Phương án thay thế (Alternatives)
@@ -190,7 +190,7 @@ Retry theo mô hình at-least-once khiến ACK có thể được gửi lại nh
 
 1. **`ACK_RECEIVED` — durable-first phía client:** client commit inbox cục bộ (SQLite WAL, `synchronous=FULL`) **trước khi** gửi ACK (`aegis-client/src/main/java/aegis/client/AlertClientEngine.java:339-353`, `:400`; pragma tại `aegis-client/src/main/java/aegis/client/InboxStore.java:384-385`). Message trùng được re-ACK idempotent nhưng không popup lần hai (dedup seed từ inbox, `AlertClientEngine.java:109`).
 2. **`ACK_USER` — cử chỉ người dùng:** ghi bền vững `markUserAck` trước, gửi khi online, nếu offline thì giữ pending và gửi lại sau reconnect (`AlertClientEngine.java:160-174`, `:412`; `InboxStore.markUserAck` tại `:159-162`). `ACK_USER` **không bao giờ suy ra từ** `ACK_RECEIVED`.
-3. **Server xác minh ownership + idempotency:** router kiểm ACK đúng thiết bị đã xác thực (`MessageRouter.java:220-223`), đúng alert/revision/delivery (`:224-231`); `ACK_USER` nếu kèm `userId` phải là user tồn tại và enabled (`:233-243`, ghi chú S-06).
+3. **Server xác minh ownership + idempotency:** router kiểm ACK đúng thiết bị đã xác thực và đúng alert/revision/delivery (`MessageRouter.ack`); `ACK_USER` thuộc về `session.deviceId()` — `payload.deviceId` khác phiên → `FORBIDDEN`, còn `userId` trong payload bị bỏ qua vì thiết bị không chứng minh được ai bấm nút (`MessageRouter.ack`, ghi chú S-06; khớp `PROTOCOL.md` và `SECURITY.md` §1).
 4. **Ghi ACK nguyên tử + rank guard:** `DeliveryRepo.recordAck` trả về **boolean inserted**; xác minh delivery thuộc `(deviceId,alertId,revision)` trong `BEGIN IMMEDIATE`, rồi `INSERT ... ON CONFLICT(device_id,alert_id,revision,ack_kind) DO NOTHING` (`aegis-persistence/src/main/java/aegis/persistence/DeliveryRepo.java:150-196`); trạng thái chỉ tiến theo rank SQL `PENDING0 < SENT/RETRY1 < RECEIVED2 < ACK/FAILED3 < EXPIRED/CANCELLED4` (`:200-209`, hàm `rank` tại `:249-257`). Ràng buộc `UNIQUE(device_id,alert_id,revision,ack_kind)` (`001_base_schema.sql:14`).
 5. **Duplicate trên wire:** `!inserted` → `duplicate=true` + audit `DUPLICATE` (`MessageRouter.java:245-256`).
 
@@ -204,7 +204,7 @@ Retry theo mô hình at-least-once khiến ACK có thể được gửi lại nh
 
 **Tiêu cực / đánh đổi:**
 - Nhiều trạng thái và logic hơn (rank guard, ownership bind, inserted-flag contract).
-- `ACK_USER` cho phép `userId=null` (ẩn danh) nhưng nếu có thì phải xác minh → cần UI quy trách nhiệm rõ.
+- `ACK_USER` chỉ quy trách nhiệm tới **thiết bị** (bỏ qua `userId` payload) → muốn quy trách nhiệm cá nhân cần xác thực người dùng riêng trên thiết bị.
 - Phụ thuộc inbox cục bộ bền vững phía client; mất inbox = mất bằng chứng receipt.
 
 ### Phương án thay thế (Alternatives)

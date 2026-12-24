@@ -16,6 +16,7 @@ import javafx.scene.control.Button;
 import javafx.scene.control.CheckBox;
 import javafx.scene.control.ComboBox;
 import javafx.scene.control.Label;
+import javafx.scene.control.ListCell;
 import javafx.scene.control.PasswordField;
 import javafx.scene.control.ScrollPane;
 import javafx.scene.control.SplitPane;
@@ -74,9 +75,27 @@ public class OperatorApp extends Application {
     }
   }
 
-  private record ZoneItem(int floorNumber, String floorId, String zoneCode, String label) {
+  record ZoneItem(int floorNumber, String floorId, String zoneCode, String label) {
     @Override public String toString() {
       return zoneCode + " · " + label;
+    }
+  }
+
+  /** Label for the {@code null} zone choice (whole floor / building) — never a blank row. */
+  static final String ZONE_ALL_LABEL = "— Toàn tầng —";
+
+  /** Pure, headless-testable text for one zoneBox entry; {@code null} means the whole floor. */
+  static String formatZoneChoice(ZoneItem z) {
+    return z == null ? ZONE_ALL_LABEL : z.toString();
+  }
+
+  private static class ZoneChoiceCell extends ListCell<ZoneItem> {
+    @Override protected void updateItem(ZoneItem item, boolean empty) {
+      super.updateItem(item, empty);
+      // A ComboBox ListCell for the null item arrives with empty=false; only truly empty
+      // virtual-flow cells (empty=true) stay blank.
+      setText(empty ? null : formatZoneChoice(item));
+      setStyle(!empty && item == null ? "-fx-font-weight:bold;" : "");
     }
   }
 
@@ -251,6 +270,15 @@ public class OperatorApp extends Application {
     zoneBox = new ComboBox<>();
     zoneBox.setMaxWidth(Double.MAX_VALUE);
     zoneBox.setPromptText("Toàn tầng (để trống) hoặc chọn khu vực...");
+    zoneBox.setCellFactory(lv -> new ZoneChoiceCell());
+    zoneBox.setButtonCell(new ZoneChoiceCell() {
+      @Override protected void updateItem(ZoneItem item, boolean empty) {
+        super.updateItem(item, empty);
+        // ButtonCell reports empty=true when value is null: still show the explicit label.
+        setText(formatZoneChoice(item));
+        setStyle(item == null ? "-fx-font-weight:bold;" : "");
+      }
+    });
 
     priorityBox = new ComboBox<>(FXCollections.observableArrayList("CRITICAL", "EMERGENCY", "WARNING", "INFO"));
     priorityBox.setValue("CRITICAL");

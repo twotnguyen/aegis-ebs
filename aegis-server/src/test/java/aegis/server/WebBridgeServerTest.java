@@ -353,6 +353,56 @@ class WebBridgeServerTest {
     assertEquals(expectedFloor4Id, gj.path("grant").path("floorId").asText());
   }
 
+  private int authSuccessCount() throws Exception {
+    try (Connection c = server.db().open(); Statement s = c.createStatement();
+         java.sql.ResultSet rs = s.executeQuery(
+             "SELECT COUNT(*) FROM audit_events WHERE action='AUTH_OPERATOR_SUCCESS'")) {
+      return rs.next() ? rs.getInt(1) : 0;
+    }
+  }
+
+  @Test
+  void alertStatusPollingReusesOperatorSessionAndStillRejectsWrongPassword() throws Exception {
+    HttpResponse<String> pub = post("/api/publish",
+        Json.write(Json.obj().put("username", "admin").put("password", "admin-demo-secret")
+            .put("floor", 5).put("zone", "A").put("category", "FIRE").put("priority", "CRITICAL")
+            .put("title", "Roll-call").put("instruction", "So tan")),
+        null, "http://localhost:5173");
+    assertEquals(200, pub.statusCode(), pub.body());
+    String alertId = Json.MAPPER.readTree(pub.body()).path("alertId").asText();
+
+    String body = Json.write(Json.obj().put("username", "admin").put("password", "admin-demo-secret")
+        .put("alertId", alertId));
+    int before = authSuccessCount();
+    for (int i = 0; i < 3; i++) {
+      HttpResponse<String> st = post("/api/alert-status", body, null, "http://localhost:5173");
+      assertEquals(200, st.statusCode(), st.body());
+      assertEquals(2, Json.MAPPER.readTree(st.body()).path("targeted").asInt(), st.body());
+    }
+    assertEquals(before + 1, authSuccessCount(),
+        "3 roll-call polls with the same credentials must authenticate (Argon2id + audit) only once");
+
+    // Wrong password never reuses the cached session -> clean 401 JSON
+    HttpResponse<String> wrong = post("/api/alert-status",
+        Json.write(Json.obj().put("username", "admin").put("password", "wrong-password")
+            .put("alertId", alertId)),
+        null, "http://localhost:5173");
+    assertEquals(401, wrong.statusCode(), wrong.body());
+    JsonNode wj = Json.MAPPER.readTree(wrong.body());
+    assertFalse(wj.path("ok").asBoolean());
+    assertEquals("AUTH_FAILED", wj.path("code").asText());
+    assertFalse(wj.has("targeted"), wrong.body());
+
+    // Cached socket dropped server-side -> entry evicted and reopened once, still 200
+    for (ClientSession s : server.sessions().all()) {
+      if (s.kind() == ClientSession.Kind.OPERATOR) s.close();
+    }
+    TestSupport.sleep(150);
+    HttpResponse<String> again = post("/api/alert-status", body, null, "http://localhost:5173");
+    assertEquals(200, again.statusCode(), again.body());
+    assertEquals(before + 2, authSuccessCount());
+  }
+
   @Test
   void scrubRedactsQuotedSecretsAndArgon2Hashes() {
     String raw = "failed: \"password\":\"my secret 123\" token='xyz.456' hash=$argon2id$v=19$m=4096,t=1,p=1$c2FsdA$aGFzaA==";

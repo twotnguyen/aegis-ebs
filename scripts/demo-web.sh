@@ -2,9 +2,10 @@
 # One-command, web-only AEGIS-EBS demo launcher (SIMULATION/TRAINING ONLY).
 # Keep this launcher executable in the repository.
 #
-#   bash scripts/demo-web.sh
+#   bash scripts/demo-web.sh [--build]
 #
-# Builds if needed, initialises aegis.db / TLS certs if missing, starts the real
+# Builds only if needed (missing/stale classes or cp.txt; --build or
+# AEGIS_FORCE_BUILD=1 forces a rebuild), initialises aegis.db / TLS certs if missing, starts the real
 # aegis-server JVM, the loopback web-operator bridge and the Vite dashboard,
 # then prints the dashboard URL. Nothing is committed; Ctrl-C stops all
 # three processes and leaves the logs under docs/evidence/demo-web/.
@@ -98,30 +99,90 @@ sys.exit(1)
 PY
 }
 
-# ---- 1. build (only if classes are missing) --------------------------------
-need_build=0
-if [ ! -f aegis-server/target/classes/aegis/server/ServerMain.class ] || \
-   [ ! -d aegis-server/target/classes ] || \
-   [ ! -d aegis-persistence/target/classes ] || \
-   [ ! -d aegis-core/target/classes ] || \
-   [ ! -d aegis-protocol/target/classes ]; then
-  need_build=1
-fi
-if [ "$need_build" = "1" ]; then
-  echo "demo-web: building Java modules (first run)..."
-  mvn -q -pl aegis-server -am -Dmaven.test.skip=true install
-fi
-
-# mdep.outputFile is resolved relative to the aegis-server module dir,
-# so this writes aegis-server/cp.txt (NOT ./cp.txt at the repo root).
-# Always regenerate: a checked-in/stale file can point at another machine's ~/.m2.
-echo "demo-web: installing reactor artifacts + generating aegis-server/cp.txt..."
-mvn -q -DskipTests install
-mvn -q -pl aegis-server dependency:build-classpath -Dmdep.outputFile=cp.txt
+# ---- 1. build (only when needed) -------------------------------------------
+# Fast restart: skip the 15-20s reactor install when server classes + cp.txt are
+# already newer than every src/main file and POM of the server's module chain.
+# Force with `./run --build` / `bash scripts/demo-web.sh --build` or AEGIS_FORCE_BUILD=1.
 case "$(uname -s)" in
   MINGW*|MSYS*|CYGWIN*|Windows_NT) CP_SEP=';'; JREPO="$(cygpath -m "$REPO")" ;;
   *) CP_SEP=':'; JREPO="$REPO" ;;
 esac
+FORCE_BUILD="${AEGIS_FORCE_BUILD:-0}"
+for arg in "$@"; do
+  case "$arg" in
+    --build) FORCE_BUILD=1 ;;
+  esac
+done
+SERVER_CLASS="$REPO/aegis-server/target/classes/aegis/server/ServerMain.class"
+# Written after every successful build: resources-only changes do not rewrite
+# ServerMain.class, so comparing against it alone would rebuild on every run.
+BUILD_STAMP="$REPO/aegis-server/target/.demo-web-build.stamp"
+CP_FILE="$REPO/aegis-server/cp.txt"
+SERVER_MODULES="protocol core persistence network-lab server"
+
+server_cp_valid() {
+  # A stale/copied cp.txt can point at another machine's ~/.m2: check first entry.
+  [ -s "$CP_FILE" ] || return 1
+  local raw first
+  raw="$(tr -d '\r\n' < "$CP_FILE")"
+  first="${raw%%"$CP_SEP"*}"
+  [ -n "$first" ] || return 1
+  [ -f "$first" ] && return 0
+  command -v cygpath >/dev/null 2>&1 && [ -f "$(cygpath -u "$first" 2>/dev/null || true)" ]
+}
+
+newer_than() {
+  # newer_than <marker> <paths...>: true if any regular file under paths is newer
+  local marker="$1" changed
+  shift
+  changed="$(find "$@" -type f -newer "$marker" 2>/dev/null | head -n 1 || true)"
+  [ -n "$changed" ]
+}
+
+server_inputs=("$REPO/pom.xml")
+server_poms=("$REPO/pom.xml")
+for module in $SERVER_MODULES; do
+  server_inputs+=("$REPO/aegis-$module/pom.xml" "$REPO/aegis-$module/src/main")
+  server_poms+=("$REPO/aegis-$module/pom.xml")
+done
+
+need_build=0
+build_reason=""
+if [ "$FORCE_BUILD" = "1" ]; then
+  need_build=1; build_reason="forced (--build / AEGIS_FORCE_BUILD=1)"
+elif [ ! -f "$SERVER_CLASS" ]; then
+  need_build=1; build_reason="first run (no compiled classes)"
+else
+  for module in $SERVER_MODULES; do
+    if [ ! -d "$REPO/aegis-$module/target/classes" ]; then
+      need_build=1; build_reason="aegis-$module not compiled"
+    fi
+  done
+fi
+if [ "$need_build" = "0" ]; then
+  BUILD_REF="$SERVER_CLASS"
+  [ -f "$BUILD_STAMP" ] && [ "$BUILD_STAMP" -nt "$SERVER_CLASS" ] && BUILD_REF="$BUILD_STAMP"
+  if newer_than "$BUILD_REF" "${server_inputs[@]}"; then
+    need_build=1; build_reason="sources/POM changed since last build"
+  elif ! server_cp_valid; then
+    need_build=1; build_reason="aegis-server/cp.txt missing or stale"
+  elif newer_than "$CP_FILE" "${server_poms[@]}"; then
+    need_build=1; build_reason="POM newer than aegis-server/cp.txt"
+  fi
+fi
+
+if [ "$need_build" = "1" ]; then
+  # mdep.outputFile is resolved relative to the aegis-server module dir,
+  # so this writes aegis-server/cp.txt (NOT ./cp.txt at the repo root).
+  echo "demo-web: $build_reason — installing reactor artifacts + generating aegis-server/cp.txt..."
+  mvn -q -DskipTests install
+  rm -f "$CP_FILE"
+  mvn -q -pl aegis-server dependency:build-classpath -Dmdep.outputFile=cp.txt
+  mkdir -p "$(dirname "$BUILD_STAMP")"
+  touch "$BUILD_STAMP"
+else
+  echo "demo-web: build up-to-date (classes + aegis-server/cp.txt) — skipping mvn install (force: --build or AEGIS_FORCE_BUILD=1)."
+fi
 CP="$JREPO/aegis-server/target/classes"
 for module in persistence core protocol network-lab; do
   CP="$CP$CP_SEP$JREPO/aegis-$module/target/classes"

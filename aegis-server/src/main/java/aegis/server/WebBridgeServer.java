@@ -8,6 +8,8 @@ import com.sun.net.httpserver.HttpServer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 import javax.net.ssl.SSLContext;
 import java.io.IOException;
 import java.io.InputStream;
@@ -16,6 +18,7 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.time.Clock;
 import java.util.Base64;
@@ -59,6 +62,12 @@ final class WebBridgeServer {
   private final Clock clock;
   private final Set<String> allowedOrigins;
   private final Map<String, AdminSession> adminSessions = new ConcurrentHashMap<>();
+  /** Roll-call read sessions reused across /api/alert-status polls (no Argon2id/audit per poll). */
+  private final Map<String, OperatorReadSession> operatorReadSessions = new ConcurrentHashMap<>();
+  static final int OPERATOR_READ_MAX = 16;
+  static final long OPERATOR_READ_TTL_MS = 5 * 60_000L;
+  /** Per-process random key: cached password digests are HMACs, never raw/unsalted hashes. */
+  private final byte[] readSessionKey = new byte[32];
 
   private SSLContext ssl;
   private JavaFleetManager fleet;
@@ -68,6 +77,9 @@ final class WebBridgeServer {
 
   private record AdminSession(String token, LoopbackEbspClient client, String username,
                               String role, long expiresAtMs) {}
+
+  private record OperatorReadSession(String username, byte[] secretDigest, LoopbackEbspClient client,
+                                     long expiresAtMs) {}
 
   WebBridgeServer(ServerConfig config, int tlsPort, ServerStore store, aegis.persistence.Db db,
                   AlertService alertService, StatusFeedService status, Clock clock) {
@@ -79,6 +91,7 @@ final class WebBridgeServer {
     this.status = status;
     this.clock = clock;
     this.allowedOrigins = parseOrigins(config.bridgeOrigins());
+    RANDOM.nextBytes(readSessionKey);
   }
 
   private static Set<String> parseOrigins(String raw) {
@@ -120,6 +133,8 @@ final class WebBridgeServer {
     if (fleet != null) fleet.stop();
     for (AdminSession s : adminSessions.values()) s.client().close();
     adminSessions.clear();
+    for (OperatorReadSession s : operatorReadSessions.values()) s.client().close();
+    operatorReadSessions.clear();
     if (executor != null) executor.shutdownNow();
   }
 
@@ -129,6 +144,14 @@ final class WebBridgeServer {
       AdminSession s = entry.getValue();
       if (now >= s.expiresAtMs() || s.client().isClosed()) {
         if (adminSessions.remove(entry.getKey(), s)) {
+          s.client().close();
+        }
+      }
+    }
+    for (Map.Entry<String, OperatorReadSession> entry : operatorReadSessions.entrySet()) {
+      OperatorReadSession s = entry.getValue();
+      if (now >= s.expiresAtMs() || s.client().isClosed()) {
+        if (operatorReadSessions.remove(entry.getKey(), s)) {
           s.client().close();
         }
       }
@@ -422,7 +445,7 @@ final class WebBridgeServer {
             .put("requestId", UUID.randomUUID().toString())
             .put("category", "ALL_CLEAR")
             .put("priority", "INFO")
-            .put("title", optText(body, "title", "ĐÃ AN TOÀN (ALL-CLEAR) — SỰ CỐ ĐÃ ĐƯỢC KHẮC PHỤC"))
+            .put("title", optText(body, "title", ServerStore.ALL_CLEAR_TITLE_VI))
             .put("instruction", optText(body, "instruction",
                 "Tình huống khẩn cấp trước đó đã được xử lý an toàn. Nhân viên có thể quay trở lại làm việc bình thường. (MÔ PHỎNG)"))
             .put("simulation", body.path("simulation").asBoolean(true))
@@ -451,10 +474,67 @@ final class WebBridgeServer {
     String username = reqText(body, "username");
     String password = reqText(body, "password");
     String alertId = reqText(body, "alertId");
-    try (LoopbackEbspClient op = LoopbackEbspClient.openOperator(ssl, tlsPort, username, password)) {
-      forwardCommandReply(ex, op.request("ALERT_STATUS", Json.obj().put("alertId", alertId)));
+    ObjectNode payload = Json.obj().put("alertId", alertId);
+    byte[] digest = secretDigest(username, password);
+    OperatorReadSession cached = operatorReadSessions.get(username);
+    if (cached != null && MessageDigest.isEqual(cached.secretDigest(), digest)
+        && clock.millis() < cached.expiresAtMs() && !cached.client().isClosed()) {
+      try {
+        forwardCommandReply(ex, cached.client().request("ALERT_STATUS", payload));
+        return;
+      } catch (IOException | aegis.protocol.FrameException e) {
+        evictReadSession(username, cached); // broken socket -> reopen once below
+      }
+    }
+    // Cache miss, expired, different password or broken socket: authenticate for real.
+    // Wrong password throws AuthFailure -> 401 and never touches cached data.
+    LoopbackEbspClient op = LoopbackEbspClient.openOperator(ssl, tlsPort, username, password);
+    OperatorReadSession fresh = new OperatorReadSession(username, digest, op,
+        clock.millis() + OPERATOR_READ_TTL_MS);
+    Envelope rep;
+    try {
+      rep = op.request("ALERT_STATUS", payload);
+    } catch (IOException | aegis.protocol.FrameException | RuntimeException e) {
+      op.close();
+      throw e;
+    }
+    cacheReadSession(fresh);
+    forwardCommandReply(ex, rep);
+  }
+
+  private void cacheReadSession(OperatorReadSession fresh) {
+    cleanupAdminSessions(); // also sweeps expired/closed read sessions
+    while (operatorReadSessions.size() >= OPERATOR_READ_MAX
+        && !operatorReadSessions.containsKey(fresh.username())) {
+      OperatorReadSession oldest = null;
+      for (OperatorReadSession s : operatorReadSessions.values()) {
+        if (oldest == null || s.expiresAtMs() < oldest.expiresAtMs()) oldest = s;
+      }
+      if (oldest == null) break;
+      evictReadSession(oldest.username(), oldest);
+    }
+    OperatorReadSession prev = operatorReadSessions.put(fresh.username(), fresh);
+    if (prev != null && prev != fresh) prev.client().close();
+  }
+
+  private void evictReadSession(String username, OperatorReadSession s) {
+    operatorReadSessions.remove(username, s);
+    s.client().close();
+  }
+
+  private byte[] secretDigest(String username, String password) {
+    try {
+      Mac mac = Mac.getInstance("HmacSHA256");
+      mac.init(new SecretKeySpec(readSessionKey, "HmacSHA256"));
+      mac.update(username.getBytes(StandardCharsets.UTF_8));
+      mac.update((byte) 0);
+      return mac.doFinal(password.getBytes(StandardCharsets.UTF_8));
+    } catch (java.security.GeneralSecurityException e) {
+      throw new IllegalStateException("HmacSHA256 unavailable", e);
     }
   }
+
+  int operatorReadSessionCount() { return operatorReadSessions.size(); }
 
   // ---- Admin session helpers -------------------------------------------------
 

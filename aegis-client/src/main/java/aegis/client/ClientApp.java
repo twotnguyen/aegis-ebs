@@ -45,6 +45,8 @@ import java.util.List;
 import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Function;
+import java.util.function.Predicate;
 
 /**
  * AEGIS desktop workstation client — SIMULATION / TRAINING ONLY.
@@ -65,33 +67,73 @@ public class ClientApp extends Application {
   private static final ButtonType ACKNOWLEDGE = new ButtonType("Xác nhận an toàn (ACK_USER)", ButtonBar.ButtonData.OK_DONE);
   private static final ButtonType LATER = new ButtonType("Để sau", ButtonBar.ButtonData.CANCEL_CLOSE);
 
-  enum PopupDecision { SKIP_DUPLICATE, SHOW_NEW, REPLACE_ACTIVE }
+  enum PopupDecision { SKIP_DUPLICATE, SHOW_NEW, REPLACE_ACTIVE, KEEP_HIGHER_PRIORITY }
 
   /**
    * Pure popup coordination state (unit-testable headless): prevents duplicate popups for the
-   * same {@code alertId#revision} and ensures at most one non-modal alert popup is open at a time.
+   * same {@code alertId#revision}, ensures at most one non-modal alert popup is open at a time,
+   * and never lets a lower-priority alert (e.g. INFO at the tail of a SYNC_RESULT burst)
+   * overwrite an open higher-priority popup (e.g. CRITICAL). Updates of the same alertId and
+   * ALL_CLEAR always replace.
    */
   static final class PopupTracker {
     private final Set<String> shownKeys = new HashSet<>();
     private String activeAlertId;
+    private String activePriority;
 
     PopupDecision onIncoming(String alertId, long revision) {
+      return onIncoming(alertId, revision, null, null);
+    }
+
+    PopupDecision onIncoming(String alertId, long revision, String priority, String category) {
       String key = alertId + "#" + revision;
       if (!shownKeys.add(key)) return PopupDecision.SKIP_DUPLICATE;
       boolean replacing = activeAlertId != null;
+      if (replacing
+          && !activeAlertId.equals(alertId)
+          && !"ALL_CLEAR".equalsIgnoreCase(category)
+          && priority != null && activePriority != null
+          && priorityRank(priority) < priorityRank(activePriority)) {
+        return PopupDecision.KEEP_HIGHER_PRIORITY;
+      }
       activeAlertId = alertId;
+      activePriority = priority;
       return replacing ? PopupDecision.REPLACE_ACTIVE : PopupDecision.SHOW_NEW;
     }
 
     boolean onClosedOrCancelled(String alertId) {
       if (activeAlertId != null && activeAlertId.equals(alertId)) {
         activeAlertId = null;
+        activePriority = null;
         return true;
       }
       return false;
     }
 
     String activeAlertId() { return activeAlertId; }
+
+    String activePriority() { return activePriority; }
+  }
+
+  /**
+   * Index of the Hero Card row: unacknowledged rows beat acknowledged ones, then highest
+   * priority; ties keep the earliest index (rows are newest-first). Returns -1 when empty.
+   */
+  static <T> int heroIndex(List<? extends T> items, Predicate<? super T> acked,
+                           Function<? super T, String> priority) {
+    int best = -1;
+    for (int i = 0; i < items.size(); i++) {
+      T r = items.get(i);
+      if (best < 0) { best = i; continue; }
+      T b = items.get(best);
+      boolean ra = acked.test(r), ba = acked.test(b);
+      if (ra != ba) {
+        if (!ra) best = i;
+        continue;
+      }
+      if (priorityRank(priority.apply(r)) > priorityRank(priority.apply(b))) best = i;
+    }
+    return best;
   }
 
   static final class AlertRow {
@@ -322,19 +364,11 @@ public class ClientApp extends Application {
   }
 
   private AlertRow pickMostUrgentRow() {
-    AlertRow best = null;
-    for (AlertRow r : rows) {
-      if (best == null) { best = r; continue; }
-      if (r.userAcked.get() != best.userAcked.get()) {
-        if (!r.userAcked.get()) best = r;
-        continue;
-      }
-      if (priorityRank(r.priority.get()) > priorityRank(best.priority.get())) best = r;
-    }
-    return best;
+    int i = heroIndex(rows, r -> r.userAcked.get(), r -> r.priority.get());
+    return i < 0 ? null : rows.get(i);
   }
 
-  private static int priorityRank(String p) {
+  static int priorityRank(String p) {
     return switch (p == null ? "" : p) {
       case "CRITICAL" -> 4;
       case "EMERGENCY" -> 3;
@@ -680,13 +714,17 @@ public class ClientApp extends Application {
         rows.removeIf(r -> r.alertId.get().equals(alert.alertId()));
         AlertRow row = new AlertRow(alert, false);
         rows.add(0, row);
-        table.getSelectionModel().select(row);
         refreshHero();
+        // Select the Hero Card row (highest-priority active alert), not blindly the newest
+        // SYNC_RESULT row, so the bottom-bar ACK button targets what the user is looking at.
+        if (displayedHero != null) table.getSelectionModel().select(displayedHero);
+        else table.getSelectionModel().clearSelection();
         if (soundBox.isSelected()) {
           try { Toolkit.getDefaultToolkit().beep(); } catch (Throwable ignored) { }
         }
-        PopupDecision decision = popupTracker.onIncoming(alert.alertId(), alert.revision());
-        if (decision != PopupDecision.SKIP_DUPLICATE) {
+        PopupDecision decision = popupTracker.onIncoming(
+            alert.alertId(), alert.revision(), row.priority.get(), alert.category());
+        if (decision == PopupDecision.SHOW_NEW || decision == PopupDecision.REPLACE_ACTIVE) {
           showAlertPopup(row);
         }
       });

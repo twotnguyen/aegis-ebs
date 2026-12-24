@@ -1,80 +1,84 @@
-AEGIS-EBS Verification Record — 2026-12-24 (Final Sign-Off)
-===========================================================
-Date (local) : 2026-12-24 06:45 (+07:00)
-Date (UTC)   : 2026-12-23T23:45:41Z (post [MUST-FIX-1] OperatorSession CAP urgency/severity fix)
-Branch       : fix/defense-hardening (working tree atop 8514bd3)
-Machine      : Mac OS X 15.7.3 (aarch64, host Macbook-Tinh)
-Toolchain    : Maven 3.10.1 (JDK 27.0.1.1, compiler release=24), java runtime OpenJDK 25.0.5.1,
+AEGIS-EBS Verification Record — 2026-12-24 (Defense Micro-fixes, final integration)
+===================================================================================
+Date (local) : 2026-12-24 12:23 (+07:00)
+Date (UTC)   : 2026-12-24T05:23Z
+Branch       : fix/defense-microfixes (uncommitted working tree atop base SHA 407a1de
+               = 407a1de7bc91a558dcdb6155afc789f2e2aa0f66, "Merge pull request #19 ... fix/defense-hardening")
+Verifier     : mf-server (swarm verifier; did not edit any source file for this record)
+Machine      : macOS 15.7.3 (aarch64)
+Toolchain    : Maven 3.10.1 (Homebrew JDK 27.0.1.1, compiler release=24), java runtime OpenJDK 25.0.5.1,
                Node v26.7.0 / npm 11.19.0, Python 3.14.2, PlatformIO (/opt/homebrew/bin/pio)
 
-1. Java Full Reactor (`mvn -B -ntp verify`, wall 115.86s, exit 0)
-   Counted directly from 74 surefire XML reports under aegis-*/target/surefire-reports/TEST-*.xml:
+Scope of micro-fixes under test
+  - aegis-server : activeAlerts[].received/.acknowledged come from real DeliveryState counts
+                   (RECEIVED + ACKNOWLEDGED). /api/alert-status reuses cached operator read sessions
+                   (operatorReadSessions: max 16, TTL 5 min, HMAC-SHA256 password digest, constant-time compare,
+                   evict and reopen once on IOException). FLOOR_MANAGER snapshot filters sosReports by granted floors.
+                   ALL_CLEAR vi title is now "ĐÃ AN TOÀN — Hủy cảnh báo", and the legacy long title is migrated.
+  - aegis-client : Operator zone "— Toàn tầng —" label; PopupTracker KEEP_HIGHER_PRIORITY; Hero-card ACK target.
+  - aegis-dashboard + docs : funnel uses server received; Roll-Call poll every 5 s, stopping on 401/403/404/429;
+                   audit filters use real server action/outcome strings; SECURITY/ADR/PERFORMANCE/README sync.
+  - scripts      : demo-web.sh skips mvn install when the build is fresh; test-task2.py uses hermetic fixtures.
+
+1. Java Full Reactor (`mvn -B -ntp verify`, wall 1:57 min, exit 0)
+   Counted directly from 75 surefire XML reports under aegis-*/target/surefire-reports/TEST-*.xml:
    Module                  XMLs  Tests  Fail   Err  Skip  Time(s)
    aegis-protocol             3     57     0     0     0     0.20
    aegis-core                 6     76     0     0     0     0.07
-   aegis-persistence         19     59     0     0     0     1.85
-   aegis-network-lab         11     52     0     0     0    10.26
-   aegis-server              21    144     0     0     0    58.62
-   aegis-client              11     79     0     0     0    12.07
-   aegis-simulator            3     20     0     0     0    29.33
+   aegis-persistence         19     59     0     0     0     1.90
+   aegis-network-lab         11     52     0     0     0    10.55
+   aegis-server              22    148     0     0     0    59.59
+   aegis-client              11     82     0     0     0    12.12
+   aegis-simulator            3     20     0     0     0    29.45
    --------------------------------------------------------------
-   TOTAL JAVA                74    487     0     0     0   112.41
+   TOTAL JAVA                75    494     0     0     0   113.87
+   Delta vs 2026-12-24 06:45 record: server 144 -> 148 (+4: DefenseMicrofixesTest x3,
+   WebBridgeServerTest.alertStatusPollingReusesOperatorSessionAndStillRejectsWrongPassword),
+   client 79 -> 82 (+3).
+
+   Flake note (honest disclosure): the FIRST reactor run (same tree, 12:18-12:20) had 1 error:
+     UdpChannelsIntegrationTest.publishEmitsOneMulticastHintWithAlertIdAndRevision
+       -> javax.net.ssl.SSLException "Unsupported or unrecognized SSL message" in TestTlsClient.<init>
+          (handshake to 127.0.0.1:<ephemeral tlsPort 49374>).
+     This test was not modified by the micro-fixes. Run alone (`-Dtest=UdpChannelsIntegrationTest`) it passed 3/3.
+     The second full reactor run, recorded above, was 494/494.
+     Likely cause (not proven): TlsGateway binds the wildcard address (createServerSocket(port)).
+     On macOS another local process can bind 127.0.0.1 on the same ephemeral port and take the loopback connection.
+     Possible hardening (not done here): bind the test servers to 127.0.0.1 explicitly.
 
 2. Dashboard (`cd aegis-dashboard && npm test && npm run build`)
-   - npm test      : 34 PASS / 0 FAIL / 0 SKIP (wall 0.47s, runner 305.9ms)
-                     (test/logic.test.js + test/i18n.test.js)
-   - npm run build : PASS (wall 0.40s, vite 8.3.8 built 33 modules in 200ms)
-                     dist/index.html 30.14 kB, CSS 13.97 kB, JS 994.15 kB
+   - npm test      : 37 PASS / 0 FAIL / 0 SKIP (test/logic.test.js + test/i18n.test.js)
+   - npm run build : PASS (vite built in 194ms; dist/index.html 32.47 kB, CSS 13.97 kB, JS 994.34 kB;
+                     the known >500 kB chunk warning is the only warning)
 
 3. Python Tests
-   - python3 scripts/test-admin-bridge.py : 11 PASS / 0 FAIL / 0 SKIP (wall 0.10s, 0.035s)
-   - python3 scripts/test-task2.py        : 13 PASS / 0 FAIL / 0 SKIP (wall 4.90s, 4.822s)
-   - TOTAL PYTHON                         : 24 PASS / 0 FAIL / 0 SKIP
+   - python3 scripts/test-admin-bridge.py : 11 PASS / 0 FAIL / 0 SKIP (0.036s)
+   - python3 scripts/test-task2.py        : 14 PASS / 0 FAIL / 0 SKIP (23.967s)
+   - TOTAL PYTHON                         : 25 PASS / 0 FAIL / 0 SKIP
 
 4. Grand Total Automated Tests
-   487 (Java) + 34 (Dashboard) + 24 (Python) = 545 PASS / 0 FAIL / 0 SKIP
+   494 (Java) + 37 (Dashboard) + 25 (Python) = 556 PASS / 0 FAIL / 0 SKIP
 
-5. Shell Launcher Syntax Check
-   - bash -n run scripts/demo-operator-ui.sh scripts/demo-zone-client.sh scripts/demo-web.sh : PASS (exit 0)
+5. Shell / Firmware
+   - bash -n run scripts/demo-web.sh scripts/demo-operator-ui.sh scripts/demo-zone-client.sh : PASS (exit 0)
+   - /opt/homebrew/bin/pio run -e zone-beacon (compile only, no flash; firmware/ unchanged in git):
+       SUCCESS, RAM 17.9% (58556 / 327680 B), Flash 20.7% (1358187 / 6553600 B)
 
-6. Live Ephemeral Smoke Verification (ServerMain on ephemeral ports + temp DB, --heartbeat-ms 1500)
-   - V-P0-1 (WebBridgeServer error responses, no RemoteDisconnected):
-       POST /api/admin/login (wrong password)  -> HTTP 401 JSON {"ok":false,"code":"AUTH_FAILED",...}
-       POST /api/publish     (wrong password)  -> HTTP 401 JSON {"ok":false,"code":"AUTH_FAILED",...}
-       POST /api/publish     (missing title)   -> HTTP 400 JSON {"ok":false,"error":"title is required"}
-   - V-P0-2 (Admin session heartbeat keepalive):
-       POST /api/admin/login -> 200; GET /api/admin/overview immediate -> 200;
-       after 6.0s idle (> 3 x 1500ms heartbeat) -> GET /api/admin/overview -> HTTP 200 {"ok":true,...}
-   - V-P1-11 (Fleet endpoint auth):
-       POST /api/fleet/start (no auth)         -> HTTP 401
-       POST /api/fleet/stop  (no auth)         -> HTTP 401
-       POST /api/fleet/start (Bearer admin)    -> HTTP 200; POST /api/fleet/stop (Bearer) -> HTTP 200
-   - V-P0-3 / V-P1-5 (WS STATUS_SNAPSHOT activeAlerts contract):
-       activeAlerts[0] contains scopeFloorNumber=5, scopeZoneCode=F05-A, priority=CRITICAL,
-       category=FIRE, targeted=2, userAcknowledged=0
-   - Top 4 #4 (Immediate operator session termination on adminUserToggle):
-       POST /api/admin/users/toggle {"username":"floor7","enabled":false} -> active floor7 TLS
-       socket closed immediately (EOFError in 3.5 ms)
+6. Cross-module contract review
+   - activeAlerts[] fields (server StatusFeedService): targeted, received, acknowledged, userAcknowledged,
+     failed, unacked. funnel.js prefers a.received (clamped to targeted) and clamps acknowledged to received.
+     The fallback max(0, targeted-unacked-failed) is used only when the field is missing, so an offline/FAILED
+     device keeps the reach rate below 100%. CONSISTENT.
+   - Roll-Call: dashboard polls POST /api/alert-status every 5 s and stops on 401/403/404/429.
+     The server reuses one authenticated loopback session per username for 5 min, so a 5-minute roll-call
+     costs about 1 Argon2id run and 1 AUTH_OPERATOR_SUCCESS audit row instead of about 60.
+     A wrong password always re-authenticates and returns 401 AUTH_FAILED, which stops the poller. CONSISTENT.
+   - Audit filters (index.html): all 44 action values and 10 outcome values match string literals written by
+     aegis-server/aegis-persistence. ACK_RECEIVED/ACK_USER/ACK_CANCEL are built in MessageRouter as
+     "ACK_" + AckKind.name() (AckKind {RECEIVED, USER, CANCEL}). CONSISTENT.
 
-7. Network Lab FanoutBenchmark (`aegis.networklab.LabMain bench`, 8 subs x 200 msgs, 512 B, iface en0)
-   - Saved to: docs/evidence/benchmark/fanout-report.json (generatedAt 2026-12-23T23:40:12.890007Z)
-   - Probe   : AVAILABLE on en0 (multicast loopback verified on 239.10.10.10, ttl=1, attempt 1)
-   - Results :
-       TCP_FANOUT           : 1600 writes, 823,872 B, 1600/1600 recv, wall 36 ms
-       MULTICAST (en0)      :  200 writes,  17,892 B, 1600/1600 recv, wall 25 ms (-87.5% writes, -97.8% bytes)
-       UNICAST_UDP_FALLBACK : 1600 writes, 143,136 B, 1600/1600 recv, wall 13 ms
-
-8. ESP32-S3 Hardware Reflash & Live Connection Verification (firmware unchanged since #29)
-   - Port   : /dev/cu.usbmodem5D330671011 (ESP32-S3 QFN56 rev v0.2, 8MB PSRAM, 16MB Flash)
-   - Upload : /opt/homebrew/bin/pio run -e zone-beacon -t upload --upload-port /dev/cu.usbmodem5D330671011
-              SUCCESS in 24.75s (RAM 17.9% 58,556/327,680 B; Flash 20.7% 1,358,187/6,553,600 B; hash verified)
-   - Live connection smoke (temp ServerMain on --discovery-port 9999 + ephemeral TLS, temp DB, cleanly stopped):
-       [disc] server AEGIS-BLD-A at 192.168.1.25:58657
-       [tls] handshake ok in 325 ms, server cert verified
-       [clock] synced UTC from SERVER_HELLO: 2026-12-23T23:40:17.102Z
-       [ebsp] ONLINE as DEV-A-F05-A-02 (floor 5, zone F05-A "Phòng Kỹ thuật & Hành lang A"), heartbeat 10000 ms
-       [ebsp] <- SYNC_RESULT: 0 active alert(s), 0 tombstone(s)
-
-9. Repository Hygiene & Runtime Cleanliness
-   - git status --porcelain: only expected source/test/evidence changes; 0 secrets/certs/temp DBs/junk files
-   - Background processes  : 0 lingering ServerMain / ClientApp / Vite / bridge / LabMain processes
+7. Hygiene
+   - git status --porcelain: only the expected micro-fix files (aegis-server x5 + new DefenseMicrofixesTest.java,
+     aegis-client x4, aegis-dashboard x6, docs/design x4, README.md, scripts/demo-web.sh, scripts/test-task2.py)
+     plus this record. No temp DB, secret, or build output is tracked.
+   - No background ServerMain / surefire / vite process left running.

@@ -409,7 +409,33 @@ export function buildAdminGrantPayload({ username, buildingId, floorValue, floor
 
 const TERMINAL_ALERT_STATES = new Set(['CANCELLED', 'EXPIRED', 'RESOLVED', 'CLOSED']);
 
-/** True iff the 2-second Roll-Call auto-poller should run. */
+/** Roll-Call auto-poll cadence (ms). 5 s keeps /api/alert-status load low. */
+export const ROLLCALL_POLL_MS = 5000;
+
+const ROLLCALL_TERMINAL_HTTP = new Set([401, 403, 404, 429]);
+
+/** True iff a Roll-Call poll error must stop the timer (auth, not-found, rate-limit). */
+export function isRollCallTerminalError(err) {
+  return ROLLCALL_TERMINAL_HTTP.has(err?.status);
+}
+
+/**
+ * Wipe every cached admin view when the operator account changes, so switching
+ * from `admin` to `secops` never shows the previous devices/overview/fleet.
+ */
+export function resetAdminStateForAccountChange(state) {
+  state.token = null;
+  state.loaded = false;
+  state.overview = null;
+  state.fleet = null;
+  state.users = [];
+  state.grants = [];
+  state.devices = [];
+  state.audit = [];
+  return state;
+}
+
+/** True iff the Roll-Call auto-poller (every ROLLCALL_POLL_MS) should run. */
 export function shouldPollRollCall({ activeTab, alertId, alertState, isAllClear } = {}) {
   if (activeTab !== 'operator') return false;
   if (typeof alertId !== 'string' || !alertId.trim()) return false;

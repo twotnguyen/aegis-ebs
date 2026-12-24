@@ -118,7 +118,7 @@ Phương pháp: liệt kê tác nhân/vector → tài sản bị đe dọa → t
 - **Replay cùng requestId** → trả về alert GỐC, không fanout lần hai (`AlertService.publish` ✅: `findOperationByRequestId` → `CommandOutcome.ok(..., duplicate=true)` + audit `PUBLISH_DUPLICATE`).
 - **Race đồng thời**: va chạm `UNIQUE request_id` → đọc lại người thắng và trả kết quả idempotent (✅ bắt `SQLException duplicateRace`).
 - **UPDATE/CANCEL**: `ServerStore.insertOperation` ghi `request_id` + `payload_hash` (sha256 canonical) ✅; replay trả kết quả gốc.
-- **Phân biệt CONFLICT** (blueprint UC-01/§5): requestId trùng nhưng **payload khác** → `CONFLICT`. 🟡 Hiện `payload_hash` đã được lưu để phát hiện; việc trả `CONFLICT` khi fingerprint khác là hợp đồng router/service cần hoàn thiện (mã hiện tại ưu tiên trả bản gốc khi trùng requestId).
+- **Phân biệt CONFLICT** (blueprint UC-01/§5) ✅: requestId trùng nhưng **payload khác** (so `payload_hash` sha256 canonical) → `AlertService.publish` trả `CommandOutcome.error("CONFLICT", "requestId reused with a different payload")` + audit `PUBLISH_CONFLICT`/`CONFLICT` (cả nhánh đọc trước và nhánh race `UNIQUE`); UPDATE/CANCEL tái dùng requestId cho lệnh khác cũng trả `CONFLICT` (`requestId reused by a different command`). Chỉ khi payload **trùng khớp** mới trả bản gốc (`PUBLISH_DUPLICATE`).
 - **Delivery idempotent**: mỗi delivery có `deliveryId` ổn định + `alertId` + `revision`; mỗi lần thử transport dùng `messageId` mới; ACK chỉ tiến trạng thái (PROTOCOL.md, `DeliveryRepo.recordAck` rank guard).
 
 ### 3.5. Frame tối đa 64KiB + giới hạn độ sâu (chống T6)
@@ -162,7 +162,7 @@ Phương pháp: liệt kê tác nhân/vector → tài sản bị đe dọa → t
 
 - **Typed error codes** (PROTOCOL §7.3): `AUTH_REQUIRED, ACCESS_DENIED, INVALID_SCOPE, INVALID_FRAME, INVALID_VERSION, MESSAGE_TOO_LARGE, RATE_LIMITED, CONFLICT, EXPIRED, SERVER_BUSY, INTERNAL_ERROR` — kèm `correlationId` để trace mà không lộ nội bộ (NFR-017).
 - **Payload lỗi chặt** ✅ (`Json.BadPayload`): thiếu/sai kiểu trường → `BadPayload` với tên trường, map sang `ERROR/BAD_PAYLOAD` trên wire.
-- 🟡 **Khoảng trống cần xử lý**: `AlertService.publish/update/cancel` hiện trả `CommandOutcome.error("INTERNAL", "publish failed: " + e.getMessage())` — **lộ message exception nội bộ** (có thể chứa chi tiết SQL/đường dẫn). 🔧 Gateway phải **sanitize**: map sang `INTERNAL_ERROR` + thông điệp chung + `correlationId`, ghi chi tiết đầy đủ **chỉ vào log server** (không gửi client), đúng NFR-017.
+- ✅ **Exception đã sanitize** (S-04): `AlertService.publish/update/cancel` trả `CommandOutcome.error("INTERNAL", "publish failed" | "update failed" | "cancel failed")` — thông điệp chung, **không** nối `e.getMessage()`; chi tiết exception (SQL/đường dẫn) chỉ ghi vào log server qua `LOG.warn(..., e)` kèm `requestId`/`alertId` để trace, đúng NFR-017.
 - **Không lộ stack trace/đường dẫn/SQL ra client**; lỗi xác thực không phân biệt "user không tồn tại" vs "sai mật khẩu" (tránh user enumeration) — `AuthService` trả `Optional.empty()` cho cả hai.
 
 ### 3.10. Audit, tamper-evidence & các kiểm soát bổ sung
@@ -263,7 +263,7 @@ Quy ước ô: **✓** = được phép; **✗** = từ chối (deny-by-default)
 ### 6.1. Cách nhanh (script có sẵn)
 
 ```bash
-cd /Users/twot/Documents/CODE/LTM/CMP180/aegis-ebs
+cd <repo-root>   # thư mục gốc repo aegis-ebs
 # tham số: [output-dir=certs] [store-password=aegis-demo]
 bash scripts/gen-server-cert.sh certs aegis-demo
 ```
@@ -371,7 +371,7 @@ Trạng thái: **Đạt** ✅ · **Một phần/demo** 🟡 · **Thiết kế (c
 | A5 | Không tin client-supplied role/scope | Server suy scope từ DB, bỏ qua metadata client | ✅ | blueprint §7.2; `TargetResolver` |
 | A6 | Ghi log vi phạm phân quyền (attributable) | Audit DENIED + actor/scope/correlationId | ✅ | `AuditService`; router ghi DENIED |
 | A7 | Fail-safe khi kiểm tra lỗi (terminate safely) | `Objects.requireNonNull`; null grants → none | ✅ | `ScopedRBAC`, `Grants` |
-| A8 | Test deny-by-default + abnormal conditions | `ScopedRBACTest` (T-07, C08) | ✅ | 73 test core |
+| A8 | Test deny-by-default + abnormal conditions | `ScopedRBACTest` (T-07, C08) | ✅ | 76 test core |
 | A9 | Tách authentication ≠ authorization | `AuthService` (identity) ≠ `RbacService` (scope) | ✅ | hai service riêng |
 
 ### 7.2. OWASP Session Management Cheat Sheet

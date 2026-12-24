@@ -633,7 +633,7 @@ public final class MessageRouter {
     reply(session, "STATUS_SNAPSHOT", env.messageId(), snapshot);
   }
 
-  /** Filters floors + activeAlerts down to the operator's granted floors (S-05). */
+  /** Filters floors + activeAlerts + sosReports down to the operator's granted floors (S-05). */
   private void scopeSnapshotToGrants(ObjectNode snapshot, ClientSession session, String buildingId,
                                      Grants grants) throws SQLException {
     java.util.Set<Integer> allowedFloors = new java.util.HashSet<>();
@@ -657,6 +657,14 @@ public final class MessageRouter {
       if (scopeFloor == 0 || allowedFloors.contains(scopeFloor)) keptAlerts.add(a);
     }
     snapshot.set("activeAlerts", keptAlerts);
+    JsonNode sos = snapshot.get("sosReports");
+    if (sos != null) {
+      ArrayNode keptSos = Json.MAPPER.createArrayNode();
+      for (JsonNode r : sos) {
+        if (allowedFloors.contains(r.path("floorNumber").asInt(0))) keptSos.add(r);
+      }
+      snapshot.set("sosReports", keptSos);
+    }
   }
 
   // ---- replies ---------------------------------------------------------------------
