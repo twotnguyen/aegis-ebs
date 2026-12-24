@@ -118,18 +118,21 @@ public final class StatusFeedService implements StatusNotifier {
   public void ackReceived(String deviceId) {
     String zone = zoneOf(deviceId);
     if (zone != null) counters(zone).acknowledged.incrementAndGet();
+    alertsChanged(); // activeAlerts[] quotes unacked counts
   }
 
   @Override
   public void ackUser(String deviceId) {
     String zone = zoneOf(deviceId);
     if (zone != null) counters(zone).userAcknowledged.incrementAndGet();
+    alertsChanged(); // activeAlerts[] quotes userAcknowledged counts for 3D Twin
   }
 
   @Override
   public void deliveryFailed(String deviceId) {
     String zone = zoneOf(deviceId);
     if (zone != null) counters(zone).failed.incrementAndGet();
+    alertsChanged(); // activeAlerts[] quotes FAILED counts
   }
 
   @Override
@@ -187,6 +190,7 @@ public final class StatusFeedService implements StatusNotifier {
   // ---- snapshot / delta -----------------------------------------------------
 
   public ObjectNode snapshot() {
+    rebuildIfDirty();
     ObjectNode root = Json.obj();
     root.put("version", 1);
     root.put("type", "STATUS_SNAPSHOT");
@@ -367,6 +371,9 @@ public final class StatusFeedService implements StatusNotifier {
       AlertRevision revision = alerts.findRevision(alert.id(), alert.currentRevision()).orElse(null);
       if (revision == null) continue;
       Map<DeliveryState, Integer> alertStat = stats.getOrDefault(alert.id(), Map.of());
+      int targeted = 0;
+      for (int count : alertStat.values()) targeted += count;
+      int userAcknowledged = alertStat.getOrDefault(DeliveryState.ACKNOWLEDGED, 0);
       int failed = alertStat.getOrDefault(DeliveryState.FAILED, 0);
       int unacked = alertStat.getOrDefault(DeliveryState.PENDING, 0)
           + alertStat.getOrDefault(DeliveryState.SENT, 0)
@@ -375,12 +382,16 @@ public final class StatusFeedService implements StatusNotifier {
       a.put("alertId", alert.id());
       a.put("severity", alert.priority() == aegis.protocol.Priority.CRITICAL
           || alert.priority() == aegis.protocol.Priority.EMERGENCY ? "critical" : "warning");
-      int floorNumber = 0;
-      String zoneCode = "";
+      a.put("priority", alert.priority().name());
+      a.put("category", alert.category());
+      int scopeFloorNumber = 0;
+      String scopeZoneCode = "";
       JsonNode meta = parseMeta(revision.metadataJson());
       JsonNode scope = meta.path("scope");
-      if (scope.hasNonNull("floorNumber")) floorNumber = scope.get("floorNumber").asInt();
-      if (scope.hasNonNull("zoneCode")) zoneCode = scope.get("zoneCode").asText();
+      if (scope.hasNonNull("floorNumber")) scopeFloorNumber = scope.get("floorNumber").asInt(0);
+      if (scope.hasNonNull("zoneCode")) scopeZoneCode = scope.get("zoneCode").asText("");
+      int floorNumber = scopeFloorNumber;
+      String zoneCode = scopeZoneCode;
       if (zoneCode.isEmpty()) {
         // building/floor-wide alert: anchor to the first target device's zone
         List<String> deviceIds = alerts.targets(alert.id(), alert.currentRevision()).stream()
@@ -394,8 +405,14 @@ public final class StatusFeedService implements StatusNotifier {
           }
         }
       }
+      a.put("scopeFloorNumber", scopeFloorNumber);
+      a.put("scopeZoneCode", scopeZoneCode);
       a.put("floorNumber", floorNumber);
       a.put("zoneCode", zoneCode);
+      a.put("targeted", targeted);
+      a.put("userAcknowledged", userAcknowledged);
+      a.put("failed", failed);
+      a.put("unacked", unacked);
       a.put("message", revision.title() + " · " + failed + " FAILED · " + unacked + " unacked");
       a.put("ts", Json.ts(alert.createdAt()));
     }

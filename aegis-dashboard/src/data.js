@@ -13,12 +13,13 @@ export const ZONE_LETTERS = ['A', 'B', 'C', 'D']; // 2x2 grid per floor
 
 export const SEVERITIES = ['online', 'warning', 'critical', 'offline'];
 
-// xanh = online/acked · vàng = warning · đỏ = critical · xám = offline
+// xanh = online/acked · vàng = warning · đỏ = critical · xám = offline · xanh dương = info
 export const SEVERITY_COLORS = {
   online: 0x22c55e,
   warning: 0xfacc15,
   critical: 0xef4444,
   offline: 0x64748b,
+  info: 0x38bdf8,
 };
 
 export const CONTRACT = {
@@ -126,6 +127,7 @@ export function applyDelta(state, delta) {
       for (const key of COUNTER_FIELDS) {
         if (typeof z[key] === 'number') zone[key] = z[key];
       }
+      if (typeof z.zoneLabel === 'string' && z.zoneLabel) zone.zoneLabel = z.zoneLabel;
       zone.severity = SEVERITIES.includes(z.severity) ? z.severity : deriveSeverity(zone);
     }
   }

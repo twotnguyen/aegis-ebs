@@ -8,7 +8,8 @@ void ledBegin();
 void ledSet(NetState s);
 // Alert overlay (wins over the network colour): rank 4 CRITICAL .. 1 INFO, 0 = none.
 // Unacknowledged = blinking alarm; acknowledged but still active = steady dim colour.
-void ledAlert(int rank, bool acked);
+// allClear = true: calm solid green (never red/yellow).
+void ledAlert(int rank, bool acked, bool allClear = false);
 // Short white flash confirming a button gesture was accepted.
 void ledFlashConfirm();
 // SOS feedback: 1 = waiting for the server (blue/white), 2 = confirmed (solid blue), 0 = off.

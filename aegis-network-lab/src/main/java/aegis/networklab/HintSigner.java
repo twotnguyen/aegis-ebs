@@ -36,12 +36,19 @@ public final class HintSigner {
   }
 
   public AlertHint sign(String alertId, long revision, String serverId, long issuedAtMillis) {
+    return sign(alertId, revision, serverId, issuedAtMillis, null, null);
+  }
+
+  public AlertHint sign(String alertId, long revision, String serverId, long issuedAtMillis,
+                        Integer floorNumber, String zoneCode) {
+    Integer normFloor = (floorNumber != null && floorNumber > 0) ? floorNumber : null;
+    String normZone = (zoneCode != null && !zoneCode.isBlank()) ? zoneCode : null;
     try {
       Signature s = Signature.getInstance("Ed25519");
       s.initSign(keys.getPrivate());
-      s.update(canonical(alertId, revision, serverId, issuedAtMillis));
+      s.update(canonical(alertId, revision, serverId, issuedAtMillis, normFloor, normZone));
       return new AlertHint(alertId, revision, serverId, issuedAtMillis,
-          Base64.getEncoder().encodeToString(s.sign()));
+          Base64.getEncoder().encodeToString(s.sign()), normFloor, normZone);
     } catch (GeneralSecurityException e) {
       throw new IllegalStateException("sign failed", e);
     }
@@ -63,16 +70,27 @@ public final class HintSigner {
     try {
       Signature s = Signature.getInstance("Ed25519");
       s.initVerify(key);
-      s.update(canonical(h.alertId(), h.revision(), h.serverId(), h.issuedAtMillis()));
+      s.update(canonical(h.alertId(), h.revision(), h.serverId(), h.issuedAtMillis(),
+          h.floorNumber(), h.zoneCode()));
       return s.verify(Base64.getDecoder().decode(h.signature()));
     } catch (GeneralSecurityException | IllegalArgumentException e) {
       return false; // malformed signature = forged
     }
   }
 
-  /** Unambiguous: ids are restricted to [A-Za-z0-9._:-] by the codec, so '|' cannot appear. */
-  private static byte[] canonical(String alertId, long revision, String serverId, long issuedAt) {
-    return (AlertHint.TYPE + "|" + alertId + "|" + revision + "|" + serverId + "|" + issuedAt)
-        .getBytes(StandardCharsets.UTF_8);
+  /**
+   * Canonical signing payload — MUST stay byte-for-byte identical to
+   * {@code firmware/zone-beacon/src/hint_listener.cpp}.
+   * Unambiguous: ids and zoneCode are restricted to [A-Za-z0-9._:-] by the codec, so '|' cannot appear.
+   */
+  static byte[] canonical(String alertId, long revision, String serverId, long issuedAt,
+                          Integer floorNumber, String zoneCode) {
+    String base = AlertHint.TYPE + "|" + alertId + "|" + revision + "|" + serverId + "|" + issuedAt;
+    if ((floorNumber == null || floorNumber <= 0) && (zoneCode == null || zoneCode.isEmpty())) {
+      return base.getBytes(StandardCharsets.UTF_8);
+    }
+    int f = floorNumber == null ? 0 : floorNumber;
+    String z = zoneCode == null ? "" : zoneCode;
+    return (base + "|" + f + "|" + z).getBytes(StandardCharsets.UTF_8);
   }
 }

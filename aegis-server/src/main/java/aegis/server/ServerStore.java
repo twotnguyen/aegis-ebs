@@ -57,6 +57,9 @@ public final class ServerStore {
 
   public record Tombstone(String alertId, int revision, AlertState state) {}
 
+  /** Published scope parsed from an alert's revision metadata_json. */
+  public record AlertScope(Integer floorNumber, String zoneCode) {}
+
   /** One targeted device; {@code received}/{@code userAcked} come from the ACKs it actually sent. */
   public record DeviceStatus(String deviceCode, int floorNumber, String zoneCode, String zoneLabel,
                              String state, int attempts, boolean received, boolean userAcked) {}
@@ -534,22 +537,65 @@ public final class ServerStore {
     return out;
   }
 
-  /** Marks overdue ACTIVE alerts EXPIRED (tombstone); returns their ids. */
+  /** Marks overdue ACTIVE alerts EXPIRED (tombstone) and expires active deliveries atomically. */
   public List<String> expireOverdue() throws SQLException {
     String now = Json.ts(clock.instant());
-    List<String> ids = new ArrayList<>();
+    List<String> candidates = new ArrayList<>();
     try (Connection c = db.open();
          PreparedStatement ps = c.prepareStatement(
              "SELECT id FROM alerts WHERE state='ACTIVE' AND expires_at IS NOT NULL AND expires_at <= ?")) {
       ps.setString(1, now);
       try (ResultSet rs = ps.executeQuery()) {
-        while (rs.next()) ids.add(rs.getString(1));
+        while (rs.next()) candidates.add(rs.getString(1));
       }
     }
-    for (String id : ids) {
-      alerts.updateState(id, AlertState.EXPIRED);
+    if (candidates.isEmpty()) return List.of();
+    List<String> expired = new ArrayList<>();
+    try (Connection c = db.open(); Statement s = c.createStatement()) {
+      s.execute("BEGIN IMMEDIATE");
+      try {
+        try (PreparedStatement upAlert = c.prepareStatement(
+                 "UPDATE alerts SET state='EXPIRED' WHERE id=? AND state='ACTIVE' "
+                     + "AND expires_at IS NOT NULL AND expires_at <= ?");
+             PreparedStatement upDeliveries = c.prepareStatement(
+                 "UPDATE deliveries SET state='EXPIRED', next_retry_at=NULL "
+                     + "WHERE alert_id=? AND state IN ('PENDING','SENT','RETRY_SCHEDULED','FAILED')")) {
+          for (String id : candidates) {
+            upAlert.setString(1, id);
+            upAlert.setString(2, now);
+            if (upAlert.executeUpdate() == 1) {
+              upDeliveries.setString(1, id);
+              upDeliveries.executeUpdate();
+              expired.add(id);
+            }
+          }
+        }
+        s.execute("COMMIT");
+      } catch (SQLException | RuntimeException e) {
+        try { s.execute("ROLLBACK"); } catch (SQLException rollback) { e.addSuppressed(rollback); }
+        throw e;
+      }
     }
-    return ids;
+    return expired;
+  }
+
+  /** Reads the published scope (floorNumber, zoneCode) of an alert's current revision, if present. */
+  public Optional<AlertScope> alertScope(String alertId) throws SQLException {
+    Optional<Alert> alert = alerts.findById(alertId);
+    if (alert.isEmpty()) return Optional.empty();
+    Optional<AlertRevision> rev = alerts.findRevision(alertId, alert.get().currentRevision());
+    if (rev.isEmpty()) return Optional.empty();
+    try {
+      com.fasterxml.jackson.databind.JsonNode meta = Json.MAPPER.readTree(
+          rev.get().metadataJson() == null ? "{}" : rev.get().metadataJson());
+      com.fasterxml.jackson.databind.JsonNode scope = meta.path("scope");
+      Integer floorNumber = scope.hasNonNull("floorNumber") ? scope.get("floorNumber").asInt() : null;
+      String zoneCode = scope.hasNonNull("zoneCode") ? scope.get("zoneCode").asText() : null;
+      if (zoneCode != null && zoneCode.isBlank()) zoneCode = null;
+      return Optional.of(new AlertScope(floorNumber, zoneCode));
+    } catch (Exception e) {
+      return Optional.of(new AlertScope(null, null));
+    }
   }
 
   /** ACTIVE alerts targeting the device, with latest revision + delivery row. */
@@ -662,7 +708,7 @@ public final class ServerStore {
     return out;
   }
 
-  /** Delivery state counts for ALL active alerts of a building in ONE query. */
+  /** Delivery state counts for ALL active alerts of a building (current revision only) in ONE query. */
   public Map<String, Map<DeliveryState, Integer>> activeAlertStats(String buildingId)
       throws SQLException {
     Map<String, Map<DeliveryState, Integer>> out = new LinkedHashMap<>();
@@ -670,7 +716,8 @@ public final class ServerStore {
          PreparedStatement ps = c.prepareStatement(
              "SELECT d.alert_id, d.state, COUNT(*) FROM deliveries d "
                  + "JOIN alerts a ON a.id=d.alert_id "
-                 + "WHERE a.building_id=? AND a.state='ACTIVE' GROUP BY d.alert_id, d.state")) {
+                 + "WHERE a.building_id=? AND a.state='ACTIVE' AND d.revision=a.current_revision "
+                 + "GROUP BY d.alert_id, d.state")) {
       ps.setString(1, buildingId);
       try (ResultSet rs = ps.executeQuery()) {
         while (rs.next()) {
@@ -1002,6 +1049,24 @@ public final class ServerStore {
         o.put("bodyVi", rs.getString(5) == null ? "" : rs.getString(5));
         o.put("titleEn", rs.getString(6) == null ? "" : rs.getString(6));
         o.put("bodyEn", rs.getString(7) == null ? "" : rs.getString(7));
+      }
+    }
+    return arr;
+  }
+
+  public com.fasterxml.jackson.databind.node.ArrayNode listFloors(String buildingId) throws SQLException {
+    com.fasterxml.jackson.databind.node.ArrayNode arr = Json.MAPPER.createArrayNode();
+    try (Connection c = db.open();
+         PreparedStatement ps = c.prepareStatement(
+             "SELECT id, floor_number, label FROM floors WHERE building_id=? ORDER BY floor_number")) {
+      ps.setString(1, buildingId);
+      try (ResultSet rs = ps.executeQuery()) {
+        while (rs.next()) {
+          arr.addObject()
+              .put("floorId", rs.getString(1))
+              .put("floorNumber", rs.getInt(2))
+              .put("label", rs.getString(3) == null ? ("Floor " + rs.getInt(2)) : rs.getString(3));
+        }
       }
     }
     return arr;

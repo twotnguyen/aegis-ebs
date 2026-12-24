@@ -114,4 +114,30 @@ class HttpApiIntegrationTest {
         .POST(HttpRequest.BodyPublishers.ofString("x")).build(), HttpResponse.BodyHandlers.ofString());
     assertEquals(405, post.statusCode());
   }
+
+  @Test
+  void internalErrorReturnsHttp500InsteadOfResettingConnection() throws Exception {
+    Path brokenTmp = Files.createTempDirectory("aegis-http-500");
+    aegis.persistence.Db emptyDb = new aegis.persistence.Db(brokenTmp.resolve("empty.db"));
+    // Intentionally unmigrated DB -> /cap/active throws SQLException -> must get HTTP 500 cleanly!
+    ServerConfig cfg = ServerConfig.builder(brokenTmp.resolve("empty.db"),
+            TestSupport.generateKeystore(brokenTmp), "changeit")
+        .tlsPort(0).wsPort(0).http(0).seedDemo(false).build();
+    java.time.Clock utc = java.time.Clock.systemUTC();
+    aegis.persistence.AlertRepo ar = new aegis.persistence.AlertRepo(emptyDb, utc);
+    aegis.persistence.DeliveryRepo dr = new aegis.persistence.DeliveryRepo(emptyDb, utc);
+    ServerStore st = new ServerStore(emptyDb, utc, ar, dr);
+    HttpApiServer brokenApi = new HttpApiServer(cfg, ar, st, new MetricsRegistry(),
+        new SessionRegistry(), () -> 0L, utc);
+    int port = brokenApi.start(0);
+    try {
+      HttpResponse<String> r = HTTP.send(
+          HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/cap/active")).build(),
+          HttpResponse.BodyHandlers.ofString());
+      assertEquals(500, r.statusCode());
+      assertTrue(r.body().contains("internal error"), r.body());
+    } finally {
+      brokenApi.stop();
+    }
+  }
 }

@@ -5,6 +5,7 @@ import shutil
 import os
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -208,6 +209,99 @@ class Task2Tests(unittest.TestCase):
             rows = con.execute("SELECT id FROM sentinel").fetchall()
             con.close()
             self.assertEqual([(7,)], rows, "existing DB must survive a refused initdb")
+
+    def test_run_cmd_sets_utf8_and_discovers_git_bash(self):
+        cmd_text = (REPO / "run.cmd").read_text(encoding="utf-8")
+        self.assertIn("chcp 65001 >nul", cmd_text)
+        for needle in (
+            r"%ProgramFiles%\Git\bin\bash.exe",
+            r"%ProgramFiles%\Git\usr\bin\bash.exe",
+            r"%ProgramFiles(x86)%\Git\bin\bash.exe",
+            r"%LOCALAPPDATA%\Programs\Git\bin\bash.exe",
+            "where bash",
+        ):
+            self.assertIn(needle, cmd_text)
+
+    def test_launchers_strip_crlf_and_preserve_spaced_paths_with_no_build(self):
+        for rel in ("run", "scripts/demo-operator-ui.sh", "scripts/demo-zone-client.sh", "scripts/demo-web.sh"):
+            text = (REPO / rel).read_text(encoding="utf-8")
+            self.assertIn("tr -d '\\r\\n'", text, f"{rel} must strip CR+LF when reading cp.txt")
+            self.assertNotIn("tr -d '\\n'", text, f"{rel} should not use bare tr -d '\\n'")
+
+        if os.name == "nt":
+            return  # POSIX stub test runs on macOS/Linux
+        if not (REPO / "aegis-client/target/classes/aegis/client/ClientApp.class").is_file() \
+                or not (REPO / "aegis-client/cp.txt").is_file():
+            self.skipTest("aegis-client classes/cp.txt not built yet")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            bin_dir = t / "bin"
+            bin_dir.mkdir()
+            java_stub = bin_dir / "java"
+            java_stub.write_text("#!/usr/bin/env bash\nfor a in \"$@\"; do printf 'ARG:%s\\n' \"$a\"; done\n", encoding="utf-8")
+            java_stub.chmod(0o755)
+            mvn_stub = bin_dir / "mvn"
+            mvn_stub.write_text("#!/usr/bin/env bash\necho 'mvn must not run' >&2; exit 99\n", encoding="utf-8")
+            mvn_stub.chmod(0o755)
+
+            spaced = t / "My Space Dir"
+            spaced.mkdir()
+            ts = spaced / "aegis truststore.p12"
+            ts.write_bytes(b"stub")
+            inbox = spaced / "my inbox.db"
+
+            env = os.environ.copy()
+            env["PATH"] = f"{bin_dir}:{env['PATH']}"
+
+            p1 = subprocess.run(
+                [BASH, str(SCRIPTS / "demo-operator-ui.sh"), "--no-build", "auto", "9443", str(ts), "aegis-demo", "admin"],
+                cwd=REPO, capture_output=True, text=True, timeout=30, env=env,
+            )
+            self.assertEqual(0, p1.returncode, p1.stderr)
+            args1 = [l[4:] for l in p1.stdout.splitlines() if l.startswith("ARG:")]
+            self.assertEqual(str(ts), args1[args1.index("--truststore") + 1])
+            self.assertIn("aegis.client.OperatorApp", args1)
+
+            p2 = subprocess.run(
+                [BASH, str(SCRIPTS / "demo-zone-client.sh"), "--no-build", "DEV-A-F05-B-01", "auto", "9443", str(ts), "aegis-demo", str(inbox)],
+                cwd=REPO, capture_output=True, text=True, timeout=30, env=env,
+            )
+            self.assertEqual(0, p2.returncode, p2.stderr)
+            args2 = [l[4:] for l in p2.stdout.splitlines() if l.startswith("ARG:")]
+            self.assertEqual(str(ts), args2[args2.index("--truststore") + 1])
+            self.assertEqual(str(inbox), args2[args2.index("--inbox") + 1])
+            self.assertIn("aegis.client.ClientApp", args2)
+
+            # Auto-skip without --no-build when classes + cp.txt are already up-to-date
+            p3 = subprocess.run(
+                [BASH, str(SCRIPTS / "demo-operator-ui.sh"), "auto", "9443", str(ts), "aegis-demo", "admin"],
+                cwd=REPO, capture_output=True, text=True, timeout=30, env=env,
+            )
+            self.assertEqual(0, p3.returncode, p3.stderr)
+            self.assertIn("skipping mvn install", p3.stdout)
+
+    def test_demo_reset_enables_only_requested_devices(self):
+        spec = importlib.util.spec_from_file_location("ebsp_reset_chk", EBSP)
+        ebsp_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ebsp_mod)
+        if ebsp_mod._port_open(9443):
+            self.skipTest("port 9443 already in use by live server")
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "demo-reset.db"
+            env = os.environ.copy()
+            env["AEGIS_DB"] = str(db)
+            proc = subprocess.run(
+                [sys.executable, str(SCRIPTS / "demo_core.py"), "reset", "DEV-A-F05-A-02", "DEV-A-F05-B-01"],
+                cwd=REPO, capture_output=True, text=True, timeout=60, env=env,
+            )
+            self.assertEqual(0, proc.returncode, proc.stderr)
+            con = sqlite3.connect(str(db))
+            try:
+                enabled = [r[0] for r in con.execute("SELECT device_code FROM devices WHERE enabled=1 ORDER BY device_code")]
+            finally:
+                con.close()
+            self.assertEqual(["DEV-A-F05-A-02", "DEV-A-F05-B-01"], enabled)
 
 
 if __name__ == "__main__":

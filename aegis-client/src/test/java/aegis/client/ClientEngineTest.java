@@ -554,6 +554,29 @@ class ClientEngineTest {
     assertFalse(server.framesOfType("ACK_RECEIVED").isEmpty(), "receipt must still be ACKed");
   }
 
+  @Test void deviceCodeFallbackSuppliesFloorAndZoneWhenLegacyServerOmitsThem() throws Exception {
+    server = new TestServer(TestServer.pushScript(List.of(), List.of(), false));
+    ClientConfig cfg = new ClientConfig("127.0.0.1", server.port(), "DEV-A-F05-B-01", "USER-TEST-01",
+        "simulation-secret", tmp.resolve("unused-truststore.p12"), "changeit", tmp.resolve("inbox-scope.db"),
+        false, 4, 5, 10_000);
+    startEngine(server, cfg, Thread::sleep, new Random(1));
+    await("engine online", 10_000, engine::isOnline);
+
+    assertEquals(5, engine.floorNumber(), "fallback must parse floor 5 from DEV-A-F05-B-01");
+    assertEquals("F05-B", engine.zoneCode(), "fallback must parse zone F05-B from DEV-A-F05-B-01");
+  }
+
+  @Test void requestSyncAsyncRunsOffCallerThreadAndSendsSyncRequest() throws Exception {
+    server = new TestServer(TestServer.pushScript(List.of(), List.of(), false));
+    startEngine(server);
+    await("engine online", 10_000, engine::isOnline);
+    int before = server.framesOfType("SYNC_REQUEST").size();
+
+    Boolean ok = engine.requestSyncAsync().get(5, java.util.concurrent.TimeUnit.SECONDS);
+    assertTrue(ok);
+    await("manual SYNC_REQUEST received", 5_000, () -> server.framesOfType("SYNC_REQUEST").size() > before);
+  }
+
   private static void execSql(Path db, String sql) throws Exception {
     try (var c = java.sql.DriverManager.getConnection("jdbc:sqlite:" + db.toAbsolutePath());
          var s = c.createStatement()) {

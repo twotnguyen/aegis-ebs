@@ -60,7 +60,7 @@ static bool onlyKnownFields(JsonObjectConst o) {
   for (JsonPairConst kv : o) {
     const char* k = kv.key().c_str();
     if (strcmp(k, "type") && strcmp(k, "alertId") && strcmp(k, "revision") && strcmp(k, "serverId") &&
-        strcmp(k, "issuedAt") && strcmp(k, "sig"))
+        strcmp(k, "issuedAt") && strcmp(k, "sig") && strcmp(k, "floorNumber") && strcmp(k, "zoneCode"))
       return false;
   }
   return true;
@@ -102,6 +102,20 @@ void hintPoll(EbspClient& ebsp) {
   if (!validId(alertId) || !validId(serverId) || revision < 1) return reject("bad fields");
   if (!h["issuedAt"].is<int64_t>() || !h["sig"].is<const char*>()) return reject("unsigned");
   int64_t issuedAt = h["issuedAt"].as<int64_t>();
+  int hintFloor = 0;
+  if (!h["floorNumber"].isNull()) {
+    if (!h["floorNumber"].is<int>()) return reject("bad floorNumber");
+    hintFloor = h["floorNumber"].as<int>();
+    if (hintFloor < 0 || hintFloor > 1000) return reject("bad floorNumber");
+  }
+  const char* hintZone = "";
+  if (!h["zoneCode"].isNull()) {
+    if (!h["zoneCode"].is<const char*>()) return reject("bad zoneCode");
+    hintZone = h["zoneCode"].as<const char*>();
+    if (hintZone[0] != '\0' && (!validId(hintZone) || strlen(hintZone) > 64)) {
+      return reject("bad zoneCode");
+    }
+  }
 
   const char* sigText = h["sig"];
   uint8_t sig[crypto_sign_ed25519_BYTES + 4];
@@ -114,12 +128,29 @@ void hintPoll(EbspClient& ebsp) {
   int64_t skew = nowMillis() - issuedAt;
   if (skew > MAX_SKEW_MS || skew < -MAX_SKEW_MS) return reject("stale (outside the 30 s window)");
 
-  // Exactly the bytes HintSigner.canonical() signs on the server.
-  char msg[320];
-  int len = snprintf(msg, sizeof(msg), "ALERT_HINT|%s|%ld|%s|%lld", alertId, revision, serverId,
-                     (long long)issuedAt);
+  // Exactly the bytes HintSigner.canonical() signs on the server (backward-compatible when unscoped).
+  char msg[512];
+  int len = 0;
+  if (hintFloor == 0 && hintZone[0] == '\0') {
+    len = snprintf(msg, sizeof(msg), "ALERT_HINT|%s|%ld|%s|%lld", alertId, revision, serverId,
+                   (long long)issuedAt);
+  } else {
+    len = snprintf(msg, sizeof(msg), "ALERT_HINT|%s|%ld|%s|%lld|%d|%s", alertId, revision, serverId,
+                   (long long)issuedAt, hintFloor, hintZone);
+  }
+  if (len <= 0 || len >= (int)sizeof(msg)) return reject("canonical overflow");
   if (crypto_sign_ed25519_verify_detached(sig, (const uint8_t*)msg, len, key) != 0)
     return reject("signature does not verify");
+
+  // Drop hints outside this beacon's floor/zone scope to avoid unnecessary SYNC_REQUEST storms.
+  if (hintFloor > 0 && ebsp.floorNumber() > 0 && hintFloor != ebsp.floorNumber()) {
+    Serial.printf("[mcast] hint out of scope (floor %d != %d)\n", hintFloor, ebsp.floorNumber());
+    return;
+  }
+  if (hintZone[0] != '\0' && ebsp.zoneCode().length() > 0 && ebsp.zoneCode() != hintZone) {
+    Serial.printf("[mcast] hint out of scope (zone %s != %s)\n", hintZone, ebsp.zoneCode().c_str());
+    return;
+  }
 
   String tag = String(alertId) + "#" + revision;
   for (int i = 0; i < SEEN_SIZE; i++)

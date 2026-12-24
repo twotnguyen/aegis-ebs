@@ -50,6 +50,19 @@ public final class SessionRegistry {
     if (s != null) s.close();
   }
 
+  /** Immediately disconnects all open operator sessions for {@code userId} (e.g. account disabled). */
+  public int closeUser(String userId) {
+    if (userId == null) return 0;
+    int closed = 0;
+    for (ClientSession s : List.copyOf(byId.values())) {
+      if (s.kind() == ClientSession.Kind.OPERATOR && userId.equals(s.userId()) && !s.isClosed()) {
+        s.close();
+        closed++;
+      }
+    }
+    return closed;
+  }
+
   public ClientSession byId(String sessionId) { return byId.get(sessionId); }
 
   public List<ClientSession> all() { return List.copyOf(byId.values()); }

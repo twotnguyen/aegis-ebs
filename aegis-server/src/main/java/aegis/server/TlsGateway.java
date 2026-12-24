@@ -86,8 +86,9 @@ public final class TlsGateway {
 
   private void acceptLoop() {
     while (running) {
+      SSLSocket socket = null;
       try {
-        SSLSocket socket = (SSLSocket) serverSocket.accept();
+        socket = (SSLSocket) serverSocket.accept();
         // S-07: hard connection cap (pre-auth sessions included) — excess
         // sockets are dropped immediately instead of lingering unauthenticated.
         if (sessions.size() >= config.maxConnections()) {
@@ -107,8 +108,22 @@ public final class TlsGateway {
         sessions.register(session);
         executor.execute(() -> readLoop(session));
       } catch (IOException e) {
-        if (running) LOG.warn("TLS accept failed: {}", e.toString());
-        return;
+        if (socket != null) {
+          try { socket.close(); } catch (IOException ignored) { }
+        }
+        SSLServerSocket ss = serverSocket;
+        if (!running || ss == null || ss.isClosed()) {
+          return;
+        }
+        LOG.warn("TLS accept failed (continuing): {}", e.toString());
+        if (socket == null) {
+          try {
+            Thread.sleep(50);
+          } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            return;
+          }
+        }
       }
     }
   }

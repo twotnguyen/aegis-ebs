@@ -81,4 +81,58 @@ class RmiStatsIntegrationTest {
     assertEquals(0, p.waitFor(), out);
     assertTrue(out.contains("building " + server.config().buildingId()), out);
   }
+
+  /** Probe remote interface to verify SERVER_FILTER rejects arbitrary deserialized classes over RMI. */
+  public interface FilterProbe extends java.rmi.Remote {
+    String ping(Object payload) throws java.rmi.RemoteException;
+  }
+
+  static final class ForeignGadget implements java.io.Serializable {
+    private static final long serialVersionUID = 1L;
+    final String note = "unexpected-gadget";
+  }
+
+  @Test
+  void serverSerialFilterRejectsForeignClassWhileStatsStillWork() throws Exception {
+    // 1. Direct ObjectInputStream check: allowed types pass, foreign class rejected
+    java.io.ByteArrayOutputStream okBuf = new java.io.ByteArrayOutputStream();
+    try (java.io.ObjectOutputStream oos = new java.io.ObjectOutputStream(okBuf)) {
+      oos.writeObject("allowed-string");
+    }
+    try (java.io.ObjectInputStream ois = new java.io.ObjectInputStream(
+        new java.io.ByteArrayInputStream(okBuf.toByteArray()))) {
+      ois.setObjectInputFilter(EbsStatsServer.SERVER_FILTER);
+      assertEquals("allowed-string", ois.readObject());
+    }
+
+    java.io.ByteArrayOutputStream badBuf = new java.io.ByteArrayOutputStream();
+    try (java.io.ObjectOutputStream oos = new java.io.ObjectOutputStream(badBuf)) {
+      oos.writeObject(new ForeignGadget());
+    }
+    try (java.io.ObjectInputStream ois = new java.io.ObjectInputStream(
+        new java.io.ByteArrayInputStream(badBuf.toByteArray()))) {
+      ois.setObjectInputFilter(EbsStatsServer.SERVER_FILTER);
+      org.junit.jupiter.api.Assertions.assertThrows(java.io.InvalidClassException.class, ois::readObject);
+    }
+
+    // 2. Live RMI export using EbsStatsServer.SERVER_FILTER rejects foreign Serializable payload on the wire
+    FilterProbe impl = payload -> String.valueOf(payload);
+    FilterProbe stub = (FilterProbe) java.rmi.server.UnicastRemoteObject.exportObject(
+        impl, 0, null, null, EbsStatsServer.SERVER_FILTER);
+    try {
+      assertEquals("hello", stub.ping("hello"));
+      java.rmi.RemoteException ex = org.junit.jupiter.api.Assertions.assertThrows(
+          java.rmi.RemoteException.class, () -> stub.ping(new ForeignGadget()));
+      assertTrue(ex.toString().contains("InvalidClassException") || ex.toString().contains("REJECTED"),
+          "RMI server filter must reject foreign class, got: " + ex);
+    } finally {
+      java.rmi.server.UnicastRemoteObject.unexportObject(impl, true);
+    }
+
+    // 3. Real EbsStatsService calls on the filtered server still work end-to-end
+    EbsStatsService stats = (EbsStatsService) LocateRegistry.getRegistry("127.0.0.1", server.rmiPort())
+        .lookup(EbsStatsService.NAME);
+    assertEquals(server.config().buildingId(), stats.overview().buildingId());
+    assertTrue(stats.recentAudit(5).size() <= 5);
+  }
 }

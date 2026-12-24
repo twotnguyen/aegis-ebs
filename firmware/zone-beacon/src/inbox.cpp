@@ -2,6 +2,7 @@
 #include <LittleFS.h>
 #include <Preferences.h>
 #include <time.h>
+#include "clock_utc.h"
 
 Inbox inbox;
 // A file, not an NVS string: those stop at ~4000 bytes, which about ten alerts exceed.
@@ -14,6 +15,10 @@ int priorityRank(const String& p) {
   if (p == "EMERGENCY") return 3;
   if (p == "WARNING") return 2;
   return 1;
+}
+
+bool isAllClear(const InboxAlert& a) {
+  return a.category.equalsIgnoreCase("ALL_CLEAR");
 }
 
 // "2026-12-18T14:05:00Z" / "...00.123Z" -> epoch seconds (UTC); 0 when unparsable.
@@ -34,7 +39,7 @@ bool Inbox::isActive(const InboxAlert& a) const {
   if (a.cancelled) return false;
   if (a.expiresAt.length()) {
     time_t now = time(nullptr), exp = parseIso(a.expiresAt);
-    if (now > 1700000000 && exp > 0 && now >= exp) return false;  // only trust a synced clock
+    if (clockSynced() && exp > 0 && now >= exp) return false;  // only trust accurate synced clock
   }
   return true;
 }

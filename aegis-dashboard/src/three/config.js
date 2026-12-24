@@ -14,7 +14,7 @@ export const BUILDING = {
   podiumFloors: 1,       // ground podium slightly wider
   roofParapet: 1.1,
 };
-export const STATUS_COLORS = { online:0x22c55e, warning:0xfacc15, critical:0xef4444, offline:0x64748b };
+export const STATUS_COLORS = { online:0x22c55e, warning:0xfacc15, critical:0xef4444, offline:0x64748b, info:0x38bdf8 };
 export const ZONE_CODES = ['A','B','C','D'];
 export const pitch = () => BUILDING.floorHeight + BUILDING.slabThickness;
 export const floorY = (i) => i * pitch();                 // slab top Y of floor i (0-based)

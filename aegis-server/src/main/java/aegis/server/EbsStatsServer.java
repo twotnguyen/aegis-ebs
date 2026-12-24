@@ -6,6 +6,7 @@ import aegis.persistence.AuditRepo;
 import aegis.persistence.DeliveryState;
 
 import java.io.IOException;
+import java.io.ObjectInputFilter;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.rmi.NoSuchObjectException;
@@ -27,6 +28,16 @@ import java.util.function.LongSupplier;
  * console is ever needed.
  */
 final class EbsStatsServer implements EbsStatsService {
+
+  /**
+   * Server-side JEP 290 deserialization filter for incoming RMI calls to {@link EbsStatsService}:
+   * all methods take either no arguments or a primitive {@code int}, so only basic JDK/RMI
+   * transport types are permitted and every foreign class is {@code REJECTED}.
+   */
+  static final ObjectInputFilter SERVER_FILTER = ObjectInputFilter.Config.createFilter(
+      "maxdepth=5;maxrefs=100;maxarray=100;maxbytes=65536;"
+          + "java.lang.String;java.lang.Number;java.lang.Integer;java.lang.Long;"
+          + "java.rmi.server.ObjID;java.rmi.server.UID;java.rmi.dgc.VMID;java.rmi.dgc.Lease;!*");
 
   /** Same instance for registry + object so both share one listening port. */
   private static final RMIServerSocketFactory LOOPBACK = new RMIServerSocketFactory() {
@@ -62,7 +73,8 @@ final class EbsStatsServer implements EbsStatsService {
     }
     port = requestedPort != 0 ? requestedPort : freeLoopbackPort();
     registry = LocateRegistry.createRegistry(port, null, LOOPBACK);
-    EbsStatsService stub = (EbsStatsService) UnicastRemoteObject.exportObject(this, port, null, LOOPBACK);
+    EbsStatsService stub = (EbsStatsService) UnicastRemoteObject.exportObject(
+        this, port, null, LOOPBACK, SERVER_FILTER);
     registry.rebind(NAME, stub);
     return port;
   }

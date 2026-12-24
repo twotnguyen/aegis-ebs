@@ -68,10 +68,11 @@ static String fold(const String& in) {
 // ---------- vẽ chữ xuống dòng ----------
 // Trả về số dòng đã vẽ. Quá maxLines thì dòng cuối bị cắt và thêm "...".
 static int drawWrapped(const String& text, int x, int y, int w, int size, int maxLines,
-                       uint32_t fg) {
+                       uint32_t fg, uint32_t bg = TFT_BLACK) {
+  static constexpr int MAX_WRAP_LINES = 16;
   lcd.setTextSize(size);
-  lcd.setTextColor(fg, TFT_BLACK);
-  String lines[8];
+  lcd.setTextColor(fg, bg);
+  String lines[MAX_WRAP_LINES];
   int nLines = 0;
   bool overflow = false;
   String s = fold(text);
@@ -79,7 +80,7 @@ static int drawWrapped(const String& text, int x, int y, int w, int size, int ma
   String line;
   int i = 0, n = s.length();
   auto flush = [&]() {
-    if (nLines >= maxLines || nLines >= 8) { overflow = true; return; }
+    if (nLines >= maxLines || nLines >= MAX_WRAP_LINES) { overflow = true; return; }
     lines[nLines++] = line;
     line = "";
   };
@@ -103,7 +104,7 @@ static int drawWrapped(const String& text, int x, int y, int w, int size, int ma
     line = word;
   }
   if (!overflow && !line.isEmpty()) flush();
-  else if (overflow && nLines > 0) {
+  if (overflow && nLines > 0) {
     String& last = lines[nLines - 1];
     while (!last.isEmpty() && lcd.textWidth(last + "...") > w) last.remove(last.length() - 1);
     last += "...";
@@ -148,9 +149,10 @@ static void netStyle(NetState s, const char*& label, uint32_t& bg) {
 }
 
 // ---------- các vùng ----------
-static void drawHeader() {
-  lcd.fillRect(0, 0, W, HEAD_H, TFT_NAVY);
-  drawCentered("AEGIS Zone Beacon", W / 2, 7, 2, TFT_WHITE, TFT_NAVY);
+static void drawHeader(bool allClear = false) {
+  uint32_t bg = allClear ? C(0, 115, 45) : TFT_NAVY;
+  lcd.fillRect(0, 0, W, HEAD_H, bg);
+  drawCentered(allClear ? "AEGIS - DA AN TOAN" : "AEGIS Zone Beacon", W / 2, 7, 2, TFT_WHITE, bg);
 }
 
 static void drawNet(NetState s) {
@@ -162,39 +164,82 @@ static void drawNet(NetState s) {
 }
 
 static void drawBody(const DisplayState& s) {
-  lcd.fillRect(0, BODY_Y, W, BODY_H, TFT_BLACK);
   InboxAlert* a = s.alert;
   if (!a) {
-    drawCentered("Khong co canh bao", W / 2, BODY_Y + 40, 2, TFT_GREEN, TFT_BLACK);
+    lcd.fillRect(0, BODY_Y, W, BODY_H, TFT_BLACK);
+    drawCentered("Khong co canh bao", W / 2, BODY_Y + 18, 2, TFT_GREEN, TFT_BLACK);
+    int y = BODY_Y + 46;
+    if (!s.zoneLabel.isEmpty()) {
+      String zf = fold(s.zoneLabel);
+      zf.trim();
+      lcd.setTextSize(2);
+      if (lcd.textWidth(zf) <= W - 2 * MARGIN) {
+        drawCentered(zf, W / 2, y, 2, C(120, 220, 255), TFT_BLACK);
+        y += 24;
+      } else {
+        int used = drawWrapped(zf, MARGIN, y, W - 2 * MARGIN, 2, 2, C(120, 220, 255), TFT_BLACK);
+        y += used * 19 + 6;
+      }
+    }
     lcd.setTextSize(1);
     lcd.setTextColor(TFT_DARKGREY, TFT_BLACK);
-    int y = BODY_Y + 90;
-    lcd.setCursor(MARGIN, y);       lcd.printf("Thiet bi : %s", AEGIS_DEVICE_CODE);
-    lcd.setCursor(MARGIN, y + 16);  lcd.printf("May chu  : %s", s.host.isEmpty() ? "(chua tim thay)" : s.host.c_str());
-    lcd.setCursor(MARGIN, y + 32);  lcd.printf("IP       : %s", s.ip.isEmpty() ? "(chua co)" : s.ip.c_str());
+    y = max(y + 10, BODY_Y + 94);
+    lcd.setCursor(MARGIN, y);
+    if (!s.zoneCode.isEmpty() && s.floorNumber > 0) {
+      lcd.printf("Khu vuc  : %s (Tang %d)", s.zoneCode.c_str(), s.floorNumber);
+    } else if (!s.zoneCode.isEmpty()) {
+      lcd.printf("Khu vuc  : %s", s.zoneCode.c_str());
+    } else if (s.floorNumber > 0) {
+      lcd.printf("Khu vuc  : Tang %d", s.floorNumber);
+    } else {
+      lcd.print("Khu vuc  : (chua xac thuc)");
+    }
+    lcd.setCursor(MARGIN, y + 16);  lcd.printf("Thiet bi : %s", AEGIS_DEVICE_CODE);
+    lcd.setCursor(MARGIN, y + 32);  lcd.printf("May chu  : %s", s.host.isEmpty() ? "(chua tim thay)" : s.host.c_str());
+    lcd.setCursor(MARGIN, y + 48);  lcd.printf("IP       : %s", s.ip.isEmpty() ? "(chua co)" : s.ip.c_str());
     return;
   }
 
-  const char* label;
-  uint32_t bg, fg;
-  priorityStyle(a->priority, label, bg, fg);
-  lcd.fillRect(0, BODY_Y, W, 26, bg);
-  drawCentered(label, W / 2, BODY_Y + 5, 2, fg, bg);
+  bool allClear = isAllClear(*a);
+  uint32_t bodyBg = allClear ? C(0, 36, 16) : TFT_BLACK;
+  lcd.fillRect(0, BODY_Y, W, BODY_H, bodyBg);
 
-  int y = BODY_Y + 32;
-  int used = drawWrapped(a->title, MARGIN, y, W - 2 * MARGIN, 2, 3, TFT_WHITE);
-  y += used * 19 + 4;
-  int maxLines = (BODY_Y + BODY_H - 30 - y) / 19;
-  if (maxLines > 0) drawWrapped(a->instruction, MARGIN, y, W - 2 * MARGIN, 2, maxLines, C(200, 200, 200));
+  int y = BODY_Y;
+  if (allClear) {
+    uint32_t bannerBg = C(0, 160, 60);
+    lcd.fillRect(0, BODY_Y, W, 40, bannerBg);
+    drawCentered("ALL CLEAR", W / 2, BODY_Y + 3, 2, TFT_WHITE, bannerBg);
+    drawCentered("DA AN TOAN", W / 2, BODY_Y + 22, 2, TFT_WHITE, bannerBg);
+    y = BODY_Y + 46;
+    int used = drawWrapped(a->title, MARGIN, y, W - 2 * MARGIN, 2, 2, TFT_WHITE, bodyBg);
+    y += used * 19 + 4;
+  } else {
+    const char* label;
+    uint32_t bg, fg;
+    priorityStyle(a->priority, label, bg, fg);
+    lcd.fillRect(0, BODY_Y, W, 26, bg);
+    drawCentered(label, W / 2, BODY_Y + 5, 2, fg, bg);
+    y = BODY_Y + 32;
+    int used = drawWrapped(a->title, MARGIN, y, W - 2 * MARGIN, 2, 3, TFT_WHITE, bodyBg);
+    y += used * 19 + 4;
+  }
 
   // Dòng trạng thái xác nhận ở đáy vùng nội dung.
   int sy = BODY_Y + BODY_H - 24;
+  // Hướng dẫn sơ tán dùng cỡ chữ size=1 (11 px/dòng, ~37 ký tự/dòng) để đọc trọn vẹn câu dài.
+  static constexpr int INST_LH = 8 * 1 + 3;
+  int maxLines = (sy - 4 - y) / INST_LH;
+  uint32_t instFg = allClear ? C(220, 250, 225) : C(215, 215, 215);
+  if (maxLines > 0 && !a->instruction.isEmpty()) {
+    drawWrapped(a->instruction, MARGIN, y, W - 2 * MARGIN, 1, maxLines, instFg, bodyBg);
+  }
+
   if (a->userAcked) {
-    drawCentered("DA XAC NHAN", W / 2, sy, 2, TFT_GREEN, TFT_BLACK);
+    drawCentered("DA XAC NHAN", W / 2, sy, 2, allClear ? C(130, 255, 160) : TFT_GREEN, bodyBg);
   } else {
     String t = "CHO XAC NHAN";
     if (s.otherUnacked > 0) t += " (+" + String(s.otherUnacked) + ")";
-    drawCentered(t, W / 2, sy, 2, TFT_YELLOW, TFT_BLACK);
+    drawCentered(t, W / 2, sy, 2, TFT_YELLOW, bodyBg);
   }
 }
 
@@ -239,13 +284,21 @@ void displayBegin() {
 
 void displayUpdate(const DisplayState& s) {
   if (!ready) return;
+  static int headKey = -1;
   static String netKey, bodyKey, footKey;
+
+  int hk = (s.alert && isAllClear(*s.alert)) ? 1 : 0;
+  if (hk != headKey) { headKey = hk; drawHeader(hk == 1); }
 
   String nk = String((int)s.net);
   if (nk != netKey) { netKey = nk; drawNet(s.net); }
 
-  String bk = String((int)s.net) + "|" + s.host + "|" + s.ip + "|" + s.otherUnacked + "|";
-  if (s.alert) bk += s.alert->alertId + ":" + s.alert->revision + ":" + s.alert->userAcked;
+  String bk = String((int)s.net) + "|" + s.host + "|" + s.ip + "|" + s.zoneCode + "|" +
+              s.zoneLabel + "|" + s.floorNumber + "|" + s.otherUnacked + "|";
+  if (s.alert) {
+    bk += s.alert->alertId + ":" + s.alert->revision + ":" + s.alert->category + ":" +
+          s.alert->userAcked;
+  }
   if (bk != bodyKey) { bodyKey = bk; drawBody(s); }
 
   int bucket = s.sosHoldMs ? (int)min<uint32_t>(s.sosHoldMs / 150, 20) + 1 : 0;

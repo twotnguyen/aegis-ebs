@@ -237,13 +237,8 @@ public final class MessageRouter {
     Device d = device.get();
     ServerStore.DeviceInfo info = store.deviceInfo(d.id())
         .orElseThrow(() -> new IllegalStateException("device has no floor: " + d.id()));
-    session.bindDevice(d.id(),
-        new DeviceLocation(d.id(), info.buildingId(), info.floorId(), info.zoneCode()),
-        info.floorNumber(), info.zoneCode());
-    sessions.deviceOnline(session);
-    engine.resumeDevice(d.id());
-    status.connectivityChanged();
-    audit.append(d.id(), "AUTH_DEVICE_SUCCESS", info.zoneCode(), "OK", env.messageId());
+    String zoneLabel = info.zoneCode() == null ? ""
+        : store.zoneLabels(info.buildingId()).getOrDefault(info.zoneCode(), info.zoneCode());
     ObjectNode payload = Json.obj();
     payload.put("ok", true);
     payload.put("deviceId", d.id());
@@ -252,14 +247,21 @@ public final class MessageRouter {
     payload.put("floorId", info.floorId());
     payload.put("floorNumber", info.floorNumber());
     payload.put("zoneCode", info.zoneCode() == null ? "" : info.zoneCode());
-    String zoneLabel = info.zoneCode() == null ? ""
-        : store.zoneLabels(info.buildingId()).getOrDefault(info.zoneCode(), info.zoneCode());
     payload.put("zoneLabel", zoneLabel);
     // Ed25519 key for multicast ALERT_HINT signatures — delivered only over this pinned TLS session
     payload.put("hintPublicKey", hintPublicKey);
     payload.put("sessionId", session.sessionId());
     payload.put("heartbeatIntervalMs", config.heartbeatIntervalMs());
+    audit.append(d.id(), "AUTH_DEVICE_SUCCESS", info.zoneCode(), "OK", env.messageId());
+    // Bind and queue AUTH_RESULT BEFORE registering online / resuming pending pushes
+    // so AUTH_RESULT is guaranteed to be the first frame on the wire (V-P1-3).
+    session.bindDevice(d.id(),
+        new DeviceLocation(d.id(), info.buildingId(), info.floorId(), info.zoneCode()),
+        info.floorNumber(), info.zoneCode());
     reply(session, "AUTH_RESULT", env.messageId(), payload);
+    sessions.deviceOnline(session);
+    engine.resumeDevice(d.id());
+    status.connectivityChanged();
   }
 
   /** Checked BEFORE the (deliberately slow) Argon2id verify, so guessing also cannot burn CPU. */
@@ -336,14 +338,39 @@ public final class MessageRouter {
     requireDevice(session, env);
     JsonNode p = env.payload();
     String alertId = Json.text(p, "alertId");
-    String deliveryId = Json.text(p, "deliveryId");
+    String deliveryId = kind == AckKind.CANCEL
+        ? Json.optText(p, "deliveryId", null)
+        : Json.text(p, "deliveryId");
     int revision = Json.optInt(p, "revision", -1);
     String deviceId = Json.text(p, "deviceId");
     if (!deviceId.equals(session.deviceId())) {
       replyError(session, env, "FORBIDDEN", "ack for another device");
       return;
     }
-    Optional<Delivery> deliveryOpt = deliveries.findById(deliveryId);
+    if (kind == AckKind.CANCEL) {
+      Optional<Alert> alertOpt = alertRepo.findById(alertId);
+      if (alertOpt.isEmpty()) {
+        replyError(session, env, "NOT_FOUND", "unknown alert: " + alertId);
+        return;
+      }
+      aegis.persistence.AlertState state = alertOpt.get().state();
+      if (state != aegis.persistence.AlertState.CANCELLED
+          && state != aegis.persistence.AlertState.EXPIRED) {
+        replyError(session, env, "CONFLICT", "cannot ACK_CANCEL alert in state " + state);
+        return;
+      }
+    }
+    Optional<Delivery> deliveryOpt;
+    if (deliveryId != null && !deliveryId.isBlank()) {
+      deliveryOpt = deliveries.findById(deliveryId);
+    } else if (kind == AckKind.CANCEL) {
+      deliveryOpt = store.deliveryFor(alertId, revision, deviceId);
+      if (deliveryOpt.isPresent()) {
+        deliveryId = deliveryOpt.get().id();
+      }
+    } else {
+      deliveryOpt = Optional.empty();
+    }
     if (deliveryOpt.isEmpty()
         || !deliveryOpt.get().alertId().equals(alertId)
         || deliveryOpt.get().revision() != revision
@@ -377,8 +404,12 @@ public final class MessageRouter {
 
   private void syncRequest(ClientSession session, Envelope env) throws SQLException {
     requireDevice(session, env);
-    java.util.Set<String> known = new java.util.HashSet<>();
-    env.payload().path("knownRevisions").fieldNames().forEachRemaining(known::add);
+    java.util.Map<String, Integer> known = new java.util.HashMap<>();
+    JsonNode kr = env.payload().path("knownRevisions");
+    if (kr.isObject()) {
+      kr.fields().forEachRemaining(e ->
+          known.put(e.getKey(), e.getValue().isIntegralNumber() ? e.getValue().asInt() : 0));
+    }
     java.util.List<ObjectNode> frames = sync.syncResult(session.deviceId(), known);
     audit.append(session.deviceId(), "SYNC", null, "OK", env.messageId());
     for (ObjectNode payload : frames) reply(session, "SYNC_RESULT", env.messageId(), payload);
@@ -445,8 +476,8 @@ public final class MessageRouter {
     String title = Json.text(p, "title");
     String instruction = Json.text(p, "instruction");
     boolean simulation = Json.optBool(p, "simulation", true);
-    String urgency = Json.optText(p, "urgency", "Immediate");
-    String severity = Json.optText(p, "severity", "Severe");
+    String urgency = Json.optText(p, "urgency", CapXml.defaultUrgency(category, priority));
+    String severity = Json.optText(p, "severity", CapXml.defaultSeverity(category, priority));
     String certainty = Json.optText(p, "certainty", "Observed");
     String incidentId = Json.optText(p, "incidentId", null);
     java.time.Instant expiresAt = Json.optInstant(p, "expiresAt");
@@ -550,6 +581,10 @@ public final class MessageRouter {
     out.put("alertId", alert.id()).put("revision", alert.currentRevision()).put("state", alert.state().name())
         .put("targeted", rows.size()).put("received", received).put("userAcked", userAcked)
         .put("failed", failed).put("truncated", rows.size() - userAcked > unconfirmed.size());
+    store.alertScope(alert.id()).ifPresent(sc -> {
+      if (sc.floorNumber() != null) out.put("floorNumber", sc.floorNumber());
+      if (sc.zoneCode() != null) out.put("zoneCode", sc.zoneCode());
+    });
     out.set("unconfirmed", unconfirmed);
     return out;
   }
@@ -615,9 +650,11 @@ public final class MessageRouter {
     snapshot.set("floors", keptFloors);
     ArrayNode keptAlerts = Json.MAPPER.createArrayNode();
     for (JsonNode a : snapshot.get("activeAlerts")) {
-      int floorNumber = a.path("floorNumber").asInt(0);
-      // floorNumber 0 = building-wide alert: visible to every granted floor
-      if (floorNumber == 0 || allowedFloors.contains(floorNumber)) keptAlerts.add(a);
+      int scopeFloor = a.has("scopeFloorNumber")
+          ? a.path("scopeFloorNumber").asInt(0)
+          : a.path("floorNumber").asInt(0);
+      // scopeFloorNumber 0 = building-wide alert: visible to every granted floor
+      if (scopeFloor == 0 || allowedFloors.contains(scopeFloor)) keptAlerts.add(a);
     }
     snapshot.set("activeAlerts", keptAlerts);
   }
@@ -638,6 +675,7 @@ public final class MessageRouter {
     ObjectNode extra = Json.obj();
     extra.put("buildingId", config.buildingId());
     extra.set("templates", store.listTemplates());
+    extra.set("floors", store.listFloors(config.buildingId()));
     extra.set("zones", store.listZones(config.buildingId()));
     replyOutcome(session, env, true, null, null, extra);
   }
@@ -749,6 +787,9 @@ public final class MessageRouter {
     }
     boolean enabled = p.get("enabled").asBoolean();
     AdminService.ToggleOutcome o = admin.toggleUser(session.userId(), target, enabled);
+    if (o.ok() && !enabled) {
+      sessions.closeUser(o.targetId());
+    }
     ObjectNode extra = Json.obj();
     if (o.targetId() != null) {
       extra.put("userId", o.targetId()).put("username", o.targetLabel())
@@ -765,11 +806,32 @@ public final class MessageRouter {
       return;
     }
     JsonNode p = env.payload();
-    AdminService.Outcome o = approve
-        ? admin.approve(session.userId(), Json.text(p, "username"),
-            Json.optText(p, "buildingId", config.buildingId()), Json.optText(p, "floorId", null),
-            Json.optText(p, "scope", null))
-        : admin.revoke(session.userId(), Json.text(p, "grantId"));
+    AdminService.Outcome o;
+    if (approve) {
+      String buildingId = Json.optText(p, "buildingId", config.buildingId());
+      String floorId = Json.optText(p, "floorId", null);
+      if (floorId != null && floorId.isBlank()) floorId = null;
+      if (floorId == null && p.hasNonNull("floorNumber")) {
+        int floorNumber = Json.optInt(p, "floorNumber", 0);
+        if (floorNumber > 0) {
+          Optional<String> resolved = store.floorId(buildingId, floorNumber);
+          if (resolved.isEmpty()) {
+            replyOutcome(session, env, false, "BAD_REQUEST",
+                "unknown floorNumber " + floorNumber + " in " + buildingId, null);
+            return;
+          }
+          floorId = resolved.get();
+        } else if (floorNumber < 0) {
+          replyOutcome(session, env, false, "BAD_REQUEST",
+              "invalid floorNumber: " + floorNumber, null);
+          return;
+        }
+      }
+      o = admin.approve(session.userId(), Json.text(p, "username"),
+          buildingId, floorId, Json.optText(p, "scope", null));
+    } else {
+      o = admin.revoke(session.userId(), Json.text(p, "grantId"));
+    }
     ObjectNode extra = Json.obj();
     if (o.grant() != null) extra.set("grant", o.grant());
     extra.put("duplicate", o.duplicate());

@@ -89,4 +89,23 @@ class AlertRecordTest {
     assertEquals(a.simulation(), b.simulation());
     assertEquals(a.expiresAt(), b.expiresAt());
   }
+
+  @Test void isExpiredAtChecksPastFutureAndMissingTimestamps() {
+    Instant ref = Instant.parse("2026-12-24T12:00:00Z");
+    ObjectNode past = fixturePayload();
+    past.put("expiresAt", "2026-12-24T11:59:59Z");
+    assertTrue(AlertRecord.fromPayload(past, "m", null, NOW, NOW).isExpiredAt(ref));
+
+    ObjectNode future = fixturePayload();
+    future.put("expiresAt", "2026-12-24T12:00:01Z");
+    assertFalse(AlertRecord.fromPayload(future, "m", null, NOW, NOW).isExpiredAt(ref));
+
+    ObjectNode none = fixturePayload();
+    none.remove("expiresAt");
+    assertFalse(AlertRecord.fromPayload(none, "m", null, NOW, NOW).isExpiredAt(ref));
+
+    ObjectNode invalid = fixturePayload();
+    invalid.put("expiresAt", "not-a-timestamp");
+    assertFalse(AlertRecord.fromPayload(invalid, "m", null, NOW, NOW).isExpiredAt(ref));
+  }
 }

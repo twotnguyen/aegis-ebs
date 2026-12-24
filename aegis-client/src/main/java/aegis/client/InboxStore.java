@@ -11,6 +11,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -228,15 +229,21 @@ public final class InboxStore implements AutoCloseable {
     }
   }
 
-  /** Active (non-cancelled) alerts, newest first — the redisplay source after restart. */
+  /** Active (non-cancelled, non-expired) alerts, newest first — the redisplay source after restart. */
   public synchronized List<AlertRecord> activeAlerts() {
+    return activeAlerts(Instant.now());
+  }
+
+  /** Active (non-cancelled, non-expired at {@code now}) alerts, newest first. */
+  public synchronized List<AlertRecord> activeAlerts(Instant now) {
     List<AlertRecord> out = new ArrayList<>();
     try (Connection c = open(); PreparedStatement ps = c.prepareStatement(
         "SELECT payload_json, message_id, received_at FROM inbox WHERE cancelled=0 ORDER BY received_at DESC, alert_id")) {
       try (ResultSet rs = ps.executeQuery()) {
         while (rs.next()) {
-          out.add(AlertRecord.fromPayload(MAPPER.readTree(rs.getString(1)),
-              rs.getString(2), null, null, rs.getString(3)));
+          AlertRecord a = AlertRecord.fromPayload(MAPPER.readTree(rs.getString(1)),
+              rs.getString(2), null, null, rs.getString(3));
+          if (!a.isExpiredAt(now)) out.add(a);
         }
       }
     } catch (SQLException | IOException ex) {
@@ -248,9 +255,14 @@ public final class InboxStore implements AutoCloseable {
   /**
    * Active alerts with their durable user-ack state (L2): redisplay after restart must
    * preserve ACK_USER gestures instead of resetting the column to false. Same ordering
-   * and visibility rules as {@link #activeAlerts()}.
+   * and visibility rules as {@link #activeAlerts()} (hiding expired alerts offline).
    */
   public synchronized List<ActiveAlert> activeAlertsWithAck() {
+    return activeAlertsWithAck(Instant.now());
+  }
+
+  /** Active alerts with durable user-ack state, filtering out alerts expired at {@code now}. */
+  public synchronized List<ActiveAlert> activeAlertsWithAck(Instant now) {
     List<ActiveAlert> out = new ArrayList<>();
     try (Connection c = open(); PreparedStatement ps = c.prepareStatement(
         "SELECT payload_json, message_id, received_at, ack_user_at, user_id FROM inbox "
@@ -259,6 +271,7 @@ public final class InboxStore implements AutoCloseable {
         while (rs.next()) {
           AlertRecord a = AlertRecord.fromPayload(MAPPER.readTree(rs.getString(1)),
               rs.getString(2), null, null, rs.getString(3));
+          if (a.isExpiredAt(now)) continue;
           String ackUserAt = rs.getString(4);
           out.add(new ActiveAlert(a, ackUserAt != null, rs.getString(5), ackUserAt));
         }

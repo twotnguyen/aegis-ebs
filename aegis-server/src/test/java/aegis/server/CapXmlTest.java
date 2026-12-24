@@ -161,4 +161,44 @@ class CapXmlTest {
     assertValidCap(fire);
     assertEquals("Evacuate", text(parse(fire), "responseType"));
   }
+
+  @Test
+  void urgencyAndSeverityMapFromPriorityAndAllClearAndPassSchema() throws Exception {
+    Alert crit = new Alert("A-C", "BLD", "U-1", "FIRE", Priority.CRITICAL, AlertState.ACTIVE, 1, T0, T0.plusSeconds(600));
+    Alert emer = new Alert("A-E", "BLD", "U-1", "GAS_LEAK", Priority.EMERGENCY, AlertState.ACTIVE, 1, T0, T0.plusSeconds(600));
+    Alert warn = new Alert("A-W", "BLD", "U-1", "POWER_OUTAGE", Priority.WARNING, AlertState.ACTIVE, 1, T0, T0.plusSeconds(600));
+    Alert info = new Alert("A-I", "BLD", "U-1", "MAINTENANCE", Priority.INFO, AlertState.ACTIVE, 1, T0, T0.plusSeconds(600));
+    Alert clear = new Alert("A-AC", "BLD", "U-1", "ALL_CLEAR", Priority.INFO, AlertState.ACTIVE, 1, T0, T0.plusSeconds(600));
+
+    String critXml = CapXml.alert(crit, rev(1, "Fire", "Evac"), List.of(), Json.obj(), "aegis-ebs@BLD");
+    assertValidCap(critXml);
+    Document dCrit = parse(critXml);
+    assertEquals("Immediate", text(dCrit, "urgency"));
+    assertEquals("Extreme", text(dCrit, "severity"));
+
+    String emerXml = CapXml.alert(emer, rev(1, "Gas", "Evac"), List.of(), Json.obj(), "aegis-ebs@BLD");
+    assertValidCap(emerXml);
+    Document dEmer = parse(emerXml);
+    assertEquals("Immediate", text(dEmer, "urgency"));
+    assertEquals("Severe", text(dEmer, "severity"));
+
+    String warnXml = CapXml.alert(warn, rev(1, "Power", "Save"), List.of(), Json.obj(), "aegis-ebs@BLD");
+    assertValidCap(warnXml);
+    Document dWarn = parse(warnXml);
+    assertEquals("Expected", text(dWarn, "urgency"));
+    assertEquals("Moderate", text(dWarn, "severity"));
+
+    String infoXml = CapXml.alert(info, rev(1, "Maint", "Note"), List.of(), Json.obj(), "aegis-ebs@BLD");
+    assertValidCap(infoXml);
+    Document dInfo = parse(infoXml);
+    assertEquals("Future", text(dInfo, "urgency"));
+    assertEquals("Minor", text(dInfo, "severity"));
+
+    String clearXml = CapXml.alert(clear, rev(1, "All Clear", "Safe"), List.of(), Json.obj(), "aegis-ebs@BLD");
+    assertValidCap(clearXml);
+    Document dClear = parse(clearXml);
+    assertEquals("Past", text(dClear, "urgency"));
+    assertEquals("Minor", text(dClear, "severity"));
+    assertEquals("AllClear", text(dClear, "responseType"));
+  }
 }
