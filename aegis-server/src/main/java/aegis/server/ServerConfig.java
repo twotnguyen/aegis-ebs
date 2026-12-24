@@ -40,7 +40,24 @@ public record ServerConfig(
     int httpPort,
     boolean lanStatus,
     int bridgePort,
-    String bridgeOrigins) {
+    String bridgeOrigins,
+    String tlsBindHost) {
+
+  /** Backward-compatible 29-arg constructor (wildcard TLS bind). */
+  public ServerConfig(
+      int tlsPort, int wsPort, Path dbFile, Path keystore, String keystorePassword,
+      String buildingId, long heartbeatIntervalMs, int heartbeatMaxMissed, long retryBaseDelayMs,
+      int maxRetries, int writerQueueCapacity, long statusBatchMs, boolean seedDemo,
+      int devicesPerZone, int argon2Iterations, int argon2MemoryKib, int argon2Parallelism,
+      long preAuthTimeoutMs, int maxConnections, String multicastGroup, int multicastPort,
+      String multicastInterface, int discoveryPort, String advertiseHost, int rmiPort,
+      int httpPort, boolean lanStatus, int bridgePort, String bridgeOrigins) {
+    this(tlsPort, wsPort, dbFile, keystore, keystorePassword, buildingId, heartbeatIntervalMs,
+        heartbeatMaxMissed, retryBaseDelayMs, maxRetries, writerQueueCapacity, statusBatchMs,
+        seedDemo, devicesPerZone, argon2Iterations, argon2MemoryKib, argon2Parallelism,
+        preAuthTimeoutMs, maxConnections, multicastGroup, multicastPort, multicastInterface,
+        discoveryPort, advertiseHost, rmiPort, httpPort, lanStatus, bridgePort, bridgeOrigins, null);
+  }
 
   public ServerConfig {
     Objects.requireNonNull(dbFile, "dbFile");
@@ -113,6 +130,7 @@ public record ServerConfig(
     private boolean lanStatus = false;
     private int bridgePort = -1;
     private String bridgeOrigins = "http://localhost:5173,http://127.0.0.1:5173";
+    private String tlsBindHost = null;
 
     private Builder(Path dbFile, Path keystore, String keystorePassword) {
       this.dbFile = dbFile;
@@ -157,6 +175,8 @@ public record ServerConfig(
     public Builder bridge(int port) { this.bridgePort = port; return this; }
     /** Comma-separated CORS/Origin allowlist for the web bridge. */
     public Builder bridgeOrigins(String origins) { this.bridgeOrigins = origins; return this; }
+    /** Bind the TLS gateway to a specific host/IP (e.g. "127.0.0.1"); null = wildcard (LAN). */
+    public Builder tlsBindHost(String host) { this.tlsBindHost = host; return this; }
     public Builder discovery(int port, String advertiseHost) {
       this.discoveryPort = port; this.advertiseHost = advertiseHost; return this;
     }
@@ -167,7 +187,7 @@ public record ServerConfig(
           writerQueueCapacity, statusBatchMs, seedDemo, devicesPerZone,
           argon2Iterations, argon2MemoryKib, argon2Parallelism, preAuthTimeoutMs, maxConnections,
           multicastGroup, multicastPort, multicastInterface, discoveryPort, advertiseHost, rmiPort, httpPort,
-          lanStatus, bridgePort, bridgeOrigins);
+          lanStatus, bridgePort, bridgeOrigins, tlsBindHost);
     }
   }
 }

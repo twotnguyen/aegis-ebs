@@ -201,7 +201,7 @@ public final class MessageRouter {
       return;
     }
     User u = user.get();
-    session.bindOperator(u.id(), u.role(), rbac.grantsFor(u.id()));
+    Grants grants = rbac.grantsFor(u.id());
     audit.append(u.id(), "AUTH_OPERATOR_SUCCESS", u.role().name(), "OK", env.messageId());
     ObjectNode payload = Json.obj();
     payload.put("ok", true);
@@ -209,7 +209,13 @@ public final class MessageRouter {
     payload.put("role", u.role().name());
     payload.put("sessionId", session.sessionId());
     payload.put("heartbeatIntervalMs", config.heartbeatIntervalMs());
+    // Queue AUTH_RESULT BEFORE binding operator online so HEARTBEAT/INCIDENT_EVENT
+    // can never overtake AUTH_RESULT on the wire (P2-F).
     reply(session, "AUTH_RESULT", env.messageId(), payload);
+    if (!session.isClosed()) {
+      session.bindOperator(u.id(), u.role(), grants);
+      sessions.operatorOnline(session);
+    }
   }
 
   private void authDevice(ClientSession session, Envelope env) throws SQLException {
@@ -253,15 +259,19 @@ public final class MessageRouter {
     payload.put("sessionId", session.sessionId());
     payload.put("heartbeatIntervalMs", config.heartbeatIntervalMs());
     audit.append(d.id(), "AUTH_DEVICE_SUCCESS", info.zoneCode(), "OK", env.messageId());
-    // Bind and queue AUTH_RESULT BEFORE registering online / resuming pending pushes
-    // so AUTH_RESULT is guaranteed to be the first frame on the wire (V-P1-3).
-    session.bindDevice(d.id(),
-        new DeviceLocation(d.id(), info.buildingId(), info.floorId(), info.zoneCode()),
-        info.floorNumber(), info.zoneCode());
+    // Queue AUTH_RESULT BEFORE binding/registering online & resuming pending pushes
+    // so AUTH_RESULT is guaranteed to be the first frame on the wire (V-P1-3, P2-F).
     reply(session, "AUTH_RESULT", env.messageId(), payload);
-    sessions.deviceOnline(session);
-    engine.resumeDevice(d.id());
-    status.connectivityChanged();
+    if (!session.isClosed()) {
+      session.bindDevice(d.id(),
+          new DeviceLocation(d.id(), info.buildingId(), info.floorId(), info.zoneCode()),
+          info.floorNumber(), info.zoneCode());
+      sessions.deviceOnline(session);
+      if (!session.isClosed()) {
+        engine.resumeDevice(d.id());
+      }
+      status.connectivityChanged();
+    }
   }
 
   /** Checked BEFORE the (deliberately slow) Argon2id verify, so guessing also cannot burn CPU. */
@@ -315,18 +325,29 @@ public final class MessageRouter {
     java.time.Instant prev = lastSosAt.get(deviceId);
     boolean duplicate = prev != null && prev.plus(SOS_DEDUP_WINDOW).isAfter(now);
     String sosId = duplicate ? lastSosId.get(deviceId) : Json.uuid();
+    String kind = Json.optText(p, "kind", "SOS").trim();
+    if (kind.isEmpty()) kind = "SOS";
+    if (kind.length() > 64) kind = kind.substring(0, 64);
     String note = Json.optText(p, "note", "");
     if (note.length() > 200) note = note.substring(0, 200);
+    ObjectNode detail;
     if (!duplicate) {
       lastSosAt.put(deviceId, now);
       lastSosId.put(deviceId, sosId);
-      status.sosReported(sosId, deviceId, session.floorNumber(), session.zoneCode(), note, now);
-      LOG.warn("SOS from device {} floor {} zone {} note={}", deviceId, session.floorNumber(),
-          session.zoneCode(), note);
+      detail = status.recordSos(sosId, deviceId, session.floorNumber(), session.zoneCode(),
+          kind, note, now);
+      LOG.warn("SOS from device {} floor {} zone {} kind={} note={}", deviceId,
+          session.floorNumber(), session.zoneCode(), kind, note);
+    } else {
+      detail = status.formatSos(sosId, deviceId, session.floorNumber(), session.zoneCode(),
+          kind, note, now);
     }
+    // Always store full structured fields in audit_events (no secrets) so restarts recover SOS intact
+    if (!detail.has("zoneCode")) detail.put("zoneCode", session.zoneCode() == null ? "" : session.zoneCode());
+    if (!detail.has("zoneLabel")) detail.put("zoneLabel", "");
+    if (!detail.has("note")) detail.put("note", note);
     audit.append(deviceId, "DEVICE_SOS", session.zoneCode(), duplicate ? "DUPLICATE" : "OK",
-        env.messageId(), Json.obj().put("sosId", sosId).put("floorNumber", session.floorNumber())
-            .put("note", note));
+        env.messageId(), detail);
     ObjectNode payload = Json.obj();
     payload.put("ok", true);
     payload.put("duplicate", duplicate);
@@ -622,7 +643,7 @@ public final class MessageRouter {
     String buildingId = config.buildingId();
     Grants grants = freshGrants(session);
     if (role == Role.EMPLOYEE || role == Role.DEVICE
-        || (role != Role.SYSTEM_ADMIN && !grants.coversBuilding(buildingId))) {
+        || (role != Role.SYSTEM_ADMIN && !RbacService.hasAnyGrantInBuilding(grants, buildingId))) {
       forbidden(session, env, buildingId, "STATUS_SUBSCRIBE");
       return;
     }

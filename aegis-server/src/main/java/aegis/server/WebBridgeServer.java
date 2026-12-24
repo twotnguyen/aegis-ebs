@@ -32,6 +32,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -62,6 +63,8 @@ final class WebBridgeServer {
   private final Clock clock;
   private final Set<String> allowedOrigins;
   private final Map<String, AdminSession> adminSessions = new ConcurrentHashMap<>();
+  static final int MAX_ADMIN_SESSIONS = 32;
+  private final AtomicLong adminSessionSeq = new AtomicLong();
   /** Roll-call read sessions reused across /api/alert-status polls (no Argon2id/audit per poll). */
   private final Map<String, OperatorReadSession> operatorReadSessions = new ConcurrentHashMap<>();
   static final int OPERATOR_READ_MAX = 16;
@@ -76,7 +79,7 @@ final class WebBridgeServer {
   private ScheduledExecutorService janitor;
 
   private record AdminSession(String token, LoopbackEbspClient client, String username,
-                              String role, long expiresAtMs) {}
+                              String role, long seq, long expiresAtMs) {}
 
   private record OperatorReadSession(String username, byte[] secretDigest, LoopbackEbspClient client,
                                      long expiresAtMs) {}
@@ -260,6 +263,7 @@ final class WebBridgeServer {
         sendJson(ex, 200, Json.obj().put("ok", true).put("stopped", fleet.stop()));
       }
       case "/api/admin/login" -> handleAdminLogin(ex, body);
+      case "/api/admin/logout" -> handleAdminLogout(ex);
       case "/api/admin/grants/approve" -> forwardAdminCommand(ex, "ADMIN_GRANT_APPROVE", buildGrantApprove(body));
       case "/api/admin/grants/revoke" -> forwardAdminCommand(ex, "ADMIN_GRANT_REVOKE",
           Json.obj().put("grantId", reqText(body, "grantId")));
@@ -328,14 +332,49 @@ final class WebBridgeServer {
     byte[] raw = new byte[24];
     RANDOM.nextBytes(raw);
     String token = Base64.getUrlEncoder().withoutPadding().encodeToString(raw);
-    adminSessions.put(token, new AdminSession(token, client, username, client.role(),
-        clock.millis() + ADMIN_TTL_MS));
+    synchronized (adminSessions) {
+      cleanupAdminSessions();
+      while (adminSessions.size() >= MAX_ADMIN_SESSIONS) {
+        AdminSession oldest = null;
+        for (AdminSession existing : adminSessions.values()) {
+          if (oldest == null
+              || existing.expiresAtMs() < oldest.expiresAtMs()
+              || (existing.expiresAtMs() == oldest.expiresAtMs() && existing.seq() < oldest.seq())) {
+            oldest = existing;
+          }
+        }
+        if (oldest == null) break;
+        evictAdminSession(oldest.token(), oldest);
+      }
+      adminSessions.put(token, new AdminSession(token, client, username, client.role(),
+          adminSessionSeq.incrementAndGet(), clock.millis() + ADMIN_TTL_MS));
+    }
     sendJson(ex, 200, Json.obj()
         .put("ok", true)
         .put("token", token)
         .put("username", username)
         .put("role", client.role()));
   }
+
+  private void handleAdminLogout(HttpExchange ex) throws IOException {
+    String auth = ex.getRequestHeaders().getFirst("Authorization");
+    if (auth == null || !auth.startsWith("Bearer ")) {
+      sendJson(ex, 401, Json.obj().put("ok", false).put("error", "admin login required"));
+      return;
+    }
+    String token = auth.substring(7).trim();
+    if (token.isEmpty()) {
+      sendJson(ex, 401, Json.obj().put("ok", false).put("error", "admin login required"));
+      return;
+    }
+    AdminSession s = adminSessions.remove(token);
+    if (s != null) {
+      s.client().close();
+    }
+    sendJson(ex, 200, Json.obj().put("ok", true));
+  }
+
+  int adminSessionCount() { return adminSessions.size(); }
 
   private void handlePublish(HttpExchange ex, JsonNode body) throws Exception {
     String username = reqText(body, "username");

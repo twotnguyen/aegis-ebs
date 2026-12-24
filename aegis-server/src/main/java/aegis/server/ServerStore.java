@@ -64,6 +64,11 @@ public final class ServerStore {
   public record DeviceStatus(String deviceCode, int floorNumber, String zoneCode, String zoneLabel,
                              String state, int attempts, boolean received, boolean userAcked) {}
 
+  /** Raised when an alert state transition lost a TOCTOU race (alert no longer ACTIVE / revision changed). */
+  public static final class ConflictException extends SQLException {
+    public ConflictException(String message) { super(message); }
+  }
+
   private final Db db;
   private final Clock clock;
   private final AlertRepo alerts;
@@ -381,15 +386,18 @@ public final class ServerStore {
     try (Connection c = db.open(); Statement s = c.createStatement()) {
       s.execute("BEGIN IMMEDIATE");
       try {
+        try (PreparedStatement ps = c.prepareStatement(
+            "UPDATE alerts SET current_revision=? WHERE id=? AND state='ACTIVE' AND current_revision=?")) {
+          ps.setInt(1, newRevision);
+          ps.setString(2, alertId);
+          ps.setInt(3, newRevision - 1);
+          if (ps.executeUpdate() == 0) {
+            throw new ConflictException("alert is no longer ACTIVE or revision changed");
+          }
+        }
         AlertRevision revision = new AlertRevision(alertId, newRevision, title, body,
             metadataJson, clock.instant(), userId);
         AlertRepo.insertRevisionOn(c, revision);
-        try (PreparedStatement ps = c.prepareStatement(
-            "UPDATE alerts SET current_revision=? WHERE id=?")) {
-          ps.setInt(1, newRevision);
-          ps.setString(2, alertId);
-          ps.executeUpdate();
-        }
         for (AlertTarget t : alerts.targets(alertId, newRevision - 1)) {
           AlertRepo.insertTargetOn(c, new AlertTarget(UUID.randomUUID().toString(),
               alertId, newRevision, t.deviceId()));
@@ -426,9 +434,11 @@ public final class ServerStore {
       s.execute("BEGIN IMMEDIATE");
       try {
         try (PreparedStatement ps = c.prepareStatement(
-            "UPDATE alerts SET state='CANCELLED' WHERE id=?")) {
+            "UPDATE alerts SET state='CANCELLED' WHERE id=? AND state='ACTIVE'")) {
           ps.setString(1, alertId);
-          ps.executeUpdate();
+          if (ps.executeUpdate() == 0) {
+            throw new ConflictException("alert is no longer ACTIVE");
+          }
         }
         for (Delivery d : deliveries.findByAlert(alertId)) {
           deviceIds.add(d.deviceId());
@@ -1242,6 +1252,79 @@ public final class ServerStore {
       }
     }
     return arr;
+  }
+
+  /**
+   * Recent non-duplicate DEVICE_SOS reports reconstructed from {@code audit_events}
+   * (no schema change — newest first, bounded by {@code limit}, filtered by {@code since}).
+   */
+  public List<com.fasterxml.jackson.databind.node.ObjectNode> recentSosReports(Instant since, int limit)
+      throws SQLException {
+    List<com.fasterxml.jackson.databind.node.ObjectNode> out = new ArrayList<>();
+    int capped = Math.max(0, limit);
+    if (capped == 0) return out;
+    String sinceTs = Json.ts(since);
+    Set<String> seenSosIds = new LinkedHashSet<>();
+    try (Connection c = db.open();
+         PreparedStatement ps = c.prepareStatement(
+             "SELECT id, occurred_at, actor_id, scope, payload_json FROM audit_events "
+                 + "WHERE action = 'DEVICE_SOS' AND outcome = 'OK' AND occurred_at >= ? "
+                 + "ORDER BY occurred_at DESC, rowid DESC LIMIT ?")) {
+      ps.setString(1, sinceTs);
+      ps.setInt(2, capped);
+      try (ResultSet rs = ps.executeQuery()) {
+        while (rs.next()) {
+          String auditId = rs.getString(1);
+          String occurredAt = rs.getString(2);
+          String actorId = rs.getString(3);
+          String scope = rs.getString(4);
+          String payloadJson = rs.getString(5);
+          com.fasterxml.jackson.databind.node.ObjectNode parsed = parseObject(payloadJson);
+          String sosId = parsed.path("sosId").asText("");
+          if (sosId.isBlank()) sosId = auditId;
+          if (!seenSosIds.add(sosId)) continue;
+          String deviceId = parsed.path("deviceId").asText("");
+          if (deviceId.isBlank() && actorId != null) deviceId = actorId;
+          String at = parsed.path("at").asText("");
+          if (at.isBlank()) at = occurredAt;
+          try {
+            if (Instant.parse(at).isBefore(since)) continue;
+          } catch (RuntimeException ignored) {
+            at = occurredAt;
+          }
+          com.fasterxml.jackson.databind.node.ObjectNode report = Json.obj();
+          report.put("sosId", sosId);
+          report.put("deviceId", deviceId);
+          String deviceCode = parsed.path("deviceCode").asText("");
+          if (!deviceCode.isBlank()) report.put("deviceCode", deviceCode);
+          if (parsed.path("floorNumber").isIntegralNumber()) {
+            report.put("floorNumber", parsed.get("floorNumber").asInt());
+          }
+          String zoneCode = parsed.path("zoneCode").asText("");
+          if (zoneCode.isBlank() && scope != null && !scope.isBlank()) zoneCode = scope;
+          if (!zoneCode.isBlank()) report.put("zoneCode", zoneCode);
+          String zoneLabel = parsed.path("zoneLabel").asText("");
+          if (!zoneLabel.isBlank()) report.put("zoneLabel", zoneLabel);
+          String kind = parsed.path("kind").asText("");
+          if (!kind.isBlank()) report.put("kind", kind);
+          String note = parsed.path("note").asText("");
+          if (!note.isBlank()) report.put("note", note);
+          report.put("at", at);
+          out.add(report);
+        }
+      }
+    }
+    return out;
+  }
+
+  private static com.fasterxml.jackson.databind.node.ObjectNode parseObject(String raw) {
+    if (raw == null || raw.isBlank()) return Json.obj();
+    try {
+      com.fasterxml.jackson.databind.JsonNode n = Json.MAPPER.readTree(raw);
+      return n instanceof com.fasterxml.jackson.databind.node.ObjectNode obj ? obj : Json.obj();
+    } catch (Exception e) {
+      return Json.obj();
+    }
   }
 
   private static String seedUser(Connection c, String username, String hash, Role role, Instant now)

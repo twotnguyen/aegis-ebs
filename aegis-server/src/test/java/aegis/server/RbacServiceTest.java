@@ -110,4 +110,37 @@ class RbacServiceTest {
     Grants g = rbac.grantsFor(op.id());
     assertFalse(rbac.canPublish(Role.SECURITY_OPERATOR, g, "BLD-A", floor1));
   }
+
+  @Test
+  void floorOnlyGrantNeverEscalatesToBuildingWideCoversBuilding() throws Exception {
+    User op = user("secops-floor-only", Role.SECURITY_OPERATOR);
+    grants.grant(op.id(), "BLD-A", floor7, "PUBLISH");
+    Grants g = rbac.grantsFor(op.id());
+    assertFalse(g.coversBuilding("BLD-A"),
+        "floor-only grant must NEVER be placed in Grants.buildings");
+    assertFalse(rbac.canPublish(Role.SECURITY_OPERATOR, g, "BLD-A", null),
+        "floor-only grant must NEVER escalate to building-wide PUBLISH");
+    assertFalse(rbac.canPublish(Role.SECURITY_OPERATOR, g, "BLD-A", floor1));
+
+    User fm = user("fm-floor7", Role.FLOOR_MANAGER);
+    grants.grant(fm.id(), "BLD-A", floor7, "PUBLISH");
+    Grants fg = rbac.grantsFor(fm.id());
+    assertFalse(fg.coversBuilding("BLD-A"),
+        "FLOOR_MANAGER floor grant must NOT populate Grants.buildings");
+    assertTrue(RbacService.hasAnyGrantInBuilding(fg, "BLD-A"),
+        "FLOOR_MANAGER with floor grant must have read/event visibility in BLD-A");
+    assertTrue(rbac.hasAnyGrantInBuilding(fm.id(), "BLD-A"));
+    assertFalse(RbacService.hasAnyGrantInBuilding(fg, "BLD-B"));
+    assertTrue(rbac.canPublish(Role.FLOOR_MANAGER, fg, "BLD-A", floor7));
+    assertFalse(rbac.canPublish(Role.FLOOR_MANAGER, fg, "BLD-A", floor1));
+    assertFalse(rbac.canPublish(Role.FLOOR_MANAGER, fg, "BLD-A", null));
+
+    // Building-wide grant populates BOTH coversBuilding and hasAnyGrantInBuilding
+    User wide = user("secops-wide", Role.SECURITY_OPERATOR);
+    grants.grant(wide.id(), "BLD-A", null, "PUBLISH");
+    Grants wg = rbac.grantsFor(wide.id());
+    assertTrue(wg.coversBuilding("BLD-A"));
+    assertTrue(RbacService.hasAnyGrantInBuilding(wg, "BLD-A"));
+    assertFalse(RbacService.hasAnyGrantInBuilding(wg, "BLD-B"));
+  }
 }

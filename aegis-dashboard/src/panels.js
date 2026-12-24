@@ -9,7 +9,7 @@
 
 import { KIND_CATEGORY, summarizeEvent } from './events.js';
 import { downloadFile, exportMetricsCSV, exportMetricsJSON, sparklineSVG, toCSV } from './reports.js';
-import { t, subscribe } from './i18n.js';
+import { t, getLang, subscribe } from './i18n.js';
 import {
   createAdminSessionClient,
   classifyBridgeError,
@@ -21,6 +21,9 @@ import {
   resetAdminStateForAccountChange,
   zoneLabelFor,
   parseZoneCode,
+  pickTemplateTexts,
+  buildSosEscalation,
+  formatRoomColumn,
 } from './logic.js';
 
 const $ = (id) => document.getElementById(id);
@@ -585,6 +588,7 @@ export function createPanels(deps) {
     templatesLoaded: false, templatesInFlight: null,
     statusKey: 'operator.idle', statusKind: '',
     rcAlertId: null, rcAlertState: null, rcIsAllClear: false, rcLastStatus: null,
+    lastAutoTitle: null, lastAutoInstruction: null,
   };
   let rcTimer = null;
   let rcInFlight = false;
@@ -723,6 +727,44 @@ export function createPanels(deps) {
     }
   }
 
+  function opRenderTemplateOptions() {
+    const sel = $('op-template');
+    if (!sel) return;
+    const prev = sel.value;
+    const lang = getLang();
+    const first = document.createElement('option');
+    first.value = '';
+    first.setAttribute('data-i18n', 'operator.templateNone');
+    first.textContent = t('operator.templateNone');
+    sel.replaceChildren(first, ...opState.templates.map((tpl) => {
+      const opt = document.createElement('option');
+      opt.value = tpl.code;
+      const { title } = pickTemplateTexts(tpl, lang);
+      opt.textContent = `[${tpl.priority}] ${tpl.code} — ${title}`;
+      return opt;
+    }));
+    if (prev && [...sel.options].some((o) => o.value === prev)) sel.value = prev;
+  }
+
+  function opSyncLocalizedDefaults() {
+    const titleEl = $('op-title');
+    const instrEl = $('op-instruction');
+    if (!titleEl || !instrEl) return;
+    const selCode = $('op-template')?.value ?? '';
+    const tpl = selCode ? opState.templates.find((x) => x.code === selCode) : null;
+    const nextTexts = tpl
+      ? pickTemplateTexts(tpl, getLang())
+      : { title: t('operator.defaultTitle'), body: t('operator.defaultInstruction') };
+    if (opState.lastAutoTitle === null || titleEl.value === opState.lastAutoTitle) {
+      titleEl.value = nextTexts.title;
+      opState.lastAutoTitle = nextTexts.title;
+    }
+    if (opState.lastAutoInstruction === null || instrEl.value === opState.lastAutoInstruction) {
+      instrEl.value = nextTexts.body;
+      opState.lastAutoInstruction = nextTexts.body;
+    }
+  }
+
   async function opLoadTemplates() {
     if (opState.templatesLoaded) return;
     if (opState.templatesInFlight) return opState.templatesInFlight;
@@ -733,18 +775,7 @@ export function createPanels(deps) {
         opState.zones = Array.isArray(data?.zones) ? data.zones : [];
         opState.floors = Array.isArray(data?.floors) ? data.floors : [];
         opState.templatesLoaded = true;
-        const sel = $('op-template');
-        if (sel) {
-          const first = document.createElement('option');
-          first.value = '';
-          first.textContent = t('operator.templateNone');
-          sel.replaceChildren(first, ...opState.templates.map((tpl) => {
-            const opt = document.createElement('option');
-            opt.value = tpl.code;
-            opt.textContent = `[${tpl.priority}] ${tpl.code} — ${tpl.titleVi || tpl.titleEn}`;
-            return opt;
-          }));
-        }
+        opRenderTemplateOptions();
         opUpdateZoneOptionLabels();
         adminRenderFloorOptions();
       } catch { /* bridge offline or legacy bridge */ } finally {
@@ -776,10 +807,13 @@ export function createPanels(deps) {
     const code = $('op-template').value;
     const tpl = opState.templates.find((x) => x.code === code);
     if (!tpl) return;
+    const { title, body } = pickTemplateTexts(tpl, getLang());
     $('op-priority').value = tpl.priority;
     $('op-category').value = tpl.category;
-    $('op-title').value = tpl.titleVi || tpl.titleEn;
-    $('op-instruction').value = tpl.bodyVi || tpl.bodyEn;
+    $('op-title').value = title;
+    $('op-instruction').value = body;
+    opState.lastAutoTitle = title;
+    opState.lastAutoInstruction = body;
   });
 
   function stopRollCallPolling() {
@@ -848,14 +882,19 @@ export function createPanels(deps) {
     if (cls.shouldStopPolling) stopRollCallPolling();
 
     if (titleEl) {
-      titleEl.textContent = cls.isCancelled
-        ? t('operator.rollcallTitleCancelled')
-        : cls.isExpired
-          ? t('operator.rollcallTitleExpired')
-          : t('operator.rollcallTitle');
+      titleEl.textContent = cls.isAllClear
+        ? t('operator.rollcallTitleAllClear')
+        : cls.isCancelled
+          ? t('operator.rollcallTitleCancelled')
+          : cls.isExpired
+            ? t('operator.rollcallTitleExpired')
+            : t('operator.rollcallTitle');
     }
     if (sum) {
-      if (cls.isCancelled) {
+      if (cls.isAllClear) {
+        const idPart = st.alertId ? ` · ${st.alertId}` : '';
+        sum.textContent = t('operator.rc.summaryAllClear', { idPart });
+      } else if (cls.isCancelled) {
         sum.textContent = t('operator.rc.summaryCancelled', {
           targeted: st.targeted ?? 0,
           acked: st.userAcked ?? 0,
@@ -870,6 +909,17 @@ export function createPanels(deps) {
       }
     }
 
+    if (cls.isAllClear) {
+      const tr = document.createElement('tr');
+      const td = document.createElement('td');
+      td.colSpan = 5;
+      td.className = 'hint';
+      td.textContent = t('operator.rc.allClearNote');
+      tr.append(td);
+      tbody.replaceChildren(tr);
+      return;
+    }
+
     if (cls.isCancelled) {
       const rows = [];
       const noteTr = document.createElement('tr');
@@ -882,11 +932,9 @@ export function createPanels(deps) {
       for (const d of cls.cancelledDevices) {
         const tr = document.createElement('tr');
         tr.className = 'rc-cancelled-row';
-        const roomLabel = d.zoneLabel || zoneLabelFor(d.zoneCode);
-        const room = roomLabel ? `${d.zoneCode} · ${roomLabel}` : (d.zoneCode ?? '–');
         for (const val of [
           d.deviceCode ?? '–',
-          `F${d.floorNumber ?? '?'} · ${room}`,
+          formatRoomColumn(d),
           'CANCELLED',
           d.received ? t('admin.yes') : t('admin.no'),
           String(d.attempts ?? 0),
@@ -915,11 +963,9 @@ export function createPanels(deps) {
     tbody.replaceChildren(...list.map((d) => {
       const tr = document.createElement('tr');
       if (d.state === 'FAILED') tr.className = 'admin-audit-bad';
-      const roomLabel = d.zoneLabel || zoneLabelFor(d.zoneCode);
-      const room = roomLabel ? `${d.zoneCode} · ${roomLabel}` : (d.zoneCode ?? '–');
       for (const val of [
         d.deviceCode ?? '–',
-        `F${d.floorNumber ?? '?'} · ${room}`,
+        formatRoomColumn(d),
         d.state ?? '–',
         d.received ? t('admin.yes') : t('admin.no'),
         String(d.attempts ?? 0),
@@ -1013,11 +1059,25 @@ export function createPanels(deps) {
     const res = await opFetch('/api/publish', body);
     opRemember(res, body);
     const id = res?.alertId ?? opState.lastAlertId;
-    opState.rcAlertId = id;
-    opState.rcAlertState = 'ACTIVE';
-    opState.rcIsAllClear = body.category === 'ALL_CLEAR';
-    syncRollCallPolling();
-    await opRefreshRollCall(id);
+    if (body.category === 'ALL_CLEAR') {
+      opState.rcAlertId = null;
+      opState.rcAlertState = 'ALL_CLEAR';
+      opState.rcIsAllClear = true;
+      stopRollCallPolling();
+      renderRollCall({
+        ok: true,
+        state: 'ALL_CLEAR',
+        allClear: true,
+        alertId: id ?? '',
+        deliveryCount: opDeliveryCount(res),
+      });
+    } else {
+      opState.rcAlertId = id;
+      opState.rcAlertState = 'ACTIVE';
+      opState.rcIsAllClear = false;
+      syncRollCallPolling();
+      await opRefreshRollCall(id);
+    }
   }));
 
   $('op-update')?.addEventListener('click', () => opWithBusy(t('operator.update'), async () => {
@@ -1027,6 +1087,7 @@ export function createPanels(deps) {
     const res = await opFetch('/api/update', body);
     opRemember(res, body);
     opState.rcAlertId = alertId;
+    opState.rcAlertState = 'ACTIVE';
     opState.rcIsAllClear = false;
     syncRollCallPolling();
     await opRefreshRollCall(alertId);
@@ -1042,17 +1103,19 @@ export function createPanels(deps) {
       // the cancelled alert's exact scope instead of risking a mismatched dropdown value.
       ...(alertId ? {} : { floor: $('op-floor').value, zone: $('op-zone').value }),
     };
-    opState.rcIsAllClear = true;
-    stopRollCallPolling();
     const res = await opFetch('/api/all-clear', body);
     opRemember(res, body);
-    if (res?.allClearAlertId) {
-      opState.rcAlertId = res.allClearAlertId;
-      await opRefreshRollCall(res.allClearAlertId);
-    } else if (alertId) {
-      await opRefreshRollCall(alertId);
-    }
+    opState.rcAlertId = null;
+    opState.rcAlertState = 'ALL_CLEAR';
+    opState.rcIsAllClear = true;
     stopRollCallPolling();
+    renderRollCall({
+      ok: true,
+      state: 'ALL_CLEAR',
+      allClear: true,
+      alertId: res?.allClearAlertId ?? alertId ?? '',
+      deliveryCount: opDeliveryCount(res),
+    });
   }));
 
   $('op-rollcall-btn')?.addEventListener('click', () => opWithBusy(t('operator.rollcallBtn'), async () => {
@@ -1076,8 +1139,8 @@ export function createPanels(deps) {
     const body = opPublishBody({
       floor: '1', zone: 'A', silent: true,
       category: 'FIRE_DRILL', priority: 'CRITICAL',
-      title: 'RETRY DEMO — F01-A silent',
-      instruction: '1 device does not auto-ACK; expect retry 3s/6s/12s then FAILED.',
+      title: t('operator.retryDemoTitle'),
+      instruction: t('operator.retryDemoInstruction'),
     });
     opLogLine(t('operator.logRetryHint'), 'warn');
     const res = await opFetch('/api/publish', body);
@@ -1126,11 +1189,12 @@ export function createPanels(deps) {
     opUpdateZoneOptionLabels();
     $('op-priority').value = 'CRITICAL';
     $('op-category').value = 'FIRE';
-    const room = report?.zoneLabel ? `${zc} (${report.zoneLabel})` : zc;
-    $('op-title').value = `KHẨN CẤP TỪ SOS — ${room}`;
-    $('op-instruction').value = (report?.note ? `Báo cáo SOS (${report.deviceCode}): ${report.note}. ` : `Tín hiệu SOS từ ${report?.deviceCode}. `)
-      + 'Lập tức kiểm tra và sơ tán theo cầu thang bộ gần nhất! (MÔ PHỎNG)';
-    opLogLine(`SOS Escalate nạp sẵn: ${report?.deviceCode} (${room}) — bấm Publish để phát ngay.`, 'warn');
+    const esc = buildSosEscalation(report, t);
+    $('op-title').value = esc.title;
+    $('op-instruction').value = esc.instruction;
+    opState.lastAutoTitle = '';
+    opState.lastAutoInstruction = '';
+    opLogLine(esc.log, 'warn');
   }
 
   // --- admin bridge (overview / RBAC grants / audit) -----------------------------
@@ -1299,12 +1363,11 @@ export function createPanels(deps) {
       ...rows.map((d) => {
         const tr = document.createElement('tr');
         const enabled = d.enabled === true || d.enabled === 1;
-        const room = d.zoneLabel ? `${d.zoneCode} · ${d.zoneLabel}` : (d.zoneCode ?? '–');
         for (const value of [
           adminText(d.deviceCode),
-          `F${d.floorNumber ?? '?'} · ${room}`,
+          formatRoomColumn(d),
           adminBool(d.enabled),
-          d.online ? 'ONLINE' : 'offline',
+          t(d.online ? 'sev.online' : 'sev.offline'),
         ]) {
           const td = document.createElement('td');
           td.textContent = value;
@@ -1752,9 +1815,14 @@ export function createPanels(deps) {
   // --- init ------------------------------------------------------------------------
 
   opSetStatus('operator.idle');
+  opRenderTemplateOptions();
+  opSyncLocalizedDefaults();
   adminRenderFloorOptions();
   subscribe(() => {
     if (opState.statusKey) opSetStatus(opState.statusKey, opState.statusKind ?? '');
+    opRenderTemplateOptions();
+    opSyncLocalizedDefaults();
+    opUpdateZoneOptionLabels();
     if (adminState.status.key) {
       adminSetStatus(adminState.status.key, adminState.status.kind, adminState.status.vars);
     }

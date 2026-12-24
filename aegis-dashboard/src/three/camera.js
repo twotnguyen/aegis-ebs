@@ -351,6 +351,7 @@ export function build(ctx = {}) {
         baseVisible: obj.visible,
         basePos: obj.position.clone(),
         baseMaterials: obj.material !== undefined ? obj.material : null,
+        ghostMaterial: null,
         baseInstance: null, instanceFloors: null,
         kind: 'other', floor: -1, multi: false, mover: false, instMover: false,
         ghosted: false,
@@ -464,6 +465,7 @@ export function build(ctx = {}) {
       seen.add(obj.uuid);
       const tag = readTag(obj);
       const r = recordFor(obj);
+      if (!r.ghosted && obj.material !== undefined) r.baseMaterials = obj.material;
       const kind = tag.kind || inhKind || kindFromMaterial(r.baseMaterials) || 'other';
       const explicitFloor = tag.floor != null ? tag.floor : inhFloor;
       const renderable = obj.isMesh || obj.isInstancedMesh || obj.isPoints || obj.isLine || obj.isSprite;
@@ -500,7 +502,7 @@ export function build(ctx = {}) {
     // drop records for objects that left the scene
     for (const [uuid, r] of records) {
       if (!seen.has(uuid)) {
-        if (r.ghosted && r.obj) r.obj.material = r.baseMaterials;
+        if (r.ghosted && r.obj) restoreMaterial(r);
         records.delete(uuid);
       }
     }
@@ -567,26 +569,50 @@ export function build(ctx = {}) {
       if (g.transmission != null) g.transmission = Math.min(g.transmission, 0.1);
       g.needsUpdate = true;
       ghostCache.set(key, g);
+    } else {
+      if (g.color && material.color) g.color.copy(material.color);
+      if (g.emissive && material.emissive) g.emissive.copy(material.emissive);
     }
     return g;
+  }
+
+  function restoreMaterial(r) {
+    const obj = r.obj;
+    if (!obj || !r.ghosted) return;
+    // Only restore r.baseMaterials when obj.material is still the ghost we installed;
+    // if another module (e.g. statusViz.rescan) replaced it while ghosted, preserve it.
+    const stillOurGhost = Array.isArray(r.ghostMaterial)
+      ? Array.isArray(obj.material) && obj.material.length === r.ghostMaterial.length
+        && obj.material.every((mm, idx) => mm === r.ghostMaterial[idx])
+      : obj.material === r.ghostMaterial;
+    if (stillOurGhost) obj.material = r.baseMaterials;
+    else r.baseMaterials = obj.material;
+    r.ghostMaterial = null;
+    r.ghosted = false;
   }
 
   function applyIsolation() {
     for (const r of order) {
       const obj = r.obj;
-      if (!r.baseMaterials || r.instMover) continue;   // instanced: masked per instance instead
+      if (r.instMover) continue;   // instanced: masked per instance instead
+      const liveMat = r.ghosted ? r.baseMaterials : obj.material;
+      if (!liveMat) continue;
       const ghost = state.isolated != null && r.floor !== state.isolated;
       if (ghost) {
         if (!r.ghosted) {
+          // Capture the live material (e.g. cloned by statusViz.rescan()) right before ghosting
+          // so showAll()/isolateFloor(null) restores the current statusViz material, never a stale one.
+          r.baseMaterials = obj.material;
           const op = r.kind === 'environment' ? GHOST_ENV_OPACITY : GHOST_OPACITY;
-          obj.material = Array.isArray(r.baseMaterials)
+          const gm = Array.isArray(r.baseMaterials)
             ? r.baseMaterials.map((mm) => (mm ? ghostFor(mm, op) : mm))
             : ghostFor(r.baseMaterials, op);
+          r.ghostMaterial = gm;
+          obj.material = gm;
           r.ghosted = true;
         }
       } else if (r.ghosted) {
-        obj.material = r.baseMaterials;
-        r.ghosted = false;
+        restoreMaterial(r);
       }
     }
   }
@@ -750,7 +776,7 @@ export function build(ctx = {}) {
       const obj = r.obj;
       if (!obj) continue;
       if (obj.visible !== r.baseVisible) obj.visible = r.baseVisible;
-      if (r.ghosted) { obj.material = r.baseMaterials; r.ghosted = false; }
+      if (r.ghosted) restoreMaterial(r);
       if (r.mover) obj.position.copy(r.basePos);
       if (r.instMover && r.baseInstance && obj.instanceMatrix) {
         obj.instanceMatrix.array.set(r.baseInstance);

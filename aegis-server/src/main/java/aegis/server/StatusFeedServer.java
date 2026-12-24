@@ -3,19 +3,23 @@ package aegis.server;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.InetAddress;
-import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Plain-WebSocket status feed endpoint (ws://localhost:9444, status/1
@@ -36,6 +40,9 @@ public final class StatusFeedServer {
   /** Subscriber cap (S-05): bounds memory/threads of the unauthenticated read plane. */
   static final int MAX_SUBSCRIBERS = 64;
   static final int DEFAULT_HANDSHAKE_TIMEOUT_MS = 10_000;
+  /** Bounds HTTP upgrade header parsing against unbounded-header DoS (P2-D). */
+  static final int MAX_HEADER_LINES = 64;
+  static final int MAX_HEADER_BYTES = 16 * 1024;
 
   private final int port;
   private final StatusFeedService feed;
@@ -62,7 +69,13 @@ public final class StatusFeedServer {
     // no authentication on this feed: loopback only unless --lan-status
     serverSocket = new ServerSocket(port, 50, lan ? null : InetAddress.getLoopbackAddress());
     running = true;
-    executor.execute(this::acceptLoop);
+    CountDownLatch ready = new CountDownLatch(1);
+    executor.execute(() -> acceptLoop(ready));
+    try {
+      ready.await(5, TimeUnit.SECONDS);
+    } catch (InterruptedException ie) {
+      Thread.currentThread().interrupt();
+    }
     LOG.info("status feed listening on ws://localhost:{}/ (status/1)", serverSocket.getLocalPort());
   }
 
@@ -71,7 +84,8 @@ public final class StatusFeedServer {
     return s == null ? port : s.getLocalPort();
   }
 
-  private void acceptLoop() {
+  private void acceptLoop(CountDownLatch ready) {
+    ready.countDown();
     while (running) {
       try {
         Socket socket = serverSocket.accept();
@@ -92,18 +106,55 @@ public final class StatusFeedServer {
     }
   }
 
+  /**
+   * Reads the HTTP upgrade request line + headers with strict line (64) and byte (16 KiB)
+   * ceilings directly from the raw stream (never over-reads into subsequent WebSocket frames).
+   * Returns null if limits are exceeded, or an empty list on immediate EOF.
+   */
+  private static List<String> readHeaderLines(InputStream in) throws IOException {
+    ByteArrayOutputStream buf = new ByteArrayOutputStream(512);
+    int totalBytes = 0;
+    List<String> out = new ArrayList<>();
+    int b;
+    while ((b = in.read()) >= 0) {
+      totalBytes++;
+      if (totalBytes > MAX_HEADER_BYTES) {
+        return null;
+      }
+      if (b == '\n') {
+        byte[] raw = buf.toByteArray();
+        buf.reset();
+        int len = raw.length;
+        if (len > 0 && raw[len - 1] == '\r') len--;
+        if (len == 0) {
+          return out;
+        }
+        // out.get(0) is the request line; allow up to MAX_HEADER_LINES headers after it.
+        if (out.size() > MAX_HEADER_LINES) {
+          return null;
+        }
+        out.add(new String(raw, 0, len, StandardCharsets.UTF_8));
+      } else {
+        buf.write(b);
+      }
+    }
+    return out.isEmpty() ? List.of() : null;
+  }
+
   private void handle(Socket socket) {
     WsConnection conn = null;
     try {
       socket.setTcpNoDelay(true);
       socket.setSoTimeout(handshakeTimeoutMs);
-      BufferedReader reader = new BufferedReader(
-          new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
-      String requestLine = reader.readLine();
-      if (requestLine == null) { socket.close(); return; }
+      List<String> headerLines = readHeaderLines(socket.getInputStream());
+      if (headerLines == null) {
+        sendHttpErrorAndClose(socket, "HTTP/1.1 431 Request Header Fields Too Large\r\nConnection: close\r\n\r\n");
+        return;
+      }
+      if (headerLines.isEmpty()) { socket.close(); return; }
       Map<String, String> headers = new HashMap<>();
-      String line;
-      while ((line = reader.readLine()) != null && !line.isEmpty()) {
+      for (int i = 1; i < headerLines.size(); i++) {
+        String line = headerLines.get(i);
         int colon = line.indexOf(':');
         if (colon > 0) {
           headers.put(line.substring(0, colon).trim().toLowerCase(), line.substring(colon + 1).trim());
@@ -112,20 +163,12 @@ public final class StatusFeedServer {
       String key = headers.get("sec-websocket-key");
       String upgrade = headers.getOrDefault("upgrade", "");
       if (key == null || !upgrade.equalsIgnoreCase("websocket")) {
-        OutputStream out = socket.getOutputStream();
-        out.write(("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n")
-            .getBytes(StandardCharsets.UTF_8));
-        out.flush();
-        socket.close();
+        sendHttpErrorAndClose(socket, "HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
         return;
       }
       if (feed.subscriberCount() >= MAX_SUBSCRIBERS) {
         // S-05: bound the unauthenticated read plane; reject before the upgrade.
-        OutputStream out = socket.getOutputStream();
-        out.write(("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n")
-            .getBytes(StandardCharsets.UTF_8));
-        out.flush();
-        socket.close();
+        sendHttpErrorAndClose(socket, "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n");
         return;
       }
       String accept = Base64.getEncoder().encodeToString(
@@ -157,6 +200,14 @@ public final class StatusFeedServer {
         try { socket.close(); } catch (IOException ignored) { }
       }
     }
+  }
+
+  private static void sendHttpErrorAndClose(Socket socket, String response) throws IOException {
+    OutputStream out = socket.getOutputStream();
+    out.write(response.getBytes(StandardCharsets.UTF_8));
+    out.flush();
+    try { socket.shutdownOutput(); } catch (IOException ignored) { }
+    socket.close();
   }
 
   public void stop() {

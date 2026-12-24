@@ -3,13 +3,18 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import * as THREE from 'three';
 
 import { makeMockSnapshot, makeMockDelta, applyDelta, deriveSeverity } from '../src/data.js';
 import { build as buildStatusViz } from '../src/three/statusViz.js';
 import { build as buildSafety } from '../src/three/safety.js';
+import { build as buildCamera } from '../src/three/camera.js';
+import { build as buildLighting } from '../src/three/lighting.js';
 import { build as buildUi } from '../src/three/ui.js';
 import { STATUS_COLORS } from '../src/three/config.js';
+import { getLang, setLang, t } from '../src/i18n.js';
 import {
   makeEvent,
   createEventStore,
@@ -36,6 +41,9 @@ import {
   ROLLCALL_POLL_MS,
   isRollCallTerminalError,
   resetAdminStateForAccountChange,
+  pickTemplateTexts,
+  buildSosEscalation,
+  formatRoomColumn,
 } from '../src/logic.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -847,4 +855,455 @@ test('account change wipes every cached admin view including devices/overview/fl
   assert.deepEqual(st.grants, []);
   assert.deepEqual(st.devices, []);
   assert.deepEqual(st.audit, []);
+});
+
+// --- Tier-1 polish TDD tests --------------------------------------------------
+
+/** Minimal headless DOM shim so src/three/ui.js can be exercised in node --test. */
+function withMockDom(fn) {
+  const prev = {
+    document: globalThis.document,
+    window: globalThis.window,
+    MutationObserver: globalThis.MutationObserver,
+    ResizeObserver: globalThis.ResizeObserver,
+    CustomEvent: globalThis.CustomEvent,
+  };
+  const byId = new Map();
+  class MockNode {
+    constructor(tag) {
+      this.tagName = String(tag).toUpperCase();
+      this.children = [];
+      this.parentNode = null;
+      this.attributes = new Map();
+      this.dataset = {};
+      this.style = { setProperty: () => {} };
+      this.hidden = false;
+      this.title = '';
+      this.type = '';
+      this.className = '';
+      this.offsetWidth = 120;
+      this.offsetHeight = 60;
+      this._id = '';
+      this._text = '';
+      this._listeners = new Map();
+    }
+    get id() { return this._id; }
+    set id(v) {
+      if (this._id) byId.delete(this._id);
+      this._id = String(v);
+      if (this._id) byId.set(this._id, this);
+    }
+    get textContent() {
+      if (this.children.length === 0) return this._text;
+      return this.children.map((c) => c.textContent).join('');
+    }
+    set textContent(v) {
+      this._text = String(v ?? '');
+      this.children = [];
+    }
+    set innerHTML(v) {
+      this.children = [];
+      const child = new MockNode('svg');
+      child._text = String(v ?? '');
+      child.parentNode = this;
+      this.children.push(child);
+    }
+    get firstChild() { return this.children[0] ?? null; }
+    appendChild(child) {
+      if (!child) return child;
+      child.parentNode = this;
+      this.children.push(child);
+      return child;
+    }
+    append(...nodes) {
+      for (const n of nodes) this.appendChild(n);
+    }
+    remove() {
+      if (this._id && byId.get(this._id) === this) byId.delete(this._id);
+      if (this.parentNode) {
+        const idx = this.parentNode.children.indexOf(this);
+        if (idx >= 0) this.parentNode.children.splice(idx, 1);
+        this.parentNode = null;
+      }
+    }
+    setAttribute(k, v) { this.attributes.set(k, String(v)); }
+    getAttribute(k) { return this.attributes.get(k) ?? null; }
+    addEventListener(ev, handler) {
+      if (!this._listeners.has(ev)) this._listeners.set(ev, []);
+      this._listeners.get(ev).push(handler);
+    }
+    removeEventListener(ev, handler) {
+      const list = this._listeners.get(ev);
+      if (!list) return;
+      const i = list.indexOf(handler);
+      if (i >= 0) list.splice(i, 1);
+    }
+    click() {
+      for (const h of this._listeners.get('click') ?? []) h({ target: this, stopPropagation() {} });
+    }
+    getBoundingClientRect() { return { left: 0, top: 0, width: 120, height: 40 }; }
+    queryAll(pred, out = []) {
+      if (pred(this)) out.push(this);
+      for (const c of this.children) if (c instanceof MockNode) c.queryAll(pred, out);
+      return out;
+    }
+  }
+  const head = new MockNode('head');
+  const body = new MockNode('body');
+  body.dataset.tab = 'twin';
+  const documentElement = new MockNode('html');
+  documentElement.append(head, body);
+  const winListeners = new Map();
+  globalThis.document = {
+    head,
+    body,
+    documentElement,
+    createElement: (tag) => new MockNode(tag),
+    createTextNode: (txt) => {
+      const n = new MockNode('#text');
+      n._text = String(txt ?? '');
+      return n;
+    },
+    getElementById: (id) => byId.get(id) ?? null,
+  };
+  globalThis.window = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    addEventListener: (ev, h) => {
+      if (!winListeners.has(ev)) winListeners.set(ev, []);
+      winListeners.get(ev).push(h);
+    },
+    removeEventListener: (ev, h) => {
+      const list = winListeners.get(ev);
+      if (!list) return;
+      const i = list.indexOf(h);
+      if (i >= 0) list.splice(i, 1);
+    },
+    dispatchEvent: () => true,
+  };
+  globalThis.MutationObserver = class { observe() {} disconnect() {} };
+  globalThis.ResizeObserver = undefined;
+  globalThis.CustomEvent = class { constructor(type, init = {}) { this.type = type; this.detail = init.detail; } };
+  try {
+    return fn({ body, getById: (id) => byId.get(id) ?? null });
+  } finally {
+    globalThis.document = prev.document;
+    globalThis.window = prev.window;
+    globalThis.MutationObserver = prev.MutationObserver;
+    globalThis.ResizeObserver = prev.ResizeObserver;
+    globalThis.CustomEvent = prev.CustomEvent;
+  }
+}
+
+test('T1-1: 3D HUD aria-pressed toggles Cutaway, Explode, Night independently and Overview resets all', () => {
+  const prevLang = getLang();
+  try {
+    withMockDom(({ getById }) => {
+      const root = new THREE.Group();
+      const lighting = buildLighting({ THREE, root });
+      const cam = buildCamera({ THREE, root });
+      const ui = buildUi({
+        THREE,
+        root,
+        helpers: {
+          onViewChange: (view) => {
+            if (view === 'night') lighting.setMode('night');
+            else if (view === 'day' || view === 'overview') lighting.setMode('day');
+          },
+        },
+      });
+      ui.bindCamera(cam);
+
+      const hud = getById('at3-hud');
+      const viewBtn = (id) => hud.queryAll((n) => n.className === 'at3-view-btn' && n.dataset.view === id)[0];
+      const floorBtn = (k) => hud.queryAll((n) => n.className === 'at3-floor-btn' && n.dataset.floor === String(k))[0];
+      const pressed = (id) => viewBtn(id).getAttribute('aria-pressed');
+
+      assert.equal(pressed('overview'), 'true');
+      assert.equal(pressed('cutaway'), 'false');
+      assert.equal(pressed('explode'), 'false');
+      assert.equal(pressed('night'), 'false');
+
+      // Toggle Cutaway ON -> OFF
+      viewBtn('cutaway').click();
+      assert.equal(cam.getState().cutaway, true);
+      assert.equal(pressed('cutaway'), 'true');
+      assert.equal(pressed('overview'), 'false');
+
+      viewBtn('cutaway').click();
+      assert.equal(cam.getState().cutaway, false);
+      assert.equal(pressed('cutaway'), 'false');
+      assert.equal(pressed('overview'), 'true');
+
+      // Combine Cutaway + Explode simultaneously
+      viewBtn('cutaway').click();
+      viewBtn('explode').click();
+      assert.equal(cam.getState().cutaway, true);
+      assert.equal(cam.getState().explode, true);
+      assert.equal(pressed('cutaway'), 'true');
+      assert.equal(pressed('explode'), 'true');
+      assert.equal(pressed('overview'), 'false');
+
+      // Toggle Night ON -> OFF -> ON (must toggle lighting day <-> night too)
+      viewBtn('night').click();
+      assert.equal(pressed('night'), 'true');
+      assert.equal(lighting.getMode(), 'night');
+      assert.equal(pressed('cutaway'), 'true');
+      assert.equal(pressed('explode'), 'true');
+
+      viewBtn('night').click();
+      assert.equal(pressed('night'), 'false');
+      assert.equal(lighting.getMode(), 'day');
+
+      viewBtn('night').click();
+      floorBtn(4).click();
+      assert.equal(floorBtn(4).getAttribute('aria-pressed'), 'true');
+
+      // Click Overview: resets cutaway=false, explode=false, lighting='day', and syncs all HUD aria-pressed
+      viewBtn('overview').click();
+      assert.equal(cam.getState().cutaway, false);
+      assert.equal(cam.getState().explode, false);
+      assert.equal(lighting.getMode(), 'day');
+      assert.equal(pressed('overview'), 'true');
+      assert.equal(pressed('cutaway'), 'false');
+      assert.equal(pressed('explode'), 'false');
+      assert.equal(pressed('night'), 'false');
+      assert.equal(floorBtn('all').getAttribute('aria-pressed'), 'true');
+      assert.equal(floorBtn(4).getAttribute('aria-pressed'), 'false');
+
+      ui.dispose();
+      cam.dispose();
+      lighting.dispose();
+    });
+  } finally {
+    setLang(prevLang);
+  }
+});
+
+test('T1-2: camera isolateFloor(5) -> showAll() preserves statusViz CRITICAL red color on floor 5', () => {
+  const root = new THREE.Group();
+  const sharedFloorMat = new THREE.MeshStandardMaterial({ color: 0xdddddd });
+  const floor5Mesh = new THREE.Mesh(new THREE.BoxGeometry(10, 0.2, 10), sharedFloorMat);
+  floor5Mesh.userData = { floor: 4, zone: 0, zoneCode: 'F05-A' };
+  const floor6Mesh = new THREE.Mesh(new THREE.BoxGeometry(10, 0.2, 10), sharedFloorMat);
+  floor6Mesh.userData = { floor: 5, zone: 0, zoneCode: 'F06-A' };
+  root.add(floor5Mesh, floor6Mesh);
+
+  // Build in main.js order: statusViz built before camera, camera scans BEFORE first setStatus() clones material
+  const viz = buildStatusViz({ THREE, root });
+  const cam = buildCamera({ THREE, root });
+
+  const mkStatus = (activeAlerts) => ({
+    version: 1, type: 'STATUS_SNAPSHOT', buildingId: 'AEGIS-BLD-A', ts: '2026-12-24T08:00:00Z',
+    floors: [
+      {
+        floorNumber: 5,
+        zones: [{
+          zoneCode: 'F05-A', devicesTotal: 2, online: 2,
+          received: 2, acknowledged: 2, userAcknowledged: 0, failed: 0, severity: 'online',
+        }],
+      },
+      {
+        floorNumber: 6,
+        zones: [{
+          zoneCode: 'F06-A', devicesTotal: 2, online: 2,
+          received: 2, acknowledged: 2, userAcknowledged: 2, failed: 0, severity: 'online',
+        }],
+      },
+    ],
+    activeAlerts,
+    metrics: { connected: 4, p50: 10, p95: 20, p99: 30, retryCount: 0 },
+  });
+
+  // Apply CRITICAL red to floor 5 (F05-A)
+  const sCrit = mkStatus([{
+    alertId: 'AL-F05-CRIT', severity: 'critical', priority: 'CRITICAL', category: 'FIRE',
+    scopeFloorNumber: 5, scopeZoneCode: '', floorNumber: 5, zoneCode: 'F05-A',
+    targeted: 2, userAcknowledged: 0, failed: 0, unacked: 0, message: 'FIRE FLOOR 5', ts: '2026-12-24T08:00:00Z',
+  }]);
+  viz.setStatus(sCrit);
+  assert.equal(floor5Mesh.material.color.getHex(), STATUS_COLORS.critical);
+  assert.equal(floor6Mesh.material.color.getHex(), STATUS_COLORS.online);
+
+  // isolateFloor(5) ghosts floor 5 (0-based floor 4) -> showAll() MUST restore cloned CRITICAL red material
+  cam.isolateFloor(5);
+  assert.notEqual(floor5Mesh.material.opacity, 1); // ghosted while another floor is isolated
+  cam.showAll();
+  assert.equal(floor5Mesh.material.color.getHex(), STATUS_COLORS.critical, 'floor 5 must stay CRITICAL red after showAll()');
+  assert.equal(floor6Mesh.material.color.getHex(), STATUS_COLORS.online, 'floor 6 must stay online green after showAll()');
+
+  // Also verify isolating floor 4 (floor 5) -> showAll() keeps both colors intact
+  cam.isolateFloor(4);
+  cam.showAll();
+  assert.equal(floor5Mesh.material.color.getHex(), STATUS_COLORS.critical);
+  assert.equal(floor6Mesh.material.color.getHex(), STATUS_COLORS.online);
+
+  // Live statusViz link must remain active: subsequent ALL_CLEAR must still repaint floor 5 green
+  viz.setStatus(mkStatus([{
+    alertId: 'AL-CLEAR', severity: 'warning', priority: 'INFO', category: 'ALL_CLEAR',
+    scopeFloorNumber: 5, scopeZoneCode: '', floorNumber: 5, zoneCode: 'F05-A',
+    targeted: 2, userAcknowledged: 0, failed: 0, unacked: 0, message: 'ALL CLEAR', ts: '2026-12-24T08:01:00Z',
+  }]));
+  assert.equal(floor5Mesh.material.color.getHex(), STATUS_COLORS.online);
+
+  cam.dispose();
+  viz.dispose();
+  sharedFloorMat.dispose();
+});
+
+test('T1-3 & T1-4c: single 5-state legend with INFO #38bdf8 and localized 3D tooltip severity chips', () => {
+  const prevLang = getLang();
+  try {
+    // Verify index.html no longer has the duplicate static legend panel
+    const html = readFileSync(fileURLToPath(new URL('../index.html', import.meta.url)), 'utf8');
+    assert.equal(html.includes('class="legend"'), false, 'duplicate static legend in index.html must be removed');
+
+    withMockDom(({ getById }) => {
+      setLang('vi');
+      const root = new THREE.Group();
+      const ui = buildUi({ THREE, root });
+      const hud = getById('at3-hud');
+
+      // Legend must contain all 5 states including INFO (#38bdf8)
+      const items = hud.queryAll((n) => n.className === 'at3-legend-item');
+      assert.equal(items.length, 5, 'HUD legend must list all 5 states');
+      const swatches = items.map((it) => it.children[0].style.background);
+      assert.ok(swatches.includes('#38bdf8'), 'HUD legend must include INFO #38bdf8 swatch');
+
+      // INFO zone must be counted in the INFO bucket (not online)
+      const statusWithInfo = {
+        version: 1, type: 'STATUS_SNAPSHOT', buildingId: 'AEGIS-BLD-A', ts: '2026-12-24T08:00:00Z',
+        floors: [{
+          floorNumber: 5,
+          zones: [
+            { zoneCode: 'F05-A', devicesTotal: 2, online: 2, received: 2, acknowledged: 2, userAcknowledged: 0, failed: 0, severity: 'online' },
+            { zoneCode: 'F05-B', devicesTotal: 2, online: 2, received: 2, acknowledged: 2, userAcknowledged: 2, failed: 0, severity: 'online' },
+          ],
+        }],
+        activeAlerts: [{
+          alertId: 'AL-INFO', severity: 'warning', priority: 'INFO', category: 'MAINTENANCE',
+          scopeFloorNumber: 5, scopeZoneCode: 'F05-A', floorNumber: 5, zoneCode: 'F05-A',
+          targeted: 2, userAcknowledged: 0, failed: 0, unacked: 0, message: 'Scheduled check', ts: '2026-12-24T08:00:00Z',
+        }],
+        metrics: { connected: 4, p50: 10, p95: 20, p99: 30, retryCount: 0 },
+      };
+      ui.setStatus(statusWithInfo);
+      const infoItem = items.find((it) => it.children[0].style.background === '#38bdf8');
+      assert.equal(infoItem.children[2].textContent, '1', 'INFO zone count should be 1');
+
+      // Tooltip chip in VI mode must use translated Vietnamese (not raw English CRITICAL/INFO)
+      ui.showTooltip(statusWithInfo.floors[0].zones[0], 100, 100, statusWithInfo.activeAlerts);
+      const ttChip = hud.queryAll((n) => n.className === 'at3-tt-chip')[0];
+      assert.equal(ttChip.textContent, t('sev.info'));
+      assert.notEqual(ttChip.textContent, 'INFO');
+
+      // Switch to EN: legend labels and tooltip chip switch cleanly
+      setLang('en');
+      ui.showTooltip(
+        { zoneCode: 'F05-A', devicesTotal: 2, online: 2, received: 2, acknowledged: 0, userAcknowledged: 0, failed: 2, severity: 'critical' },
+        100,
+        100,
+        [],
+      );
+      assert.equal(ttChip.textContent, t('sev.critical'));
+      assert.equal(infoItem.children[1].textContent, t('legend.info'));
+
+      ui.dispose();
+    });
+  } finally {
+    setLang(prevLang);
+  }
+});
+
+test('T1-4a & T1-4b: SOP templates and SOS escalation respect VI/EN with zero language leak', () => {
+  const tpl = {
+    code: 'FIRE_EVAC',
+    priority: 'CRITICAL',
+    category: 'FIRE',
+    titleVi: 'Cháy — Sơ tán khẩn cấp',
+    titleEn: 'Fire — Emergency Evacuation',
+    bodyVi: 'Di chuyển theo cầu thang bộ.',
+    bodyEn: 'Evacuate via the stairwell.',
+  };
+  assert.deepEqual(pickTemplateTexts(tpl, 'vi'), { title: 'Cháy — Sơ tán khẩn cấp', body: 'Di chuyển theo cầu thang bộ.' });
+  assert.deepEqual(pickTemplateTexts(tpl, 'en'), { title: 'Fire — Emergency Evacuation', body: 'Evacuate via the stairwell.' });
+  // Safe fallbacks when one language is missing
+  assert.deepEqual(pickTemplateTexts({ code: 'X', titleVi: 'Chỉ có VI', bodyVi: 'Nội dung VI' }, 'en'), { title: 'Chỉ có VI', body: 'Nội dung VI' });
+  assert.deepEqual(pickTemplateTexts({ code: 'X', titleEn: 'EN only', bodyEn: 'Body EN' }, 'vi'), { title: 'EN only', body: 'Body EN' });
+
+  const prevLang = getLang();
+  const viDiacritic = /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i;
+  try {
+    const report = { deviceCode: 'DEV-F05-A-01', floorNumber: 5, zoneCode: 'F05-A', zoneLabel: 'Server Room', note: 'Smoke detected' };
+    setLang('en');
+    const enEsc = buildSosEscalation(report, t);
+    assert.equal(viDiacritic.test(enEsc.title), false, `EN SOS title leaked VI: ${enEsc.title}`);
+    assert.equal(viDiacritic.test(enEsc.instruction), false, `EN SOS instruction leaked VI: ${enEsc.instruction}`);
+    assert.equal(viDiacritic.test(enEsc.log), false, `EN SOS log leaked VI: ${enEsc.log}`);
+    assert.ok(enEsc.title.includes('F05-A'));
+    assert.ok(enEsc.instruction.includes('Smoke detected'));
+
+    const enNoNote = buildSosEscalation({ deviceCode: 'DEV-1', zoneCode: 'F01-A' }, t);
+    assert.equal(viDiacritic.test(enNoNote.instruction), false);
+    assert.ok(enNoNote.instruction.includes('DEV-1'));
+
+    setLang('vi');
+    const viEsc = buildSosEscalation(report, t);
+    assert.ok(viDiacritic.test(viEsc.title), `VI SOS title should be Vietnamese: ${viEsc.title}`);
+    assert.ok(viDiacritic.test(viEsc.instruction), `VI SOS instruction should be Vietnamese: ${viEsc.instruction}`);
+    assert.ok(viDiacritic.test(viEsc.log), `VI SOS log should be Vietnamese: ${viEsc.log}`);
+
+    // Verify panels.js re-renders #op-template options (including first option) on language switch
+    const panelsSrc = readFileSync(fileURLToPath(new URL('../src/panels.js', import.meta.url)), 'utf8');
+    assert.ok(panelsSrc.includes('function opRenderTemplateOptions()'), 'panels.js must define opRenderTemplateOptions()');
+    const subIdx = panelsSrc.lastIndexOf('subscribe(() => {');
+    const subBlock = panelsSrc.slice(subIdx);
+    assert.ok(subBlock.includes('opRenderTemplateOptions()'), 'language subscribe() must re-render #op-template options');
+    assert.ok(panelsSrc.includes("first.setAttribute('data-i18n', 'operator.templateNone')"), 'first SOP option must be localized');
+  } finally {
+    setLang(prevLang);
+  }
+});
+
+test('T1-5: ALL_CLEAR roll-call stops polling without listing unconfirmed devices, and formatRoomColumn deduplicates floor prefix', () => {
+  // ALL_CLEAR state stops polling and never lists devices as unconfirmed
+  assert.equal(shouldPollRollCall({ activeTab: 'operator', alertId: 'AL-CLR', alertState: 'ALL_CLEAR', isAllClear: false }), false);
+  const allClear = classifyRollCallStatus({
+    ok: true,
+    state: 'ALL_CLEAR',
+    allClear: true,
+    alertId: 'AL-CLR',
+    unconfirmed: [{ deviceCode: 'DEV-1', zoneCode: 'F05-A', state: 'ACK_RECEIVED' }],
+  });
+  assert.equal(allClear.isAllClear, true);
+  assert.equal(allClear.shouldStopPolling, true);
+  assert.deepEqual(allClear.unconfirmed, []);
+
+  // formatRoomColumn avoids repeating F5 · F05-A · ...
+  assert.equal(
+    formatRoomColumn({ floorNumber: 5, zoneCode: 'F05-A', zoneLabel: 'Phòng Kỹ thuật & Hành lang A' }),
+    'F05-A · Phòng Kỹ thuật & Hành lang A',
+  );
+  assert.equal(
+    formatRoomColumn({ floorNumber: 5, zoneCode: 'F05-A' }),
+    'F05-A · Phòng Kỹ thuật & Hành lang A',
+  );
+  assert.equal(formatRoomColumn({ floorNumber: 5, zoneCode: 'A' }), 'F5 · A');
+  assert.equal(formatRoomColumn({ floorNumber: 5, zoneCode: 'A', zoneLabel: 'Lobby' }), 'F5 · A · Lobby');
+  assert.equal(formatRoomColumn({ floorNumber: 5, zoneCode: '' }), 'F5');
+  assert.equal(formatRoomColumn({}), '–');
+
+  // Verify panels.js op-update sets rcAlertState = 'ACTIVE' before syncRollCallPolling and op-all-clear doesn't load allClearAlertId into roll-call
+  const panelsSrc = readFileSync(fileURLToPath(new URL('../src/panels.js', import.meta.url)), 'utf8');
+  const updateBlock = panelsSrc.slice(panelsSrc.indexOf("$('op-update')"), panelsSrc.indexOf("$('op-all-clear')"));
+  assert.ok(
+    /rcAlertState\s*=\s*'ACTIVE'[\s\S]*syncRollCallPolling\(\)/.test(updateBlock),
+    'op-update must set opState.rcAlertState = ACTIVE before syncRollCallPolling()',
+  );
+  const allClearBlock = panelsSrc.slice(panelsSrc.indexOf("$('op-all-clear')"), panelsSrc.indexOf("$('op-rollcall-btn')"));
+  assert.equal(
+    allClearBlock.includes('opRefreshRollCall(res.allClearAlertId)'),
+    false,
+    'op-all-clear must not load the new ALL_CLEAR alert into unconfirmed roll-call',
+  );
 });

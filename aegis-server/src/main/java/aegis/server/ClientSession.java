@@ -40,6 +40,7 @@ public final class ClientSession {
   private final AtomicBoolean closed = new AtomicBoolean(false);
   private final Consumer<ClientSession> onClose;
   private final Consumer<ClientSession> onSlowClient;
+  private final MetricsRegistry metrics;
 
   private volatile Kind kind = Kind.UNAUTHENTICATED;
   private volatile String userId;
@@ -57,6 +58,14 @@ public final class ClientSession {
                        Clock clock, Executor writerExecutor,
                        Consumer<ClientSession> onClose, Consumer<ClientSession> onSlowClient)
       throws IOException {
+    this(sessionId, socket, codec, queueCapacity, clock, writerExecutor, onClose, onSlowClient, null);
+  }
+
+  public ClientSession(String sessionId, Socket socket, FrameCodec codec, int queueCapacity,
+                       Clock clock, Executor writerExecutor,
+                       Consumer<ClientSession> onClose, Consumer<ClientSession> onSlowClient,
+                       MetricsRegistry metrics)
+      throws IOException {
     this.sessionId = sessionId;
     this.socket = socket;
     this.in = socket.getInputStream();
@@ -66,6 +75,7 @@ public final class ClientSession {
     this.clock = clock;
     this.onClose = onClose;
     this.onSlowClient = onSlowClient;
+    this.metrics = metrics;
     this.createdAt = clock.instant();
     this.lastHeartbeatAt = createdAt;
     writerExecutor.execute(this::writerLoop);
@@ -75,7 +85,9 @@ public final class ClientSession {
   public BoundedWriterQueue.OfferResult send(Priority priority, Envelope envelope) {
     if (closed.get()) return BoundedWriterQueue.OfferResult.REJECTED_SLOW;
     BoundedWriterQueue.OfferResult result = queue.offer(priority, envelope);
-    if (result == BoundedWriterQueue.OfferResult.REJECTED_SLOW) {
+    if (result == BoundedWriterQueue.OfferResult.EVICTED_LOWER) {
+      if (metrics != null) metrics.incSlowClientDrops();
+    } else if (result == BoundedWriterQueue.OfferResult.REJECTED_SLOW) {
       onSlowClient.accept(this);
     }
     return result;

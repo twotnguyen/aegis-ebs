@@ -122,12 +122,12 @@ public final class IncidentService {
     if (role == Role.SYSTEM_ADMIN) return true;
     if (rbac != null && s.userId() != null) {
       try {
-        return rbac.grantsFor(s.userId()).coversBuilding(buildingId);
+        return rbac.hasAnyGrantInBuilding(s.userId(), buildingId);
       } catch (SQLException e) {
         LOG.warn("incident event grant check failed user={}", s.userId(), e);
         return false; // fail closed
       }
     }
-    return s.grants() != null && s.grants().coversBuilding(buildingId);
+    return RbacService.hasAnyGrantInBuilding(s.grants(), buildingId);
   }
 }

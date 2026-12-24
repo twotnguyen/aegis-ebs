@@ -34,7 +34,7 @@ final class TestWsClient implements AutoCloseable {
   private final Thread reader;
 
   TestWsClient(int port) throws Exception {
-    socket = new Socket("localhost", port);
+    socket = new Socket(java.net.InetAddress.getLoopbackAddress(), port);
     socket.setTcpNoDelay(true);
     in = new DataInputStream(socket.getInputStream());
     out = socket.getOutputStream();

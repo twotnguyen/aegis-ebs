@@ -149,11 +149,11 @@ function initTwin() {
   const moduleErrors = [];   // [{ module, message }] — reported, never fatal
 
   const helpers = {
-    // ui.js view toggles: 'night' is owned by lighting.js, 'overview' returns
+    // ui.js view toggles: 'night'/'day' is owned by lighting.js, 'overview' returns
     // to day; cutaway/explode are camera modes and leave the lighting alone.
     onViewChange: (view) => {
       if (view === 'night') api.lighting?.setMode?.('night');
-      else if (view === 'overview') api.lighting?.setMode?.('day');
+      else if (view === 'day' || view === 'overview') api.lighting?.setMode?.('day');
     },
     onTargetZone: (detail) => {
       if (detail?.zoneCode) highlight(detail.zoneCode);
@@ -395,10 +395,12 @@ function initTwin() {
     // Legacy fallback tooltip (ui.js unavailable).
     const vis = resolveZoneVisualState(zone, paintedState?.activeAlerts);
     const room = zoneLabelFor(zone.zoneCode, zone.zoneLabel);
+    const sevKey = vis.severity ?? 'offline';
+    const sevText = vis.allClear ? t('sev.allClear') : t(`sev.${sevKey}`);
     tooltipEl.innerHTML = '';
     const title = document.createElement('div');
     title.className = 'tt-title';
-    title.textContent = `${zone.zoneCode}${room ? ` · ${room}` : ''} · ${String(vis.severity ?? 'offline').toUpperCase()}`;
+    title.textContent = `${zone.zoneCode}${room ? ` · ${room}` : ''} · ${sevText}`;
     const body = document.createElement('div');
     body.textContent = t('tooltip.body', {
       devices: zone.online,

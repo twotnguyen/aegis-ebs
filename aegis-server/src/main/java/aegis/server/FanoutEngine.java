@@ -59,7 +59,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class FanoutEngine implements DeliveryEnqueuer {
   private static final Logger LOG = LoggerFactory.getLogger(FanoutEngine.class);
 
-  private record Tracked(String deliveryId, Alert alert, AlertRevision revision, boolean fresh) {}
+  private record Tracked(String deliveryId, String deviceId, Alert alert,
+                         AlertRevision revision, boolean fresh) {}
 
   private record Dispatch(String deliveryId) {}
 
@@ -76,6 +77,8 @@ public final class FanoutEngine implements DeliveryEnqueuer {
   private final PriorityScheduler<Dispatch> scheduler = new PriorityScheduler<>();
   private final Semaphore signal = new Semaphore(0);
   private final Map<String, Tracked> tracked = new ConcurrentHashMap<>();
+  /** Per-device index parallel to {@link #tracked} so resumeDevice(deviceId) is O(k) (P2-E). */
+  private final Map<String, Set<String>> trackedByDevice = new ConcurrentHashMap<>();
   private final Map<String, Integer> generations = new ConcurrentHashMap<>();
   private final DedupIndex dedup = new DedupIndex();
   private final AckLedger ledger = new AckLedger();
@@ -152,13 +155,29 @@ public final class FanoutEngine implements DeliveryEnqueuer {
         cache.revisions().put(revKey, rev);
       }
       if (rev.isEmpty()) return;
-      Tracked t = new Tracked(d.id(), alert, rev.get(), fresh);
+      Tracked t = new Tracked(d.id(), d.deviceId(), alert, rev.get(), fresh);
       if (tracked.putIfAbsent(d.id(), t) != null) {
         return; // already owned (idempotent enqueue)
       }
-      generations.putIfAbsent(d.id(), 0);
-      if (cache.ledgers().add(revKey)) openLedger(alert.id(), d.revision());
-      enqueueWhenDue(t, d, true);
+      try {
+        // Atomic check inside CHM bin-lock: if a concurrent untrack() already removed `t`
+        // between putIfAbsent and here, do NOT insert an orphan deliveryId into trackedByDevice.
+        trackedByDevice.compute(d.deviceId(), (dev, ids) -> {
+          if (tracked.get(d.id()) != t) return ids;
+          Set<String> set = ids != null ? ids : ConcurrentHashMap.newKeySet();
+          set.add(d.id());
+          return set;
+        });
+        if (tracked.get(d.id()) != t) {
+          return;
+        }
+        generations.putIfAbsent(d.id(), 0);
+        if (cache.ledgers().add(revKey)) openLedger(alert.id(), d.revision());
+        enqueueWhenDue(t, d, true);
+      } catch (SQLException | RuntimeException e) {
+        untrack(d.id());
+        throw e;
+      }
     } catch (SQLException e) {
       LOG.warn("enqueue failed delivery={}: {}", d.id(), e.toString());
     }
@@ -178,8 +197,12 @@ public final class FanoutEngine implements DeliveryEnqueuer {
       long delay = Math.max(0, java.time.Duration.between(clock.instant(), d.nextRetryAt()).toMillis());
       if (delay > 0) {
         if (allowReschedule) {
+          int gen = generations.merge(d.id(), 1, Integer::sum);
           try {
             timers.schedule(() -> {
+              if (!running.get()) return;
+              Integer cur = generations.get(d.id());
+              if (cur == null || cur != gen) return; // superseded by resumeDevice / newer attempt
               scheduler.offer(t.alert().priority(), new Dispatch(d.id()));
               signal.release();
             }, delay, TimeUnit.MILLISECONDS);
@@ -190,6 +213,20 @@ public final class FanoutEngine implements DeliveryEnqueuer {
         return;
       }
     }
+    scheduler.offer(t.alert().priority(), new Dispatch(d.id()));
+    signal.release();
+  }
+
+  /**
+   * Immediate dispatch for a reconnecting device: supersedes any pending backoff/recovery
+   * timer while still enforcing the retry budget (P2-E).
+   */
+  private void enqueueNow(Tracked t, Delivery d) {
+    if (d.attemptCount() > retryPolicy.maxAttempts()) {
+      markFailed(t, d);
+      return;
+    }
+    generations.merge(d.id(), 1, Integer::sum);
     scheduler.offer(t.alert().priority(), new Dispatch(d.id()));
     signal.release();
   }
@@ -409,24 +446,47 @@ public final class FanoutEngine implements DeliveryEnqueuer {
   }
 
   private void untrack(String deliveryId) {
-    tracked.remove(deliveryId);
+    Tracked removed = tracked.remove(deliveryId);
     generations.remove(deliveryId);
+    if (removed != null) {
+      trackedByDevice.computeIfPresent(removed.deviceId(), (dev, ids) -> {
+        ids.remove(deliveryId);
+        return ids.isEmpty() ? null : ids;
+      });
+    }
   }
 
   // ---- reconnect resume -----------------------------------------------------
 
-  /** Device (re)connected: immediately retry everything it still owes. */
+  /** Device (re)connected: inspect ONLY this device's tracked deliveries (O(k)) and dispatch now (P2-E). */
   public void resumeDevice(String deviceId) {
-    for (Tracked t : tracked.values()) {
+    Set<String> ids = trackedByDevice.get(deviceId);
+    if (ids == null || ids.isEmpty()) return;
+    for (String deliveryId : List.copyOf(ids)) {
+      Tracked t = tracked.get(deliveryId);
+      if (t == null) {
+        trackedByDevice.computeIfPresent(deviceId, (dev, set) -> {
+          set.remove(deliveryId);
+          return set.isEmpty() ? null : set;
+        });
+        continue;
+      }
       Delivery d;
       try {
-        Optional<Delivery> opt = deliveries.findById(t.deliveryId());
-        if (opt.isEmpty()) continue;
+        Optional<Delivery> opt = deliveries.findById(deliveryId);
+        if (opt.isEmpty()) {
+          untrack(deliveryId);
+          continue;
+        }
         d = opt.get();
-      } catch (SQLException e) { continue; }
-      if (d.deviceId().equals(deviceId) && !settled(d.state())) {
-        enqueueWhenDue(t, d, false);
+      } catch (SQLException e) {
+        continue;
       }
+      if (settled(d.state())) {
+        untrack(deliveryId);
+        continue;
+      }
+      enqueueNow(t, d);
     }
   }
 
@@ -533,6 +593,7 @@ public final class FanoutEngine implements DeliveryEnqueuer {
 
   public AckLedger ledger() { return ledger; }
   public int trackedCount() { return tracked.size(); }
+  int trackedDeviceCount() { return trackedByDevice.size(); }
 
   public void shutdown() {
     running.set(false);

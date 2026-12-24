@@ -365,7 +365,7 @@ class FanoutEngineTest {
         "recovery must not exceed the retry budget (maxAttempts)");
     reborn.shutdown();
   }
-  /** Recovery must not turn a future retry deadline into an immediate resend. */
+  /** Recovery honours persisted retry deadline until the device explicitly reconnects (P2-E). */
   @Test
   void recoveredRetryWaitsForPersistedDeadline() throws Exception {
     var device = new aegis.persistence.DeviceRepo(db).findByCode("DEV-A-F02-D-01").orElseThrow();
@@ -377,15 +377,90 @@ class FanoutEngineTest {
         java.time.Instant.now().plusSeconds(5), d0.attemptCount());
     engine.shutdown();
     FanoutEngine reborn = newEngine();
+    Dev dev = connectDevice("DEV-A-F02-D-01");
     new RecoveryScanner(db).recover(reborn::recoverEnqueue);
     reborn.start(io);
-    Dev dev = connectDevice("DEV-A-F02-D-01");
-    reborn.resumeDevice(dev.deviceId());
     assertNull(readFrame(dev.peer(), 800),
         "recovery must honour next_retry_at instead of dispatching immediately");
     assertEquals(DeliveryState.RETRY_SCHEDULED,
         deliveries.findById(d0.id()).orElseThrow().state());
+    // Explicit reconnect (resumeDevice) bypasses the remaining backoff and dispatches now
+    reborn.resumeDevice(dev.deviceId());
+    Envelope resumed = readFrame(dev.peer(), 1500);
+    assertNotNull(resumed, "resumeDevice must immediately dispatch RETRY_SCHEDULED delivery");
+    assertEquals(d0.alertId(), resumed.payload().get("alertId").asText());
     reborn.shutdown();
+  }
+
+  /** P2-E: trackedByDevice cleans up after ACK/cancel and resumeDevice targets only that device. */
+  @Test
+  void trackedByDeviceIndexCleansUpOnAckAndCancel() throws Exception {
+    var repo = new aegis.persistence.DeviceRepo(db);
+    String d1Id = repo.findByCode("DEV-A-F03-A-01").orElseThrow().id();
+    String d2Id = repo.findByCode("DEV-A-F03-B-01").orElseThrow().id();
+    var res = publish("req-idx-1", List.of(d1Id, d2Id));
+    Delivery del1 = res.deliveries().stream().filter(d -> d.deviceId().equals(d1Id)).findFirst().orElseThrow();
+    Delivery del2 = res.deliveries().stream().filter(d -> d.deviceId().equals(d2Id)).findFirst().orElseThrow();
+    TestSupport.until("both offline deliveries tracked",
+        () -> stateIs(del1.id(), DeliveryState.RETRY_SCHEDULED)
+            && stateIs(del2.id(), DeliveryState.RETRY_SCHEDULED), 3000);
+    assertEquals(2, engine.trackedDeviceCount());
+
+    // Reconnect only d1 -> d1 gets push; ACK cleans d1 from trackedByDevice while d2 stays tracked
+    Dev dev1 = connectDevice("DEV-A-F03-A-01");
+    engine.resumeDevice(d1Id);
+    assertNotNull(readFrame(dev1.peer(), 2000));
+    deliveries.recordAck(d1Id, del1.alertId(), 1, del1.id(), aegis.persistence.AckKind.RECEIVED, null);
+    engine.onAck(del1.alertId(), del1.id(), 1, d1Id, aegis.persistence.AckKind.RECEIVED, java.time.Instant.now());
+    assertEquals(1, engine.trackedDeviceCount());
+
+    // Cancel clears remaining d2 from trackedByDevice
+    engine.cancelAlert(res.alert().id());
+    assertEquals(0, engine.trackedDeviceCount());
+  }
+
+  /** Must-Fix #2 (P2-E): concurrent track vs cancelAlert/onAck never leaks orphan trackedByDevice entries. */
+  @Test
+  void concurrentTrackAndCancelNeverLeaksTrackedByDevice() throws Exception {
+    engine.shutdown(); // keep dispatcher quiet so we directly stress track() vs cancelAlert()/onAck()
+    FanoutEngine idle = newEngine();
+    var repo = new aegis.persistence.DeviceRepo(db);
+    List<String> devIds = List.of(
+        repo.findByCode("DEV-A-F04-A-01").orElseThrow().id(),
+        repo.findByCode("DEV-A-F04-B-01").orElseThrow().id(),
+        repo.findByCode("DEV-A-F04-C-01").orElseThrow().id(),
+        repo.findByCode("DEV-A-F04-D-01").orElseThrow().id());
+    var pool = Executors.newFixedThreadPool(2);
+    try {
+      for (int i = 0; i < 40; i++) {
+        var pub = new TransactionalPublisher(db, Clock.systemUTC(), batch -> { })
+            .publish(new TransactionalPublisher.Request("req-race-idx-" + i, "AEGIS-BLD-A", adminId,
+                "FIRE", Priority.CRITICAL, "race " + i, "body", "{}", null, devIds));
+        var startLatch = new java.util.concurrent.CountDownLatch(1);
+        var f1 = pool.submit(() -> {
+          try { startLatch.await(); } catch (InterruptedException ignored) { }
+          idle.enqueue(pub.deliveries());
+        });
+        var f2 = pool.submit(() -> {
+          try { startLatch.await(); } catch (InterruptedException ignored) { }
+          for (int k = 0; k < 5; k++) {
+            idle.cancelAlert(pub.alert().id());
+            Thread.yield();
+          }
+        });
+        startLatch.countDown();
+        f1.get();
+        f2.get();
+        // Final cancel clears anything enrolled after the racing cancels
+        idle.cancelAlert(pub.alert().id());
+        assertEquals(0, idle.trackedCount(), "tracked must be empty after final cancel (iter " + i + ")");
+        assertEquals(0, idle.trackedDeviceCount(),
+            "trackedByDevice must never retain orphan deliveryIds after track/untrack race (iter " + i + ")");
+      }
+    } finally {
+      pool.shutdownNow();
+      idle.shutdown();
+    }
   }
 
   /** SENT with the last attempt already persisted must fail, not spend attempt 5. */

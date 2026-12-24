@@ -150,4 +150,38 @@ class SessionRegistryTest {
       other.close();
     }
   }
+
+  @Test
+  void closedSessionIsNeverReinsertedByOperatorOnlineOrDeviceOnline() throws Exception {
+    SessionRegistry registry = new SessionRegistry();
+    MutableClock clock = new MutableClock();
+    var exec = Executors.newVirtualThreadPerTaskExecutor();
+    try (TestSupport.SocketPair opPair = TestSupport.socketPair();
+         TestSupport.SocketPair devPair = TestSupport.socketPair()) {
+      ClientSession op = new ClientSession(Json.uuid(), opPair.sessionSide(), new FrameCodecImpl(),
+          256, clock, exec, registry::unregister, ClientSession::close);
+      registry.register(op);
+      op.bindOperator("user-closed", Role.SYSTEM_ADMIN, Grants.none());
+      op.close(); // simulates writerLoop IOException closing session before operatorOnline runs
+      assertEquals(0, registry.size());
+
+      registry.operatorOnline(op);
+      assertEquals(0, registry.size(), "closed operator session must never be re-inserted into byId");
+      assertEquals(null, registry.byId(op.sessionId()));
+
+      ClientSession dev = new ClientSession(Json.uuid(), devPair.sessionSide(), new FrameCodecImpl(),
+          256, clock, exec, registry::unregister, ClientSession::close);
+      registry.register(dev);
+      dev.bindDevice("dev-closed", new DeviceLocation("dev-closed", "AEGIS-BLD-A", "floor-1", "F01-A"),
+          1, "F01-A");
+      dev.close();
+      assertEquals(0, registry.size());
+
+      registry.deviceOnline(dev);
+      assertEquals(0, registry.onlineDeviceCount(), "closed device session must never enter byDeviceId");
+      assertEquals(null, registry.deviceSession("dev-closed"));
+    } finally {
+      exec.shutdownNow();
+    }
+  }
 }

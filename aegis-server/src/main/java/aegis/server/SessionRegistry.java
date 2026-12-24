@@ -20,7 +20,11 @@ public final class SessionRegistry {
   private final Map<String, ClientSession> byDeviceId = new ConcurrentHashMap<>();
 
   public void register(ClientSession session) {
+    if (session.isClosed()) return;
     byId.put(session.sessionId(), session);
+    if (session.isClosed()) {
+      byId.remove(session.sessionId(), session);
+    }
   }
 
   public void unregister(ClientSession session) {
@@ -32,11 +36,35 @@ public final class SessionRegistry {
 
   /** Indexes an authenticated device session (replaces a stale connection). */
   public ClientSession deviceOnline(ClientSession session) {
+    if (session.isClosed()) return null;
     ClientSession previous = byDeviceId.put(session.deviceId(), session);
+    if (session.isClosed()) {
+      byDeviceId.remove(session.deviceId(), session);
+      if (previous != null && previous != session && !previous.isClosed()) {
+        byDeviceId.putIfAbsent(session.deviceId(), previous);
+      }
+      return previous;
+    }
     if (previous != null && previous != session) {
       previous.close();
     }
     return previous;
+  }
+
+  /**
+   * Registers an authenticated operator session after AUTH_RESULT is queued (P2-F).
+   * Operators may hold multiple concurrent sessions (e.g. OperatorApp + WebBridge),
+   * so existing sessions for the same user are kept open. Guards against concurrent
+   * close() so a closed session can never be re-inserted into {@code byId}.
+   */
+  public void operatorOnline(ClientSession session) {
+    if (session.isClosed()) return;
+    byId.put(session.sessionId(), session);
+    if (session.isClosed()) {
+      byId.remove(session.sessionId(), session);
+      return;
+    }
+    session.touchHeartbeat();
   }
 
   public ClientSession deviceSession(String deviceId) {

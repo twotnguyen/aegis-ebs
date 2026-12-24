@@ -94,18 +94,17 @@ final class LoopbackEbspClient implements AutoCloseable {
   static LoopbackEbspClient openOperator(SSLContext ssl, int tlsPort, String username, String password)
       throws IOException, FrameException, AuthFailure {
     SSLSocket sock = (SSLSocket) ssl.getSocketFactory().createSocket("127.0.0.1", tlsPort);
-    sock.setTcpNoDelay(true);
-    sock.setSoTimeout(15_000);
-    sock.startHandshake();
-    LoopbackEbspClient handshake = new LoopbackEbspClient(sock, null, null);
     try {
+      sock.setTcpNoDelay(true);
+      sock.setSoTimeout(15_000);
+      sock.startHandshake();
+      LoopbackEbspClient handshake = new LoopbackEbspClient(sock, null, null);
       handshake.handshakeRequest("HELLO", Json.obj().put("clientType", "OPERATOR"));
       Envelope auth = handshake.handshakeRequest("AUTH_OPERATOR",
           Json.obj().put("username", username).put("password", password));
       if (!auth.payload().path("ok").asBoolean(false)) {
         String code = auth.payload().path("code").asText("AUTH_FAILED");
         int retryAfter = auth.payload().path("retryAfterSeconds").asInt(0);
-        handshake.close();
         throw new AuthFailure(code, retryAfter);
       }
       sock.setSoTimeout(0);
@@ -114,9 +113,12 @@ final class LoopbackEbspClient implements AutoCloseable {
           auth.payload().path("role").asText(""));
       authed.startReader();
       return authed;
-    } catch (IOException | FrameException | RuntimeException e) {
-      handshake.close();
-      throw e;
+    } catch (Throwable t) {
+      try {
+        sock.close();
+      } catch (IOException ignored) {
+      }
+      throw t;
     }
   }
 

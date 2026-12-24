@@ -17,10 +17,12 @@ import javax.net.ssl.SSLSocket;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.SocketException;
+import java.net.InetAddress;
 import java.security.KeyStore;
 import java.time.Clock;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
+import java.util.concurrent.TimeUnit;
 
 /**
  * TLS gateway (EBSP/2.0 primary channel, default port 9443). Server identity
@@ -72,11 +74,20 @@ public final class TlsGateway {
   public void start() throws Exception {
     SSLContext ctx = sslContext(config);
     SSLServerSocketFactory factory = ctx.getServerSocketFactory();
-    serverSocket = (SSLServerSocket) factory.createServerSocket(config.tlsPort());
+    InetAddress bindAddr = (config.tlsBindHost() == null || config.tlsBindHost().isBlank())
+        ? null : InetAddress.getByName(config.tlsBindHost());
+    serverSocket = (SSLServerSocket) factory.createServerSocket(config.tlsPort(), 128, bindAddr);
     serverSocket.setNeedClientAuth(false); // server-auth TLS; clients verify via truststore
     running = true;
-    executor.execute(this::acceptLoop);
-    LOG.info("EBSP/2.0 TLS gateway listening on port {}", serverSocket.getLocalPort());
+    CountDownLatch ready = new CountDownLatch(1);
+    executor.execute(() -> acceptLoop(ready));
+    try {
+      ready.await(5, TimeUnit.SECONDS);
+    } catch (InterruptedException ie) {
+      Thread.currentThread().interrupt();
+    }
+    LOG.info("EBSP/2.0 TLS gateway listening on {}:{}",
+        bindAddr == null ? "*" : bindAddr.getHostAddress(), serverSocket.getLocalPort());
   }
 
   public int port() {
@@ -84,7 +95,8 @@ public final class TlsGateway {
     return s == null ? config.tlsPort() : s.getLocalPort();
   }
 
-  private void acceptLoop() {
+  private void acceptLoop(CountDownLatch ready) {
+    ready.countDown();
     while (running) {
       SSLSocket socket = null;
       try {
@@ -104,7 +116,7 @@ public final class TlsGateway {
         socket.setSoTimeout((int) Math.min(config.preAuthTimeoutMs(), Integer.MAX_VALUE));
         ClientSession session = new ClientSession(Json.uuid(), socket, codec,
             config.writerQueueCapacity(), clock, executor,
-            this::onSessionClosed, this::onSlowClient);
+            this::onSessionClosed, this::onSlowClient, metrics);
         sessions.register(session);
         executor.execute(() -> readLoop(session));
       } catch (IOException e) {
@@ -130,6 +142,9 @@ public final class TlsGateway {
 
   private void readLoop(ClientSession session) {
     try {
+      if (session.socket() instanceof SSLSocket ssl) {
+        ssl.startHandshake();
+      }
       while (!session.isClosed()) {
         Envelope env;
         try {

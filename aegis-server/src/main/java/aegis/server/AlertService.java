@@ -313,6 +313,16 @@ public final class AlertService {
       } catch (Exception ignored) { }
       fireHint(alertId, newRevision, hintFloor, hintZone);
       return CommandOutcome.ok(alertId, newRevision, fresh.size(), false);
+    } catch (ServerStore.ConflictException e) {
+      Optional<ServerStore.OperationRow> winner = operationWinner(requestId, e);
+      if (winner.isPresent()) {
+        try {
+          return replay(winner.get(), "UPDATE", alertId, title, instruction);
+        } catch (SQLException lookupFailed) {
+          LOG.warn("replay check failed requestId={}", requestId, lookupFailed);
+        }
+      }
+      return CommandOutcome.error("CONFLICT", e.getMessage());
     } catch (SQLException e) {
       LOG.warn("update failed alertId={}", alertId, e);
       Optional<ServerStore.OperationRow> winner = operationWinner(requestId, e);
@@ -365,6 +375,16 @@ public final class AlertService {
           Json.obj().put("requestId", requestId).put("alertId", alertId).put("reason", reason));
       status.alertsChanged();
       return CommandOutcome.ok(alertId, alert.currentRevision(), result.deviceIds().size(), false);
+    } catch (ServerStore.ConflictException e) {
+      Optional<ServerStore.OperationRow> winner = operationWinner(requestId, e);
+      if (winner.isPresent()) {
+        try {
+          return replay(winner.get(), "CANCEL", alertId, null, null);
+        } catch (SQLException lookupFailed) {
+          LOG.warn("replay check failed requestId={}", requestId, lookupFailed);
+        }
+      }
+      return CommandOutcome.error("CONFLICT", e.getMessage());
     } catch (SQLException e) {
       LOG.warn("cancel failed alertId={}", alertId, e);
       Optional<ServerStore.OperationRow> winner = operationWinner(requestId, e);
