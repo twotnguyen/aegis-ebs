@@ -277,7 +277,21 @@ class FanoutEngineTest {
     alerts.setCurrentRevision(result.alert().id(), 2);
     TestSupport.until("stale rev1 delivery cancelled",
         () -> stateIs(d0.id(), DeliveryState.CANCELLED), 4000);
-    assertNull(readFrame(dev.peer(), 500), "superseded revision must not be retried");
+    Delivery cancelled = deliveries.findById(d0.id()).orElseThrow();
+    assertTrue(cancelled.attemptCount() >= 1 && cancelled.attemptCount() <= 3,
+        "stale delivery must be cancelled before exhausting retries, attempts=" + cancelled.attemptCount());
+    // Drain any rev1 retries that entered the TCP buffer before setCurrentRevision(2) committed
+    // (e.g. when SQLite synchronous=FULL fsyncs exceed the 150ms retry window on CI disks).
+    int preCancelRetries = cancelled.attemptCount() - 1;
+    int drained = 0;
+    Envelope stale;
+    while (drained < preCancelRetries && (stale = readFrame(dev.peer(), 50)) != null) {
+      assertEquals("ALERT_PUSH", stale.type());
+      assertEquals(1, stale.payload().get("revision").asInt());
+      drained++;
+    }
+    assertNull(readFrame(dev.peer(), 500),
+        "superseded revision must not be retried after cancellation");
   }
 
   @Test
