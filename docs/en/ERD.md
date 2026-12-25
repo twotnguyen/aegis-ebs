@@ -4,20 +4,23 @@ Language: English | Vietnamese original: docs/design/ERD.md
 
 **Document type:** Relational data model specification (Entity-Relationship Diagram) — CMP180 capstone project.
 
-**Source of truth:** The actual SQLite schema in `aegis-persistence/src/main/resources/db/`:
+**Source of truth:** Unified **26-table schema** with exact parity across both supported database dialects (`aegis-persistence/src/main/resources/db/` for **SQLite WAL** default, and `aegis-persistence/src/main/resources/db/pg/` for **PostgreSQL 18.3 + HikariCP** opt-in via `--db-type postgres`):
 
 - `001_base_schema.sql` — base v1 schema, **12 tables**.
 - `002_showcase_expansion.sql` — additive v2 migration, **14 tables**.
-- Total **26 tables**, applied sequentially by `MigrationRunner.migrate()`.
+- `003_audit_append_only.sql` — append-only triggers blocking application-level `UPDATE` and `DELETE` on `audit_events` (**0 new tables**).
+- `004_audit_hash_chain.sql` — additive SHA-256 hash-chain columns on `audit_events` (`seq_no` `INTEGER`/`BIGINT`, `prev_hash` `TEXT`, `entry_hash` `TEXT`) plus `UNIQUE INDEX idx_audit_events_seq_no ON audit_events(seq_no)` (**0 new tables**).
+- Total **exact 26 tables** on both SQLite WAL (`db/001..004`) and PostgreSQL (`db/pg/001..004`), applied sequentially and idempotently by `MigrationRunner.migrate()`.
 
-This document reflects the **actual schema exactly** (table names, columns, keys, constraints); `docs/plan/AEGIS_MASTER_BLUEPRINT.md` §8 is only a design reference. Note: blueprint §8.1 writes `alert_templates_locales`, but the real schema names the table **`alert_template_locales`** — this document uses the real name.
+This document reflects the **actual schema exactly** (table names, columns, keys, constraints); `docs/plan/AEGIS_MASTER_BLUEPRINT.md` §8 is only a design reference. Note: blueprint §8.1 writes `alert_templates_locales`, but the real schema names the table **`alert_template_locales`** — this document uses the real name. See also [`docs/adr/0003-tier2-ha-hybrid-trust-audit.md`](../adr/0003-tier2-ha-hybrid-trust-audit.md).
 
 **General schema conventions:**
 
-- Primary keys and foreign keys are `TEXT`, with UUID values as strings; timestamps are `TEXT` in UTC ISO-8601 format (`DateTimeFormatter.ISO_INSTANT`, with a `Z` suffix).
+- Primary keys and foreign keys are `TEXT`, with UUID values as strings; timestamps are `TEXT` in UTC ISO-8601 fixed-width 9-digit nanosecond format (`Sql.TS` / `Json.ts`, with a `Z` suffix) so lexicographic `ORDER BY TEXT` is identical across SQLite and PostgreSQL.
 - Boolean flags use `INTEGER` with `CHECK (x IN (0,1))`, default 1.
-- `PRAGMA foreign_keys=ON` on **every** connection (`Db.open()`); `journal_mode=WAL`, `busy_timeout=5000`.
-- Migrations are idempotent thanks to sentinel tables (`buildings`, `demo_scenarios`) — there is no bookkeeping table, so the table count stays exactly 26; each script runs in one `BEGIN IMMEDIATE` transaction.
+- **Edge (SQLite WAL default):** `PRAGMA foreign_keys=ON` on **every** connection (`Db.open()`); `journal_mode=WAL`, `busy_timeout=5000`.
+- **Enterprise Hybrid (`--db-type postgres`):** PostgreSQL 18.3 via **HikariCP**, serialized migrations with `pg_advisory_xact_lock`, serialized `seq_no` hash-chain inserts in `AuditRepo.insertOn`, and session-held HA leader fencing via `pg_try_advisory_lock(hashtext('aegis_ha_leader:' || ?))`.
+- Migrations are idempotent thanks to sentinel checks (`buildings`, `demo_scenarios`, trigger existence, and `audit_events.seq_no` column checks) — there is no bookkeeping table, so the table count stays **exactly 26**.
 - Cross-building/zone invariants and temporal ordering are enforced by the application layer (SQLite cannot express them with plain FKs).
 
 ---
@@ -74,7 +77,7 @@ erDiagram
   users {
     TEXT id PK "UUID"
     TEXT username UK "NOT NULL UNIQUE"
-    TEXT password_hash "NOT NULL - Argon2id"
+    TEXT password_hash "NOT NULL - OWASP Argon2id 19 MiB (19456 KiB)"
     TEXT role "CHECK: SYSTEM_ADMIN, SECURITY_OPERATOR, FLOOR_MANAGER, EMPLOYEE, DEVICE"
     INTEGER enabled "CHECK 0/1 - default 1"
     TEXT created_at "NOT NULL - UTC ISO-8601"
@@ -217,7 +220,7 @@ erDiagram
     TEXT decided_at "NOT NULL"
   }
   audit_events {
-    TEXT id PK "UUID - append-only"
+    TEXT id PK "UUID - append-only (003 triggers)"
     TEXT occurred_at "NOT NULL"
     TEXT actor_id "nullable - logical users.id, no FK"
     TEXT action "NOT NULL"
@@ -225,6 +228,9 @@ erDiagram
     TEXT outcome "NOT NULL"
     TEXT correlation_id "nullable"
     TEXT payload_json "nullable"
+    INTEGER seq_no UK "004 migration (BIGINT on PG) - UNIQUE idx_audit_events_seq_no"
+    TEXT prev_hash "004 migration - previous entry_hash (GENESIS on seq 1)"
+    TEXT entry_hash "004 migration - length-prefixed SHA-256 chain digest"
   }
 
   %% ===== Group Chaos / Metrics =====
@@ -443,16 +449,18 @@ State machines (blueprint §5): Incident `DRAFT → OPEN → INVESTIGATING → C
 | `alert_operations` | `request_id` | global idempotency key of an operation |
 | `alert_templates` | `code` | unique template code |
 | `demo_scenarios` | `scenario_key` | unique demo scenario key |
+| `audit_events` | `seq_no` (`idx_audit_events_seq_no`) | strictly monotonic SHA-256 hash-chain sequence (`004_audit_hash_chain.sql`) |
 
 Composite primary keys: `zone_devices(zone_id, device_id)`, `incident_alerts(incident_id, alert_id)`, `alert_revisions(alert_id, revision)`, `alert_template_locales(template_id, locale)`, `operation_receipts(operation_id, device_id)`. All other tables use a single `id TEXT` PK.
 
-### 6.2 Indexes (9 indexes)
+### 6.2 Indexes (10 indexes)
 
 | Index | Table(column) | Query purpose |
 |---|---|---|
 | `ix_deliveries_state_retry` | `deliveries(state, next_retry_at)` | retry / recovery scan by state |
 | `ix_deliveries_device_state` | `deliveries(device_id, state)` | sync by device, dashboard funnel |
 | `ix_audit_time` | `audit_events(occurred_at)` | time-range audit queries |
+| `idx_audit_events_seq_no` | `audit_events(seq_no)` (**UNIQUE**) | ordered SHA-256 hash-chain verification (`004_audit_hash_chain.sql`, `./run verify-audit`) |
 | `ix_zone_devices_device` | `zone_devices(device_id)` | look up a device's zones (reverse of PK) |
 | `ix_incidents_state` | `incidents(state, opened_at)` | list open incidents |
 | `ix_incident_events_timeline` | `incident_events(incident_id, occurred_at)` | ordered timeline / replay |
@@ -464,19 +472,21 @@ Composite primary keys: `zone_devices(zone_id, device_id)`, `incident_alerts(inc
 
 ## 7. Design notes
 
-1. **Transactional outbox without a separate table:** `deliveries` IS the durable dispatch queue; `TransactionalPublisher` writes alert + revision + snapshot + deliveries + operation in one `BEGIN IMMEDIATE`, enqueues to the network only after COMMIT; `RecoveryScanner` rebuilds history from `PENDING / SENT / RETRY_SCHEDULED / FAILED` states after restart (see `docs/design/ARCHITECTURE.md` §6).
+1. **Transactional outbox without a separate table:** `deliveries` IS the durable dispatch queue; `TransactionalPublisher` writes alert + revision + snapshot + deliveries + operation (and hash-chained audit) in one transaction, enqueues to the network only after COMMIT; `RecoveryScanner` rebuilds history from `PENDING / SENT / RETRY_SCHEDULED / FAILED` states after restart (see [`ARCHITECTURE.md`](ARCHITECTURE.md) §6).
 2. **Immutable snapshot:** `alert_targets` is fixed at activation time; the `zone_devices` mapping may change later but does not retroactively change the target of an issued alert. Aggregate screens use the snapshot, not the number of currently online clients as the ACK denominator.
 3. **Content immutable per revision:** `alert_revisions` stores title/body/metadata for each revision; `alerts.current_revision` is only a pointer. An update creates a new revision; it never edits an old row.
-4. **Append-only audit and event log:** `audit_events`, `incident_events` are never modified/deleted in business flows; replay is read-only.
+4. **Append-only & tamper-evident SHA-256 audit hash-chain:** `003_audit_append_only.sql` installs triggers blocking `UPDATE`/`DELETE` on `audit_events`; `004_audit_hash_chain.sql` adds `seq_no`, `prev_hash`, `entry_hash` (`UNIQUE idx_audit_events_seq_no`) computed with unambiguous length-prefixed SHA-256 in the same transaction (`AuditRepo.verifyChain()`, `./run verify-audit`, `GET /api/admin/audit/verify`). `incident_events` is also append-only; replay is read-only.
 5. **Separated priority semantics:** `alerts.priority` (network scheduling) differs from CAP `severity`/`urgency`/`certainty` (metadata in `metadata_json` / payload).
-6. **Additive, idempotent migration:** 002 only adds tables/columns and does not break 001; the `buildings` / `demo_scenarios` sentinels decide which scripts need to run; the table count after migration is always exactly **26** (verified by `aegis-persistence` tests).
+6. **Exact 26-table parity across SQLite WAL & PostgreSQL 18.3:** Migrations `db/001..004` (SQLite) and `db/pg/001..004` (PostgreSQL + HikariCP) are additive and idempotent, keeping the table count at **exactly 26** on both dialects (verified by **81 `aegis-persistence` tests**, including **5/5 native PostgreSQL 18.3** `PostgresHybridIntegrationTest`, plus **2/2 native PostgreSQL 18.3** `ServerPostgresIntegrationTest` with `pg_try_advisory_lock` leader fencing).
 
 ---
 
 ## References
 
-1. `aegis-persistence/src/main/resources/db/001_base_schema.sql` — 12 base v1 tables.
-2. `aegis-persistence/src/main/resources/db/002_showcase_expansion.sql` — 14 v2 extension tables.
-3. `docs/plan/AEGIS_MASTER_BLUEPRINT.md` §8 — Database architecture v2 (design source; table names in this document follow the real schema).
-4. `docs/design/ARCHITECTURE.md` — four-plane architecture, concurrency and the publish → fanout → ACK → retry → recovery flow.
-5. Reference source code: `Db`, `MigrationRunner`, `TransactionalPublisher`, `RecoveryScanner`, `DeliveryRepo` (package `aegis.persistence`).
+1. `aegis-persistence/src/main/resources/db/001_base_schema.sql` & `db/pg/001_base_schema.sql` — 12 base v1 tables.
+2. `aegis-persistence/src/main/resources/db/002_showcase_expansion.sql` & `db/pg/002_showcase_expansion.sql` — 14 v2 extension tables.
+3. `aegis-persistence/src/main/resources/db/003_audit_append_only.sql` & `db/pg/003_audit_append_only.sql` — append-only triggers on `audit_events`.
+4. `aegis-persistence/src/main/resources/db/004_audit_hash_chain.sql` & `db/pg/004_audit_hash_chain.sql` — SHA-256 hash-chain columns (`seq_no`, `prev_hash`, `entry_hash`) and `UNIQUE idx_audit_events_seq_no`.
+5. `docs/plan/AEGIS_MASTER_BLUEPRINT.md` §8 — Database architecture v2 (design source; table names in this document follow the real schema).
+6. [`ARCHITECTURE.md`](ARCHITECTURE.md) & [`docs/adr/0003-tier2-ha-hybrid-trust-audit.md`](../adr/0003-tier2-ha-hybrid-trust-audit.md) — four-plane architecture, Active-Standby HA, Hybrid PostgreSQL, and publish → fanout → ACK → retry → recovery flow.
+7. Reference source code: `Db`, `MigrationRunner`, `AuditRepo`, `TransactionalPublisher`, `RecoveryScanner`, `DeliveryRepo` (package `aegis.persistence`).

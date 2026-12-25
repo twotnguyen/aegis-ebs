@@ -25,6 +25,14 @@
 | [ADR-007](#adr-007) | Argon2id cho lưu trữ credential | Chấp nhận |
 | [ADR-008](#adr-008) | Three.js 3D digital twin | Chấp nhận |
 
+### Các ADR mở rộng tiếp nối (`docs/adr/0001..0003`)
+
+| ADR | Tiêu đề | Trạng thái |
+|---|---|---|
+| [`ADR-0001`](../adr/0001-unified-tls-command-plane.md) | Hợp nhất toàn bộ lệnh Operator & Admin lên một kênh TLS EBSP/2.0 duy nhất (`:9443` + `WebBridgeServer :9445`) | Chấp nhận |
+| [`ADR-0002`](../adr/0002-all-clear-compound-pattern.md) | Hiện thực thao tác All-Clear theo mẫu lệnh kép (`ALERT_CANCEL` + `ALERT_PUBLISH(INFO, ALL_CLEAR)`) | Chấp nhận |
+| [`ADR-0003`](../adr/0003-tier2-ha-hybrid-trust-audit.md) | Kiến trúc Tier-2 (`2A + Hybrid`): Active-Standby HA (`:9448`), PostgreSQL 18.3, Internal Root CA + mTLS, Sharded Fanout và Chuỗi băm Kiểm toán SHA-256 | Chấp nhận |
+
 ---
 
 <a id="adr-001"></a>
@@ -60,8 +68,8 @@ Không sử dụng MQTT broker, Firebase, hay bất kỳ message broker nào là
 
 **Tiêu cực / đánh đổi:**
 - Phải tự xây dựng và kiểm thử độ tin cậy (retry, dedup, recovery) — khối lượng công việc và rủi ro sai sót cao hơn dùng broker.
-- **Single point of failure** được thừa nhận tường minh: crash recovery trên một node **không tương đương high availability** (blueprint §0.2; `docs/design/ARCHITECTURE.md` §1 nguyên tắc 2).
-- Chi phí handshake TLS và quản lý chứng chỉ self-signed (xem ADR-005, `docs/design/SECURITY.md` §6.5).
+- **Single point of failure (giai đoạn nền tảng):** crash recovery trên một node không tương đương high availability (blueprint §0.2). *Cập nhật Tier-2 ([`ADR-0003`](../adr/0003-tier2-ha-hybrid-trust-audit.md)):* đã bổ sung **Active-Standby HA 2 nút** qua Java TLS Socket (`:9448`, `VACUUM INTO` + SHA-256 + `haEpoch` đơn điệu `1→2→3` + tùy chọn PostgreSQL `pg_try_advisory_lock`), đạt failover thực đo **`1,99 s`** (chuẩn) · **`2,39 s`** (mTLS) · **`3,63 s`** (ESP32-S3 thật) · **`9,998 s`** (Mac→Windows), `0` cảnh báo mất.
+- Chi phí handshake TLS và quản lý chứng chỉ nội bộ — *Cập nhật Tier-2:* đã nâng từ chứng chỉ tự ký đơn lẻ lên **Internal Root CA** (`certs/aegis-ca.p12`/`.crt`) ký riêng Primary/Standby (`EKU=serverAuth,clientAuth`, `CN=AEGIS-BLD-A`) và client mTLS (`EKU=clientAuth`), kèm kiểm tra `HTTPS` SAN và tùy chọn `--require-mtls` (xem ADR-005, `docs/design/SECURITY.md` §6).
 
 ### Phương án thay thế (Alternatives)
 
@@ -114,11 +122,11 @@ Môn học yêu cầu hiểu **I/O byte stream** và framing thủ công (`DataI
 | Phương án | Lý do không chọn |
 |---|---|
 | **Java `ObjectOutputStream`/Serializable** | Chỉ JVM đọc được; rủi ro deserialization gadget; không schema tường minh; khó chặn kích thước trước cấp phát. |
-
-> **Ghi chú 2026-12:** Bài 6 vẫn được hiện thực, nhưng tách khỏi kênh chính: `AlertArchive` (aegis-network-lab) gửi `ArrayList<AlertContent>` bằng `ObjectOutputStream`, bên nhận bật `ObjectInputFilter` allow-list; client RMI (Bài 9) cũng có filter. Quyết định "kênh chính dùng JSON" giữ nguyên.
 | **Protobuf / FlatBuffers** | Hiệu quả nhị phân nhưng thêm toolchain/codegen, lệch trọng tâm tự xây dựng giao thức của môn học. |
 | **Newline-delimited JSON** | Mơ hồ khi payload chứa newline; không có length tường minh để chặn oversize trước cấp phát. |
 | **Fixed-size struct** | Kém linh hoạt cho payload nghiệp vụ đa dạng (alert, incident, sync). |
+
+> **Cập nhật Tier-2 (2026-12):** Bài 6 và Bài 9 vẫn được hiện thực tách khỏi kênh EBSP/2.0 chính: `AlertArchive` (`:9449`, chạy **TLS** với `Semaphore(16)` virtual threads + JEP 290 `ObjectInputFilter`, ép loopback+mTLS dưới `--require-mtls`) và `EbsStatsService` (**TLS RMI** `rmi+tls://127.0.0.1:9446/EbsStats`, JEP 290 `ObjectInputFilter` cả 3 phía server/registry/client + `--rmi-token` + `--require-mtls`). Đồng thời phía phản hồi `ADMIN_QUERY(DEVICES)` / `TEMPLATE_LIST` / `STATUS_SNAPSHOT` áp ngân sách UTF-8 payload mảng **`<= 50 KiB`** (`MAX_REPLY_ARRAY_BYTES = 50_000`) để bảo đảm toàn khung EBSP/2.0 luôn `<= 64 KiB`. Quyết định "kênh chính dùng JSON length-prefix" giữ nguyên.
 
 ---
 
@@ -144,7 +152,7 @@ SQLite là DB nhúng, không cần tiến trình server, hỗ trợ transaction 
    - **Chỉ sau COMMIT** mới gọi `DeliveryEnqueuer.enqueue(batch)` (`TransactionalPublisher.java:110-111`). Mọi thất bại → `ROLLBACK`, không gì được enqueue (`:100-107`).
    - Ràng buộc `UNIQUE(alert_id,revision,device_id)` trên `deliveries` (`aegis-persistence/src/main/resources/db/001_base_schema.sql:10`).
 3. **Recovery sau restart:** `RecoveryScanner.scan()` truy vấn delivery còn thuộc sở hữu scheduler (`PENDING/SENT/RETRY_SCHEDULED/FAILED`, `DeliveryRepo.findActive` tại `aegis-persistence/src/main/java/aegis/persistence/DeliveryRepo.java:80`), thứ tự `created_at,id`; `recover(enqueuer)` dựng lại lịch (`aegis-persistence/src/main/java/aegis/persistence/RecoveryScanner.java:25-41`). `AegisServer` gọi recovery **trước khi** mở gateway (`AegisServer.java:108-114`).
-4. **Schema 26 bảng, migration idempotent bằng sentinel:** `MigrationRunner` áp `001_base_schema.sql` (12 bảng) rồi `002_showcase_expansion.sql` (14 bảng), mỗi script một `BEGIN IMMEDIATE`; phát hiện đã áp dụng qua bảng sentinel `buildings`/`demo_scenarios`, không thêm bảng bookkeeping (`aegis-persistence/src/main/java/aegis/persistence/MigrationRunner.java:24-25`, `:49`).
+4. **Schema 26 bảng, migration idempotent bằng sentinel (`001..004`, đồng nhất SQLite & PostgreSQL):** `MigrationRunner` áp tuần tự `001_base_schema.sql` (12 bảng), `002_showcase_expansion.sql` (14 bảng), `003_audit_append_only.sql` (trigger chống sửa/xóa `audit_events`) và `004_audit_hash_chain.sql` (cột `seq_no`, `prev_hash`, `entry_hash` + `UNIQUE idx_audit_events_seq_no` trên `audit_events`) — giữ nguyên đúng **26 bảng**, phát hiện đã áp dụng qua sentinel (`buildings`, `demo_scenarios`, trigger `audit_events_no_delete`/`audit_events_no_modify`, index `idx_audit_events_seq_no`), không thêm bảng bookkeeping (`aegis-persistence/src/main/java/aegis/persistence/MigrationRunner.java`). *Cập nhật Tier-2 ([`ADR-0003`](../adr/0003-tier2-ha-hybrid-trust-audit.md)):* SQLite WAL vẫn là mặc định Edge không cần Docker (bổ sung `DeliveryRepo.recordAttemptAndMarkSent` ghi nguyên tử trong 1 giao dịch + Active-Standby HA `:9448` sao chép `VACUUM INTO` + SHA-256), đồng thời mở tùy chọn **Enterprise Hybrid PostgreSQL 18.3 + HikariCP** (`--db-type postgres`, `db/pg/001..004` đồng nhất 26 bảng + `pg_try_advisory_lock` leader fencing).
 
 ### Hệ quả (Consequences)
 
@@ -155,16 +163,15 @@ SQLite là DB nhúng, không cần tiến trình server, hỗ trợ transaction 
 - Recovery bao gồm cả `FAILED` nhưng `FAILED` là terminal cho retry budget: delivery FAILED được untrack không tốn attempt mới (`FanoutEngine.settled`, `aegis-server/src/main/java/aegis/server/FanoutEngine.java:230-236`, ghi chú S-10).
 
 **Tiêu cực / đánh đổi:**
-- **Một writer commit tại một thời điểm** → điểm nghẽn ghi; giảm thiểu bằng giao dịch ngắn, `busy_timeout`, không I/O mạng trong transaction (`docs/design/ARCHITECTURE.md` §5.5).
-- Không HA; một file DB trên một host (`docs/design/SECURITY.md` §1.2).
+- **Một writer commit tại một thời điểm (chế độ SQLite WAL)** → điểm nghẽn ghi ở chế độ Edge mặc định; giảm thiểu bằng giao dịch ngắn, `busy_timeout`, `recordAttemptAndMarkSent` nguyên tử và Sharded `FanoutEngine` 4 worker (`500/500 ACK`, `0` retry); khi cần xóa giới hạn single-writer + cửa sổ RPO snapshot, chuyển sang chế độ Hybrid PostgreSQL 18.3 (`--db-type postgres`, [`ADR-0003`](../adr/0003-tier2-ha-hybrid-trust-audit.md)).
 - WAL sinh file phụ (`-wal`, `-shm`); cần checkpoint khi đóng (`InboxStore` phía client checkpoint WAL).
 - Timestamp phải fixed-width 9 chữ số nano để `ORDER BY` TEXT đúng thứ tự thời gian (`aegis-persistence/src/main/java/aegis/persistence/Sql.java:20`; `aegis-server/src/main/java/aegis/server/Json.java:22-23`).
 
 ### Phương án thay thế (Alternatives)
 
-| Phương án | Lý do không chọn |
+| Phương án | Lý do không chọn làm mặc định duy nhất |
 |---|---|
-| **PostgreSQL/MySQL** | Vận hành DB server riêng, overhead không justified ở tải demo; chỉ chuyển khi có **bằng chứng bottleneck thật** (blueprint §16). |
+| **PostgreSQL/MySQL bắt buộc** | Đòi hỏi vận hành DB server/Docker riêng, phá trải nghiệm `./run` 1 lệnh ở lớp học; do đó được giữ làm **tùy chọn Enterprise Hybrid (`--db-type postgres`)** ở Tier-2 ([`ADR-0003`](../adr/0003-tier2-ha-hybrid-trust-audit.md)). |
 | **Hàng đợi in-memory + persist bất đồng bộ** | Mất công việc khi crash trước khi persist → vi phạm durable-first. |
 | **Bảng outbox riêng + poller** | Thêm thành phần chuyển động; `deliveries` đã đóng vai trò outbox bền vững. |
 | **File-per-alert / log append-only** | Khó transaction nguyên tử đa bảng, khó truy vấn trạng thái delivery. |
@@ -239,7 +246,7 @@ Multicast/UDP chỉ là **advisory hint**, nội dung authoritative luôn lấy 
 4. **Discovery phải xác minh lại:** `DiscoveryClient.discoverUntrusted` kiểm nonce echo (`DiscoveryClient.java:93-99`); `discoverTrusted` mở TLS với **truststore pinned**, yêu cầu `CN == serverId`, và `HELLO/SERVER_HELLO` echo đúng nonce **qua chính phiên TLS đó** (`DiscoveryClient.java:105-112`).
 5. **Client xác thực server, không trust-all:** `TlsSupport.clientContext` nạp `KeyStore` → `TrustManagerFactory` → `SSLContext("TLS")`, chỉ tin đúng cert trong truststore (`aegis-client/src/main/java/aegis/client/TlsSupport.java:19-27`).
 6. Trên một host macOS, multicast có thể thất bại → fallback unicast (`UnicastHintPublisher`/`UnicastHintSubscriber`, `docs/design/ARCHITECTURE.md` §3.3).
-7. **Bổ sung 2026-12 (luồng chính):** `ServerMain` bật discovery + multicast mặc định; mỗi publish/update phát đúng 1 hint, được **ký Ed25519** (`HintSigner`, RFC 8032) trên `ALERT_HINT|alertId|revision|serverId|issuedAt`. Public key chỉ gửi trong `AUTH_RESULT` qua TLS; `MulticastWakeup` của client bỏ hint không ký/sai khóa/bị sửa/lệch >30 s trước khi `SYNC_REQUEST`. Quyết định "hint chỉ là trigger" giữ nguyên: hint hợp lệ vẫn không mang nội dung.
+7. **Cập nhật Tier-2 (2026-12 — Scoped Ed25519 + Internal Root CA):** `ServerMain` bật discovery + multicast mặc định; mỗi publish/update phát đúng 1 hint, được **ký Ed25519** (`HintSigner`, RFC 8032) bao phủ cả phạm vi `floorNumber`/`zoneCode` (`ALERT_HINT|alertId|revision|serverId|issuedAt|floorNumber|zoneCode`). Public key chỉ gửi trong `AUTH_RESULT` qua TLS neo vào **Internal Root CA** (`aegis-ca.p12`/`.crt`) với `HTTPS` SAN và bắt buộc khớp `SERVER_HELLO` `nonce`/`serverId` trên cả Java lẫn ESP32-S3; `MulticastWakeup` và ESP32-S3 bỏ hint không ký/sai khóa/bị sửa/ngoài phạm vi/lệch >30 s trước khi `SYNC_REQUEST`. Đo thật `16×100×512 B`: `scoped10` (`500` frame / `163.901 B`) giảm **`−84,8%` / `−85,5%`** so với pull không lọc `full100` (`3.300` / `1.134.238 B`), nhưng tốn **`+150,0%` / `+59,5%`** so với `TCP_SCOPED_FANOUT` (`200` / `102.762 B`), khẳng định trung thực multicast chỉ là kênh đánh thức bổ trợ. Quyết định "hint chỉ là trigger" giữ nguyên.
 
 ### Hệ quả (Consequences)
 
@@ -252,8 +259,8 @@ Multicast/UDP chỉ là **advisory hint**, nội dung authoritative luôn lấy 
 - Thêm một round-trip fetch qua TLS sau hint → tăng latency hiển thị so với "tin thẳng hint".
 - Multicast cần LAN thật hỗ trợ (TTL/interface, rate limit); qua tunnel kiểu Tailscale thường thất bại (`docs/design/ARCHITECTURE.md` §3.3).
 - Một hint giả mạo revision cao có thể **chặn một hint thật cùng số revision** sau đó (giới hạn được ghi nhận tường minh tại `VerifiedAlertSubscriber.java:51-52`) — nhưng không tạo nội dung giả.
-- Trên luồng chính, chữ ký Ed25519 loại bỏ hint giả trước khi xử lý, nên giới hạn trên chỉ còn áp dụng cho bus lab không ký (`VerifiedAlertSubscriber`). Khóa ký sinh lại mỗi lần khởi động server; client lấy khóa mới khi kết nối lại.
-- Self-signed truststore không phải CA công cộng, không OCSP/CRL (`docs/design/SECURITY.md` §6.5).
+- Trên luồng chính, chữ ký Ed25519 kèm phạm vi loại bỏ hint giả và hint ngoài tầng/zone trước khi xử lý, nên giới hạn trên chỉ còn áp dụng cho bus lab không ký (`VerifiedAlertSubscriber`). Khóa ký sinh lại mỗi lần khởi động server; client lấy khóa mới khi kết nối lại.
+- Internal Root CA tự quản lý (`certs/aegis-ca.p12`/`.crt`) không phải CA công cộng, không OCSP/CRL phân tán (`docs/design/SECURITY.md` §6.5).
 
 ### Phương án thay thế (Alternatives)
 
@@ -282,7 +289,7 @@ Blueprint §6.3 đề xuất cây package tham chiếu; một số module đề 
 Xây dựng **modular monolith**: một Maven reactor gồm 7 module Java + dashboard Node độc lập, chạy trong **một tiến trình server** (`AegisServer`):
 
 - Khai báo module: `aegis-protocol`, `aegis-core`, `aegis-persistence`, `aegis-server`, `aegis-client`, `aegis-simulator`, `aegis-network-lab` (`pom.xml:10-16`); compiler release 24 (`pom.xml:19`).
-- Quan hệ phụ thuộc: `protocol ← core ← {persistence, server, client, simulator}`; `server ← {protocol, core, persistence}`; `network-lab ← protocol`; dashboard độc lập, chỉ giao tiếp qua WebSocket `status/1` (`docs/design/ARCHITECTURE.md` §1.1).
+- Quan hệ phụ thuộc: `protocol ← core ← {persistence, server, client, simulator}`; `server ← {protocol, core, persistence, network-lab}`; `network-lab ← protocol`; dashboard độc lập (Node), nhận feed thời gian thực qua WebSocket `status/1` (`:9444`, hỗ trợ `--ws-tls`) và gửi lệnh điều hành/quản trị qua cầu nối Java tích hợp sẵn `WebBridgeServer` (`127.0.0.1:9445`, không cần tiến trình Python — xem [`ADR-0001`](../adr/0001-unified-tls-command-plane.md) và `docs/design/ARCHITECTURE.md` §1.1).
 - `AegisServer` wires tất cả: migrate → seedWorld → RecoveryScanner → WS feed + TLS gateway + timers (`aegis-server/src/main/java/aegis/server/AegisServer.java:57-125`).
 - **Hợp đồng dùng chung bất biến:** `aegis-protocol` (EBSP/2.0) và schema 26 bảng là nền tảng chung; đổi wire contract phải version bump, đổi schema phải migration additive (`docs/design/ARCHITECTURE.md` §1 nguyên tắc 6, §4.2).
 - Logic thuần không I/O tách vào `aegis-core` (`ScopedRBAC`, `PriorityScheduler`, `RetryPolicy`, `DedupIndex`, `TargetResolver`, `AckLedger`, `Grants`) → kiểm thử deterministic, dùng chung hai phía.
@@ -297,7 +304,7 @@ Xây dựng **modular monolith**: một Maven reactor gồm 7 module Java + dash
 
 **Tiêu cực / đánh đổi:**
 - Không scale độc lập từng phần; toàn bộ server là một đơn vị triển khai.
-- **SPOF** một tiến trình (thừa nhận, không tuyên bố HA).
+- **SPOF (khi chạy 1 tiến trình standalone):** được giảm thiểu ở Tier-2 bằng cặp **Active-Standby HA 2 nút** (`:9448`, `haEpoch` `1→2→3` + tùy chọn PostgreSQL `pg_try_advisory_lock`, [`ADR-0003`](../adr/0003-tier2-ha-hybrid-trust-audit.md)).
 - Một module lỗi có thể ảnh hưởng cả tiến trình; cần kỷ luật bounded resource để cô lập (ADR-003, hàng đợi bounded).
 
 ### Phương án thay thế (Alternatives)
@@ -326,26 +333,25 @@ Server lưu mật khẩu operator (`users.password_hash`) và credential thiết
 Dùng **Argon2id** qua `de.mkammerer:argon2-jvm:2.11` (native libs bundled kể cả darwin-aarch64):
 
 - `Argon2Factory.create(Argon2Factory.Argon2Types.ARGON2id)` (`aegis-server/src/main/java/aegis/server/Argon2idHasher.java:13`).
-- Tham số injectable qua constructor (`Argon2idHasher.java:18-24`); mặc định demo `iterations=2`, `memoryKib=16384` (16 MiB), `parallelism=1` (`aegis-server/src/main/java/aegis/server/ServerConfig.java:70-72`).
+- Tham số injectable qua constructor (`Argon2idHasher.java:18-24`); **cập nhật Tier-2 — đạt chuẩn OWASP mặc định:** `iterations=2`, **`memoryKib=19456` (19 MiB)**, `parallelism=1` (`aegis-server/src/main/java/aegis/server/ServerConfig.java`, nâng từ mức demo ban đầu 16 MiB).
 - **Salt duy nhất** mỗi mật khẩu do Argon2id tự sinh, nhúng trong chuỗi `$argon2id$...`.
 - **Wipe bộ nhớ:** `hash()`/`verify()` dùng `char[]` và `argon2.wipeArray(chars)` trong `finally` (`Argon2idHasher.java:28-33`, `:38-48`).
 - **Verify an toàn:** chỉ chấp nhận chuỗi bắt đầu `$argon2id$`; hash malformed/null → `false`, không crash auth (`Argon2idHasher.java:39`).
 - **Tài khoản vô hiệu hóa:** `AuthService` kiểm `enabled()` trước khi verify; `enabled=0` không bao giờ xác thực (`aegis-server/src/main/java/aegis/server/AuthService.java:28-39`).
-- SHA-256 **chỉ** dùng cho `payload_hash` idempotency, không cho mật khẩu (`docs/design/SECURITY.md` §3.3).
+- SHA-256 **chỉ** dùng cho `payload_hash` idempotency và chuỗi băm kiểm toán `audit_events` (`004_audit_hash_chain.sql`), không cho mật khẩu (`docs/design/SECURITY.md` §3.3).
 
-**Ghi nhận trung thực 🟡:** mặc định demo 16 MiB **thấp hơn** ngưỡng OWASP 19 MiB; khi production phải nâng `memoryKib ≥ 19456` (tham số injectable nên không cần sửa mã). Credential demo (`*-demo-secret`, `device-demo-secret` dùng chung fleet) công khai trong mã nguồn → **chỉ cho lab** (`aegis-server/src/main/java/aegis/server/ServerStore.java:631-637`, `:697-700`; `docs/design/SECURITY.md` §6.5).
+**Ghi nhận trung thực ✅ / 🟡:** mặc định hiện hành **19 MiB (`19456 KiB, t=2, p=1`) đã đạt ngưỡng tối thiểu OWASP RFC 9106** (cùng tùy chọn `--unique-device-secrets` ghi `0600` nguyên tử và `ADMIN_DEVICE_ENROLL` sinh mật khẩu 1 lần). Tuy nhiên, chế độ quickstart lab mặc định vẫn nạp credential demo công khai (`*-demo-secret`, `device-demo-secret`) → **chỉ cho lab**, tuyệt đối không dùng production (`docs/design/SECURITY.md` §6.5).
 
 ### Hệ quả (Consequences)
 
 **Tích cực:**
-- Memory-hard → kháng GPU/ASIC cracking tốt hơn hash nhanh; salt duy nhất chống rainbow table.
+- Memory-hard đạt chuẩn OWASP 19 MiB mặc định → kháng GPU/ASIC cracking tốt hơn hash nhanh; salt duy nhất chống rainbow table.
 - Wipe `char[]` giảm vết credential trong RAM; verify không crash với hash lỗi.
 - `enabled=0` chặn xác thực ngay → hỗ trợ revoke/rotate (FR-003).
-- Tham số injectable: hiệu chỉnh production không cần sửa mã.
+- Tham số injectable: unit test vẫn có thể cấu hình nhẹ khi cần tốc độ mà không giảm chuẩn mặc định production.
 
 **Tiêu cực / đánh đổi:**
-- Tham số demo dưới ngưỡng OWASP (đánh đổi tốc độ cho lab, ghi nhận 🟡).
-- Shared device secret phá vỡ danh tính riêng từng thiết bị (T2) — chỉ lab; production phải cấp credential riêng + rotate (`docs/design/SECURITY.md` §6.5 mục 7).
+- Shared device secret ở chế độ quickstart mặc định phá vỡ danh tính riêng từng thiết bị (T2) — chỉ lab; production bật `--unique-device-secrets` + `--require-mtls` + cấp credential riêng (`docs/design/SECURITY.md` §6.5).
 - Chi phí CPU/RAM mỗi lần verify cao hơn SHA → cần cân nhắc tham số dưới tải lớn.
 - Pepper (defense-in-depth) chưa dùng (`docs/design/SECURITY.md` §7.3 P8).
 
@@ -376,12 +382,12 @@ Feed trạng thái `status/1` qua WebSocket `9444` là **read plane** trên LAN 
 
 Xây dashboard bằng **Vite + Three.js** (web), render 3D twin từ feed `status/1`:
 
-- **3D twin:** `WebGLRenderer`, scene 10 tầng × 4 zone (2×2), mỗi zone box tô màu theo severity (`aegis-dashboard/src/main.js:2-9`, `:13`, `:74`, `:117`, `:167`, `:223-233`). Zone code `F%02d-{A..D}` (`main.js:167`).
-- **Chỉ đọc feed, không backend riêng:** client WebSocket `status/1` (`aegis-dashboard/src/ws.js`), hợp đồng snapshot + delta trong `aegis-dashboard/src/data.js` (`:113-136` merge delta thuần).
+- **3D twin & 7 tab song ngữ VI/EN (cập nhật Tier-2):** `WebGLRenderer`, scene 10 tầng × 4 zone (2×2), **Eco GPU Mode** mặc định BẬT tự điều tiết FPS (`0/2/10/30/60`) và `pixelRatio ≤ 1.5`, 7 tab (`Twin · Incidents · Chaos · Reports · Funnel · Operator · Admin`, phím `1–7`), kiểm định bằng **61 test Dashboard** + Vite 8.3.8 build OK.
+- **Không backend riêng (Command Plane thống nhất):** đọc trạng thái qua WebSocket `status/1` (`:9444`, hỗ trợ `--ws-tls` `wss://`, kiểm `Origin` RFC 6455 chặt trả `403` nguồn lạ/rỗng, mặc định loopback / `--lan-status`); mọi lệnh Operator/Admin đi qua cầu nối Java tích hợp sẵn **`WebBridgeServer` (`127.0.0.1:9445`, RAM-only Bearer token)** chuyển tiếp vào TLS `:9443` (xem [`ADR-0001`](../adr/0001-unified-tls-command-plane.md)).
 - **Severity chuẩn tắc từ bộ đếm thật:** `deriveSeverity` (offline/critical/warning/online) mirror giữa server và client (`aegis-server/src/main/java/aegis/server/ZoneStatus.java:22-30` ↔ `aegis-dashboard/src/data.js:99-100`); **không dùng số client online làm mẫu số ACK**.
-- **Server feed:** `StatusFeedService` gom batch 500 ms, snapshot khi connect, delta chỉ phần thay đổi (`aegis-server/src/main/java/aegis/server/StatusFeedService.java:116`, `:155`, `:179-233`, `:247`); `StatusFeedServer` giới hạn **64 subscriber**, vượt → HTTP 503 (`aegis-server/src/main/java/aegis/server/StatusFeedServer.java:36`, `:100-103`).
-- **Reconnect + MOCK fallback:** backoff mũ 1 s → 15 s + jitter; sau **3 lần thất bại** chuyển MOCK (badge `MOCK FEED`), tự về LIVE khi nối lại (`aegis-dashboard/src/ws.js:6-7`, `:19-22`, `:74`, `:82-86`).
-- **Graceful degradation:** WebGL không khả dụng → panels vẫn chạy, twin tắt (`main.js:317-324`).
+- **Server feed:** `StatusFeedService` gom batch 500 ms, snapshot khi connect, delta chỉ phần thay đổi; `StatusFeedServer` giới hạn **64 subscriber** (vượt → HTTP 503) và cô lập từng subscriber bằng hàng đợi bounded 256 + writer virtual thread riêng (`WsConnection`).
+- **Reconnect + MOCK fallback:** backoff mũ 1 s → 15 s + jitter; sau **3 lần thất bại** chuyển MOCK (badge `MOCK FEED`), tự về LIVE khi nối lại (`aegis-dashboard/src/ws.js`).
+- **Graceful degradation:** WebGL không khả dụng → các panel vẫn chạy, twin tắt.
 
 ### Hệ quả (Consequences)
 
@@ -392,7 +398,7 @@ Xây dashboard bằng **Vite + Three.js** (web), render 3D twin từ feed `statu
 - MOCK fallback + badge giữ demo chạy được khi server chết, **có nhãn rõ ràng** tránh nhầm dữ liệu giả.
 
 **Tiêu cực / đánh đổi:**
-- WS feed là **read plane không xác thực** trên LAN tin cậy (ghi nhận tường minh, `StatusFeedServer.java:27-30`); phải giới hạn subscriber (64) và coi là trusted-LAN.
+- WS feed mặc định chỉ nghe loopback (mở LAN qua `--lan-status`), kiểm `Origin` RFC 6455 chặt (`403`) và hỗ trợ `--ws-tls` (`wss://`), nhưng vẫn là read plane không yêu cầu token đăng nhập (giới hạn 64 subscriber).
 - Quy tắc severity phải **mirror hai ngôn ngữ** (Java `ZoneStatus` ↔ JS `data.js`) → nguy cơ lệch nếu sửa một phía.
 - MOCK mode nếu không nhãn rõ có thể gây hiểu nhầm số liệu thật (đã gắn badge).
 - Three.js/WebGL phụ thuộc GPU browser; máy yếu có thể chậm (đã có degradation).
@@ -417,4 +423,5 @@ Xây dashboard bằng **Vite + Three.js** (web), render 3D twin từ feed `statu
 5. `docs/design/ERD.md` — Đặc tả quan hệ schema 26 bảng.
 6. `aegis-dashboard/docs/status-contract.md` — Hợp đồng feed `status/1`.
 7. OWASP Cheat Sheet Series (Authorization, Session Management, Password Storage); IETF RFC 9106 (Argon2), RFC 8085 (UDP Usage Guidelines); SQLite WAL (sqlite.org/wal.html); OASIS CAP 1.2.
-8. Mã nguồn đối chiếu: các file `.java`/`.js`/`.sql` được trích dẫn theo `đường/dẫn:dòng` trong từng ADR.
+8. Các ADR mở rộng tiếp nối: [`docs/adr/0001-unified-tls-command-plane.md`](../adr/0001-unified-tls-command-plane.md), [`docs/adr/0002-all-clear-compound-pattern.md`](../adr/0002-all-clear-compound-pattern.md), [`docs/adr/0003-tier2-ha-hybrid-trust-audit.md`](../adr/0003-tier2-ha-hybrid-trust-audit.md).
+9. Mã nguồn đối chiếu: các file `.java`/`.js`/`.sql` được trích dẫn theo `đường/dẫn:dòng` trong từng ADR.

@@ -8,7 +8,7 @@ Language: English | Vietnamese original: docs/design/ADR.md
 
 > ⚠️ **SIMULATION / TRAINING.** The system is an academic simulation platform, not a certified fire alarm / evacuation system, and does not replace life-safety devices. All demo parameters are recorded honestly; no industrial-grade certification is claimed without verification evidence.
 
-**Status convention:** `Accepted` — the decision has been implemented in source code and tested. This document records decisions only; for the wire contract see [`docs/design/PROTOCOL.md`](PROTOCOL.md), for overall architecture see [`docs/design/ARCHITECTURE.md`](ARCHITECTURE.md), for the security model see [`docs/design/SECURITY.md`](SECURITY.md).
+**Status convention:** `Accepted` — the decision has been implemented in source code and tested. This document records foundational decisions (ADR-001 through ADR-008) along with **Tier-2 (`2A + Hybrid`) evolution notes**; for the three newer standalone Tier-2 ADRs see [`docs/adr/0001-unified-tls-command-plane.md`](../adr/0001-unified-tls-command-plane.md), [`docs/adr/0002-all-clear-compound-pattern.md`](../adr/0002-all-clear-compound-pattern.md), and [`docs/adr/0003-tier2-ha-hybrid-trust-audit.md`](../adr/0003-tier2-ha-hybrid-trust-audit.md). For the wire contract see [`PROTOCOL.md`](PROTOCOL.md), for overall architecture see [`ARCHITECTURE.md`](ARCHITECTURE.md), and for the security model see [`SECURITY.md`](SECURITY.md).
 
 **Decision sources:** `docs/plan/AEGIS_MASTER_BLUEPRINT.md` (blueprint v2.0) §0, §5–§10, §16; source code of modules `aegis-protocol`, `aegis-core`, `aegis-persistence`, `aegis-server`, `aegis-client`, `aegis-network-lab`, `aegis-simulator`, `aegis-dashboard`.
 
@@ -62,8 +62,7 @@ No MQTT broker, Firebase, or any other message broker is used as the primary tra
 
 **Negative / trade-offs:**
 - Reliability (retry, dedup, recovery) must be built and tested ourselves — more work and higher risk of bugs than using a broker.
-- **Single point of failure** explicitly acknowledged: crash recovery on one node **is not high availability** (blueprint §0.2; `docs/design/ARCHITECTURE.md` §1 principle 2).
-- TLS handshake cost and management of self-signed certificates (see ADR-005, `docs/design/SECURITY.md` §6.5).
+- **Tier-2 Evolution (2026-12 — [`ADR-0003`](../adr/0003-tier2-ha-hybrid-trust-audit.md)):** The original single-node SPOF and single self-signed certificate limitations have been superseded in Tier-2: `scripts/gen-server-cert.sh` now issues a **2-tier Internal Root CA (`certs/aegis-ca.p12`/`.crt`)** signing distinct Primary, Standby, and mTLS client leaf certs (`--require-mtls`), and **2-node Active-Standby HA over custom Java TLS sockets (`:9448`)** delivers measured `kill -9` failover in **`1.99 s`** (std) / **`2.39 s`** (mTLS) / **`3.63 s`** (ESP32-S3) / **`9.998 s`** (Mac→Win) with **`0` lost alerts**, guarded by monotonic persisted `haEpoch` (`1→2→3`) and Shared-PostgreSQL `pg_try_advisory_lock` leader fencing. The Internal Root CA remains lab-managed (no public trust root or OCSP/CRL).
 
 ### Alternatives
 
@@ -108,16 +107,14 @@ Define framing **`uint32 BE length L` + `L bytes strict UTF-8 JSON`**, with `L �
 
 **Negative / trade-offs:**
 - Text JSON uses more bandwidth than binary (Protobuf); parsing costs more than binary deserialization.
-- The current JSON depth limit relies on Jackson's default `StreamReadConstraints` (maxNestingDepth=1000) + the hard 64 KiB cap; **no stricter explicit configuration yet** — recorded as a 🟡 gap (`docs/design/SECURITY.md` §3.5, §8 item 4).
-- Partial/coalesced reads and strict UTF-8 must be handled ourselves (implemented and tested via `FrameCodecStreamTest`, `FrameCodecValidationTest`).
+- **Tier-2 hardening update:** `FrameCodecImpl` now explicitly sets Jackson `StreamReadConstraints` (`maxNestingDepth=32`, `maxStringLength=65536`, `maxNumberLength=64`) alongside the hard `64 KiB` pre-allocation cap, and `ADMIN_QUERY(DEVICES)` enforces a **`<= 50 KiB`** wire budget with DB-backed `totalCount`/`query`/`floorNumber` pagination so 480-device queries never overflow a frame.
+- Partial/coalesced reads and strict UTF-8 must be handled ourselves (implemented and tested via `FrameCodecStreamTest`, `FrameCodecValidationTest` — **57 protocol tests PASS**).
 
 ### Alternatives
 
 | Option | Why not chosen |
 |---|---|
-| **Java `ObjectOutputStream`/Serializable** | JVM-only; deserialization gadget risk; no explicit schema; hard to bound size before allocation. |
-
-> **Note 2026-12:** Lesson 6 is still implemented, but off the main channel: `AlertArchive` (aegis-network-lab) sends `ArrayList<AlertContent>` with `ObjectOutputStream`, the receiver installs an `ObjectInputFilter` allow-list; the RMI client (Lesson 9) is filtered too. The "JSON on the main channel" decision stands.
+| **Java `ObjectOutputStream`/Serializable** | JVM-only; deserialization gadget risk; no explicit schema; hard to bound size before allocation. *(Lesson 6 is implemented off the main channel as **TLS `AlertArchive` `:9449`** using `Semaphore(16)` + JEP 290 `ObjectInputFilter` + forced loopback mTLS under `--require-mtls`; Lesson 9 **TLS RMI `:9446`** enforces 3-sided JEP 290 filters + `--rmi-token`/mTLS. JSON on the primary EBSP/2.0 channel stands for Java/Web/ESP32-S3 interoperability.)* |
 | **Protobuf / FlatBuffers** | Binary efficiency but adds a toolchain/codegen, diverging from the course's self-built protocol focus. |
 | **Newline-delimited JSON** | Ambiguous when payloads contain newlines; no explicit length to reject oversize before allocation. |
 | **Fixed-size struct** | Inflexible for varied business payloads (alert, incident, sync). |
@@ -146,7 +143,8 @@ SQLite is an embedded DB with no server process and ACID transactions; **WAL** m
    - **Only after COMMIT** call `DeliveryEnqueuer.enqueue(batch)` (`TransactionalPublisher.java:110-111`). Any failure → `ROLLBACK`, nothing enqueued (`:100-107`).
    - `UNIQUE(alert_id,revision,device_id)` constraint on `deliveries` (`aegis-persistence/src/main/resources/db/001_base_schema.sql:10`).
 3. **Restart recovery:** `RecoveryScanner.scan()` queries deliveries still owned by the scheduler (`PENDING/SENT/RETRY_SCHEDULED/FAILED`, `DeliveryRepo.findActive` at `aegis-persistence/src/main/java/aegis/persistence/DeliveryRepo.java:80`), ordered by `created_at,id`; `recover(enqueuer)` rebuilds history (`aegis-persistence/src/main/java/aegis/persistence/RecoveryScanner.java:25-41`). `AegisServer` runs recovery **before** opening the gateway (`AegisServer.java:108-114`).
-4. **26-table schema, idempotent migration via sentinels:** `MigrationRunner` applies `001_base_schema.sql` (12 tables) then `002_showcase_expansion.sql` (14 tables), each in one `BEGIN IMMEDIATE`; already-applied detection uses sentinel tables `buildings`/`demo_scenarios`, with no bookkeeping table (`aegis-persistence/src/main/java/aegis/persistence/MigrationRunner.java:24-25`, `:49`).
+4. **Exact 26-table schema parity across SQLite WAL & PostgreSQL 18.3 (`001..004`):** `MigrationRunner` idempotently applies `001_base_schema.sql` (12 tables), `002_showcase_expansion.sql` (14 tables), `003_audit_append_only.sql` (append-only triggers on `audit_events`), and **`004_audit_hash_chain.sql`** (SHA-256 hash-chain columns `seq_no`, `prev_hash`, `entry_hash` + `UNIQUE idx_audit_events_seq_no`) with **exact 26-table parity** across SQLite WAL (`db/001..004`, zero-Docker Edge default) and **PostgreSQL 18.3 + HikariCP** (`db/pg/001..004`, opt-in via `--db-type postgres`).
+5. **Tier-2 Evolution (`ADR-0003`):** Atomic `DeliveryRepo.recordAttemptAndMarkSent` + 4-shard `FanoutEngine` achieved **`500/500 ACK`** (`0` retries, publish `32.79 ms`, DB `p50=428.30/p95=828.97/p99=855.13 ms`, audit `1,003/1,003 VALID`) on SQLite WAL; Active-Standby HA (`:9448`) replicates SQLite via `VACUUM INTO` + SHA-256 with monotonic `haEpoch` (`1→2→3`), while Enterprise Hybrid PostgreSQL eliminates the Edge RPO window and enforces distributed `pg_try_advisory_lock` leader fencing (**7/7 native PostgreSQL 18.3 ITs PASS**).
 
 ### Consequences
 
@@ -157,10 +155,10 @@ SQLite is an embedded DB with no server process and ACID transactions; **WAL** m
 - Recovery includes `FAILED` but FAILED is terminal for the retry budget: a FAILED delivery is untracked without consuming a new attempt (`FanoutEngine.settled`, `aegis-server/src/main/java/aegis/server/FanoutEngine.java:230-236`, note S-10).
 
 **Negative / trade-offs:**
-- **One writer commits at a time** → write bottleneck; mitigated with short transactions, `busy_timeout`, no network I/O in transactions (`docs/design/ARCHITECTURE.md` §5.5).
-- No HA; one DB file on one host (`docs/design/SECURITY.md` §1.2).
+- **One writer commits at a time on SQLite WAL** → write bottleneck at extreme scale; mitigated with short transactions, `busy_timeout`, atomic `recordAttemptAndMarkSent`, 4-shard fanout, and optional switch to **PostgreSQL 18.3 + HikariCP** (`--db-type postgres`).
+- Edge SQLite HA (`:9448`) has a short RPO window between `VACUUM INTO` snapshots (eliminated in Hybrid PostgreSQL shared-DB mode).
 - WAL creates auxiliary files (`-wal`, `-shm`); checkpointing needed on close (the client's `InboxStore` checkpoints WAL).
-- Timestamps need fixed-width 9-digit nanoseconds for correct TEXT `ORDER BY` (`aegis-persistence/src/main/java/aegis/persistence/Sql.java:20`; `aegis-server/src/main/java/aegis/server/Json.java:22-23`).
+- Timestamps need fixed-width 9-digit nanoseconds for correct TEXT `ORDER BY` across SQLite and PostgreSQL (`aegis-persistence/src/main/java/aegis/persistence/Sql.java:20`; `aegis-server/src/main/java/aegis/server/Json.java:22-23`).
 
 ### Alternatives
 
@@ -192,7 +190,7 @@ Define two distinct ACK kinds (`aegis-persistence/src/main/java/aegis/persistenc
 
 1. **`ACK_RECEIVED` — client-side durable-first:** the client commits its local inbox (SQLite WAL, `synchronous=FULL`) **before** sending the ACK (`aegis-client/src/main/java/aegis/client/AlertClientEngine.java:339-353`, `:400`; pragmas at `aegis-client/src/main/java/aegis/client/InboxStore.java:384-385`). Duplicate messages are re-ACKed idempotently but show no second popup (dedup seeded from the inbox, `AlertClientEngine.java:109`).
 2. **`ACK_USER` — human gesture:** `markUserAck` is persisted first, sent while online; if offline it stays pending and is sent after reconnect (`AlertClientEngine.java:160-174`, `:412`; `InboxStore.markUserAck` at `:159-162`). `ACK_USER` is **never inferred from** `ACK_RECEIVED`.
-3. **Server verifies ownership + idempotency:** the router checks the ACK comes from the correct authenticated device (`MessageRouter.java:220-223`), for the correct alert/revision/delivery (`:224-231`); if `ACK_USER` carries a `userId`, that user must exist and be enabled (`:233-243`, note S-06).
+3. **Server verifies ownership + idempotency:** the router checks the ACK comes from the correct authenticated device (`MessageRouter.java`), for the correct alert/revision/delivery; human confirmation is tracked separately via `userAcknowledged` on the authenticated device session (`ACK_USER.userId` payload field ignored under shared lab device secrets so identity is never spoofed). On desktop `ClientApp`, `PopupActionController` ensures multi-cycle popup `ACK_USER` works cleanly across alerts; on **ESP32-S3**, LittleFS commits `/inbox.tmp` → `rename` before `ACK_RECEIVED` / `ACK_USER`.
 4. **Atomic ACK write + rank guard:** `DeliveryRepo.recordAck` returns a **boolean inserted**; it verifies delivery ownership of `(deviceId,alertId,revision)` in `BEGIN IMMEDIATE`, then `INSERT ... ON CONFLICT(device_id,alert_id,revision,ack_kind) DO NOTHING` (`aegis-persistence/src/main/java/aegis/persistence/DeliveryRepo.java:150-196`); state advances only by SQL rank `PENDING0 < SENT/RETRY1 < RECEIVED2 < ACK/FAILED3 < EXPIRED/CANCELLED4` (`:200-209`, `rank` function at `:249-257`). `UNIQUE(device_id,alert_id,revision,ack_kind)` constraint (`001_base_schema.sql:14`).
 5. **Duplicate on the wire:** `!inserted` → `duplicate=true` + `DUPLICATE` audit (`MessageRouter.java:245-256`).
 
@@ -241,7 +239,7 @@ Multicast/UDP is an **advisory hint** only; authoritative content always comes o
 4. **Discovery must be re-verified:** `DiscoveryClient.discoverUntrusted` checks nonce echo (`DiscoveryClient.java:93-99`); `discoverTrusted` opens TLS with a **pinned truststore**, requires `CN == serverId`, and echoes the nonce correctly in `HELLO/SERVER_HELLO` **over that same TLS session** (`DiscoveryClient.java:105-112`).
 5. **Client authenticates the server, never trust-all:** `TlsSupport.clientContext` loads `KeyStore` → `TrustManagerFactory` → `SSLContext("TLS")`, trusting only the certificate in the truststore (`aegis-client/src/main/java/aegis/client/TlsSupport.java:19-27`).
 6. On a single macOS host, multicast may fail → unicast fallback (`UnicastHintPublisher`/`UnicastHintSubscriber`, `docs/design/ARCHITECTURE.md` §3.3).
-7. **Addition 2026-12 (main path):** `ServerMain` enables discovery + multicast by default; each publish/update sends exactly one hint, **Ed25519-signed** (`HintSigner`, RFC 8032) over `ALERT_HINT|alertId|revision|serverId|issuedAt`. The public key travels only in `AUTH_RESULT` over TLS; the client's `MulticastWakeup` drops unsigned/foreign-key/tampered/>30 s skewed hints before `SYNC_REQUEST`. The "hint is only a trigger" decision stands: a valid hint still carries no content.
+7. **Tier-2 Evolution (2026-12 — Scoped Ed25519 + Internal Root CA + Honest E2E Trade-off):** `ServerMain` enables discovery + multicast by default; each publish/update sends one **scoped Ed25519-signed** `ALERT_HINT` (`HintSigner`, RFC 8032) covering `ALERT_HINT|alertId|revision|serverId|issuedAt[|floorNumber|zoneCode]`. Clients (Java `MulticastWakeup` & ESP32-S3) receive the public key only inside `AUTH_RESULT` over TLS anchored by the **Internal Root CA (`certs/aegis-ca.crt`/`.p12`)** with `HTTPS` SAN and strict `SERVER_HELLO` `nonce`/`serverId` validation, and drop unsigned/foreign-key/tampered/>30 s skewed/out-of-scope hints before `SYNC_REQUEST`. Honest E2E benchmark (16 subs × 100 msgs × 512 B): **Scoped 10%** (`500` frames / `163,901 B`) saves **`−84.8%` frames / `−85.5%` bytes** vs unscoped Full 100% pull (`3,300` / `1,134,238 B`), while adding **`+150.0%` frames / `+59.5%` bytes** vs same-scope `TCP_SCOPED_FANOUT` (`200` / `102,762 B`), transparently confirming multicast as an advisory fast-wake complement over authoritative TLS push.
 
 ### Consequences
 
@@ -254,8 +252,8 @@ Multicast/UDP is an **advisory hint** only; authoritative content always comes o
 - An extra TLS fetch round-trip after a hint → higher display latency than "trusting the hint directly".
 - Multicast needs a supporting real LAN (TTL/interface, rate limit); tunnels like Tailscale usually fail (`docs/design/ARCHITECTURE.md` §3.3).
 - A forged hint with a high revision can **block a genuine hint with the same revision number** afterwards (limitation explicitly recorded at `VerifiedAlertSubscriber.java:51-52`) — but cannot create fake content.
-- On the main path the Ed25519 signature rejects forged hints before processing, so the limitation above only applies to the unsigned lab bus (`VerifiedAlertSubscriber`). The signing key is regenerated at each server start; clients fetch the new key on reconnect.
-- Self-signed truststore is not a public CA, no OCSP/CRL (`docs/design/SECURITY.md` §6.5).
+- On the main path the scoped Ed25519 signature rejects forged and out-of-scope hints before processing, so the unsigned-bus limitation above only applies to the lab-only `VerifiedAlertSubscriber`. The signing key is regenerated at each server start; clients fetch the new key on reconnect.
+- The lab Internal Root CA (`certs/aegis-ca.crt`) is not a public CA and has no OCSP/CRL (`SECURITY.md` §6.5).
 
 ### Alternatives
 
@@ -285,21 +283,20 @@ Build a **modular monolith**: one Maven reactor with 7 Java modules + an indepen
 
 - Modules declared: `aegis-protocol`, `aegis-core`, `aegis-persistence`, `aegis-server`, `aegis-client`, `aegis-simulator`, `aegis-network-lab` (`pom.xml:10-16`); compiler release 24 (`pom.xml:19`).
 - Dependency relations: `protocol ← core ← {persistence, server, client, simulator}`; `server ← {protocol, core, persistence}`; `network-lab ← protocol`; dashboard independent, communicating only via WebSocket `status/1` (`docs/design/ARCHITECTURE.md` §1.1).
-- `AegisServer` wires everything: migrate → seedWorld → RecoveryScanner → WS feed + TLS gateway + timers (`aegis-server/src/main/java/aegis/server/AegisServer.java:57-125`).
-- **Immutable shared contracts:** `aegis-protocol` (EBSP/2.0) and the 26-table schema are common ground; changing the wire contract requires a version bump, changing the schema requires an additive migration (`docs/design/ARCHITECTURE.md` §1 principle 6, §4.2).
+- `AegisServer` wires everything across **9 network services** (+ Vite `:5173`): migrate (`001..004`) → seedWorld → `RecoveryScanner` → TLS gateway `:9443` + WS/WSS feed `:9444` + built-in Java **`WebBridgeServer :9445`** (no Python bridge at runtime) + TLS RMI `:9446` + HTTP CAP XML-DSig/Metrics `:9447` + Active-Standby HA TLS `:9448` + TLS `AlertArchive :9449` + UDP Discovery `:9999` + Scoped Multicast `:9998` + 4-shard `FanoutEngine`.
+- **Immutable shared contracts:** `aegis-protocol` (EBSP/2.0, 37 backward-compatible message types) and the exact **26-table schema** (`db/001..004` == `db/pg/001..004`) are common ground; changing the wire contract requires a version bump, changing the schema requires an additive migration (`ARCHITECTURE.md` §1 principle 6, §4.2).
 - Pure I/O-free logic lives in `aegis-core` (`ScopedRBAC`, `PriorityScheduler`, `RetryPolicy`, `DedupIndex`, `TargetResolver`, `AckLedger`, `Grants`) → deterministic tests, shared by both sides.
 
 ### Consequences
 
 **Positive:**
-- Simple deployment/debugging: one process, one DB file; in-process calls, no internal network partitions.
+- Simple deployment/debugging: zero-Docker Edge default (or 2-node Active-Standby HA `:9448` + optional Enterprise PostgreSQL 18.3 Hybrid mode); in-process calls, no internal microservice partitions.
 - Module boundaries enforced by Maven dependencies + package discipline; immutable contracts keep modules compatible.
 - Pure logic in `aegis-core` tests without I/O → fast, deterministic tests (injectable Clock).
 - Can be split into services later because contracts are already separated (protocol/persistence independent).
 
 **Negative / trade-offs:**
-- No independent scaling of parts; the whole server is one deployment unit.
-- **SPOF** of one process (acknowledged, no HA claim).
+- No independent horizontal scaling per sub-service; the whole server is one deployment unit (redundancy is achieved via 2-node Active-Standby HA `:9448` rather than microservices).
 - A module error can affect the whole process; bounded-resource discipline is needed for isolation (ADR-003, bounded queues).
 
 ### Alternatives
@@ -328,28 +325,28 @@ At the same time the demo needs authentication fast enough for 100–500 device 
 Use **Argon2id** via `de.mkammerer:argon2-jvm:2.11` (native libs bundled including darwin-aarch64):
 
 - `Argon2Factory.create(Argon2Factory.Argon2Types.ARGON2id)` (`aegis-server/src/main/java/aegis/server/Argon2idHasher.java:13`).
-- Injectable parameters via constructor (`Argon2idHasher.java:18-24`); demo defaults `iterations=2`, `memoryKib=16384` (16 MiB), `parallelism=1` (`aegis-server/src/main/java/aegis/server/ServerConfig.java:70-72`).
+- Injectable parameters via constructor (`Argon2idHasher.java:18-24`); **Tier-2 defaults meet OWASP RFC 9106 out of the box:** `iterations=2`, **`memoryKib=19456` (19 MiB)**, `parallelism=1` (`aegis-server/src/main/java/aegis/server/ServerConfig.java`), verified at scale in the 500-client benchmark (`tier2-500client-bench.json`, `500/500 ACK`, `0` retries).
 - **Unique salt** per password generated by Argon2id, embedded in the `$argon2id$...` string.
 - **Memory wipe:** `hash()`/`verify()` use `char[]` and `argon2.wipeArray(chars)` in `finally` (`Argon2idHasher.java:28-33`, `:38-48`).
 - **Safe verify:** accepts only strings starting with `$argon2id$`; malformed/null hash → `false`, authentication does not crash (`Argon2idHasher.java:39`).
-- **Disabled accounts:** `AuthService` checks `enabled()` before verify; `enabled=0` never authenticates (`aegis-server/src/main/java/aegis/server/AuthService.java:28-39`).
-- SHA-256 is used **only** for idempotency `payload_hash`, never for passwords (`docs/design/SECURITY.md` §3.3).
+- **Disabled accounts:** `AuthService` checks `enabled()` before verify; `enabled=0` never authenticates (`aegis-server/src/main/java/aegis/server/AuthService.java:28-39`), and `ADMIN_*_TOGGLE` closes live sessions in **`3.5 ms`**.
+- **Optional per-device credentials:** `--unique-device-secrets` generates unique Argon2id secrets atomically with `0600` POSIX permissions alongside `--require-mtls` client certs.
+- SHA-256 is used for idempotency `payload_hash` and the tamper-evident audit hash-chain (`004_audit_hash_chain.sql`), never for passwords (`SECURITY.md` §3.3).
 
-**Honest 🟡 note:** the 16 MiB demo default is **below** the OWASP 19 MiB threshold; production must raise `memoryKib ≥ 19456` (parameters are injectable, so no code change is needed). Demo credentials (`*-demo-secret`, fleet-shared `device-demo-secret`) are public in source code → **lab only** (`aegis-server/src/main/java/aegis/server/ServerStore.java:631-637`, `:697-700`; `docs/design/SECURITY.md` §6.5).
+**Honest 🟡 note:** While default Argon2id parameters now meet the OWASP `19 MiB` (`19,456 KiB`) recommendation, default lab demo passwords (`*-demo-secret`, fleet-shared `device-demo-secret` when `--unique-device-secrets` is not passed) remain public in source code → **lab only** (`SECURITY.md` §6.5).
 
 ### Consequences
 
 **Positive:**
-- Memory-hard → better resistance to GPU/ASIC cracking than fast hashes; unique salt defeats rainbow tables.
-- `char[]` wiping reduces credential traces in RAM; malformed hashes do not crash verification.
-- `enabled=0` blocks authentication immediately → supports revoke/rotate (FR-003).
-- Injectable parameters: production tuning without code changes.
+- OWASP-compliant memory-hard hashing (`19 MiB`) → stronger resistance to GPU/ASIC cracking; unique salt defeats rainbow tables.
+- `char[]` wiping reduces credential traces in RAM; malformed hashes do not crash verification; `AuthRateLimiter` runs **before** Argon2id to prevent CPU-exhaustion attacks.
+- `enabled=0` + `closeUser()`/`closeDevice()` blocks and disconnects immediately (`3.5 ms`) → supports revoke/rotate (FR-003).
+- Injectable parameters: fast tuning for unit tests without lowering production defaults.
 
 **Negative / trade-offs:**
-- Demo parameters below the OWASP threshold (speed trade-off for the lab, recorded 🟡).
-- Shared device secret breaks per-device identity (T2) — lab only; production must issue per-device credentials + rotation (`docs/design/SECURITY.md` §6.5 item 7).
-- CPU/RAM cost per verify is higher than SHA → parameters need consideration under heavy load.
-- Pepper (defense-in-depth) is not used (`docs/design/SECURITY.md` §7.3 P8).
+- Fast-start lab mode shares `device-demo-secret` across seeded devices unless `--unique-device-secrets` / `--require-mtls` is enabled.
+- Higher CPU/RAM cost per verify than fast hashes → guarded by `AuthRateLimiter` before Argon2id.
+- External pepper (defense-in-depth) is not used (`SECURITY.md` §7.3 P8).
 
 ### Alternatives
 
@@ -378,12 +375,12 @@ The `status/1` feed over WebSocket `9444` is a **read plane** on a trusted LAN; 
 
 Build the dashboard with **Vite + Three.js** (web), rendering the 3D twin from the `status/1` feed:
 
-- **3D twin:** `WebGLRenderer`, a 10-floor x 4-zone scene (2x2), each zone a box colored by severity (`aegis-dashboard/src/main.js:2-9`, `:13`, `:74`, `:117`, `:167`, `:223-233`). Zone code `F%02d-{A..D}` (`main.js:167`).
-- **Feed-only, no private backend:** WebSocket client of `status/1` (`aegis-dashboard/src/ws.js`); snapshot + delta contract in `aegis-dashboard/src/data.js` (`:113-136` pure delta merge).
-- **Canonical severity from real counters:** `deriveSeverity` (offline/critical/warning/online) mirrored between server and client (`aegis-server/src/main/java/aegis/server/ZoneStatus.java:22-30` ↔ `aegis-dashboard/src/data.js:99-100`); **the online client count is never used as the ACK denominator**.
-- **Server feed:** `StatusFeedService` batches 500 ms, sends a snapshot on connect, and sends only changed parts in deltas (`aegis-server/src/main/java/aegis/server/StatusFeedService.java:116`, `:155`, `:179-233`, `:247`); `StatusFeedServer` caps subscribers at **64**, above which → HTTP 503 (`aegis-server/src/main/java/aegis/server/StatusFeedServer.java:36`, `:100-103`).
-- **Reconnect + MOCK fallback:** exponential backoff 1 s → 15 s + jitter; after **3 failures** switch to MOCK (`MOCK FEED` badge), automatically returning to LIVE on reconnect (`aegis-dashboard/src/ws.js:6-7`, `:19-22`, `:74`, `:82-86`).
-- **Graceful degradation:** WebGL unavailable → panels still work, twin disabled (`main.js:317-324`).
+- **3D twin & Tier-2 7-Tab Command Center:** `WebGLRenderer`, a 10-floor × 4-zone scene (`F01-A`…`F10-D`, 40 interactive rooms), **7 bilingual VI/EN tabs** (*Twin · Incidents · Chaos · Reports · Funnel · Operator · Admin*), **Eco GPU Mode** (`0/2/10/30/60` FPS + `DPR ≤ 1.5`), **Night Sky Dome**, Admin 480-device search/floor filter + explicit Logout (`POST /api/admin/logout`) + SHA-256 Audit Chain Verify UI (`GET /api/admin/audit/verify`), **0 console errors / 0 Three.js warnings**, and **`61/61` dashboard tests PASS** (+ Vite 8.3.8 build OK).
+- **Feed-only, no private backend:** WebSocket client of `status/1` (`ws://` or `--ws-tls` `wss://:9444`, strict `Origin` `403`); Operator & Admin tabs talk strictly to the built-in Java **`WebBridgeServer :9445`** (no Python bridge at runtime, RAM-only Bearer tokens) which forwards every command over pinned loopback TLS `:9443`.
+- **Canonical severity from real counters:** `deriveSeverity` (offline/critical/warning/online) mirrored between server and client (`aegis-server/src/main/java/aegis/server/ZoneStatus.java` ↔ `aegis-dashboard/src/data.js`); **the online client count is never used as the ACK denominator**.
+- **Server feed:** `StatusFeedService` batches 500 ms, sends a snapshot on connect, and sends only changed parts in deltas; `StatusFeedServer` caps subscribers at **64** (above which → HTTP 503) and supports **`--ws-tls`** (`wss://`) + strict `Origin` validation.
+- **Reconnect + MOCK fallback:** exponential backoff 1 s → 15 s + jitter; after **3 failures** switch to MOCK (`MOCK FEED` badge), automatically returning to LIVE on reconnect.
+- **Graceful degradation:** WebGL unavailable → panels still work, twin disabled.
 
 ### Consequences
 

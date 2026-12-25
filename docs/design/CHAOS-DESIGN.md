@@ -5,7 +5,8 @@
 ## Nền tảng inject hiện có
 - `aegis-simulator.FaultInjector` / `FaultProfile`: dropRate, delayBaseMs/delayJitterMs, duplicateRate/duplicateCount, disconnectRate; mỗi decision tiêu thụ đúng 4 RNG draw (cố định) → **fault decisions** lặp lại với cùng seed. Retry jitter của client/server và deadline wall-clock của simulator KHÔNG nằm trong seed đó; so sánh theo fault counts, không theo timestamp chính xác.
 - Scenarios: clean/lossy/delayed/duplicate/flaky/mixed + per-rate overrides.
-- Server: `RetryPolicy` (3s/6s/12s, max 3), `BoundedWriterQueue` 256, `RecoveryScanner`, SQLite WAL busy_timeout.
+- Server (Tier-2 2A+Hybrid): `RetryPolicy` (3s/6s/12s, max 3), `BoundedWriterQueue` 256, **Sharded `FanoutEngine` (4 worker theo `deviceId`)**, `RecoveryScanner`, `AuthRateLimiter`, `FrameCodecImpl` (`MAX_FRAME_BYTES=65536`, `maxNestingDepth=32`), SQLite WAL `busy_timeout` hoặc PostgreSQL 18.3 + HikariCP, và **Active-Standby HA (`:9448`)** chống split-brain bằng `haEpoch` đơn điệu (`1→2→3`) + `pg_try_advisory_lock`.
+- *Tham chiếu bằng chứng nền đã đo (ngoài tập C17+ thiết kế bên dưới):* **500-client clean** (`docs/evidence/benchmark/tier2-500client-bench.json`: `500/500 ACK (100%)`, `0` retry, publish `32,79 ms`, DB `p50=428,30 / p95=828,97 / p99=855,13 ms`, audit `1.003/1.003 VALID`); **HA `kill -9` failover** (`1,99 s` chuẩn · `2,39 s` mTLS · `3,63 s` ESP32-S3 thật `14/14 VALID` · `9,998 s` Mac→Win `402/402 VALID`, `0` mất tin); E1 `CRITICAL` `176,5 ms` vượt 10.000 `INFO` (`10,9 s`); E5 `SYNC` `0,27 s`; thu hồi quyền cắt TLS `3,5 ms`.
 
 ## Kịch bản mở rộng
 | ID | Kịch bản | Cách inject | Bất biến kỳ vọng | Metric + ngưỡng | Tái lập |
@@ -18,10 +19,10 @@
 | C22 | Cancel trong khi retry | cancel alert đang RETRY_SCHEDULED | cancel tombstone chặn retry hồi sinh; ACK_CANCEL độc lập | 0 alert cancelled hiển thị lại; operation receipt đúng | script cancel timed |
 | C23 | Duplicate requestId flood | gửi cùng requestId N lần payload giống/khác | giống → trả alert gốc (idempotent); khác → CONFLICT; không tạo trùng | alert count đúng 1; CONFLICT đúng | flood same requestId |
 | C24 | Slow-reader backpressure | client đọc chậm (sleep trước read) | bounded queue eviction; client khác không bị kẹt; slow client disconnect + audit | session khác p95 ổn định; SLOW_CLIENT_DISCONNECT audit | sim slow-read override |
-| C25 | Memory pressure | fleet 500 + payload lớn | frame cap 64KiB chặn; bounded queue giới hạn; không OOM | RSS đo được; 0 unbounded alloc; GC ổn | fleet 500 + payload max |
-| C26 | Forged multicast hint rev cao | gửi ALERT_HINT revision giả cao | client guard verified-revision, không refetch amplify; hiển thị đúng TLS truth | 0 popup giả; refetch count bounded | multicast forge script |
-| C27 | Pre-auth connection flood | mở nhiều kết nối không auth | pre-auth TTL 10s + maxConnections cap; reject vượt cap | PRE_AUTH_EXPIRED audit; connection count ≤ cap | raw socket flood |
-| C28 | Oversize/malformed fuzz | gửi frame length khổng lồ + UTF-8 lỗi + JSON sâu | reject trước cấp phát; server không crash | 0 crash; INVALID_FRAME/MESSAGE_TOO_LARGE; RSS ổn | fuzz script |
+| C25 | Memory pressure | fleet 500 + payload lớn (~64 KiB) dưới fault stress *(baseline 500 clean đã đo 500/500 ACK)* | frame cap 64 KiB + `ADMIN_QUERY` budget 50 KiB chặn; bounded queue giới hạn; không OOM | RSS đo được; 0 unbounded alloc; GC ổn | fleet 500 + payload max |
+| C26 | Forged multicast hint rev cao | gửi `ALERT_HINT` revision giả cao / không ký / sai phạm vi | luồng chính ký Ed25519 kèm `floorNumber`/`zoneCode` + cửa sổ 30 s bỏ ngay trước `SYNC_REQUEST` (`MulticastWakeup` & ESP32-S3); bus lab dùng verified-revision guard | 0 popup giả; 0 out-of-scope TLS fetch; refetch count bounded | multicast forge script |
+| C27 | Pre-auth connection flood | mở nhiều kết nối không auth hoặc dò mật khẩu `:9443` / HA `:9448` | pre-auth TTL 10 s + `maxConnections=512` (TLS) / `8` (HA) + `AuthRateLimiter` (`RATE_LIMITED`) | PRE_AUTH_EXPIRED / throttled audit; connection count ≤ cap | raw socket flood |
+| C28 | Oversize/malformed fuzz | gửi frame length khổng lồ + UTF-8 lỗi + JSON lồng sâu (>32 tầng) | reject trước cấp phát; `StreamReadConstraints(maxNestingDepth=32)`; server không crash | 0 crash; INVALID_FRAME/MESSAGE_TOO_LARGE; RSS ổn | fuzz script |
 
 ## Bất biến toàn cục phải giữ
 1. ACK-only-advances (rank guard) — không trạng thái lùi.

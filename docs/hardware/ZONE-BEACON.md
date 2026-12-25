@@ -2,7 +2,7 @@
 
 > **SIMULATION/TRAINING ONLY.** Đây là mô hình thử nghiệm trong lab, không phải thiết bị báo động khẩn cấp đạt chuẩn an toàn.
 
-Zone Beacon là một thiết bị thật đặt trong zone của tòa nhà. Nó là một client EBSP/2.0 chạy trên vi điều khiển ESP32-S3, nói cùng giao thức với `aegis-client` (JavaFX): tự tìm server qua UDP, bắt tay TLS với chứng chỉ ghim, đăng nhập bằng `AUTH_DEVICE`, nhận `ALERT_PUSH`, lưu cảnh báo vào flash trước rồi mới gửi `ACK_RECEIVED`, và gửi `ACK_USER` khi có người bấm nút. Khác với client JavaFX, nó trình bày cảnh báo bằng đèn, còi và màn hình, và có nút SOS vật lý.
+Zone Beacon là một thiết bị thật đặt trong zone của tòa nhà (mã demo `DEV-A-F05-A-02`, tầng 5 khu A). Nó là một client EBSP/2.0 chạy trên vi điều khiển ESP32-S3 (**RAM `17,9%` = `58.572 B` · Flash `20,7%` = `1.358.911 B`**), nói cùng giao thức với `aegis-client` (JavaFX): tự tìm server qua UDP `:9999`, bắt tay TLS ghim **Internal Root CA (`certs/aegis-ca.crt`, `CN=AEGIS-BLD-A`)**, bắt buộc xác minh **`SERVER_HELLO` `nonce`/`serverId`**, đồng bộ UTC trực tiếp từ `SERVER_HELLO.serverTime` (chạy **100% LAN offline** không cần Internet NTP), tự tái khám phá Standby HA sau 2 lỗi TLS (`TLS_FAILS_BEFORE_REDISCOVER = 2`), đăng nhập bằng `AUTH_DEVICE`, nhận `ALERT_PUSH`, lưu cảnh báo nguyên tử vào LittleFS trước rồi mới gửi `ACK_RECEIVED`, và gửi `ACK_USER` khi có người bấm nút. Đã kiểm chứng thực tế **12/12 bài thử phần cứng (`H01–H12`) + `3,63 s` Active-Standby HA failover PASS** ([`2026-12-25-tier2-zone-beacon.md`](../evidence/hardware/2026-12-25-tier2-zone-beacon.md)). Khác với client JavaFX, nó trình bày cảnh báo bằng đèn, còi và màn hình, và có nút SOS vật lý.
 
 **Xem trước không cần board:** mở [`zone-beacon-simulator.html`](zone-beacon-simulator.html) bằng trình duyệt (hình minh họa, không phải ảnh thiết bị thật). Mô phỏng này dùng cùng logic hiển thị, đèn, nhịp còi với firmware; thử được các mức ưu tiên, xác nhận bằng nút hoặc chạm, giữ SOS 3 giây, mất mạng và gửi bù.
 
@@ -60,8 +60,9 @@ Thiết bị luôn hiển thị **một** cảnh báo: cảnh báo chưa xác nh
 | EMERGENCY | đỏ nháy nhanh (200 ms) | 3 tiếng vừa, lặp mỗi 3 giây | cam đỏ |
 | WARNING | vàng nháy chậm (400 ms) | 2 tiếng chậm, lặp mỗi 8 giây | vàng |
 | INFO | vàng nháy rất chậm (800 ms) | 1 tiếng, không lặp | xanh dương |
+| ALL_CLEAR (`INFO`) | xanh lá sáng đứng | 2 bíp ngắn (70 ms), không lặp | xanh lá (`ALL CLEAR / DA AN TOAN`) |
 
-Sau khi người dùng xác nhận (nút cứng hoặc chạm màn hình): còi im, LED xanh sáng 1 giây, rồi LED mức đó sáng đứng (đỏ cho CRITICAL/EMERGENCY, vàng cho WARNING/INFO), màn hình chuyển sang "DA XAC NHAN". Cảnh báo bị hủy thì board tự chuyển sang cảnh báo còn hiệu lực tiếp theo, hết cảnh báo thì về màn hình chờ.
+Sau khi người dùng xác nhận (nút cứng hoặc chạm màn hình): còi im, LED xanh sáng 1 giây, rồi LED mức đó sáng đứng (đỏ cho CRITICAL/EMERGENCY, vàng cho WARNING/INFO), màn hình chuyển sang "DA XAC NHAN". Cảnh báo bị hủy thì board tự chuyển sang cảnh báo còn hiệu lực tiếp theo (hoặc chuyển sang màn hình xanh `ALL_CLEAR` khi nhận lệnh kép All-Clear), hết cảnh báo thì về màn hình chờ.
 
 Khi không có cảnh báo, LED rời thể hiện trạng thái mạng:
 
@@ -76,7 +77,7 @@ Khi không có cảnh báo, LED rời thể hiện trạng thái mạng:
 
 **SOS.** Giữ nút SOS 3 giây: LED đỏ sáng đứng khi đang giữ, thanh tiến trình đỏ chạy trên màn hình; đủ 3 giây thì còi kêu 5 tiếng, LED đỏ nháy nhanh, firmware gửi `DEVICE_SOS`. Màn hình hiện "DANG GUI SOS..." cho tới khi server xác nhận, rồi "DA GUI SOS" và còi kêu một tiếng dài. Server gộp các lần gửi lặp thành một báo cáo.
 
-**Tín hiệu multicast (Bài 8).** Board vào nhóm `239.10.10.10:9998` và nghe `ALERT_HINT`. Gói này không mang nội dung: nếu chữ ký Ed25519 đúng (khóa công khai nhận trong `AUTH_RESULT` qua TLS), lệch giờ không quá 30 giây và board chưa có phiên bản cảnh báo đó, board gửi `SYNC_REQUEST` qua TLS để lấy cảnh báo. Gói không ký, chữ ký sai, quá hạn, sai định dạng hoặc phát lại đều bị bỏ (log `[mcast]`). Mạng chặn multicast thì cảnh báo vẫn tới qua `ALERT_PUSH`. Board tắt chế độ tiết kiệm điện WiFi để không rớt gói nhóm.
+**Tín hiệu Scoped Multicast Ed25519 (Bài 8).** Board vào nhóm `239.10.10.10:9998` và nghe `ALERT_HINT` mang phạm vi `floorNumber`/`zoneCode`. Gói này không mang nội dung: nếu chữ ký Ed25519 đúng (khóa công khai nhận trong `AUTH_RESULT` qua TLS), lệch giờ không quá 30 giây, đúng tầng/zone của thiết bị và board chưa có phiên bản cảnh báo đó, board gửi `SYNC_REQUEST` qua TLS để lấy cảnh báo. Gói ngoài phạm vi, không ký, chữ ký sai, quá hạn, sai định dạng hoặc phát lại đều bị bỏ (log `[mcast]`). Mạng chặn multicast thì cảnh báo vẫn tới qua `ALERT_PUSH`. Board tắt chế độ tiết kiệm điện WiFi để không rớt gói nhóm.
 
 **Tiếng Việt trên màn hình.** Font tích hợp của màn hình không có dấu tiếng Việt, nên mọi chuỗi từ server được bỏ dấu trước khi vẽ ("Diễn tập cháy" thành "Dien tap chay"). Nội dung gốc vẫn lưu nguyên vẹn trong inbox; dashboard và client JavaFX hiển thị có dấu.
 
@@ -85,9 +86,11 @@ Khi không có cảnh báo, LED rời thể hiện trạng thái mạng:
 Cần Python và PlatformIO (`python -m pip install platformio`). Chạy trong `firmware/zone-beacon`.
 
 1. **WiFi và danh tính thiết bị.** Chép `include/secrets.example.h` thành `include/secrets.h`, điền SSID (chỉ băng tần 2,4 GHz), mật khẩu, mã thiết bị (một mã có thật trong dữ liệu seed của server, dạng `DEV-A-F{nn}-{A..D}-{01..12}`) và bí mật thiết bị. `secrets.h` bị `.gitignore`, không lên GitHub.
-2. **Chứng chỉ Internal Root CA.** Firmware ghim duy nhất Internal Root CA (`CN=AEGIS-BLD-A`), nhúng lúc biên dịch để tin cậy cả Primary lẫn Standby HA:
-   `python3 tools/gen_server_cert_h.py ../../certs/aegis-ca.crt`
-   Chạy lại lệnh này mỗi khi `scripts/gen-server-cert.sh` tái tạo Internal Root CA mới, nếu không board sẽ từ chối server ("server certificate NOT trusted"). Bằng chứng kiểm chứng phần cứng thật **12/12 `H01–H12` + HA failover `3,63 s` PASS**: [`docs/evidence/hardware/2026-12-25-tier2-zone-beacon.md`](../evidence/hardware/2026-12-25-tier2-zone-beacon.md).
+2. **Chứng chỉ Internal Root CA.** Firmware ghim duy nhất **Internal Root CA (`certs/aegis-ca.crt`, `CN=AEGIS-BLD-A`)** lúc biên dịch để tin cậy liền mạch cả Primary lẫn Standby HA (`gen_server_cert_h.py` mặc định chọn `../../certs/aegis-ca.crt` nếu không truyền đối số):
+   ```bash
+   python3 tools/gen_server_cert_h.py ../../certs/aegis-ca.crt   # hoặc bỏ đối số để tự chọn aegis-ca.crt
+   ```
+   *(Nhờ ghim Root CA, đổi leaf cert Primary/Standby **không** cần nạp lại firmware — chỉ chạy lại lệnh trên và nạp lại khi `scripts/gen-server-cert.sh` tái tạo Root CA mới.)* Bằng chứng kiểm chứng phần cứng thật **12/12 `H01–H12` + HA failover `3,63 s` PASS**: [`docs/evidence/hardware/2026-12-25-tier2-zone-beacon.md`](../evidence/hardware/2026-12-25-tier2-zone-beacon.md).
 3. **Nạp.** Cắm cáp vào cổng USB có nhãn **COM** (chip CH343, thường là COM4 trên Windows):
    `python -m platformio run -t upload --upload-port COM4`
 4. **Xem log.** `python -m platformio device monitor` (115200 baud).
@@ -98,10 +101,10 @@ Các bài thử lắp ráp trong `firmware/hw-test`, chạy theo thứ tự đ�
 ## 5. Chạy thử với server
 
 ```bash
-./run                                   # server + bridge + dashboard (thiết bị tự tìm server qua UDP :9999)
+./run                                   # Edge SQLite WAL + Java WebBridgeServer :9445 + 3D Twin :5173 (Windows PowerShell: .\run.cmd)
 ```
 
-Publish cảnh báo thử tới tầng 5 zone A (đúng với thiết bị `DEV-A-F05-A-02`). Gửi JSON UTF-8 thật từ script để tiếng Việt không bị hỏng mã hóa trong shell:
+Publish cảnh báo thử tới tầng 5 zone A (đúng với thiết bị `DEV-A-F05-A-02`) bằng CLI (`./run operator publish --user admin --floor 5 --zone A --title "Diễn tập cháy tầng 5" --text "Đây là bản mô phỏng." --priority CRITICAL`), JavaFX `OperatorApp` (`./run operator-ui auto`), hoặc gửi JSON UTF-8 tới Java `WebBridgeServer` (`:9445`, hỗ trợ cả RAM-only Bearer từ `POST /api/operator/login` lẫn JSON credential cho script):
 
 ```python
 import json, urllib.request
@@ -114,9 +117,20 @@ req = urllib.request.Request("http://127.0.0.1:9445/api/publish",
 print(urllib.request.urlopen(req).read().decode())
 ```
 
-Hủy cảnh báo: `POST /api/cancel` với `username`, `password`, `alertId`. Kiểm tra phía server: `http://localhost:9447/metrics` (`aegis_ack_received_total`, `aegis_ack_user_total`) hoặc bảng `device_acks` trong `aegis.db`.
+Hủy cảnh báo: `POST /api/cancel` (hoặc `/api/all-clear` để bật màn xanh lá `ALL_CLEAR`). Kiểm tra phía server: `http://localhost:9447/metrics` (`aegis_ack_received_total`, `aegis_ack_user_total`), `./run verify-audit` (chuỗi băm SHA-256 kiểm toán) hoặc bảng `device_acks` trong `aegis.db`.
 
-## 6. Kết quả thử trên phần cứng thật (2026-12-21 và 2026-12-22)
+## 6. Kết quả thử trên phần cứng thật (**12/12 `H01–H12` + HA failover `3,63 s` PASS**)
+
+### A. Kiểm chứng Tier-2 (`2026-12-25`, `docs/evidence/hardware/2026-12-25-tier2-zone-beacon.md`)
+
+- **Tài nguyên firmware (`pio run`, 0 lỗi):** RAM **`17,9%`** (`58.572 / 327.680 B`) · Flash **`20,7%`** (`1.358.911 / 6.553.600 B`).
+- **Bảo mật & Chống giả mạo:** ghim Internal Root CA `certs/aegis-ca.crt` (`CN=AEGIS-BLD-A`), kiểm chặt `SERVER_HELLO` `nonce`/`serverId` (từ chối nếu thiếu/null), `TLS_FAILS_BEFORE_REDISCOVER = 2`.
+- **`EMERGENCY` (`GAS_LEAK`):** phát qua RAM-only Bearer (`/api/operator/login`) → lưu LittleFS + `ACK_RECEIVED` trong **`232,4 ms`**.
+- **`Auto-Expiry` (`expiresAt` TTL 15 s):** server phát `CANCEL_PUSH`, board ghi hủy & trả `ACK_CANCEL` trong **`200,5 ms`**.
+- **`H10` (mất điện / hard-reset LittleFS hoàn toàn offline):** tắt hẳn server → hard-reset (`rst:0x1 POWERON`) → firmware nạp **`15` cảnh báo từ flash trong `3,26 s` trước khi nối Wi-Fi**; chuỗi audit Test A **`20/20 VALID`**.
+- **Active-Standby HA `kill -9` failover vật lý:** `kill -9` Primary → Standby thăng cấp (`:19443`) `2.910,4 ms` → ESP32 tái khám phá Standby qua UDP `:9999` (`3.052,4 ms`), xác minh leaf cert riêng của Standby qua cùng Root CA `aegis-ca.crt` (`282 ms`), về **`ONLINE` trong `3,63 s`** (`3.630,7 ms`) và xong `SYNC` trong `3.834,2 ms` (**0 cảnh báo mất**, `ALL_CLEAR` tắt còi trong `419,8 ms`, chuỗi audit **`14/14 VALID`** liền mạch Primary→`RECOVERY`→`HA_PROMOTED`→Standby).
+
+### B. Danh mục chi tiết các bài thử lắp ráp & chức năng `H01–H12` (2026-12-21..2026-12-25)
 
 | Hạng mục | Kết quả |
 |---|---|
@@ -141,4 +155,4 @@ Hủy cảnh báo: `POST /api/cancel` với `username`, `password`, `alertId`. K
 - Cảm ứng là loại điện trở nên phải ấn chắc tay; thiết bị phải hiệu chỉnh một lần.
 - Mỗi thiết bị cần một mã thiết bị riêng và được nạp thủ công; chưa có cơ chế cấp phát (provisioning) hàng loạt.
 - Font không có dấu tiếng Việt; màn hình chỉ hiển thị tối đa 3 dòng tiêu đề, phần hướng dẫn dài bị cắt bằng dấu "...".
-- Chứng chỉ server được nhúng lúc biên dịch, nên thay chứng chỉ phải nạp lại firmware.
+- Chứng chỉ **Internal Root CA (`certs/aegis-ca.crt`)** được nhúng lúc biên dịch: thay đổi leaf cert Primary/Standby **không** cần nạp lại firmware, nhưng nếu tái tạo Internal Root CA mới thì phải chạy lại `gen_server_cert_h.py` và nạp lại firmware (chưa có OTA ký số).

@@ -3,13 +3,13 @@
 **Học phần:** CMP180 — Lập trình mạng máy tính (HUTECH) · **Đồ án:** AEGIS Emergency Broadcast System — **Tier-2 (2A + Hybrid)**  
 **Giảng viên hướng dẫn:** ThS. Nguyễn Văn Cẩn · **Nhóm:** AEGIS-EBS (4 thành viên: TV1–TV4)  
 **Cấu trúc chấm điểm:** Nền tảng Lập trình mạng **70%** (Bài 1–9) · Mức độ hoàn thiện, chuyên nghiệp (giao diện, chức năng & tính ứng dụng thực tế) **30%**  
-**Kịch bản chuẩn 12,0 phút (duy nhất, khớp 1:1 với `SLIDES.pptx`, `PRESENTATION-BRIEF.md` và `MASTER-GUIDE-AND-DEMO.md`):**
+**Kịch bản chuẩn 12,0 phút (duy nhất, khớp bố cục 18 slide với `SLIDES.pptx`, `PRESENTATION-BRIEF.md` và `MASTER-GUIDE-AND-DEMO.md`):**
 - **5,5 phút Trình chiếu (00:00–05:30):** **10 slide trọng tâm** (`1, 3, 4, 5, 6, 7, 13, 14, 15, 16`).
 - **6,0 phút Demo sống 2 máy + ESP32-S3 + Tier-2 HA (05:30–11:30):** Cảnh 1+2 gộp (**3,5p**) · Cảnh 3 (**1,5p**) · Cảnh 4 (**1,0p**).
 - **0,5 phút Kết luận (11:30–12:00):** **Slide 17** → Mời Hội đồng đặt câu hỏi.
 - **Phụ lục / Q&A (không chiếu trong 12 phút chính, nhảy trực tiếp khi vấn đáp):** Slide **`2, 8, 9, 10, 11, 12`** gắn nhãn `[Phụ lục / Q&A]` và **Slide 18** `[Dự phòng Demo]`.
 
-**Căn cứ kiểm chứng (25/12/2026):** [`verify-2026-12-25.log`](../evidence/verify/verify-2026-12-25.log) (**663/663 PASS**: `586 Java` trên `83 XML` incl. `7/7` native PostgreSQL 18.3 + `5/5` HA epoch/failover · `52 Dashboard` · `25 Python` · ESP32-S3 `pio run` 0 lỗi), [`2026-12-25-tier2-zone-beacon.md`](../evidence/hardware/2026-12-25-tier2-zone-beacon.md) (**12/12 phần cứng H01–H12 + chuyển đổi HA `3,63 s` PASS**), [`PRESENTATION-BRIEF.md`](PRESENTATION-BRIEF.md), [`COURSE-MAP.md`](COURSE-MAP.md), [`MASTER-GUIDE-AND-DEMO.md`](../guides/MASTER-GUIDE-AND-DEMO.md), [`0003-tier2-ha-hybrid-trust-audit.md`](../adr/0003-tier2-ha-hybrid-trust-audit.md), [`PROTOCOL.md`](../design/PROTOCOL.md), [`SECURITY.md`](../design/SECURITY.md), [`GLOSSARY.md`](../../GLOSSARY.md).
+**Căn cứ kiểm chứng (`main` CI · Tier-2 2A+Hybrid):** **`695 / 695` test tự động PASS** (`609` Java [`protocol` 57 · `core` 76 · `persistence` 81 incl. `5/5` native PG 18.3 · `network-lab` 67 · `server` 199 incl. `2/2` native PG 18.3 + `5/5` HA epoch/failover · `client` 109 · `simulator` 20] · **`61` Dashboard** · **`25` Python** · ESP32-S3 `pio run` 0 lỗi; lưu trữ mốc nền Tier-2 `663/663` ngày 25/12/2026 tại [`verify-2026-12-25.log`](../evidence/verify/verify-2026-12-25.log) [`586 Java / 83 XML + 52 Dashboard + 25 Python`] trước `+32` test hồi quy PR #23–#24), [`2026-12-25-tier2-zone-beacon.md`](../evidence/hardware/2026-12-25-tier2-zone-beacon.md) (**12/12 phần cứng H01–H12 + chuyển đổi HA `3,63 s` PASS**), [`PRESENTATION-BRIEF.md`](PRESENTATION-BRIEF.md), [`COURSE-MAP.md`](COURSE-MAP.md), [`MASTER-GUIDE-AND-DEMO.md`](../guides/MASTER-GUIDE-AND-DEMO.md), [`0003-tier2-ha-hybrid-trust-audit.md`](../adr/0003-tier2-ha-hybrid-trust-audit.md), [`PROTOCOL.md`](../design/PROTOCOL.md), [`SECURITY.md`](../design/SECURITY.md), [`GLOSSARY.md`](../../GLOSSARY.md).
 
 > ⚠️ **SIMULATION / TRAINING ONLY.** Mọi slide và demo đều gắn nhãn mô phỏng; không thay thế hệ thống báo cháy/sơ tán đã chứng nhận. Toàn bộ số liệu trình bày đều đo thật kèm **runId, commit SHA, cấu hình máy, thời điểm** (`docs/evidence/`).
 
@@ -22,13 +22,13 @@
 | **TV1** — Điều phối & Kiến trúc | **1, 3, 6, 7** (2m10s) | 2, 11 | Điều khiển màn hình chiếu **3D Digital Twin (Eco GPU)** trên MacBook, click phòng 3D chọn đích, giới thiệu kiến trúc Tier-2 (2A + Hybrid) |
 | **TV2** — Chức năng & Điều hành | **4, 5** (1m25s) | 9 | Thao tác `OperatorApp` trên **Laptop Windows** (SOP `WARNING`, `Escalate`, `UPDATE`, `ALL-CLEAR`, Admin Enroll/Toggle, Audit Verify) |
 | **TV3** — Nhân viên & Phần cứng ESP32 | *(hỗ trợ chuyển cảnh)* | 12 | Giơ board **ESP32-S3** thật (pin `aegis-ca.crt`, **12/12 H01–H12 + HA `3,63 s`**) cho Hội đồng xem đèn/còi/màn xanh `ALL_CLEAR`; bấm ACK/SOS thật & thao tác `ClientApp` (`Văn phòng Kinh doanh`) |
-| **TV4** — Ưu điểm, Đánh giá & Kiểm chứng | **13, 14, 15, 16, 17** (2m25s) | 8, 10 | Dẫn Cảnh 3 (Retry/SYNC, Java Fleet 20, Fast channel) & Cảnh 4 (`./run rmi`, `./run archive`, `./run verify-audit`, `/cap/{id}.xml` XML-DSig, `/metrics`), trả lời số đo **663/663 test**, `500/500 ACK`, HA `1,99 s`/`3,63 s`, PG 18.3 & Bài 8 |
+| **TV4** — Ưu điểm, Đánh giá & Kiểm chứng | **13, 14, 15, 16, 17** (2m25s) | 8, 10 | Dẫn Cảnh 3 (Retry/SYNC, Java Fleet 20, Fast channel) & Cảnh 4 (`./run rmi`, `./run archive`, `./run verify-audit`, `/cap/{id}.xml` XML-DSig, `/metrics`), trả lời số đo **695/695 test**, `500/500 ACK`, HA `1,99 s`/`3,63 s`/`9,998 s`, PG 18.3 & Bài 8 |
 
 **Đối chiếu 4 câu hỏi bắt buộc của giảng viên:**
 1. **Mô hình của dự án là gì?** → **Slide 3** (*TV1 — Kiến trúc Tier-2 (2A + Hybrid) 4 mặt phẳng, Edge zero-Docker SQLite WAL + Active-Standby HA `:9448` [epoch + PG advisory lock] + tùy chọn Enterprise PostgreSQL 18.3 HikariCP trên 9 cổng*).
-2. **Chức năng chính & nâng cao có tính thực tế, ứng dụng cao?** → **Slide 4** (*TV2 — 6/6 yêu cầu cốt lõi với `663/663 PASS` & `500/500 ACK`*), **Slide 5** (*TV2 — 4 mức ưu tiên hằng ngày → khẩn cấp, 9 mẫu SOP VI+EN khớp `ServerStore.java`, vòng 2 chiều khép kín `SOS → Escalate → Roll-Call → UPDATE rev 2 → ALL-CLEAR` ký CAP 1.2 XML-DSig*), cùng Phụ lục **Slide 11–12** (*4 giao diện Eco GPU 3D + ESP32-S3 thật 12/12 H01–H12 & HA `3,63 s`*).
+2. **Chức năng chính & nâng cao có tính thực tế, ứng dụng cao?** → **Slide 4** (*TV2 — 6/6 yêu cầu cốt lõi với `695/695 PASS` & `500/500 ACK`*), **Slide 5** (*TV2 — 4 mức ưu tiên hằng ngày → khẩn cấp, 9 mẫu SOP VI+EN khớp `ServerStore.java`, vòng 2 chiều khép kín `SOS → Escalate → Roll-Call → UPDATE rev 2 → ALL-CLEAR` ký CAP 1.2 XML-DSig*), cùng Phụ lục **Slide 11–12** (*4 giao diện Eco GPU 3D 7 tab + ESP32-S3 thật 12/12 H01–H12 & HA `3,63 s`*).
 3. **Ưu điểm nổi bật của dự án là gì?** → **Slide 13** (*TV4 — Bảng so sánh trung thực 3 cột: App Socket/UDP cơ bản · Cloud Push / MQTT Broker · AEGIS-EBS Tier-2 2A+Hybrid*).
-4. **Đánh giá mức độ hoàn thiện (70% Nền tảng LTM · 30% Hoàn thiện, Giao diện, Thực tế)?** → **Slide 14** (*TV4 — 70% Bài 1–9 kèm TLS RMI `:9446`, TLS AlertArchive `:9449`, HA `:9448`, `discoverTrusted()`, Bài 8 trung thực*), **Slide 15** (*TV4 — 30%: **663/663 test** xanh, `500/500 ACK`, HA `1,99 s`/`2,39 s` mTLS/ESP32 `3,63 s`, `12/12 HW` ESP32-S3, `7/7` native PG 18.3*), **Slide 16** (*TV4 — 4 hạn chế còn lại trung thực sau Tier-2 & Hướng phát triển*).
+4. **Đánh giá mức độ hoàn thiện (70% Nền tảng LTM · 30% Hoàn thiện, Giao diện, Thực tế)?** → **Slide 14** (*TV4 — 70% Bài 1–9 kèm TLS RMI `:9446`, TLS AlertArchive `:9449`, HA `:9448`, `discoverTrusted()`, Bài 8 trung thực*), **Slide 15** (*TV4 — 30%: **695/695 test** xanh, `500/500 ACK`, HA `1,99 s`/`2,39 s` mTLS/ESP32 `3,63 s`/Mac→Win `9,998 s`, `12/12 HW` ESP32-S3, `7/7` native PG 18.3*), **Slide 16** (*TV4 — 4 hạn chế còn lại trung thực sau Tier-2 & Hướng phát triển*).
 
 ---
 
@@ -36,15 +36,15 @@
 
 | Thứ tự | Mốc thời gian | Nội dung / Slide | Thời lượng | Người nói | Vai trò / Nhãn |
 |---|---|---|---:|---|---|
-| 1 | 00:00 – 00:20 | **Slide 1:** Trang bìa Tier-2 (`663/663 PASS · HA 1,99 s · 12/12 ESP32`) + Câu chuyện mở đầu 15s | 20s | **TV1** | Trọng tâm (1/10) |
+| 1 | 00:00 – 00:20 | **Slide 1:** Trang bìa Tier-2 (`695/695 PASS · HA 1,99 s · 12/12 ESP32`) + Câu chuyện mở đầu 15s | 20s | **TV1** | Trọng tâm (1/10) |
 | 2 | 00:20 – 01:00 | **Slide 3:** Mô hình Tier-2 (2A + Hybrid): 4 mặt phẳng, HA `:9448` & Edge/Enterprise DB | 40s | **TV1** | **Câu hỏi 1** (2/10) |
-| 3 | 01:00 – 01:35 | **Slide 4:** Chức năng chính: đáp ứng 6/6 yêu cầu đề tài (`663/663`, `500/500 ACK`) | 35s | **TV2** | **Câu hỏi 2A** (3/10) |
+| 3 | 01:00 – 01:35 | **Slide 4:** Chức năng chính: đáp ứng 6/6 yêu cầu đề tài (`695/695`, `500/500 ACK`) | 35s | **TV2** | **Câu hỏi 2A** (3/10) |
 | 4 | 01:35 – 02:25 | **Slide 5:** Chức năng nâng cao & Tính ứng dụng thực tế (4 mức / 9 SOP + SOS → All-Clear XML-DSig) | 50s | **TV2** | **Câu hỏi 2B** (4/10) |
 | 5 | 02:25 – 03:00 | **Slide 6:** Giao thức tự thiết kế EBSP/2.0 (37 loại thông điệp + `SERVER_HELLO` nonce/serverId) | 35s | **TV1** | **70% LTM** (5/10) |
 | 6 | 03:00 – 03:35 | **Slide 7:** Luồng cảnh báo 6 bước, Sharded Fanout & ACK 2 tầng (`500/500`, E1 `176,5 ms`, HA `1,99 s`) | 35s | **TV1** | **70% LTM** (6/10) |
 | 7 | 03:35 – 04:10 | **Slide 13:** Ưu điểm nổi bật của AEGIS-EBS Tier-2 (so sánh 3 cột trung thực) | 35s | **TV4** | **Câu hỏi 3** (7/10) |
 | 8 | 04:10 – 04:40 | **Slide 14:** Đánh giá Nền tảng LTM — 70% (Bài 1 đến Bài 9 · 9 cổng · JEP 290 · HA · Bài 8) | 30s | **TV4** | **Câu hỏi 4A** (8/10) |
-| 9 | 04:40 – 05:10 | **Slide 15:** Đánh giá Mức độ hoàn thiện — 30% (**663 test** · `500/500` · HA `1,99 s`/`3,63 s` · `12/12 HW`) | 30s | **TV4** | **Câu hỏi 4B** (9/10) |
+| 9 | 04:40 – 05:10 | **Slide 15:** Đánh giá Mức độ hoàn thiện — 30% (**695 test** · `500/500` · HA `1,99 s`/`3,63 s`/`9,998 s` · `12/12 HW`) | 30s | **TV4** | **Câu hỏi 4B** (9/10) |
 | 10 | 05:10 – 05:30 | **Slide 16:** Hạn chế còn lại trung thực (sau Tier-2) & Hướng phát triển | 20s | **TV4** | **Câu hỏi 4C** (10/10) |
 | — | **05:30 – 09:00** | **Demo Cảnh 1+2 (gộp):** `WARNING` Roll-Call `2/2` → `SOS` ESP32 → `Escalate` `CRITICAL` → 3D Eco GPU nhấp nháy & click phòng → `UPDATE` rev 2 → `ALL-CLEAR` | **3,5p** | **TV1, TV2, TV3** | **Demo sống** |
 | — | **09:00 – 10:30** | **Demo Cảnh 3:** Đóng `ClientApp` / Java Fleet 20 + Retry `3s/6s/12s` → `FAILED` → Mở lại `SYNC` + dẫn chứng `500/500 ACK`, E1/E5 & Bài 8 | **1,5p** | **TV4, TV3** | **Demo sống** |
@@ -59,17 +59,17 @@
 | 8 | Retry idempotent, Crash Recovery & Active-Standby HA | `[Phụ lục / Q&A]` | **TV4** | Backoff `3s/6s/12s`, HA `:9448`, `haEpoch` đơn điệu + chống split-brain, PG 18.3 `pg_try_advisory_lock` (`7/7`), failover `1,99 s`/`2,39 s`/`3,63 s` |
 | 9 | Bảo mật Tier-2: PKI nội bộ, mTLS, Audit Chain & XML-DSig | `[Phụ lục / Q&A]` | **TV2** | Internal Root CA + mTLS, Argon2id `19 MiB`, Operator `8h` TTL + RAM Bearer, SHA-256 Chain `004`, CAP XML-DSig, TLS RMI `:9446` + Archive `:9449` + WSS `:9444` |
 | 10 | Multicast + TLS SYNC Pull: Đánh đổi định lượng trung thực (Bài 8) | `[Phụ lục / Q&A]` | **TV4** | So sánh sòng phẳng `TCP_SCOPED_FANOUT` (`102,8 KB`) vs `Scoped 10% E2E` (`163,9 KB`, −84,8% frame / −85,5% B vs `Full 100%`, +150,0% / +59,5% vs `TCP_SCOPED`) vs `TCP_FANOUT` vs `Full 100%` |
-| 11 | Hệ sinh thái 4 giao diện & Eco GPU 3D Digital Twin | `[Phụ lục / Q&A]` | **TV1** | Eco GPU (`0/2/10/30` vs `60` FPS, `DPR <= 1.5`), `52/52` test Dashboard (incl. `HA_PROMOTED`/`RECOVERY`/`SESSION_TTL_EXPIRED`), Audit Verify UI, HA/DB/mTLS badges |
+| 11 | Hệ sinh thái 4 giao diện & Eco GPU 3D Digital Twin | `[Phụ lục / Q&A]` | **TV1** | 7 tab, Eco GPU (`0/2/10/30` vs `60` FPS, `DPR <= 1.5`), Night Sky Dome, `61/61` test Dashboard (0 console error / 0 Three.js warning, incl. `HA_PROMOTED`/`RECOVERY`/`SESSION_TTL_EXPIRED`), Admin Search/Logout/Audit Verify UI, HA/DB/mTLS badges |
 | 12 | Thiết bị thật: Zone Beacon trên ESP32-S3 | `[Phụ lục / Q&A]` | **TV3** | RAM `17,9%` (`58.572 B`), Flash `20,7%` (`1.358.911 B`), pin `aegis-ca.crt`, strict `SERVER_HELLO` nonce/serverId, **12/12 H01–H12 PASS** + **HA `kill -9` `3,63 s` PASS** |
 | 18 | Dự phòng: Sổ tay Lệnh Demo 2 Máy, ESP32 & Tier-2 HA | `[Dự phòng Demo]` | **TV1–TV4** | Sổ tay lệnh thực chiến 2 máy + ESP32 + Tier-2 HA + `./run verify-audit` + `./run rmi` + `./run archive` |
 
 ---
 
-## 3. Nội dung chi tiết từng slide (đồng bộ 1:1 với 18 slide trong `SLIDES.pptx`)
+## 3. Nội dung chi tiết từng slide (khớp bố cục 18 slide với `SLIDES.pptx`)
 
 ### Slide 1 — Trang bìa *(Trọng tâm 1/10 · TV1 · 00:00–00:20)*
 - **Tiêu đề:** AEGIS — Emergency Broadcast System · Hệ thống thông báo khẩn cấp & điều hành an toàn cho tòa nhà văn phòng (**Tier-2: 2A + Hybrid**).
-- **Huy hiệu kiểm chứng nổi bật:** **`663/663 PASS · HA 1,99 s · 12/12 ESP32`**.
+- **Huy hiệu kiểm chứng nổi bật:** **`695/695 PASS · HA 1,99 s · 12/12 ESP32`**.
 - **Nhóm AEGIS-EBS (SE 2023–2027):** Nguyễn Ngọc Tình (2380614851 · TV1) · Bùi Thanh Long Ẩn (2380600103 · TV2) · Nguyễn Hoàng Tùng (2380602485 · TV3) · Võ Thành Đông (2380600518 · TV4) · GVHD: ThS. Nguyễn Văn Cẩn · Năm học 2025–2026.
 - **Lịch trình 12,0 phút:** 10 slide trọng tâm (**5,5p**) · Demo sống (**6,0p**) · Kết luận Slide 17 (**0,5p**) · Phụ lục Q&A: Slide `2, 8–12` · Dự phòng Demo: Slide `18`.
 - **Nhãn bắt buộc:** `SIMULATION / TRAINING — không thay thế hệ thống báo cháy`.
@@ -84,17 +84,17 @@
 
 ### Slide 3 — Mô hình Tier-2 (2A + Hybrid): 4 mặt phẳng & HA *(Trọng tâm 2/10 · Câu hỏi 1 · TV1 · 00:20–01:00)*
 - **Kiến trúc Modular Monolith 4 mặt phẳng — Edge mặc định zero-Docker + Enterprise Hybrid:**
-  - **1. Command Plane:** Desktop JavaFX `OperatorApp` (Laptop 2 qua TLS/mTLS `:9443`, `HTTPS` SAN + `discoverTrusted()`) + Web 3D Digital Twin & Command Center v2 (`:5173`, Eco GPU Mode, Audit Verify UI, click phòng 3D) đi qua **Java `WebBridgeServer` (`127.0.0.1:9445`)** dùng Operator/Admin Bearer **lưu RAM thuần (zero `localStorage`)**.
-  - **2. Delivery Plane:** Desktop JavaFX `ClientApp` (`HTTPS` SAN, mTLS, HA auto-failover reconnect, SOS) · `JavaFleetManager` / Simulator (**500/500 ACK**, 0 retry, Chaos seed) · **ESP32-S3 Zone Beacon thật** (ghim `certs/aegis-ca.crt`, LAN offline, HA rediscovery `3,63 s`).
-  - **3. Core, HA & Hybrid Persistence Plane:** `AegisServer` Java 24 (Virtual Threads · Sharded `FanoutEngine` 4 workers · **Active-Standby HA TLS `:9448`** với `haEpoch` đơn điệu + PostgreSQL `pg_try_advisory_lock` fencing · OWASP Argon2id `19 MiB` · Operator TTL `8h` · SHA-256 Audit Chain · CAP 1.2 XML-DSig · `RecoveryScanner` + `closeUser 3,5 ms`) trên **Hybrid 26 bảng đồng nhất (`001..004 == db/pg/001..004`)**: **Edge SQLite WAL** (zero-Docker mặc định) hoặc **Enterprise PostgreSQL 18.3 + HikariCP** (`--db-type postgres`).
-  - **4. Discovery & Observability Plane (9 cổng tổng cộng):** UDP Discovery `:9999` (`discoverTrusted()`) · Scoped Multicast `239.10.10.10:9998` (Ed25519) · WS/WSS Status `:9444` (`--ws-tls`) · TLS RMI `:9446` (`rmi+tls://`, JEP 290 server/registry/client + mTLS/`--rmi-token`) · HTTP `:9447` (CAP 1.2 XML-DSig, Prometheus `/metrics`, `/healthz`) · TLS `AlertArchive :9449` (Bài 6, JEP 290 + loopback mTLS).
+  - **1. Command Plane:** Desktop JavaFX `OperatorApp` (Laptop 2 qua TLS/mTLS `:9443`, 3 tab + tìm kiếm thiết bị + `150/N`, `HTTPS` SAN + `discoverTrusted()`) + Web 3D Digital Twin & Command Center v2 (`:5173`, **7 tab**, Eco GPU Mode, Night Sky Dome, Admin Search/Logout/Audit Verify UI, click phòng 3D, **0 console error / 0 Three.js warning**) đi qua **Java `WebBridgeServer` (`127.0.0.1:9445`, 100% Java — không còn cầu nối Python khi chạy thực tế)** dùng Operator/Admin Bearer **lưu RAM thuần (zero `localStorage`, TTL 8h)**.
+  - **2. Delivery Plane:** Desktop JavaFX `ClientApp` (`HTTPS` SAN, mTLS, `PopupActionController` đa chu kỳ `ACK_USER`, AWT-free `javax.sound.sampled`, dòng trạng thái SOS riêng, HA auto-failover reconnect) · `JavaFleetManager` / Simulator (**500/500 ACK**, 0 retry, Chaos seed) · **ESP32-S3 Zone Beacon thật** (ghim `certs/aegis-ca.crt`, LAN offline, HA rediscovery `3,63 s`).
+  - **3. Core, HA & Hybrid Persistence Plane:** `AegisServer` Java 24 (Virtual Threads · Sharded `FanoutEngine` 4 workers · **Active-Standby HA TLS `:9448`** với `haEpoch` đơn điệu + PostgreSQL `pg_try_advisory_lock` fencing · OWASP Argon2id `19 MiB` · Operator TTL `8h` · `ADMIN_QUERY <= 50 KiB` + DB `totalCount`/`query`/`floorNumber` · SHA-256 Audit Chain · CAP 1.2 XML-DSig · `RecoveryScanner` + `closeUser 3,5 ms`) trên **Hybrid 26 bảng đồng nhất (`001..004 == db/pg/001..004`)**: **Edge SQLite WAL** (zero-Docker mặc định) hoặc **Enterprise PostgreSQL 18.3 + HikariCP** (`--db-type postgres`).
+  - **4. Discovery & Observability Plane (9 dịch vụ mạng + Vite `:5173`):** UDP Discovery `:9999` (`discoverTrusted()`) · Scoped Multicast `239.10.10.10:9998` (Ed25519) · WS/WSS Status `:9444` (`--ws-tls`) · TLS RMI `:9446` (`rmi+tls://`, JEP 290 server/registry/client + mTLS/`--rmi-token`) · HTTP `:9447` (CAP 1.2 XML-DSig, Prometheus `/metrics`, `/healthz`) · TLS `AlertArchive :9449` (Bài 6, `Semaphore(16)` + JEP 290 + loopback mTLS).
 
 ### Slide 4 — Chức năng chính: đáp ứng 6/6 yêu cầu đề tài *(Trọng tâm 3/10 · Câu hỏi 2A · TV2 · 01:00–01:35)*
-- Bảng 6/6 yêu cầu đề tài ↔ Hiện thực AEGIS-EBS Tier-2 (`663/663 PASS`) ↔ Minh chứng sống:
-  1. **Phát nhiều client:** Sharded `FanoutEngine` (4 worker theo `deviceId`) qua TLS `:9443` tới 40 phòng, target snapshot đóng băng → Benchmark **500/500 ACK** (0 retry, publish `32,79 ms`, DB p95 `829,0 ms`).
+- Bảng 6/6 yêu cầu đề tài ↔ Hiện thực AEGIS-EBS Tier-2 (`695/695 PASS`) ↔ Minh chứng sống:
+  1. **Phát nhiều client:** Sharded `FanoutEngine` (4 worker theo `deviceId`) qua TLS `:9443` tới 40 phòng (`480` thiết bị seed), target snapshot đóng băng → Benchmark **500/500 ACK** (0 retry, publish `32,79 ms`, DB p95 `829,0 ms`).
   2. **Mức độ ưu tiên:** 4 mức `CRITICAL > EMERGENCY > WARNING > INFO`, `PriorityScheduler` chống bỏ đói (`burst <= 8`) → Đo thật **E1: `CRITICAL` `176,5 ms`** vượt 10.000 `INFO` (`10,9 s`).
   3. **Xác nhận đã nhận:** ACK 2 tầng `ACK_RECEIVED` (lưu bền) ≠ `ACK_USER` (người bấm) + **Live Safety Roll-Call** → Bấm ACK trên `ClientApp` thấy Roll-Call sạch `2/2` chỉ rõ đúng ESP32 phòng 5A.
-  4. **Gửi lại & Sẵn sàng cao:** Retry `3s/6s/12s + jitter` (4 lần → `FAILED`), Reconnect `SYNC` (`0,27 s`), **Active-Standby HA `:9448`** (failover **`1,99 s`** chuẩn / **`2,39 s`** mTLS / **`3,63 s`** trên ESP32-S3 thật, 0 mất tin).
+  4. **Gửi lại & Sẵn sàng cao:** Retry `3s/6s/12s + jitter` (4 lần → `FAILED`), Reconnect `SYNC` (`0,27 s`), **Active-Standby HA `:9448`** (failover **`1,99 s`** chuẩn / **`2,39 s`** mTLS / **`3,63 s`** trên ESP32-S3 thật / **`9,998 s`** xuyên máy Mac→Win, 0 mất tin).
   5. **Ghi nhật ký & Hậu kiểm:** `audit_events` append-only + **SHA-256 Audit Hash-Chain** (`004`, `./run verify-audit` bắt sửa 1 byte) + **CAP 1.2 XML-DSig** (`RSA-SHA256`) + **TLS RMI `:9446`** & **TLS AlertArchive `:9449`**.
   6. **Phân quyền & Bảo mật:** **Internal Root CA + `--require-mtls`**, 5 vai trò RBAC kiểm từ DB mỗi lệnh, **OWASP Argon2id `19 MiB`** (`19.456 KiB`), **Operator `8h` absolute TTL** + RAM-only Bearer, Enroll 1-lần & `closeUser/Device` cắt socket ngay (**`3,5 ms`**).
 
@@ -112,7 +112,7 @@
   5. **`ALL-CLEAR` (ADR 0002):** Lệnh kép `ALERT_CANCEL` (tombstone tắt còi/đóng popup ngay) + `INFO/ALL_CLEAR` 10 phút → màn xanh lá cả PC & ESP32, ký số **CAP 1.2 XML-DSig**.
 
 ### Slide 6 — Giao thức tự thiết kế EBSP/2.0 *(Trọng tâm 5/10 · 70% LTM · TV1 · 02:25–03:00)*
-- **Khung truyền:** `4 byte độ dài (uint32 big-endian)` + thân JSON UTF-8 chặt **`1..65.536 B`** (từ chối quá cỡ **trước khi cấp phát**); đọc bằng `DataInputStream.readFully()` (Bài 2) chịu gói tách từng 1 byte hoặc dính khung (**57/57 test protocol PASS**).
+- **Khung truyền:** `4 byte độ dài (uint32 big-endian)` + thân JSON UTF-8 chặt **`1..65.536 B`** (từ chối quá cỡ **trước khi cấp phát**); đọc bằng `DataInputStream.readFully()` (Bài 2) chịu gói tách từng 1 byte hoặc dính khung (**57/57 test protocol PASS**); lệnh `ADMIN_QUERY(DEVICES)` giới hạn ngân sách khung **`<= 50 KiB`** + tìm kiếm/đếm trực tiếp DB (`totalCount`/`query`/`floorNumber`).
 - **Phong bì chuẩn & Bắt tay chống giả mạo (`SERVER_HELLO`):** `{version: 2, type: "SERVER_HELLO", messageId, correlationId, sentAt, payload: {serverId: "AEGIS-BLD-A", nonce: "<echo-discovery>", serverTime: "..."}}` — buộc khớp chặt `nonce` và `serverId` trên cả Java client lẫn ESP32-S3 (từ chối nếu thiếu/`null`).
 - **37 loại thông điệp tương thích ngược `version == 2`:** Bắt tay/xác thực (7) · Lệnh điều hành (9) · Phân phối & SOS (10) · Quản trị Admin (6) · Quan sát (5).
 
@@ -128,7 +128,7 @@
 - **Timeline Retry 4 lần:** `Lần 1 (0s)` → `Lần 2 (+3s + jitter)` → `Lần 3 (+6s + jitter)` → `Lần 4 (+12s + jitter)` → `FAILED`; giữ `deliveryId`, đổi `messageId`, `recordAttemptAndMarkSent` ghi nguyên tử 1 tx, SQL rank guard chỉ tiến không lùi, tombstone chặn hồi sinh tin hủy.
 - **Active-Standby HA (`:9448`) chống split-brain:** `HaReplicationServer` truyền `VACUUM INTO` snapshot + SHA-256 + heartbeat qua TLS (`ReentrantLock`, max 8 peer, `AuthRateLimiter`); **`haEpoch` đơn điệu lưu bền vững (`1→2→3`)** ghi trong `HA_PROMOTED` payload và trao đổi trên `HA_AUTH_OK`/`HA_HEARTBEAT`/`HA_SNAPSHOT` (lộ trên `/healthz` & `/api/health`) — **từ chối mọi heartbeat/auth mang epoch cũ** để chặn Primary cũ quay lại chiếm quyền; kèm `everAuthenticated` & cấm thăng cấp khi `SSLException` (`5/5` `HaActiveStandbyIntegrationTest` PASS).
 - **Hybrid PostgreSQL 18.3 & Leader Fencing (`7/7` native PG 18.3 ITs PASS):** Chuyển Enterprise bằng 1 cờ `--db-type postgres` (HikariCP, đúng 26 bảng `db/pg/001..004`), kết nối keeper giữ khóa phân tán **`pg_try_advisory_lock(hashtext('aegis_ha_leader:' || ?))`** chặn tuyệt đối 2 Primary song song hoặc Standby bị cô lập tự thăng cấp (`5/5` persistence + `2/2` server native PG 18.3 ITs PASS).
-- **Đo sống `kill -9` (25/12/2026):** Process-level **`1,99 s`** chuẩn (`smoke-2026-12-25.log`) / **`2,39 s`** `--require-mtls` (`smoke-mtls-2026-12-25.log`); **ESP32-S3 thật** Standby promoted `2.910,4 ms` → ESP32 `ONLINE` **`3,63 s`** (`3.630,7 ms`) → `SYNC` `3,83 s`, 0 cảnh báo mất, **`14/14 VALID`** chuỗi băm SHA-256 nối liền Primary → `RECOVERY` → `HA_PROMOTED` → Standby; E5 `SYNC` 1.000 tin trong `0,27 s`.
+- **Đo sống `kill -9` (25/12/2026):** Process-level **`1,99 s`** chuẩn (`smoke-2026-12-25.log`) / **`2,39 s`** `--require-mtls` (`smoke-mtls-2026-12-25.log`); xuyên máy **Mac→Windows `9,998 s`** (`402/402 VALID`, 0 mất tin); **ESP32-S3 thật** Standby promoted `2.910,4 ms` → ESP32 `ONLINE` **`3,63 s`** (`3.630,7 ms`) → `SYNC` `3,83 s`, 0 cảnh báo mất, **`14/14 VALID`** chuỗi băm SHA-256 nối liền Primary → `RECOVERY` → `HA_PROMOTED` → Standby; E5 `SYNC` 1.000 tin trong `0,27 s`.
 
 ### Slide 9 `[Phụ lục / Q&A]` — Bảo mật Tier-2: PKI nội bộ, mTLS, Audit Chain & XML-DSig *(TV2)*
 - **Bảng phòng thủ chiều sâu (6 tình huống đo thật):**
@@ -156,10 +156,10 @@
 - *(Ghi chú rõ lớp datagram hint-only trên `en0` — `fanout-report.json`, 8 sub × 200 tin, chưa tính bước kéo TLS: `1.600 → 200` writes **−87,5%** / `823,9 KB → 17,9 KB` **−97,8%**).*
 
 ### Slide 11 `[Phụ lục / Q&A]` — Hệ sinh thái 4 giao diện & Eco GPU 3D Digital Twin *(TV1)*
-- Ảnh chụp thật Dashboard 3D LIVE (`twin-enlarged-live.png`: 10 tầng × 4 zone · 241k tam giác · **`52/52` test Dashboard PASS**, Vite 8.3.8 build OK):
-  1. **Web 3D Digital Twin & Eco GPU Mode:** Nút `⚡ Eco GPU` (mặc định BẬT): `0 FPS` khi ẩn tab, `2 FPS` khi mở panel, `10 FPS` tĩnh, `30 FPS` khi có alert/tương tác (so với `60 FPS` khi tắt), `DPR <= 1.5`; click phòng 3D chọn đích, 100% song ngữ VI/EN.
-  2. **Command Center v2 & `OperatorApp`:** Operator Bearer chỉ lưu RAM (zero `localStorage`), nút **Verify Audit Chain** trên Admin UI, bộ lọc `#admin-audit-action` có đủ **`HA_PROMOTED`, `RECOVERY`, `SESSION_TTL_EXPIRED`**, huy hiệu sức khỏe HA/DB/mTLS; JavaFX `OperatorApp` 3 tab qua TLS/mTLS (`HTTPS` SAN).
-  3. **`ClientApp` (PC) & 4. `ESP32-S3`:** Hero Card đổi màu ưu tiên, tự reconnect chuyển đổi HA failover, nhãn 40 phòng thật, màn xanh `ALL_CLEAR` & nút báo SOS 2 chiều.
+- Ảnh chụp thật Dashboard 3D LIVE (`twin-current-overview.png`, `tier2-twin-night.png`, `tier2-admin-audit.png`, `tier2-win-client.png`: 10 tầng × 4 zone · 241k tam giác · **`61/61` test Dashboard PASS**, Vite 8.3.8 build OK, **0 console error / 0 Three.js warning**):
+  1. **Web 3D Digital Twin (7 tab) & Eco GPU Mode:** Twin · Sự cố · Chaos · Báo cáo · Phễu · Vận hành · Quản trị; nút `⚡ Eco GPU` (mặc định BẬT): `0 FPS` khi ẩn tab, `2 FPS` khi mở panel, `10 FPS` tĩnh, `30 FPS` khi có alert/tương tác (so với `60 FPS` khi tắt), `DPR <= 1.5`; **Night Sky Dome**; click phòng 3D chọn đích, 100% song ngữ VI/EN.
+  2. **Command Center v2 & `OperatorApp`:** Operator Bearer chỉ lưu RAM (zero `localStorage`, 8h TTL), tìm kiếm/lọc tầng trên 480 thiết bị + nút đăng xuất Admin (`POST /api/admin/logout`), nút **Verify Audit Chain** trên Admin UI, bộ lọc `#admin-audit-action` có đủ **`HA_PROMOTED`, `RECOVERY`, `SESSION_TTL_EXPIRED`**, huy hiệu sức khỏe HA/DB/mTLS; JavaFX `OperatorApp` 3 tab + tìm kiếm thiết bị + cảnh báo cắt gọn `150/N` qua TLS/mTLS (`HTTPS` SAN).
+  3. **`ClientApp` (PC) & 4. `ESP32-S3`:** Hero Card đổi màu ưu tiên, `PopupActionController` đa chu kỳ `ACK_USER`, âm thanh AWT-free (`javax.sound.sampled`), dòng trạng thái SOS riêng, tự reconnect chuyển đổi HA failover, nhãn 40 phòng thật, màn xanh `ALL_CLEAR` & nút báo SOS 2 chiều.
 
 ### Slide 12 `[Phụ lục / Q&A]` — Thiết bị thật: Zone Beacon trên ESP32-S3 *(TV3)*
 - Hình minh họa giao diện mô phỏng (`zone-beacon-simulator.png`, chú thích rõ board thật trình diễn trực tiếp):
@@ -170,10 +170,10 @@
 ### Slide 13 — Ưu điểm nổi bật của AEGIS-EBS (Tier-2) *(Trọng tâm 7/10 · Câu hỏi 3 · TV4 · 03:35–04:10)*
 - Bảng so sánh trung thực 3 cột (*App Socket Chat / UDP cơ bản* · *Cloud Push / MQTT Broker* · **AEGIS-EBS Tier-2 2A + Hybrid**) trên 5 tiêu chí:
   1. **Nền tảng LTM (70%):** Tự cài EBSP/2.0, đủ Bài 1–9 + Active-Standby HA TLS `:9448` + TLS RMI `:9446` / TLS AlertArchive `:9449`.
-  2. **Mất Internet & Sập nút:** Chạy độc lập **100% LAN offline** (PC + ESP32-S3) + **Active-Standby HA `1,99 s` / ESP32 `3,63 s`** (`haEpoch` + PG `pg_try_advisory_lock`) + Hybrid PostgreSQL 18.3.
+  2. **Mất Internet & Sập nút:** Chạy độc lập **100% LAN offline** (PC + ESP32-S3) + **Active-Standby HA `1,99 s` / ESP32 `3,63 s` / Mac→Win `9,998 s`** (`haEpoch` + PG `pg_try_advisory_lock`) + Hybrid PostgreSQL 18.3.
   3. **Xác nhận & Quy mô:** ACK 2 tầng (`ACK_RECEIVED` ≠ `ACK_USER`) + Live Roll-Call + Sharded Fanout **`500/500 ACK`** (0 retry).
   4. **Bảo mật & Hậu kiểm:** Internal Root CA / mTLS + OWASP Argon2id `19 MiB` + Operator `8h` TTL + SHA-256 Audit Chain + W3C Enveloped CAP 1.2 XML-DSig.
-  5. **Trải nghiệm & Chuẩn mở:** 4 giao diện (3D Twin Eco GPU `52/52`) + phần cứng ESP32-S3 thật (`12/12` H01–H12) + OASIS CAP 1.2 & Prometheus.
+  5. **Trải nghiệm & Chuẩn mở:** 4 giao diện (3D Twin Eco GPU 7 tab `61/61` · 0 console error) + phần cứng ESP32-S3 thật (`12/12` H01–H12) + OASIS CAP 1.2 & Prometheus.
 
 ### Slide 14 — Đánh giá Nền tảng LTM — 70% (Bài 1 đến Bài 9) *(Trọng tâm 8/10 · Câu hỏi 4A · TV4 · 04:10–04:40)*
 - Bảng ánh xạ Bài 1–9 (`COURSE-MAP.md`):
@@ -188,13 +188,13 @@
 
 ### Slide 15 — Đánh giá 30% Hoàn thiện & Số liệu đo thật (Tier-2) *(Trọng tâm 9/10 · Câu hỏi 4B · TV4 · 04:40–05:10)*
 - **4 thẻ KPI lớn:**
-  - **`663`** — *test tự động PASS, 0 lỗi (`586 Java / 83 XML · 52 Web · 25 Python`)*
+  - **`695`** — *test tự động PASS, 0 lỗi (`609 Java · 61 Web · 25 Python`; nền lưu trữ `663` tại `verify-2026-12-25.log` + `32` test hồi quy PR #23–#24)*
   - **`500/500`** — *100% `ACK_RECEIVED` · 0 retry (publish `32,8 ms` · DB p95 `829 ms`)*
-  - **`1,99 s`** — *HA `kill -9` failover (`2,39 s` mTLS · **`3,63 s` ESP32-S3 thật** · 0 mất tin)*
+  - **`1,99 s`** — *HA `kill -9` failover (`2,39 s` mTLS · **`3,63 s` ESP32-S3 thật** · `9,998 s` Mac→Win · 0 mất tin)*
   - **`12/12 HW`** — *ESP32-S3 `H01–H12` + HA PASS (RAM `17,9%` · Flash `20,7%` · TLS `282–319 ms`)*
 - **2 thẻ tổng kết dưới:**
-  - **Hiệu năng, HA & Hybrid Persistence đo thật:** 500 client (4 shard): `500/500 ACK`, DB `p50=428,3 / p95=829,0 / p99=855,1 ms`, `1.003/1.003` chuỗi audit; Active-Standby HA (`haEpoch` 1→2→3) & **7/7 native PostgreSQL 18.3 ITs** (kèm `pg_try_advisory_lock`); Bài 8 trung thực (`−84,8% / −85,5%` vs Full 100% pull, `+59,5% B` vs `TCP_SCOPED`); E1 `CRITICAL` `176,5 ms` vs `INFO` `10,9 s`; E5 `SYNC` `0,27 s`.
-  - **Bảo mật chiều sâu, Kiểm định & Eco GPU:** `663/663 PASS` (`verify-2026-12-25.log`) + peer-review Tier-2 PASS (0 lỗi mở) + CLI `--help` (`verify-audit`/`rmi`/`archive` exit 0); Internal Root CA + mTLS + WSS + Argon2id `19 MiB` + Operator `8h` TTL + SHA-256 Audit Chain + CAP 1.2 XML-DSig; 3D Twin Eco GPU (`0/2/10/30` FPS, `52/52` test incl. `HA_PROMOTED`/`RECOVERY`/`SESSION_TTL_EXPIRED`); ESP32-S3 `12/12` H01–H12 + HA `3,63 s`.
+  - **Hiệu năng, HA & Hybrid Persistence đo thật:** 500 client (4 shard): `500/500 ACK`, DB `p50=428,3 / p95=829,0 / p99=855,1 ms`, `1.003/1.003` chuỗi audit; Active-Standby HA (`haEpoch` 1→2→3, Mac→Win `9,998 s` `402/402 VALID`) & **7/7 native PostgreSQL 18.3 ITs** (kèm `pg_try_advisory_lock`); Bài 8 trung thực (`−84,8% / −85,5%` vs Full 100% pull, `+59,5% B` vs `TCP_SCOPED`); E1 `CRITICAL` `176,5 ms` vs `INFO` `10,9 s`; E5 `SYNC` `0,27 s`.
+  - **Bảo mật chiều sâu, Kiểm định & Eco GPU:** `695/695 PASS` trên `main` CI (nền `663/663` tại `verify-2026-12-25.log` + `+32` hồi quy PR #23–#24) + peer-review Tier-2 PASS (0 lỗi mở) + CLI `--help` (`verify-audit`/`rmi`/`archive` exit 0); Internal Root CA + mTLS + WSS + Argon2id `19 MiB` + Operator `8h` TTL + SHA-256 Audit Chain + CAP 1.2 XML-DSig; 3D Twin 7 tab Eco GPU + Night Sky Dome (`0/2/10/30` FPS, **0 console error / 0 Three.js warning**, `61/61` test incl. `HA_PROMOTED`/`RECOVERY`/`SESSION_TTL_EXPIRED`); ESP32-S3 `12/12` H01–H12 + HA `3,63 s`.
 
 ### Slide 16 — Hạn chế trung thực (sau Tier-2) & Hướng phát triển *(Trọng tâm 10/10 · Câu hỏi 4C · TV4 · 05:10–05:30)*
 - Tier-2 đã xóa SPOF, nâng Argon2id `19 MiB`, thêm PG 18.3 Hybrid + `pg_try_advisory_lock`, `haEpoch`, XML-DSig, Audit Chain và đóng `12/12` phần cứng ESP32 — dưới đây là **4 giới hạn còn lại trung thực**:
@@ -205,13 +205,13 @@
 
 ### Slide 17 — Kết luận & Mời Hội đồng đặt câu hỏi *(Kết luận · TV4 · 11:30–12:00)*
 - **70% Nền tảng LTM:** Tự cài đặt trọn vẹn EBSP/2.0 trên TCP/TLS, phủ đủ Bài 1–9 — nâng cấp TLS RMI `:9446`, TLS AlertArchive `:9449`, Active-Standby HA `:9448` (`haEpoch` + PG lock) và đo E2E Scoped Multicast+TLS SYNC trung thực.
-- **30% Hoàn thiện Tier-2:** **`663/663` test PASS** (`586 Java / 83 XML · 52 Web · 25 Py` + ESP32 0 lỗi), **`12/12` phần cứng ESP32-S3 + HA `3,63 s`**, **`500/500 ACK`**, HA failover **`1,99 s` / `2,39 s` mTLS**, PostgreSQL 18.3 Hybrid (`7/7` native ITs), SHA-256 Audit Chain, CAP 1.2 XML-DSig, Eco GPU 3D.
+- **30% Hoàn thiện Tier-2:** **`695/695` test PASS** trên `main` CI (`609 Java · 61 Web · 25 Py` + ESP32 0 lỗi; nền lưu trữ `663/663` tại `verify-2026-12-25.log`), **`12/12` phần cứng ESP32-S3 + HA `3,63 s`**, **`500/500 ACK`**, HA failover **`1,99 s` / `2,39 s` mTLS / `9,998 s` Mac→Win**, PostgreSQL 18.3 Hybrid (`7/7` native ITs), SHA-256 Audit Chain, CAP 1.2 XML-DSig, Eco GPU 3D 7 tab (0 console error).
 - **Tính ứng dụng thực tế:** 100% LAN offline cho cả PC & ESP32-S3; vận hành hằng ngày (9 SOP) + vòng khép kín `SOS → Escalate → Roll-Call → Update → All-Clear` chuẩn OASIS CAP 1.2.
 - Nút cam: **`Em xin mời thầy/cô đặt câu hỏi`**.
 
 ### Slide 18 `[Dự phòng Demo]` — Sổ tay Lệnh Demo 2 Máy, ESP32 & Tier-2 HA *(TV1–TV4)*
 - **MacBook (TV1):** `./run demo reset DEV-A-F05-A-02 DEV-A-F05-B-01 && ./run` *(hoặc `./run --ws-tls` / `./run --require-mtls` / `./run postgres`)* → mở `http://localhost:5173` (3D Twin Eco GPU).
-- **Laptop Windows (TV2 & TV3):** `run.cmd operator-ui auto` (`admin` / `admin-demo-secret`) · `run.cmd client DEV-A-F05-B-01 auto` (chép `certs/aegis-truststore.p12` từ Mac).
+- **Laptop Windows (TV2 & TV3 — PowerShell):** `.\run.cmd operator-ui auto` (`admin` / `admin-demo-secret`) · `.\run.cmd client DEV-A-F05-B-01 auto` (chép `certs/aegis-truststore.p12` từ Mac).
 - **ESP32-S3 · F05-A (TV3):** Cắm cổng COM → tự tìm UDP `:9999`, ghim `certs/aegis-ca.crt` (`CN=AEGIS-BLD-A`), TLS `282–319 ms`, đồng bộ UTC offline → `ONLINE` (`DEV-A-F05-A-02`).
 - **Khối 1 · Cảnh 1+2 (3,5p):** `POWER_OUTAGE` (`WARNING`, Tầng 5) → ACK `2/2` → Giữ SOS ESP32 3s → Tab 2 `Escalate` (Toàn tầng 5) → `CRITICAL` → `UPDATE` rev 2 → `ALL-CLEAR` xanh lá.
 - **Khối 2 · Cảnh 3 (1,5p):** Đóng `ClientApp` / Fleet Start (20) + Retry demo → `FAILED` → mở lại tự `SYNC`; dẫn `500/500 ACK`, E1 (`176,5 ms`), E5 (`0,27 s`) & Bài 8 (`−84,8%/−85,5%` vs Full 100%, `+59,5% B` vs `TCP_SCOPED`).

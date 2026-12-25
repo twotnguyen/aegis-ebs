@@ -159,9 +159,9 @@ flowchart TB
 |---:|---|---|---|
 | **`9443`** | TCP / **TLS 1.3** (tùy chọn **mTLS**) | `0.0.0.0` | **Cổng EBSP/2.0 uy quyền duy nhất** (Operator, Client, ESP32-S3, Simulator) · `AuthRateLimiter` · khung `<= 64 KiB` |
 | **`9444`** | TCP / **WS** hoặc **`wss://`** (`--ws-tls`) | `127.0.0.1` (`--lan-status`) | Luồng `status/1` thời gian thực cho 3D Digital Twin · kiểm `Origin` chặt (`403` nguồn lạ) |
-| **`9445`** | HTTP Loopback | `127.0.0.1` | Cầu nối Java `WebBridgeServer` cho tab Vận hành & Quản trị Web · RAM-only Bearer token · loopback TLS tới `:9443` |
+| **`9445`** | HTTP Loopback | `127.0.0.1` | Cầu nối Java `WebBridgeServer` cho tab Vận hành & Quản trị Web · `/api/health` (`haRole`/`haEpoch`/`dbDialect`/`wsTls`/`mtlsRequired`/`auditHeadHash`), RAM-only Bearer (TTL 8h), `POST /api/admin/logout`, `GET /api/admin/audit/verify` · loopback TLS tới `:9443` |
 | **`9446`** | **TLS RMI** (`rmi+tls://`) | `127.0.0.1` | `EbsStatsService` chỉ đọc (Bài 9) · JEP 290 `ObjectInputFilter` cả 3 phía + `--rmi-token` + mTLS |
-| **`9447`** | HTTP | `127.0.0.1` | `/healthz` (HA/DB/Epoch/AuditHead), `/metrics` (Prometheus), `/cap/{id}.xml` (**CAP 1.2 XML-DSig**) |
+| **`9447`** | HTTP | `127.0.0.1` | `/healthz` (`status`/`role`/`db`/`haEpoch`), `/metrics` (Prometheus), `/cap/{id}.xml` (**CAP 1.2 XML-DSig**) |
 | **`9448`** | TCP / **TLS** (tùy chọn **mTLS**) | `0.0.0.0` (khi HA) | Kênh nhân bản **Active-Standby HA** (`VACUUM INTO` snapshot + SHA-256 + `haEpoch` + heartbeat không chặn) |
 | **`9449`** | TCP / **TLS** (tùy chọn **mTLS**) | `127.0.0.1` | `AlertArchive` tuần tự hóa đối tượng (Bài 6) · `Semaphore(16)` + JEP 290 `ObjectInputFilter` |
 | **`9999`** | UDP Broadcast | `0.0.0.0` | `DISCOVER_EBS` (Bài 7) — chỉ là gợi ý địa chỉ; `nonce` + `serverId` bắt buộc xác thực qua `SERVER_HELLO` trên TLS |
@@ -351,12 +351,12 @@ sqlite3 demo-offline.db 'PRAGMA foreign_key_check;'
 
 | Hạng mục kiểm chứng | Kết quả thực đo | Tệp bằng chứng |
 |---|---|---|
-| **Toàn bộ Test Suite tự động (`main@2fc92f0`)** | **`695 / 695` PASS** (`609` Java + `61` Dashboard + `25` Python; baseline `663` + `32` test hồi quy PR #23–#24) | [`verify-2026-12-25.log`](docs/evidence/verify/verify-2026-12-25.log) · GitHub CI |
+| **Toàn bộ Test Suite tự động (`main`, PR #23–#24)** | **`695 / 695` PASS** (`609` Java + `61` Dashboard + `25` Python; baseline `663` + `32` test hồi quy PR #23–#24) | [`verify-2026-12-25.log`](docs/evidence/verify/verify-2026-12-25.log) · GitHub CI |
 | **Chịu tải 500 Client TLS (Sharded Fanout)** | `500/500` ACK (`100%`), `0` retry, publish `32,79 ms`, DB `p50=428,30 ms / p95=828,97 ms / p99=855,13 ms`, audit `1.003/1.003 VALID` | [`tier2-500client-bench.json`](docs/evidence/benchmark/tier2-500client-bench.json) |
 | **Active-Standby HA Failover (`kill -9`)** | 2 tiến trình: **`1,99 s`** (chuẩn) · **`2,39 s`** (mTLS) · ESP32-S3 thật: **`3,63 s`** (`282 ms` TLS cert Standby, `14/14` audit `VALID`) · Xuyên máy Mac→Windows: `9,998 s` (`402/402 VALID`), `0` mất tin | [`smoke-2026-12-25.log`](docs/evidence/verify/smoke-2026-12-25.log) · [`2026-12-25-tier2-zone-beacon.md`](docs/evidence/hardware/2026-12-25-tier2-zone-beacon.md) |
 | **Phần cứng thật ESP32-S3 (`H01–H12`)** | **`12/12` PASS**: `EMERGENCY` `232,4 ms`, `Auto-Expiry` 15s TTL → `ACK_CANCEL` `200,5 ms`, `H10` hard-reset offline nạp 15 tin LittleFS trong `3,26 s` trước Wi-Fi | [`2026-12-25-tier2-zone-beacon.md`](docs/evidence/hardware/2026-12-25-tier2-zone-beacon.md) |
 | **Ưu tiên `CRITICAL` & Khôi phục `SYNC`** | E1: `CRITICAL` **`176,5 ms`** vượt 10.000 `INFO` (`10,9 s`); E5: Reconnect `SYNC` **`0,27 s`**; Thu hồi quyền cắt TLS **`3,5 ms`** | [`cdc4c40107b1.json`](docs/evidence/core/cdc4c40107b1.json) |
-| **Multicast + TLS SYNC (Đánh đổi trung thực)** | 16 sub × 100 msg × 512 B trên `239.10.10.10`: **Scoped 10%** (`500` frame / `163.901 B`) **giảm `−84,8%` frame / `−85,5%` byte** so với Full 100% pull (`3.300` frame / `1.134.238 B`), nhưng tốn hơn `TCP_SCOPED_FANOUT` (`200` frame / `102.762 B`, `+59,5%` byte) — khẳng định trung thực multicast là kênh đánh thức phụ trợ | [`fanout-tier2-scoped10.json`](docs/evidence/benchmark/fanout-tier2-scoped10.json) · [`fanout-tier2-full100.json`](docs/evidence/benchmark/fanout-tier2-full100.json) |
+| **Multicast + TLS SYNC (Đánh đổi trung thực)** | 16 sub × 100 msg × 512 B trên `239.10.10.10`: **Scoped 10%** (`500` frame / `163.901 B`) **giảm `−84,8%` frame / `−85,5%` byte** so với Full 100% pull (`3.300` frame / `1.134.238 B`), nhưng tốn hơn `TCP_SCOPED_FANOUT` (`200` frame / `102.762 B`, `+150,0%` frame / `+59,5%` byte) — khẳng định trung thực multicast là kênh đánh thức phụ trợ | [`fanout-tier2-scoped10.json`](docs/evidence/benchmark/fanout-tier2-scoped10.json) · [`fanout-tier2-full100.json`](docs/evidence/benchmark/fanout-tier2-full100.json) |
 | **Peer-Review độc lập & Hội đồng thẩm định** | Peer-review Tier-2 **`PASS`** (`0` lỗi mở) · Thẩm định mù hội đồng đạt **`10,00 / 10,00`** (`7,00` LTM + `3,00` Hoàn thiện) | [`tier2-hybrid-review.md`](docs/reviews/tier2-hybrid-review.md) · [`final-council-verdict.md`](docs/reviews/final-council-verdict.md) |
 
 ---
@@ -392,7 +392,7 @@ aegis-ebs/
 | **Báo cáo & Bảo vệ** | [`PRESENTATION-BRIEF.md`](docs/report/PRESENTATION-BRIEF.md) · [`BAO-CAO.md`](docs/report/BAO-CAO.md) · [`SLIDES.md`](docs/report/SLIDES.md) · [`COURSE-MAP.md`](docs/report/COURSE-MAP.md) · [`DEFENSE-QA.md`](docs/report/DEFENSE-QA.md) | Hồ sơ trả lời 4 câu hỏi giảng viên, Báo cáo mẫu HUTECH (`BAO-CAO.docx`), Slide (`SLIDES.pptx`), 29 câu Q&A bảo vệ |
 | **Kiến trúc & Bảo mật** | [`ARCHITECTURE.md`](docs/design/ARCHITECTURE.md) · [`PROTOCOL.md`](docs/design/PROTOCOL.md) · [`ERD.md`](docs/design/ERD.md) · [`SECURITY.md`](docs/design/SECURITY.md) · [`GLOSSARY.md`](GLOSSARY.md) · [`docs/adr/`](docs/adr/) | Kiến trúc 4 mặt phẳng, đặc tả EBSP/2.0, ERD 26 bảng, Threat Model, Từ điển nghiệp vụ, ADR 0001–0003 |
 | **Phần cứng ESP32-S3** | [`ZONE-BEACON.md`](docs/hardware/ZONE-BEACON.md) · [`docs/hardware/parts/`](docs/hardware/parts/INDEX.md) · [`2026-12-25-tier2-zone-beacon.md`](docs/evidence/hardware/2026-12-25-tier2-zone-beacon.md) | Linh kiện, sơ đồ nối dây, hướng dẫn lắp breadboard tương tác, kết quả đo `12/12` + HA `3,63 s` |
-| **Kiểm thử & Quy trình** | [`TEST-PLAN.md`](docs/report/TEST-PLAN.md) · [`docs/evidence/`](docs/evidence/) · [`docs/reviews/`](docs/reviews/) · [`AGENTS.md`](AGENTS.md) | 30 acceptance test + 16 chaos scenario (`C01–C16`), toàn bộ bằng chứng đo đạc, báo cáo peer-review & quy trình đa agent |
+| **Kiểm thử & Quy trình** | [`TEST-PLAN.md`](docs/report/TEST-PLAN.md) · [`docs/evidence/`](docs/evidence/) · [`docs/reviews/`](docs/reviews/) · [`Agents.md`](Agents.md) | 30 acceptance test + 16 chaos scenario (`C01–C16`), toàn bộ bằng chứng đo đạc, báo cáo peer-review & quy trình đa agent |
 
 ---
 

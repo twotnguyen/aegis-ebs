@@ -51,7 +51,7 @@ Thang phân cấp bốn mức gồm `CRITICAL` (khẩn cấp tối đa), `EMERGE
 _Avoid_: Severity level, urgency tag, weight
 
 **SOP Template** (Mẫu kịch bản vận hành chuẩn):
-Bộ khung **Alert** soạn sẵn theo quy trình ứng phó tiêu chuẩn (như sơ tán cháy, mất điện tầng, rò rỉ nước hay báo an toàn) giúp **Operator** phát lệnh chính xác trong vài giây.
+Bộ khung **Alert** soạn sẵn song ngữ (9 mẫu VI/EN theo quy trình ứng phó tiêu chuẩn như sơ tán cháy, rò rỉ khí, mất điện tầng, rò rỉ nước hay báo an toàn) giúp **Operator** phát lệnh chính xác trong vài giây.
 _Avoid_: Preset, macro, draft
 
 **Alert Revision** (Phiên bản cảnh báo):
@@ -107,7 +107,7 @@ Chuỗi bản ghi chỉ thêm mới lưu lại mọi hành động xác thực, 
 _Avoid_: Debug log, console output, history
 
 **Advisory Hint** (Tín hiệu đánh thức tham khảo):
-Tín hiệu quảng bá nhẹ trong mạng nội bộ không chứa nội dung **Alert**, chỉ gợi ý **Device** chủ động đồng bộ bản tin chính thức từ máy chủ sau khi xác thực.
+Tín hiệu quảng bá nhẹ ký **Ed25519** trong mạng nội bộ không chứa nội dung **Alert**, mang phạm vi tầng/khu vực tùy chọn (`floorNumber`/`zoneCode`) để **Device** ngoài phạm vi bỏ qua và **Device** trong phạm vi chủ động `SYNC` bản tin chính thức từ máy chủ qua TLS.
 _Avoid_: Fast broadcast, UDP alert, push notification
 
 **Drill** (Diễn tập):
@@ -117,11 +117,11 @@ _Avoid_: Fake alarm, test fire, mock alert
 ## Sẵn sàng cao, Lưu trữ Lai & Chuỗi tin cậy
 
 **Active-Standby HA** (Dự phòng Chủ–Phụ):
-Mô hình vận hành gồm một nút chính (Primary) phục vụ **Alert** và một nút dự phòng (Standby) đồng bộ dữ liệu liên tục để tự động tiếp quản khi nút chính gặp sự cố, có chặn thăng cấp sai (split-brain).
+Mô hình vận hành gồm một nút chính (Primary) phục vụ **Alert** và một nút dự phòng (Standby) đồng bộ dữ liệu liên tục qua TLS (`:9448`) để tự động tiếp quản khi nút chính gặp sự cố, có chặn thăng cấp sai (split-brain) bằng nhiệm kỳ đơn điệu `haEpoch` (Edge) hoặc khóa lãnh đạo `pg_try_advisory_lock` (Enterprise Hybrid).
 _Avoid_: Active-Active cluster, load balancer, master-slave
 
 **Hybrid Persistence** (Lưu trữ Lai Edge–Enterprise):
-Khả năng dùng cùng một mô hình dữ liệu chuẩn trên hai động cơ lưu trữ: chế độ Edge nhẹ mặc định tại chỗ hoặc cơ sở dữ liệu doanh nghiệp dùng chung cho cụm nhiều nút.
+Khả năng dùng cùng một lược đồ dữ liệu **đúng 26 bảng** (`001..004`) trên hai động cơ lưu trữ: chế độ Edge nhẹ mặc định tại chỗ (SQLite WAL, không cần Docker) hoặc cơ sở dữ liệu doanh nghiệp dùng chung (PostgreSQL + HikariCP) cho cụm nhiều nút.
 _Avoid_: Dual-write DB, polyglot storage, cache sync
 
 **Internal Root CA** (Tổ chức Chứng thực Gốc Nội bộ):

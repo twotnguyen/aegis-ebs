@@ -12,9 +12,9 @@ CI runs exactly these commands on `ubuntu-latest` — see [`.github/workflows/ci
 | Step | Estimated time |
 |---|---|
 | Install JDK 24+ + Maven + Node 26 + sqlite3 | 5–10 minutes |
-| First `mvn -B -ntp verify` (dependency download + 586 Java tests across 83 XML files in the reactor, incl. 7/7 native PostgreSQL 18.3) | 5–10 minutes |
-| `npm ci && npm test && npm run build` (dashboard, 52 tests) | 1–2 minutes |
-| `scripts/initdb.sh` (26 tables) + `scripts/gen-server-cert.sh` | < 5 seconds |
+| First `mvn -B -ntp verify` (dependency download + **609 Java tests** in the reactor, incl. 7/7 native PostgreSQL 18.3) | 5–10 minutes |
+| `npm ci && npm test && npm run build` (dashboard, **61 tests**, Vite 8.3.8) | 1–2 minutes |
+| `scripts/initdb.sh` (exact 26 tables, `001..004`) + `scripts/gen-server-cert.sh` (Internal Root CA) | < 5 seconds |
 | Server smoke test (demo world seeded with 480 devices) | < 1 minute |
 
 CI sets `timeout-minutes: 30` to match NFR-015; subsequent builds are faster thanks to the Maven `~/.m2` and npm `~/.npm` caches (GitHub Actions cache keyed on `pom.xml` / `package-lock.json`).
@@ -23,7 +23,7 @@ CI sets `timeout-minutes: 30` to match NFR-015; subsequent builds are faster tha
 
 | Component | Version | Notes |
 |---|---|---|
-| JDK | **24+** (Temurin recommended, CI uses Temurin 24) | `maven.compiler.release=24` — newer JDKs (e.g. 27) still build |
+| JDK | **24+** (Zulu / Temurin recommended; CI uses Zulu 24) | `maven.compiler.release=24` — newer JDKs (e.g. 27) still build |
 | Maven | 3.9+ | `brew install maven` (reference machine: 3.10.1) |
 | Node.js | **26** (CI uses Node 26) | dashboard: Vite + Three.js; `package-lock.json` required for `npm ci` |
 | sqlite3 CLI | any | for `scripts/initdb.sh` (preinstalled on macOS; Linux: `apt-get install sqlite3`) |
@@ -62,14 +62,14 @@ Work through the steps in order; each has a **verification gate** — proceed on
   ```bash
   mvn -B -ntp verify
   ```
-  **Gate:** `BUILD SUCCESS`; **586 Java tests across 83 surefire XML reports, 0 failures/errors/skips** (incl. 7/7 native PostgreSQL 18.3; table in §3; latest verification log: `docs/evidence/verify/verify-2026-12-25.log` — grand total **663/663** automated tests including 52 dashboard + 25 Python).
+  **Gate:** `BUILD SUCCESS`; **`609` Java tests, 0 failures/errors/skips** (incl. 7/7 native PostgreSQL 18.3; breakdown in §3; current `main` grand total **`695 / 695` PASS** including 61 Dashboard + 25 Python; `docs/evidence/verify/verify-2026-12-25.log` records the `663 / 663` Tier-2 baseline of `586` Java across `83` XMLs + `52` Dashboard + `25` Python prior to +32 PR #23–#24 regression tests).
   All tests run headless — no display/X server needed.
 - [ ] **Step 3 — Dashboard** (~1–2 minutes):
   ```bash
   cd aegis-dashboard && npm ci && npm test && npm run build && cd ..
   ```
-  **Gate:** `dist/` contains index.html + assets (Vite 8.3.8; the Three.js > 500 kB chunk warning is benign);
-  `npm test` reports **pass 52 / fail 0** (`test/logic.test.js` + `test/i18n.test.js`). CI runs the same command.
+  **Gate:** `dist/` contains `index.html` + assets (Vite 8.3.8; the Three.js > 500 kB chunk warning is benign);
+  `npm test` reports **pass 61 / fail 0** (`test/logic.test.js` + `test/i18n.test.js`). CI runs the same command.
 - [ ] **Step 4 — Demo DB** (< 1 second):
   ```bash
   bash scripts/initdb.sh        # creates aegis.db at the repo root (gitignored)
@@ -99,7 +99,7 @@ Work through the steps in order; each has a **verification gate** — proceed on
   Alternative: run `mvn -q -DskipTests install` once to refresh `~/.m2` and then omit the class directories.
 - [ ] **Step 7 — Optional smoke tests** (demo path):
   - Dashboard: `cd aegis-dashboard && npm run dev` → http://localhost:5173 (MOCK FEED if no server is running).
-  - JavaFX client (needs a display): command in README §5 — device `DEV-A-F05-A-01`, secret `device-demo-secret`.
+  - JavaFX client (needs a display): command in `README.en.md §6` — device `DEV-A-F05-A-01`, secret `device-demo-secret`.
   - Simulator with 100–200 agents: **you must register the fleet first** — see §2.2 below.
 
 Shortcut commands (equivalent to the README): `./scripts/dev.sh` = `mvn -q -DskipTests package`;
@@ -186,7 +186,7 @@ EOF
 sqlite3 aegis.db "PRAGMA foreign_key_check;"   # must be clean
 ```
 
-**3) Run the simulator** (full command in README §5; note `../certs/…` because `exec:exec` forks
+**3) Run the simulator** (full command in `README.en.md §6`; note `../certs/…` because `exec:exec` forks
 with working dir = `aegis-simulator/`):
 
 ```bash
@@ -210,21 +210,21 @@ From the repository root. Use `-am` (also-make) so Maven automatically builds up
 or run `mvn -DskipTests install` once and then omit `-am`. **Do not run `-pl aegis-server` without `-am`
 when the `~/.m2` jars are old** — results will silently diverge from the working tree.
 
-| Module | Command | Tests (surefire XML, 2026-12-25) |
+| Module | Command | Tests (current `main`) |
 |---|---|---|
-| aegis-protocol | `mvn -B -ntp -pl aegis-protocol test` | 57 (3 XML: FrameCodec fixture/stream/validation + timestamp) |
-| aegis-core | `mvn -B -ntp -pl aegis-core -am test` | 76 (6 XML: AckLedger, RetryPolicy, DedupIndex, RBAC, TargetResolver, PriorityScheduler) |
-| aegis-persistence | `mvn -B -ntp -pl aegis-persistence -am test` | 81 (21 XML: Db pragmas/WAL, MigrationRunner 26 tables, AuditHashChain, DeliveryRankGuard, PostgresHybridIntegrationTest 5/5 native PG 18.3, TransactionalPublisher, RecoveryScanner, repos) |
-| aegis-server | `mvn -B -ntp -pl aegis-server -am test` | 189 (26 XML: TLS/mTLS gateway, Sharded FanoutEngine, WebBridgeServer, HaActiveStandbyIntegrationTest 5/5, ServerPostgresIntegrationTest 2/2 native PG 18.3 fencing, Tier2SecurityAndFeaturesTest, TLS RMI JEP 290, CAP XML-DSig/HTTP) |
-| aegis-client | `mvn -B -ntp -pl aegis-client -am test` | 96 (13 XML: AlertRecord, ClientConfig, InboxStore, ClientEngine, ClientFailover, ClientMtlsAndDiscovery, OperatorSession/OperatorApp, TLS smoke, scoped MulticastWakeup) |
-| aegis-simulator | `mvn -B -ntp -pl aegis-simulator -am test` | 20 (3 XML: SimulatorConfig, deterministic FaultInjector, SimAgent, 100-agent smoke) |
-| aegis-network-lab | `mvn -B -ntp -pl aegis-network-lab -am test` | 67 (11 XML: UDP discovery nonce/trust gate, scoped Ed25519 multicast hint, apples-to-apples benchmark, HintSigner, TLS AlertArchive) |
-| **Whole reactor (Java)** | `mvn -B -ntp verify` (or `bash scripts/test.sh`) | **586** across **83 XML** (incl. **7/7 native PostgreSQL 18.3**; `docs/evidence/verify/verify-2026-12-25.log`; archived baselines: 347 / 407) |
-| aegis-dashboard | `cd aegis-dashboard && npm test && npm run build` | **52** (`node --test test/logic.test.js test/i18n.test.js`; Vite 8.3.8 build OK) |
-| scripts (Python) | `python3 scripts/test-admin-bridge.py && python3 scripts/test-task2.py` | **25** (11 admin-bridge + 14 task2) |
-| **Grand total** | All automated suites above | **663 / 663 PASS** (586 Java / 83 XML + 52 Dashboard + 25 Python; 0 fail, 0 error, 0 skip) |
+| aegis-protocol | `mvn -B -ntp -pl aegis-protocol test` | **57** (`FrameCodec` fixture/stream/validation + timestamp) |
+| aegis-core | `mvn -B -ntp -pl aegis-core -am test` | **76** (`AckLedger`, `RetryPolicy`, `DedupIndex`, `RBAC`, `TargetResolver`, `PriorityScheduler`) |
+| aegis-persistence | `mvn -B -ntp -pl aegis-persistence -am test` | **81** (`Db` pragmas/WAL, `MigrationRunner` exact 26 tables `001..004`, `AuditHashChain`, `DeliveryRankGuard`, `PostgresHybridIntegrationTest` 5/5 native PG 18.3, `TransactionalPublisher`, `RecoveryScanner`, repos) |
+| aegis-server | `mvn -B -ntp -pl aegis-server -am test` | **199** (TLS/mTLS gateway, `AdminFrameBudgetTest` `<= 50 KiB` + `ServerPolishRegressionTest`, Sharded `FanoutEngine`, `WebBridgeServer` w/ logout & audit verify, `HaActiveStandbyIntegrationTest` 5/5, `ServerPostgresIntegrationTest` 2/2 native PG 18.3 fencing, `Tier2SecurityAndFeaturesTest`, TLS RMI JEP 290, CAP XML-DSig/HTTP) |
+| aegis-client | `mvn -B -ntp -pl aegis-client -am test` | **109** (`AlertRecord`, `ClientConfig`, `InboxStore`, `ClientEngine`, `ClientAppLogicTest` multi-cycle popup & AWT-free audio, `OperatorAppLogicTest` search & `150/N` notice, `ClientFailover`, `ClientMtlsAndDiscovery`, `OperatorSession`/`OperatorCli`, TLS smoke, scoped `MulticastWakeup`) |
+| aegis-simulator | `mvn -B -ntp -pl aegis-simulator -am test` | **20** (`SimulatorConfig`, deterministic `FaultInjector`, `SimAgent`, 100-agent smoke) |
+| aegis-network-lab | `mvn -B -ntp -pl aegis-network-lab -am test` | **67** (UDP discovery nonce/trust gate, scoped Ed25519 multicast hint, apples-to-apples benchmark, `HintSigner`, TLS `AlertArchive`) |
+| **Whole reactor (Java)** | `mvn -B -ntp verify` (or `bash scripts/test.sh`) | **609** (incl. **7/7 native PostgreSQL 18.3**; `verify-2026-12-25.log` records the `586` Java / `83` XML Tier-2 baseline before +23 Java tests in PR #23–#24) |
+| aegis-dashboard | `cd aegis-dashboard && npm test && npm run build` | **61** (`node --test test/logic.test.js test/i18n.test.js`; Vite 8.3.8 build OK; `52` in baseline log + `9` in PR #24) |
+| scripts (Python) | `python3 scripts/test-admin-bridge.py && python3 scripts/test-task2.py` | **25** (`11` admin-bridge + `14` task2) |
+| **Grand total** | All automated suites above | **`695 / 695` PASS** (`609` Java + `61` Dashboard + `25` Python; 0 fail, 0 error, 0 skip; `663/663` Tier-2 baseline in `docs/evidence/verify/verify-2026-12-25.log` + 32 regression tests in PR #23–#24) |
 
-One-command demo launcher: `./run` (macOS/Linux/Git Bash) or `run.cmd` (Windows cmd/PowerShell) starts the Java server with built-in `WebBridgeServer` (`:9445`) and the Vite 3D dashboard (`:5173`), with no Python process required at runtime. For a clean 2-machine defense reset: `./run demo reset DEV-A-F05-A-02 DEV-A-F05-B-01 && ./run`.
+One-command demo launcher: `./run` (macOS/Linux/Git Bash) or `.\run.cmd` (Windows PowerShell; `run.cmd` in cmd.exe) starts the Java server with built-in `WebBridgeServer` (`:9445`, no Python bridge at runtime) and the 7-tab Vite 3D dashboard (`:5173`). Windows desktop apps: `.\run.cmd operator-ui auto` and `.\run.cmd client DEV-A-F05-B-01 auto`. For a clean 2-machine defense reset: `./run demo reset DEV-A-F05-A-02 DEV-A-F05-B-01 && ./run`. For Enterprise Hybrid PostgreSQL 18.3 (`db/pg/001..004`, exact 26 tables): `./run postgres`.
 
 Exact test count: `-q` hides the figures — read the XML in `<module>/target/surefire-reports/`:
 
@@ -240,8 +240,8 @@ WS contract: [`aegis-dashboard/docs/status-contract.md`](../../aegis-dashboard/d
 `aegis-client` depends on JavaFX 24 (`javafx-controls`, `javafx-graphics`) to run the GUI
 (`mvn -pl aegis-client javafx:run` — needs a real display; the plugin forks with working dir =
 `aegis-client/`, so the truststore path in the run command is `../certs/…`).
-**All 96 current aegis-client tests do not start the JavaFX toolkit**
-(only logic/config/store/engine/TLS tests), so `mvn verify` runs fine on headless
+**All 109 current `aegis-client` tests do not start the JavaFX toolkit**
+(including `ClientAppLogicTest` for `PopupActionController` / AWT-free audio and `OperatorAppLogicTest` for device search / `150/N` truncation notice), so `mvn verify` runs fine on headless
 `ubuntu-latest` — verified, no X server needed.
 
 If JavaFX UI tests are added later, choose one of two approaches:
@@ -275,5 +275,5 @@ If JavaFX UI tests are added later, choose one of two approaches:
 - [`docs/design/PROTOCOL.md`](PROTOCOL.md) — EBSP/2.0 wire contract (immutable).
 - [`docs/guides/DEMO-RUNBOOK.md`](DEMO-RUNBOOK.md) — 12-minute demo script, running server/client/simulator.
 - [`docs/report/TEST-PLAN.md`](TEST-PLAN.md) — 30 acceptance tests + 16 chaos scenarios.
-- [`docs/report/SLIDES.md`](SLIDES.md) — defense outline; `[TODO]` cells point to `docs/evidence/`.
+- [`docs/report/SLIDES.md`](SLIDES.md) — 12-minute defense slide outline backed by real `docs/evidence/` artifacts.
 - [`scripts/gen-server-cert.sh`](../../scripts/gen-server-cert.sh) — TLS certificates for the demo server.

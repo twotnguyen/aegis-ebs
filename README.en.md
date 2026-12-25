@@ -159,9 +159,9 @@ flowchart TB
 |---:|---|---|---|
 | **`9443`** | TCP / **TLS 1.3** (opt. **mTLS**) | `0.0.0.0` | **Single authoritative EBSP/2.0 gateway** (Operator, Client, ESP32-S3, Simulator) · `AuthRateLimiter` · `64 KiB` frame cap |
 | **`9444`** | TCP / **WS** or **`wss://`** (`--ws-tls`) | `127.0.0.1` (`--lan-status`) | Real-time `status/1` stream for the 3D Digital Twin · strict RFC 6455 `Origin` validation (`403` foreign origin) |
-| **`9445`** | HTTP Loopback | `127.0.0.1` | Java `WebBridgeServer` for Web Operator & Admin tabs · in-memory Bearer token · loopback TLS to `:9443` |
+| **`9445`** | HTTP Loopback | `127.0.0.1` | Java `WebBridgeServer` for Web Operator & Admin tabs · `/api/health` (`haRole`/`haEpoch`/`dbDialect`/`wsTls`/`mtlsRequired`/`auditHeadHash`), in-memory Bearer (8h TTL), `POST /api/admin/logout`, `GET /api/admin/audit/verify` · loopback TLS to `:9443` |
 | **`9446`** | **TLS RMI** (`rmi+tls://`) | `127.0.0.1` | Read-only `EbsStatsService` (Lesson 9) · 3-sided JEP 290 `ObjectInputFilter` + `--rmi-token` + mTLS |
-| **`9447`** | HTTP | `127.0.0.1` | `/healthz` (HA/DB/Epoch/AuditHead), `/metrics` (Prometheus), `/cap/{id}.xml` (**CAP 1.2 XML-DSig**) |
+| **`9447`** | HTTP | `127.0.0.1` | `/healthz` (`status`/`role`/`db`/`haEpoch`), `/metrics` (Prometheus), `/cap/{id}.xml` (**CAP 1.2 XML-DSig**) |
 | **`9448`** | TCP / **TLS** (opt. **mTLS**) | `0.0.0.0` (HA) | **Active-Standby HA** replication channel (`VACUUM INTO` snapshot + SHA-256 + `haEpoch` + non-blocking heartbeats) |
 | **`9449`** | TCP / **TLS** (opt. **mTLS**) | `127.0.0.1` | Serialized `AlertArchive` (Lesson 6) · `Semaphore(16)` virtual threads + JEP 290 `ObjectInputFilter` |
 | **`9999`** | UDP Broadcast | `0.0.0.0` | `DISCOVER_EBS` (Lesson 7) — untrusted address hint; `nonce` + `serverId` must match TLS `SERVER_HELLO` |
@@ -350,12 +350,12 @@ sqlite3 demo-offline.db 'PRAGMA foreign_key_check;'
 
 | Verification Suite | Measured Result | Artifact |
 |---|---|---|
-| **Full Automated Suite (`main@2fc92f0`)** | **`695 / 695` PASS** (`609` Java + `61` Dashboard + `25` Python; `663` baseline + `32` regression tests in PR #23–#24) | [`verify-2026-12-25.log`](docs/evidence/verify/verify-2026-12-25.log) · GitHub CI |
+| **Full Automated Suite (`main`, PR #23–#24)** | **`695 / 695` PASS** (`609` Java + `61` Dashboard + `25` Python; `663` baseline + `32` regression tests in PR #23–#24) | [`verify-2026-12-25.log`](docs/evidence/verify/verify-2026-12-25.log) · GitHub CI |
 | **500-Client Sharded TLS Benchmark** | `500/500` ACK (`100%`), `0` retries, publish `32.79 ms`, DB `p50=428.30 / p95=828.97 / p99=855.13 ms`, `1,003/1,003 VALID` audit chain | [`tier2-500client-bench.json`](docs/evidence/benchmark/tier2-500client-bench.json) |
 | **Active-Standby HA Failover (`kill -9`)** | 2-process: **`1.99 s`** (std) · **`2.39 s`** (mTLS) · Real ESP32-S3: **`3.63 s`** (`282 ms` Standby TLS, `14/14 VALID`) · Cross-machine Mac→Win: `9.998 s` (`402/402 VALID`), `0` lost alerts | [`smoke-2026-12-25.log`](docs/evidence/verify/smoke-2026-12-25.log) · [`2026-12-25-tier2-zone-beacon.md`](docs/evidence/hardware/2026-12-25-tier2-zone-beacon.md) |
 | **Real ESP32-S3 Hardware (`H01–H12`)** | **`12/12` PASS**: `EMERGENCY` `232.4 ms`, `Auto-Expiry` 15s TTL → `ACK_CANCEL` `200.5 ms`, `H10` offline hard-reset loaded 15 LittleFS alerts in `3.26 s` before Wi-Fi | [`2026-12-25-tier2-zone-beacon.md`](docs/evidence/hardware/2026-12-25-tier2-zone-beacon.md) |
 | **`CRITICAL` Preemption & `SYNC`** | E1: `CRITICAL` **`176.5 ms`** ahead of 10,000 `INFO` (`10.9 s`); E5: Reconnect `SYNC` **`0.27 s`**; Grant revocation TLS close **`3.5 ms`** | [`cdc4c40107b1.json`](docs/evidence/core/cdc4c40107b1.json) |
-| **Multicast + TLS SYNC Trade-off** | 16 subs × 100 msgs × 512 B on `239.10.10.10`: **Scoped 10%** (`500` frames / `163,901 B`) saves **`−84.8%` frames / `−85.5%` bytes** vs unscoped Full 100% pull (`3,300` frames / `1,134,238 B`), while adding `+59.5%` bytes vs same-scope `TCP_SCOPED_FANOUT` (`200` frames / `102,762 B`) — transparently confirming multicast as an advisory wake-up aid | [`fanout-tier2-scoped10.json`](docs/evidence/benchmark/fanout-tier2-scoped10.json) · [`fanout-tier2-full100.json`](docs/evidence/benchmark/fanout-tier2-full100.json) |
+| **Multicast + TLS SYNC Trade-off** | 16 subs × 100 msgs × 512 B on `239.10.10.10`: **Scoped 10%** (`500` frames / `163,901 B`) saves **`−84.8%` frames / `−85.5%` bytes** vs unscoped Full 100% pull (`3,300` frames / `1,134,238 B`), while adding `+150.0%` frames / `+59.5%` bytes vs same-scope `TCP_SCOPED_FANOUT` (`200` frames / `102,762 B`) — transparently confirming multicast as an advisory wake-up aid | [`fanout-tier2-scoped10.json`](docs/evidence/benchmark/fanout-tier2-scoped10.json) · [`fanout-tier2-full100.json`](docs/evidence/benchmark/fanout-tier2-full100.json) |
 | **Peer Review & Evaluation Council** | Independent Tier-2 peer review **`PASS`** (`0` open findings) · Blind council unanimous **`10.00 / 10.00`** (`7.00` Networking + `3.00` Polish) | [`tier2-hybrid-review.md`](docs/reviews/tier2-hybrid-review.md) · [`final-council-verdict.md`](docs/reviews/final-council-verdict.md) |
 
 ---
@@ -391,7 +391,7 @@ aegis-ebs/
 | **Reports & Defense** | [`docs/en/BAO-CAO-SUMMARY.md`](docs/en/BAO-CAO-SUMMARY.md) · [`docs/en/SLIDES.md`](docs/en/SLIDES.md) · [`docs/en/DEFENSE-QA.md`](docs/en/DEFENSE-QA.md) · [`PRESENTATION-BRIEF.md`](docs/report/PRESENTATION-BRIEF.md) | Report summary, 12-min defense deck, 29 source-grounded defense Q&As |
 | **Architecture & Security** | [`docs/en/ARCHITECTURE.md`](docs/en/ARCHITECTURE.md) · [`docs/en/PROTOCOL.md`](docs/en/PROTOCOL.md) · [`docs/en/ERD.md`](docs/en/ERD.md) · [`docs/en/SECURITY.md`](docs/en/SECURITY.md) · [`GLOSSARY.md`](GLOSSARY.md) · [`docs/adr/`](docs/adr/) | 4-plane architecture, EBSP/2.0 wire spec, 26-table ERD, threat model, ADRs |
 | **ESP32-S3 Hardware** | [`docs/en/ZONE-BEACON.md`](docs/en/ZONE-BEACON.md) · [`docs/hardware/parts/`](docs/hardware/parts/INDEX.md) · [`2026-12-25-tier2-zone-beacon.md`](docs/evidence/hardware/2026-12-25-tier2-zone-beacon.md) | BOM, pinout, interactive breadboard guide, `12/12` + `3.63 s` HA hardware evidence |
-| **Testing & Process** | [`docs/en/TEST-PLAN.md`](docs/en/TEST-PLAN.md) · [`docs/evidence/`](docs/evidence/) · [`docs/reviews/`](docs/reviews/) · [`AGENTS.md`](AGENTS.md) | 30 acceptance tests, 16 chaos scenarios (`C01–C16`), benchmarks, peer reviews |
+| **Testing & Process** | [`docs/en/TEST-PLAN.md`](docs/en/TEST-PLAN.md) · [`docs/evidence/`](docs/evidence/) · [`docs/reviews/`](docs/reviews/) · [`Agents.md`](Agents.md) | 30 acceptance tests, 16 chaos scenarios (`C01–C16`), benchmarks, peer reviews |
 
 ---
 

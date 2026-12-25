@@ -1,6 +1,6 @@
 # Demo trên MacBook (SIMULATION/TRAINING)
 
-Đã chạy thử ngày 22/12/2026 trên macOS 15.7 (Apple Silicon). Mọi lệnh chạy trong thư mục gốc của repo.
+Đã kiểm chứng thực tế trên macOS 15.7 (Apple Silicon), đồng bộ bản **Tier-2 2A+Hybrid (`main@07f4eb6`, 695/695 test PASS)**. Mọi lệnh chạy trong thư mục gốc của repo (nếu mở thêm máy Windows song song, PowerShell bắt buộc dùng **`.\run.cmd ...`**, không gõ trần `run.cmd`; CMD dùng `run.cmd ...`).
 
 ## Trước ngày demo (ở nhà, còn Internet)
 
@@ -16,26 +16,30 @@ rm -rf aegis.db* client-inbox-*.db* docs/evidence/bridge-inboxes   # dữ liệu
 ./run                     # không có Internet: MAVEN_ARGS=-o ./run
 ```
 
-Mở `http://localhost:5173`. Ở cửa sổ Terminal khác:
+Mở `http://localhost:5173` (Web 3D Twin **7 tab**, Eco GPU Mode, Night Sky Dome, 0 console error / 0 Three.js warning; dùng sẵn Java `WebBridgeServer` `:9445`, không chạy cầu nối Python runtime). Ở cửa sổ Terminal khác:
 
 ```bash
-./run client DEV-A-F05-A-01          # cùng máy: ACK_USER ghi theo người dùng
-./run client DEV-A-F05-A-01 auto     # muốn demo client tự tìm server (Bài 7)
-./run rmi                            # Bài 9
+./run operator-ui auto               # Trung tâm Chỉ huy JavaFX (3 tab, TLS/mTLS :9443, Tab 3 có Lọc thiết bị)
+./run client DEV-A-F05-A-01          # cùng máy: ACK_USER gắn UUID user employee; âm thanh javax.sound.sampled, PopupActionController đa chu kỳ
+./run client DEV-A-F05-A-01 auto     # muốn demo client tự tìm server (UDP :9999 + kiểm chặt SERVER_HELLO nonce/serverId)
+./run rmi                            # Bài 9: TLS RMI :9446 (JEP 290 cả 3 phía)
+./run archive                        # Bài 6: TLS AlertArchive :9449 (JEP 290)
+./run verify-audit                   # Kiểm định chuỗi băm SHA-256 kiểm toán (26 bảng)
 ```
 
-Bài 6 và Bài 8:
+*(Tùy chọn Tier-2: `./run ha-primary` & `./run ha-standby <host>:9448` cho Active-Standby HA; `./run postgres` cho PostgreSQL 18.3 + HikariCP; `./run --ws-tls --require-mtls` cho `wss://` + mTLS; xem `./run --help`.)*
+
+Lab Bài 6 và Bài 8 độc lập:
 
 ```bash
 LAB="mvn -q -pl aegis-network-lab compile exec:java -Dexec.mainClass=aegis.networklab.LabMain"
 $LAB -Dexec.args="probe"
-$LAB -Dexec.args="bench --subscribers 8 --messages 200 --payload-bytes 512"
-$LAB -Dexec.args="archive-serve --port 9997"                    # cửa sổ 1
+$LAB -Dexec.args="bench --subscribers 16 --messages 100 --payload-bytes 512 --target-ratio 0.10"
+$LAB -Dexec.args="archive-serve --port 9997"                    # cửa sổ 1 (lưu ý: AegisServer đã tích hợp sẵn TLS AlertArchive :9449 dùng qua ./run archive)
 $LAB -Dexec.args="archive-fetch --host 127.0.0.1 --port 9997"   # cửa sổ 2
 ```
 
-Benchmark: multicast giảm 87,5% số lần gửi và 97,8% số byte ở nguồn, nhưng trên loopback của Mac **độ trễ cao
-hơn TCP**. Nói về tải của server, không nói multicast nhanh hơn.
+Benchmark: ở lớp datagram hint-only trên `en0`, multicast giảm 87,5% lượt gửi và 97,8% byte ở nguồn (trên loopback của Mac độ trễ cao hơn TCP). Ở benchmark E2E đầy đủ gồm cả bước kéo TLS (`scoped10`, 2/16 đúng phạm vi), Scoped Ed25519 Multicast giảm **−84,8% frame / −85,5% byte** so với bão pull `full100`, nhưng tăng **+150,0% frame / +59,5% byte** so với `TCP_SCOPED_FANOUT` cùng phạm vi — luôn nhấn mạnh đây là kênh đánh thức phụ trợ chống bão `SYNC`, không thay TCP unicast theo phạm vi.
 
 Dừng: `Ctrl-C` ở cửa sổ đang chạy `./run`.
 
@@ -53,7 +57,7 @@ Dừng: `Ctrl-C` ở cửa sổ đang chạy `./run`.
 
 - Cắm nguồn vào cổng **COM** của board; chuẩn bị cáp hoặc đầu chuyển USB-C cho MacBook.
 - Board tự tìm server bằng UDP, không cần sửa địa chỉ IP.
-- Board chỉ tin chứng chỉ trong `certs/`. Sinh chứng chỉ mới thì phải nạp lại board (cần cài PlatformIO).
+- Board ghim **Internal Root CA (`certs/aegis-ca.crt`, `CN=AEGIS-BLD-A`)** qua `python3 tools/gen_server_cert_h.py` (mặc định chọn `certs/aegis-ca.crt`), kiểm chặt `SERVER_HELLO` `nonce`/`serverId` và có `TLS_FAILS_BEFORE_REDISCOVER = 2` (đã qua **12/12 `H01–H12` + HA failover `3,63 s` PASS**). Đổi leaf cert Primary/Standby không cần nạp lại; chỉ phải nạp lại board (cần PlatformIO) khi tái tạo Root CA `certs/aegis-ca.crt`.
 
 ## Những file không nằm trong git
 

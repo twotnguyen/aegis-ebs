@@ -2,20 +2,23 @@
 
 **Loại tài liệu:** Đặc tả mô hình dữ liệu quan hệ (Entity-Relationship Diagram) — đồ án capstone CMP180.
 
-**Nguồn sự thật:** Schema SQLite thật trong `aegis-persistence/src/main/resources/db/`:
+**Nguồn sự thật:** Schema 26 bảng đồng nhất hai dialect trong `aegis-persistence/src/main/resources/db/` (SQLite WAL mặc định) và `aegis-persistence/src/main/resources/db/pg/` (PostgreSQL 18.3 + HikariCP tùy chọn):
 
 - `001_base_schema.sql` — schema nền v1, **12 bảng**.
-- `002_showcase_expansion.sql` — migration additive v2, **14 bảng**.
-- Tổng cộng **26 bảng**, áp dụng tuần tự bởi `MigrationRunner.migrate()`.
+- `002_showcase_expansion.sql` — migration additive v2, **14 bảng** (tổng **26 bảng**).
+- `003_audit_append_only.sql` — trigger bảo vệ append-only trên `audit_events` (`audit_events_no_update` + `audit_events_no_delete` trên SQLite; hàm `aegis_audit_events_append_only()` + trigger `audit_events_no_modify` trên PostgreSQL).
+- `004_audit_hash_chain.sql` — migration additive v4 bổ sung chuỗi băm kiểm toán **SHA-256** trên `audit_events`: thêm 3 cột `seq_no` (`INTEGER` trên SQLite / `BIGINT` trên PostgreSQL), `prev_hash TEXT`, `entry_hash TEXT` và chỉ mục duy nhất **`UNIQUE idx_audit_events_seq_no`** (`audit_events(seq_no)`).
+- Tổng cộng vẫn giữ nguyên đúng **26 bảng**, áp dụng tuần tự bởi `MigrationRunner.migrate()` trên cả hai dialect.
 
-Tài liệu này phản ánh **đúng schema thật** (tên bảng, cột, khóa, ràng buộc); blueprint `docs/plan/AEGIS_MASTER_BLUEPRINT.md` §8 chỉ là nguồn tham chiếu thiết kế. Lưu ý: blueprint §8.1 viết `alert_templates_locales`, nhưng schema thật đặt tên **`alert_template_locales`** — tài liệu này dùng tên thật.
+Tài liệu này phản ánh **đúng schema thật** (tên bảng, cột, khóa, ràng buộc, trigger, chỉ mục); blueprint `docs/plan/AEGIS_MASTER_BLUEPRINT.md` §8 chỉ là nguồn tham chiếu thiết kế. Lưu ý: blueprint §8.1 viết `alert_templates_locales`, nhưng schema thật đặt tên **`alert_template_locales`** — tài liệu này dùng tên thật.
 
-**Quy ước chung của schema:**
+**Quy ước chung của schema (SQLite WAL & PostgreSQL 18.3 parity):**
 
-- Khóa chính và khóa ngoại kiểu `TEXT`, giá trị là UUID dạng chuỗi; timestamp `TEXT` chuẩn UTC ISO-8601 (`DateTimeFormatter.ISO_INSTANT`, hậu tố `Z`).
-- Cờ boolean dùng `INTEGER` với `CHECK (x IN (0,1))`, mặc định 1.
-- `PRAGMA foreign_keys=ON` trên **mỗi** kết nối (`Db.open()`); `journal_mode=WAL`, `busy_timeout=5000`.
-- Migration idempotent nhờ bảng sentinel (`buildings`, `demo_scenarios`) — không có bảng bookkeeping, nên số bảng giữ đúng 26; mỗi script chạy trong một transaction `BEGIN IMMEDIATE`.
+- Khóa chính và khóa ngoại kiểu `TEXT`, giá trị là UUID dạng chuỗi; timestamp `TEXT` chuẩn UTC ISO-8601 fixed-width 9 chữ số nano (`DateTimeFormatter.ISO_INSTANT`, hậu tố `Z`).
+- Cờ boolean dùng `INTEGER` với `CHECK (x IN (0,1))`, mặc định 1 (đồng nhất giữa SQLite và PostgreSQL để dùng chung 100% SQL ở tầng repository).
+- Khác biệt kiểu dữ liệu dialect tối thiểu: `REAL` (SQLite) ↔ `DOUBLE PRECISION` (PostgreSQL) trên `zones.display_x`, `zones.display_y`, `metrics_samples.metric_value`; `INTEGER` (SQLite) ↔ `BIGINT` (PostgreSQL) trên `network_fault_runs.random_seed` và `audit_events.seq_no`.
+- **SQLite WAL (mặc định Edge):** `PRAGMA foreign_keys=ON` trên **mỗi** kết nối (`Db.open()`), `busy_timeout=5000`, `journal_mode=WAL`. **PostgreSQL 18.3 (tùy chọn Enterprise Hybrid, `--db-type postgres`):** kết nối qua **HikariCP** (`--pg-pool-size`, mặc định `16`), dùng `pg_advisory_xact_lock` trong `MigrationRunner` và `pg_try_advisory_lock` cho HA leader fencing.
+- Migration idempotent nhờ các đối tượng sentinel (`buildings` [001], `demo_scenarios` [002], trigger `audit_events_no_delete` / `audit_events_no_modify` [003], chỉ mục `idx_audit_events_seq_no` [004]) — không có bảng bookkeeping, nên số bảng luôn giữ đúng **26**; mỗi script chạy trong một transaction ghi nguyên tử.
 - Các bất biến chéo building/zone và trình tự thời gian do tầng ứng dụng thực thi (SQLite không diễn đạt được bằng FK đơn thuần).
 
 ---
@@ -215,7 +218,7 @@ erDiagram
     TEXT decided_at "NOT NULL"
   }
   audit_events {
-    TEXT id PK "UUID - append-only"
+    TEXT id PK "UUID - append-only (003 triggers + 004 SHA-256 chain)"
     TEXT occurred_at "NOT NULL"
     TEXT actor_id "nullable - logic users.id, khong FK"
     TEXT action "NOT NULL"
@@ -223,6 +226,9 @@ erDiagram
     TEXT outcome "NOT NULL"
     TEXT correlation_id "nullable"
     TEXT payload_json "nullable"
+    INTEGER seq_no UK "004 - UNIQUE idx_audit_events_seq_no (PG: BIGINT, nullable dong legacy)"
+    TEXT prev_hash "004 - nullable - SHA-256 dong truoc (GENESIS = 64 ky tu '0')"
+    TEXT entry_hash "004 - nullable - SHA-256 length-prefixed cua ban ghi hien tai"
   }
 
   %% ===== Nhom Chaos / Metrics =====
@@ -441,16 +447,18 @@ Máy trạng thái (blueprint §5): Incident `DRAFT → OPEN → INVESTIGATING �
 | `alert_operations` | `request_id` | idempotency key toàn cục của thao tác |
 | `alert_templates` | `code` | mã template duy nhất |
 | `demo_scenarios` | `scenario_key` | khóa kịch bản demo duy nhất |
+| `audit_events` | `seq_no` (`idx_audit_events_seq_no`, 004) | số thứ tự đơn điệu duy nhất của chuỗi băm kiểm toán SHA-256 |
 
 Khóa chính tổ hợp: `zone_devices(zone_id, device_id)`, `incident_alerts(incident_id, alert_id)`, `alert_revisions(alert_id, revision)`, `alert_template_locales(template_id, locale)`, `operation_receipts(operation_id, device_id)`. Các bảng còn lại dùng PK đơn `id TEXT`.
 
-### 6.2 Chỉ mục (9 index)
+### 6.2 Chỉ mục (10 index)
 
 | Chỉ mục | Bảng(cột) | Mục đích truy vấn |
 |---|---|---|
 | `ix_deliveries_state_retry` | `deliveries(state, next_retry_at)` | quét retry / recovery theo trạng thái |
 | `ix_deliveries_device_state` | `deliveries(device_id, state)` | sync theo thiết bị, funnel dashboard |
 | `ix_audit_time` | `audit_events(occurred_at)` | truy vấn audit theo thời gian |
+| `idx_audit_events_seq_no` (`UNIQUE`, 004) | `audit_events(seq_no)` | bảo đảm thứ tự đơn điệu & kiểm định chuỗi băm SHA-256 (`AuditRepo.verifyChain()`) |
 | `ix_zone_devices_device` | `zone_devices(device_id)` | tra cứu zone của thiết bị (chiều ngược PK) |
 | `ix_incidents_state` | `incidents(state, opened_at)` | liệt kê incident đang mở |
 | `ix_incident_events_timeline` | `incident_events(incident_id, occurred_at)` | timeline / replay theo trình tự |
@@ -465,16 +473,18 @@ Khóa chính tổ hợp: `zone_devices(zone_id, device_id)`, `incident_alerts(in
 1. **Transactional outbox không bảng riêng:** `deliveries` chính là hàng đợi dispatch bền vững; `TransactionalPublisher` ghi alert + revision + snapshot + deliveries + operation trong một `BEGIN IMMEDIATE`, chỉ enqueue mạng sau COMMIT; `RecoveryScanner` dựng lại lịch từ các trạng thái `PENDING / SENT / RETRY_SCHEDULED / FAILED` sau restart (xem `docs/design/ARCHITECTURE.md` §6).
 2. **Snapshot bất biến:** `alert_targets` cố định tại thời điểm activation; mapping `zone_devices` có thể thay đổi về sau nhưng không hồi tố target của alert đã phát. Màn hình aggregate dùng snapshot, không dùng số client online làm mẫu số ACK.
 3. **Nội dung bất biến theo revision:** `alert_revisions` lưu title/body/metadata cho từng revision; `alerts.current_revision` chỉ là con trỏ. Update tạo revision mới, không sửa dòng cũ.
-4. **Audit và event log append-only:** `audit_events`, `incident_events` không bị sửa/xóa trong luồng nghiệp vụ; replay chỉ đọc.
+4. **Audit append-only & Chuỗi băm kiểm toán SHA-256 (`003` + `004`):** `audit_events` được bảo vệ chống `UPDATE`/`DELETE` bằng trigger ở migration `003`, và nối chuỗi băm mật mã SHA-256 ở migration `004` (`seq_no` `UNIQUE`, `prev_hash`, `entry_hash` tính theo định dạng độ dài tường minh `<len>:<val>;` / `null;`), kiểm định toàn vẹn qua `./run verify-audit` và `GET /api/admin/audit/verify`. `incident_events` là append-only; replay chỉ đọc.
 5. **Tách biệt ngữ nghĩa ưu tiên:** `alerts.priority` (điều phối mạng) khác CAP `severity`/`urgency`/`certainty` (metadata trong `metadata_json` / payload).
-6. **Migration additive, idempotent:** 002 chỉ thêm bảng/cột mới, không phá vỡ 001; sentinel `buildings` / `demo_scenarios` quyết định script nào cần chạy; số bảng sau migrate luôn đúng **26** (đã kiểm chứng bằng test của `aegis-persistence`).
+6. **Migration additive, idempotent & đồng nhất 2 dialect (`001..004`):** `002`..`004` chỉ bổ sung bảng, trigger, cột và chỉ mục mới mà không phá vỡ `001`; các sentinel (`buildings`, `demo_scenarios`, trigger `003`, chỉ mục `idx_audit_events_seq_no`) quyết định script nào cần chạy; số bảng sau migrate luôn đúng **26** trên cả **SQLite WAL** lẫn **PostgreSQL 18.3** (kiểm chứng bởi **81 test `aegis-persistence`**, gồm **5/5 test tích hợp PostgreSQL 18.3 bản địa**).
 
 ---
 
 ## Tài liệu tham khảo
 
-1. `aegis-persistence/src/main/resources/db/001_base_schema.sql` — 12 bảng nền v1.
-2. `aegis-persistence/src/main/resources/db/002_showcase_expansion.sql` — 14 bảng mở rộng v2.
-3. `docs/plan/AEGIS_MASTER_BLUEPRINT.md` §8 — Database architecture v2 (nguồn thiết kế; tên bảng trong tài liệu này lấy theo schema thật).
-4. `docs/design/ARCHITECTURE.md` — kiến trúc 4 mặt phẳng, concurrency và luồng publish → fanout → ACK → retry → recovery.
-5. Mã nguồn tham chiếu: `Db`, `MigrationRunner`, `TransactionalPublisher`, `RecoveryScanner`, `DeliveryRepo` (package `aegis.persistence`).
+1. `aegis-persistence/src/main/resources/db/001_base_schema.sql` & `db/pg/001_base_schema.sql` — 12 bảng nền v1.
+2. `aegis-persistence/src/main/resources/db/002_showcase_expansion.sql` & `db/pg/002_showcase_expansion.sql` — 14 bảng mở rộng v2.
+3. `aegis-persistence/src/main/resources/db/003_audit_append_only.sql` & `db/pg/003_audit_append_only.sql` — trigger append-only trên `audit_events`.
+4. `aegis-persistence/src/main/resources/db/004_audit_hash_chain.sql` & `db/pg/004_audit_hash_chain.sql` — cột `seq_no`, `prev_hash`, `entry_hash` và chỉ mục `UNIQUE idx_audit_events_seq_no`.
+5. `docs/plan/AEGIS_MASTER_BLUEPRINT.md` §8 — Database architecture v2 (nguồn thiết kế; tên bảng trong tài liệu này lấy theo schema thật).
+6. [`docs/design/ARCHITECTURE.md`](ARCHITECTURE.md) & [`docs/adr/0003-tier2-ha-hybrid-trust-audit.md`](../adr/0003-tier2-ha-hybrid-trust-audit.md) — kiến trúc 4 mặt phẳng, Tier-2 Hybrid SQLite/PostgreSQL, concurrency và luồng publish → fanout → ACK → retry → recovery.
+7. Mã nguồn tham chiếu: `Db`, `DbDialect`, `MigrationRunner`, `AuditRepo`, `TransactionalPublisher`, `RecoveryScanner`, `DeliveryRepo` (package `aegis.persistence`).

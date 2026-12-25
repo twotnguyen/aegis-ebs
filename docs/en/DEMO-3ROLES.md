@@ -1,46 +1,46 @@
 Language: English | Vietnamese original: docs/guides/DEMO-3ROLES.md
 
-# THREE-ROLE DEMO MODEL — AEGIS-EBS
+# THREE-ROLE DEMO MODEL — AEGIS-EBS (Tier-2: 2A + Hybrid)
 
 > 🌐 [Vietnamese version](../guides/DEMO-3ROLES.md) · [Language guide](../design/I18N.md)
 
-> SIMULATION/TRAINING ONLY. This is an academic prototype; it does not replace certified fire alarm or evacuation public-address systems. Run all commands from the repository root `aegis-ebs/`.
+> **SIMULATION / TRAINING ONLY.** Academic prototype; does not replace certified fire alarm or evacuation public-address systems. Run all commands from the repository root `aegis-ebs/`.
 
 ## 1. Overview
 
-The demo is shown on three screens at once, one role per screen, so it is clear who observes, who receives alerts, and who operates. The three roles share one TLS server (`9443`), one status feed (`ws://localhost:9444`) and one HTTP bridge (`http://localhost:9445`); start everything with `bash scripts/demo-web.sh` or the manual commands in `docs/en/USER-GUIDE.md`.
+The demo is shown across three roles simultaneously so it is crystal clear who observes, who receives alerts, and who commands/administers. All roles share one authoritative TLS 1.3 gateway (`:9443`, anchored by the **Internal Root CA `certs/aegis-ca.p12`/`.crt`**), one status feed (`:9444` `ws://` or `--ws-tls` `wss://`), and one built-in Java **`WebBridgeServer`** (`127.0.0.1:9445`, **no Python bridge at runtime**). Launch with `./run` (macOS/Linux/Git Bash) or `.\run.cmd` (Windows PowerShell); see [`USER-GUIDE.md`](USER-GUIDE.md).
 
-Current figures (no extrapolation): 511 Java tests (76 XML) + 43 dashboard tests + 25 Python tests = **579/579 PASS**, CI (`.github/workflows/ci.yml`), 100/150-client benchmarks & E1–E5, chaos C01-C05, digital twin footprints 72x50 m, 100% VI/EN i18n. No new figures are introduced into the demo flow.
+**Verified current `main` figures (no extrapolation):** **`695 / 695` automated tests PASS** (`609` Java + `61` Dashboard + `25` Python; [`docs/evidence/verify/verify-2026-12-25.log`](../evidence/verify/verify-2026-12-25.log) records the `663/663` Tier-2 baseline before +32 PR #23–#24 regression tests), **`500/500` ACK** sharded fanout (`0` retries), Active-Standby HA `kill -9` failover **`1.99 s`** (std) / **`2.39 s`** (mTLS) / **`3.63 s`** (ESP32-S3) / **`9.998 s`** (Mac→Win), **`12/12` ESP32-S3 hardware checks (`H01–H12`) PASS**, 7-tab Eco GPU 3D Twin (`72×50 m`, Night Sky Dome, `0` console errors / `0` Three.js warnings, 100% VI/EN).
 
-## 2. The three roles
+## 2. The Three Roles
 
-| Role | Screen | Responsibility in the demo | Does not |
+| Role | Screen / Endpoint | Responsibility in the demo | Does not |
 |---|---|---|---|
-| **3D twin** | Three.js dashboard, `http://localhost:5173`, **Twin** tab | Viewing screen: zones change color by severity, timeline/replay, chaos panel, reports, delivery funnel; click a floor for fly-to/cutaway/explode. | Does not publish, approve or cancel commands. |
-| **Zone client** | JavaFX desktop, e.g. device `DEV-A-F05-B-01` | Receives `ALERT_PUSH` for its own zone; stores a durable inbox (SQLite WAL) then sends `ACK_RECEIVED`; popup + beep; a person presses **Acknowledge** to send `ACK_USER` with `userId`. | Does not receive alerts for other zones; never derives `ACK_USER` from `ACK_RECEIVED`; cannot publish. |
-| **Admin console** | **Admin** tab on the dashboard (extended HTTP bridge `http://localhost:9445`) | Monitors fleet/status; approves or revokes `PUBLISH` grants via the server commands `ADMIN_GRANT_APPROVE`/`ADMIN_GRANT_REVOKE` (SYSTEM_ADMIN only; grant + audit in one transaction); reads the `audit_events` log (actor, action, scope, outcome, correlationId) through the extended bridge. | Does not edit an alert already in flight; scope always comes from the DB, never from a client payload. |
+| **3D Digital Twin** | Three.js Dashboard (`http://localhost:5173`, **7 tabs**: Twin · Incidents · Chaos · Reports · Funnel · Operator · Admin) | Viewing plane on **Twin**: 40 interactive rooms change color from real `status/1` events, Eco GPU Mode, Night Sky Dome, timeline/replay, chaos panel, reports, delivery funnel; click floor/room for fly-to/cutaway/explode/targeting. | Does not mutate business data or act as a second backend. |
+| **Zone Client & Beacon** | JavaFX `ClientApp` (`.\run.cmd client DEV-A-F05-B-01 auto`) + optional real **ESP32-S3** (`DEV-A-F05-A-02` pinning `certs/aegis-ca.crt`) | Receives `ALERT_PUSH` for its zone; commits durable inbox (SQLite WAL / LittleFS) **before** `ACK_RECEIVED`; multi-cycle popup (`PopupActionController`) + AWT-free audio chime (or LED/buzzer/TFT on ESP32-S3); human confirms → `ACK_USER`; dedicated SOS status row / 3 s button sends `DEVICE_SOS`; auto-reconnects on HA failover. | Does not receive out-of-scope alerts; never derives `ACK_USER` from `ACK_RECEIVED`; cannot publish. |
+| **Operator & Admin Console** | Web **Operator** & **Admin** tabs (`127.0.0.1:9445`, RAM-only Bearer tokens) and/or JavaFX `OperatorApp` (`.\run.cmd operator-ui auto`, 3 tabs + device search + `150/N` notice) | Publishes/updates/cancels/all-clears alerts & escalates `DEVICE_SOS`; manages `PUBLISH` grants (`ADMIN_GRANT_APPROVE`/`REVOKE`), searches 480 devices by query/floor (`ADMIN_QUERY(DEVICES)` `<= 50 KiB` + DB `totalCount`), enrolls/disables devices & users (`3.5 ms` instant TLS close), verifies **SHA-256 Audit Hash-Chain** (`GET /api/admin/audit/verify`), and logs out cleanly (`POST /api/admin/logout`). | Never edits an in-flight revision; scope always comes from DB, never from client payloads; bridge never writes DB directly. |
 
-Note: PUBLISH grants and the audit log use the two existing tables `role_grants` and `audit_events` (see `docs/en/ERD.md`). Approving/revoking a grant is an EBSP command executed by the server; the bridge only forwards it over the admin's TLS session and never writes SQLite directly. No new tables or columns. Every Admin mutation requires an enabled `SYSTEM_ADMIN` as `operator`; the audit `actor_id` is that real user ID, never a self-declared string. The bridge binds loopback by default; if widened to Tailscale, restrict it with ACLs and move to a fully authenticated server API before any non-lab use.
+Note: Grants and hash-chained audit logs use the exact **26-table schema** (`db/001..004` SQLite WAL == `db/pg/001..004` PostgreSQL 18.3, with `004_audit_hash_chain.sql` adding `seq_no`, `prev_hash`, `entry_hash` to `audit_events`). Every Admin mutation executes over TLS `:9443` inside the server as an enabled `SYSTEM_ADMIN` and commits atomically with the SHA-256 hash-chained audit row.
 
-## 3. Five-step demo flow
+## 3. Five-Step Demo Flow
 
-**Step 1 - Admin approves the PUBLISH grant.** Log in as `admin/admin-demo-secret` (SYSTEM_ADMIN) and open the **Admin** tab. Approve or revoke the `PUBLISH` grant for `secops` (building) and/or `floor7` (floor 7). Scope is derived from the DB. Without a valid grant, the operator's publish returns `DENIED` / `INVALID_SCOPE` and is still written to the audit.
+**Step 1 — Admin approves/inspects `PUBLISH` grants & searches devices.** Sign in as `admin` / `admin-demo-secret` (`SYSTEM_ADMIN`) on the **Admin** tab (RAM-only Bearer token, 8h operator TLS TTL). Inspect or toggle `PUBLISH` grants for `secops` (building) and `floor7` (Floor 7), and search across 480 seeded devices by `query` / `floorNumber`. Without a valid grant, `floor7` targeting Floor 5 returns `FORBIDDEN` and is hash-chain audited.
 
-**Step 2 - Operator publishes F05-B.** The operator sends `ALERT_CREATE` then `ALERT_PUBLISH` with an idempotent `requestId`; the target snapshot is zone `F05-B` (floor 5, zone B), immutable after activation. The server checks RBAC from `role_grants`, then fans out `ALERT_PUSH` to devices in the zone by priority (CRITICAL first).
+**Step 2 — Operator publishes F05-B (or escalates SOS).** Operator sends `ALERT_CREATE` + `ALERT_PUBLISH` (idempotent `requestId`) targeting immutable snapshot `F05-B`. Server verifies DB-backed RBAC (`role_grants`) and dispatches via 4-shard `FanoutEngine` (`CRITICAL` first).
 
-**Step 3 - JavaFX client `DEV-A-F05-B-01` popup + Acknowledge.** The target device receives the push, commits the durable inbox **before** sending `ACK_RECEIVED`; the window shows the SIMULATION banner, popup + beep. A person presses **Acknowledge** -> `ACK_USER` (with `userId` and a separate timestamp). Devices outside zone `F05-B` do not receive the alert; retries (3s/6s/12s, at most 3) target only the unacked delivery.
+**Step 3 — JavaFX `ClientApp` (`DEV-A-F05-B-01`) & ESP32-S3 (`DEV-A-F05-A-02`) 2-Layer ACK.** Target endpoints commit their durable local inbox **before** sending `ACK_RECEIVED`, trigger popup + AWT-free chime (or LEDs/buzzer/TFT), and wait for human confirmation → `ACK_USER` (tracked separately as `userAcknowledged` on the authenticated device session). Out-of-scope devices receive nothing; retries (`3s/6s/12s`, max 3 → `FAILED`) target only unacked deliveries.
 
-**Step 4 - 3D twin changes color.** The dashboard receives `status/1` over WS `9444`; zone `F05-B` on the twin (10 floors x 4 zones, footprints 72x50 m) changes color by severity; the delivery funnel advances `SENT -> RECEIVED` from `ACK_RECEIVED` (durable device receipt). Human confirmation is a **separate** `userAcknowledged` counter fed by `ACK_USER` — the funnel's receipt stage is not proof that a person pressed the button. The twin only observes; the color is the result of real ACKs from the client, not a command sent by the twin.
+**Step 4 — 3D Digital Twin updates live.** Dashboard consumes `status/1` over `:9444` (`ws://` or `wss://`); zone `F05-B` flashes red on the Eco GPU 3D Twin (`72×50 m`); delivery funnel advances `SENT → RECEIVED` from `ACK_RECEIVED` while Safety Roll-Call tracks human `ACK_USER` separately.
 
-**Step 5 - Admin reads the audit.** Back on the **Admin** tab, read `audit_events` through the extended bridge: entries with action `PUBLISH`, `PUBLISH_DUPLICATE`, `DENIED`, `AUTH_OPERATOR_SUCCESS` / `AUTH_OPERATOR_REJECTED` (plus the entry written for the grant approval by the bridge) are append-only, with actor/scope/outcome/correlationId. Incident replay is read-only and does not re-emit alerts.
+**Step 5 — Admin verifies the SHA-256 Audit Chain & logs out.** On the **Admin** tab, filter `audit_events` (including `PUBLISH`, `FORBIDDEN`, `DEVICE_SOS`, `HA_PROMOTED`, `SESSION_TTL_EXPIRED`), click **Verify Audit Chain (SHA-256)** (`GET /api/admin/audit/verify` — equivalent to `./run verify-audit`), and click **Logout** (`POST /api/admin/logout`) to tear down the session immediately.
 
-## 4. Tailscale: what works and what does not
+## 4. Tailscale: What Works and What Does Not
 
-- **Works:** Tailscale is an L3 overlay with `100.x` addresses. All TCP/TLS/HTTP/WS channels pass through it normally: TLS `9443`, status WS `9444`, bridge `9445`, Vite `5173`. From another machine on the tailnet you can open `http://100.x.y.z:5173` or point the JavaFX client at `100.x.y.z:9443` (still using the truststore that matches the self-signed certificate).
-- **Does not work:** Lesson 8 multicast (`239.10.10.10:9998`, TTL=1). TTL=1 keeps the packet inside one LAN segment; the L3 overlay of Tailscale does not forward multicast between machines. Do not run the multicast lab over the tailnet.
-- **Alternatives:** use a physical LAN (2 or more machines) for the real multicast demo; on a single host use the unicast fallback (`UnicastHintPublisher` / `UnicastHintSubscriber`) - network-lab falls back automatically when multicast is unavailable (see `docs/en/USER-GUIDE.md` section 9 and `docs/en/ARCHITECTURE.md`).
+- **Works:** Tailscale is an L3 overlay (`100.x`). TCP/TLS/HTTP/WS channels (`:9443`, `:9444`, `:9447`, `:9448`, `:5173`, and `:9445` `WebBridgeServer` — loopback by default unless explicitly widened with ACLs) work over it when clients trust `certs/aegis-truststore.p12` (Internal Root CA) and the server leaf cert carries the target SAN (`--extra-san ip:100.x.y.z`).
+- **Does not work:** Lesson 8 multicast (`239.10.10.10:9998`, TTL=1). TTL=1 is link-local and Tailscale's L3 overlay does not forward multicast between hosts.
+- **Alternatives:** Use a physical LAN (2+ machines + ESP32-S3) for real multicast and UDP discovery; on a single host `aegis-network-lab` falls back to unicast automatically (see [`USER-GUIDE.md`](USER-GUIDE.md) §9 and [`ARCHITECTURE.md`](ARCHITECTURE.md)).
 
 ## 5. Links
 
 - Vietnamese version: [`docs/guides/DEMO-3ROLES.md`](../guides/DEMO-3ROLES.md)
-- Operation guide: [`docs/en/USER-GUIDE.md`](USER-GUIDE.md) - 12-minute script: [`docs/en/DEMO-RUNBOOK.md`](DEMO-RUNBOOK.md)
+- Operation guide: [`USER-GUIDE.md`](USER-GUIDE.md) · 12-minute defense runbook: [`DEMO-RUNBOOK.md`](DEMO-RUNBOOK.md) · ESP32-S3 hardware: [`ZONE-BEACON.md`](ZONE-BEACON.md)

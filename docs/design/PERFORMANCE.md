@@ -1,9 +1,7 @@
 # PERFORMANCE — Phân tích hiệu năng & đề xuất tối ưu AEGIS-EBS
 
-> Phạm vi: `aegis-server`, `aegis-persistence`, `aegis-simulator`, `aegis-dashboard/src/three` (và `src/main.js`).
-> Phương pháp: **phân tích tĩnh mã nguồn** (đọc code, suy luận cấu trúc). Tài liệu này **không chứa số liệu đã đo**;
-> mọi con số nêu ra là (a) giá trị cấu hình mặc định trích từ mã, (b) ước tính tĩnh theo cấu trúc mã (được ghi nhãn rõ),
-> hoặc (c) ô kết quả trống trong kế hoạch benchmark. Mục §6 định nghĩa cách đo để lấp đầy các ô đó bằng số thật.
+> Phạm vi: `aegis-server`, `aegis-persistence`, `aegis-simulator`, `aegis-network-lab`, `aegis-dashboard/src/three` (và `src/main.js`).
+> Phương pháp: **phân tích tĩnh mã nguồn ban đầu + kết quả đo thực nghiệm Tier-2 (`main@07f4eb6`)**. Các mục phân tích tĩnh giữ nguyên để truy vết lịch sử thiết kế và đánh dấu rõ hạng mục đã hiện thực ở Tier-2 (**B1, B2, B4, B7, B10, Eco GPU 3D**); mọi con số thực đo ở **§6.5** trích nguyên trạng từ JSON/log kiểm chứng trong `docs/evidence/` (các ô chưa đo để trống tường minh, không bịa số).
 > Trích dẫn dạng `file:dòng`. Không đề xuất nào được phép phá vỡ các bất biến an toàn đã nghiệm thu (S-01, S-02, S-05, S-07, S-09, S-10 — xem `docs/design/SECURITY.md`, `docs/reviews/`).
 
 ---
@@ -26,6 +24,8 @@ Phần này ghi nhận các cơ chế hiệu năng đã hiện hữu để các 
 | Chống đói ưu tiên | `PriorityScheduler.MAX_BURST=8` + luân phiên tier dưới (`PriorityScheduler.java:27,53-75`). |
 | Giới hạn tài nguyên đầu vào | `maxConnections=512` (`ServerConfig.java:74`, thực thi `TlsGateway.java:93-98`); pre-auth TTL 10s (`ServerConfig.java:73`, `TlsGateway.java:103,135-141`); WS cap 64 subscriber (`StatusFeedServer.java:36,100-108`); frame ≤ 64KiB (`FrameCodecImpl.java:84`), WS ≤ 1MiB (`WsConnection.java:16`). |
 | Ghi frame TLS một lần | `FrameCodecImpl.writeFrame` ghi 1 mảng byte + flush (`FrameCodecImpl.java:76-79`) → 1 TLS record/frame; `TCP_NODELAY` (`TlsGateway.java:100`). |
+| Sharded `FanoutEngine` + `recordAttemptAndMarkSent` + `trackedByDevice` (Tier-2) | `FanoutEngine.java`: 4 worker shard cố định theo `deviceId` (`--fanout-workers 4`), `trackedByDevice` index O(k), mở `AckLedger` 1 lần/batch `(alertId, revision)`, ghi `recordAttemptAndMarkSent` nguyên tử trong 1 giao dịch (`DeliveryRepo.java:291`). |
+| Hybrid Persistence (Tier-2) | SQLite WAL mặc định + tùy chọn PostgreSQL 18.3 + HikariCP (`--db-type postgres`, `--pg-pool-size 16`) xóa điểm nghẽn single-writer khi cần. |
 
 ### 1.2 Dashboard 3D
 
@@ -37,9 +37,9 @@ Phần này ghi nhận các cơ chế hiệu năng đã hiện hữu để các 
 | Không cấp phát mỗi frame | Scratch objects `statusViz.js:118-127`; particle pool 512 phần tử, 1 draw call `Points` (`statusViz.js:44,82-105`); màu cache `lighting.js:206-216`. |
 | Trần light thật | `MAX_POINT_LIGHTS=12` + kiểm tra cứng (`lighting.js:13,125-128`); phần còn lại là emissive-only (`lighting.js:130-199`). |
 | Ngân sách tam giác | Mục tiêu < 300k tam giác toàn cảnh (`CONTRACT.md:25`); đếm tam giác lúc build: `environment.js:414-430`, `interior.js:247-253`. |
-| Pixel ratio giới hạn | `main.js:75` (`min(devicePixelRatio, 2)`). |
+| Pixel ratio giới hạn & **Eco GPU Mode (Tier-2)** | `aegis-dashboard/src/main.js` + `logic.js` + `three/ui.js`: chế độ **Eco GPU** mặc định BẬT tự điều tiết FPS (`0` ẩn tab / `2` mở panel phụ / `10` tĩnh / `30` tương tác·replay·alert active / `60` khi tắt Eco) và giới hạn `pixelRatio ≤ 1.5` khi Eco BẬT (`≤ 2.0` khi Eco TẮT). |
 
-**Trạng thái tích hợp:** `main.js` đã import và ráp toàn bộ module `src/three` qua `safeBuild()` (`main.js:38-50,143-165`); twin đơn giản cũ không còn là cấu hình hiện tại. Phân tích 3D bên dưới mô tả cảnh module đang chạy; các bảng benchmark trống ở §6.5 là hạng mục chưa đo, không phải chờ tích hợp.
+**Trạng thái tích hợp:** `main.js` đã import và ráp toàn bộ module `src/three` qua `safeBuild()` (`main.js:38-50,143-165`); twin đơn giản cũ không còn là cấu hình hiện tại. Phân tích 3D bên dưới mô tả cảnh module đang chạy; các ô benchmark 3D còn trống ở §6.5B là hạng mục chưa đo, không phải chờ tích hợp.
 
 ---
 
@@ -49,7 +49,9 @@ Mỗi đề xuất: **Hiện trạng → Vấn đề → Giải pháp → Lợi 
 
 ### B1. Loại bỏ O(N²) đọc DB khi enqueue batch fanout (ưu tiên CAO nhất)
 
-- **Hiện trạng:** `FanoutEngine.enqueue` lặp từng delivery gọi `track` (`FanoutEngine.java:108-110`); mỗi `track` gọi `openLedger` (`FanoutEngine.java:134`), và `openLedger` luôn chạy `deliveries.findByAlert(alertId)` — tải TOÀN BỘ delivery của alert (mọi revision) — trước khi `ledger.open` ném `IllegalStateException` vì ledger đã mở (`FanoutEngine.java:142-152`). `findByAlert` mở connection riêng mỗi lần (`DeliveryRepo.java:68-70,259-270`).
+> ✅ **Đã xử lý (Tier-2):** `FanoutEngine` dùng bộ đệm batch (`cache.ledgers().add(revKey)` tại `FanoutEngine.java:205`) để mở `AckLedger` đúng **1 lần cho mỗi `(alertId, revision)`** trong cả batch `enqueue`/`recoverEnqueue`, loại bỏ hoàn toàn O(N²) đọc DB. Phần phân tích gốc bên dưới giữ lại để truy vết.
+
+- **Hiện trạng (nền tảng ban đầu):** `FanoutEngine.enqueue` lặp từng delivery gọi `track` (`FanoutEngine.java:108-110`); mỗi `track` gọi `openLedger` (`FanoutEngine.java:134`), và `openLedger` luôn chạy `deliveries.findByAlert(alertId)` — tải TOÀN BỘ delivery của alert (mọi revision) — trước khi `ledger.open` ném `IllegalStateException` vì ledger đã mở (`FanoutEngine.java:142-152`). `findByAlert` mở connection riêng mỗi lần (`DeliveryRepo.java:68-70,259-270`).
 - **Vấn đề:** Publish tới N thiết bị (ví dụ toàn tòa nhà: 480 thiết bị với `devicesPerZone=12`, `ServerConfig.java:69`) tạo N lời gọi `findByAlert`, mỗi lời gọi đọc N hàng → **O(N²) hàng đọc + N connection open** ngay trên luồng reader của operator (đường lệnh đồng bộ: `MessageRouter.alertPublish` → `AlertService.publish` → `TransactionalPublisher.publish` → `enqueue`, `TransactionalPublisher.java:111`). Với N=480: ~480 truy vấn × 480 hàng ≈ 230k hàng map/lần publish (ước tính tĩnh). Đây là dạng stall O(N²) từng được ghi nhận trong lịch sử review (đã sửa phía stats bằng `alertsDirty`; phía ledger vẫn còn).
 - **Giải pháp:** Mở ledger **một lần cho cả batch** trong `enqueue`/`recoverEnqueue`: gom `expected` từ chính batch (các delivery cùng alert/revision đã có sẵn `deviceId`), hoặc gọi `findByAlert` đúng 1 lần rồi truyền xuống; `track` không gọi `openLedger` nữa. Giữ nguyên semantics `AckLedger.open` (per-alert, idempotent).
 - **Lợi ích kỳ vọng:** Publish toàn tòa nhà giảm từ ~N truy vấn xuống ~1; độ trễ lệnh ALERT_PUBLISH và thời gian chiếm luồng reader giảm bậc thang; loại nguy cơ heartbeat-suspect dây chuyền khi operator flood publish.
@@ -57,7 +59,9 @@ Mỗi đề xuất: **Hiện trạng → Vấn đề → Giải pháp → Lợi 
 
 ### B2. Index `tracked` theo deviceId cho `resumeDevice`/`cancelAlert`
 
-- **Hiện trạng:** `resumeDevice` duyệt TOÀN BỘ `tracked.values()` và `findById` từng delivery (`FanoutEngine.java:352-365`); được gọi mỗi lần device auth (`MessageRouter.java:182`) và mỗi SYNC (`SyncService.java:70`). `cancelAlert` cũng duyệt toàn bộ (`FanoutEngine.java:396-402`).
+> ✅ **Đã xử lý (Tier-2, P2-E):** `FanoutEngine.trackedByDevice` (`FanoutEngine.java:83`) lập chỉ mục `deviceId → Set<deliveryId>` song song với `tracked`, đưa chi phí `resumeDevice(deviceId)` về **O(k)**. Phần phân tích gốc bên dưới giữ lại để truy vết.
+
+- **Hiện trạng (nền tảng ban đầu):** `resumeDevice` duyệt TOÀN BỘ `tracked.values()` và `findById` từng delivery (`FanoutEngine.java:352-365`); được gọi mỗi lần device auth (`MessageRouter.java:182`) và mỗi SYNC (`SyncService.java:70`). `cancelAlert` cũng duyệt toàn bộ (`FanoutEngine.java:396-402`).
 - **Vấn đề:** Reconnect storm (kịch bản `flaky`/`mixed`, `FaultProfile.java:25-26`): M thiết bị reconnect × T delivery đang tracked → O(M×T) lần `findById`, mỗi lần mở connection. Với 500 agent và 1 alert toàn tòa nhà chưa ack: 500 × 480 ≈ 240k truy vấn (ước tính tĩnh).
 - **Giải pháp:** Thêm `Map<String, Set<String>> byDevice` (deviceId → deliveryIds) cập nhật trong `track`/`untrack`; `resumeDevice` chỉ duyệt tập của device đó. `cancelAlert` tương tự có thể index theo alertId. Giữ nguyên dedup/retry semantics (recovery bypass dedup, `FanoutEngine.java:112-115`).
 - **Lợi ích kỳ vọng:** Chi phí reconnect còn O(delivery của chính device); SYNC/auth không phụ thuộc tổng tải hệ thống; giảm contention writer SQLite trong bão reconnect.
@@ -73,7 +77,9 @@ Mỗi đề xuất: **Hiện trạng → Vấn đề → Giải pháp → Lợi 
 
 ### B4. Giảm round-trip SQL trong dispatcher đơn luồng
 
-- **Hiện trạng:** Một dispatcher duy nhất (`FanoutEngine.java:156-174`). Mỗi `dispatch` đọc lại delivery (`:181`) và alert (`:190`) dù `Tracked` đã giữ alert+revision (`:60,130`); `sendPush` ghi `recordAttempt` rồi `updateDispatchState` — **2 connection/2 giao dịch riêng** (`:247-248`) trước khi offer frame (`:252`). `checkDelivery` lại `findById` (`:312`).
+> ✅ **Đã xử lý (Tier-2):** (a) `DeliveryRepo.recordAttemptAndMarkSent` (`DeliveryRepo.java:291`, gọi tại `FanoutEngine.java:370`) gộp chèn `delivery_attempts` + cập nhật `SENT` có rank guard vào **một giao dịch nguyên tử** (giữ chặt S-02); (b) `FanoutEngine` phân mảnh sang **4 worker shard cố định theo `deviceId`** (`--fanout-workers 4`), bảo toàn thứ tự từng thiết bị và đạt **500/500 ACK (100%), 0 retry** trên SQLite WAL (§6.5). Phần phân tích gốc bên dưới giữ lại để truy vết.
+
+- **Hiện trạng (nền tảng ban đầu):** Một dispatcher duy nhất (`FanoutEngine.java:156-174`). Mỗi `dispatch` đọc lại delivery (`:181`) và alert (`:190`) dù `Tracked` đã giữ alert+revision (`:60,130`); `sendPush` ghi `recordAttempt` rồi `updateDispatchState` — **2 connection/2 giao dịch riêng** (`:247-248`) trước khi offer frame (`:252`). `checkDelivery` lại `findById` (`:312`).
 - **Vấn đề:** ~4+ lần mở connection mỗi lượt push, nối tiếp trên 1 luồng. Thông lượng fanout bị chặn bởi độ trễ SQL × số delivery; với alert toàn tòa nhà 480 đích, thời gian phát hết frame tăng tuyến tính theo chi phí SQL mỗi delivery.
 - **Giải pháp:** (a) Gộp `recordAttempt + updateDispatchState` vào **một giao dịch trên một connection** (thêm method composite trong `DeliveryRepo`, giữ đúng thứ tự S-02: commit attempt+SENT TRƯỚC khi offer frame — `FanoutEngine.java:242-251`); (b) dùng alert/revision đã cache trong `Tracked` cho kiểm tra supersede, chỉ đọc lại khi có tín hiệu thay đổi (ALERT_UPDATE/CANCEL đã đi qua `AlertService`/`engine.cancelAlert`); (c) tùy chọn nâng cao: song song hóa khâu chuẩn bị I/O bằng vài worker nhưng giữ **một chủ sở hữu mỗi delivery** (tracked map) để không phá guard thế hệ (`:295-303`).
 - **Lợi ích kỳ vọng:** Giảm ~1/2 số giao dịch ghi mỗi push; rút ngắn thời gian chiếm dispatcher; p99 publish→ACK giảm khi fanout rộng. Bất biến S-02/S-10 giữ nguyên.
@@ -81,8 +87,8 @@ Mỗi đề xuất: **Hiện trạng → Vấn đề → Giải pháp → Lợi 
 
 ### B5. Giới hạn đồng thời Argon2id trong bão reconnect
 
-- **Hiện trạng:** Mỗi AUTH_DEVICE chạy `hasher.verify` Argon2id trên luồng reader của kết nối (`AuthService.java:35-40`); tham số mặc định production `iterations=2, memory=16384 KiB (16 MiB), parallelism=1` (`ServerConfig.java:70-72`).
-- **Vấn đề:** 500 agent reconnect đồng thời (flaky/mixed) → tới 500 phép verify song song, mỗi phép cấp phát ~16 MiB bộ nhớ tạm + CPU → đỉnh ~8 GiB áp lực bộ nhớ tức thời (ước tính tĩnh từ tham số), GC pause và trễ auth tăng vọt; các kết nối khác (kể cả operator) bị ảnh ứng dây chuyền.
+- **Hiện trạng:** Mỗi AUTH_DEVICE chạy `hasher.verify` Argon2id trên luồng reader của kết nối (`AuthService.java:35-40`); tham số mặc định hiện hành đạt chuẩn **OWASP Argon2id `iterations=2, memory=19456 KiB (19 MiB), parallelism=1`** (`ServerConfig.java:186-188`, nâng từ mức demo ban đầu 16 MiB).
+- **Vấn đề:** 500 agent reconnect đồng thời (flaky/mixed) → tới 500 phép verify song song, mỗi phép cấp phát ~19 MiB bộ nhớ tạm + CPU → đỉnh ~9,5 GiB áp lực bộ nhớ tức thời (ước tính tĩnh từ tham số; trong benchmark 500 client clean có stagger `15 ms`, 500 agent hoàn tất auth trong `10,85 s` với `0` lỗi), GC pause và trễ auth có thể tăng mạnh nếu không có stagger; các kết nối khác (kể cả operator) có nguy cơ bị ảnh hưởng dây chuyền.
 - **Giải pháp:** Semaphore giới hạn số verify đồng thời (≈ số nhân CPU), xếp hàng phần còn lại trên virtual thread (rẻ); tùy chọn bổ sung: cache kết quả verify theo (deviceCode, credentialHash) TTL ngắn cho demo lab — **đánh đổi bảo mật phải ghi rõ** (credential bị lộ trong TTL vẫn dùng được) và chỉ bật ở chế độ SIMULATION. Không giảm tham số Argon2 mặc định.
 - **Lợi ích kỳ vọng:** Đỉnh bộ nhớ/CPU khi reconnect storm bị chặn ở mức cấu hình được; p95 auth ổn định; không ảnh hưởng đường truyền alert.
 - **Cách đo:** Kịch bản flaky 500 agent: đo p50/p95/p99 thời gian AUTH_DEVICE→AUTH_RESULT (timestamp audit `AUTH_DEVICE_SUCCESS`), RSS/GC pause (JFR `jdk.GCPhasePause`), đếm verify đồng thời.
@@ -128,7 +134,9 @@ Mỗi đề xuất: **Hiện trạng → Vấn đề → Giải pháp → Lợi 
 
 ### B10. Quan sát được backpressure: nối `EVICTED_LOWER` vào metrics + ngân sách byte
 
-- **Hiện trạng:** `offer` trả `EVICTED_LOWER` khi đuổi frame ưu tiên thấp (`BoundedWriterQueue.java:50-57`) và đếm `evicted` (`:35,76`), nhưng `ClientSession.send` chỉ xử lý `REJECTED_SLOW` (`ClientSession.java:71-78`), `FanoutEngine.sendPush` cũng chỉ nhánh `REJECTED_SLOW` (`FanoutEngine.java:253-266`). `MetricsRegistry.incSlowClientDrops()` tồn tại (`MetricsRegistry.java:60`) nhưng **không có caller nào trong production** (đã kiểm tra toàn bộ `aegis-server/src/main`). Dung lượng hàng đợi tính theo **số frame** (256), không theo byte.
+> ✅ **Đã xử lý phần metrics (Tier-2):** `ClientSession.send()` (`ClientSession.java:89-90`) đã nối `EVICTED_LOWER` vào `metrics.incSlowClientDrops()` và xuất qua Prometheus `aegis_slow_client_drops_total`. Ngân sách song song theo byte vẫn là đề xuất mở. Phần phân tích gốc bên dưới giữ lại để truy vết.
+
+- **Hiện trạng (nền tảng ban đầu):** `offer` trả `EVICTED_LOWER` khi đuổi frame ưu tiên thấp (`BoundedWriterQueue.java:50-57`) và đếm `evicted` (`:35,76`), nhưng `ClientSession.send` chỉ xử lý `REJECTED_SLOW` (`ClientSession.java:71-78`), `FanoutEngine.sendPush` cũng chỉ nhánh `REJECTED_SLOW` (`FanoutEngine.java:253-266`). `MetricsRegistry.incSlowClientDrops()` tồn tại (`MetricsRegistry.java:60`) nhưng ban đầu chưa có caller trong production. Dung lượng hàng đợi tính theo **số frame** (256), không theo byte.
 - **Vấn đề:** Frame bị đuổi (mất dữ liệu tới client chậm nhưng chưa ngắt) là vô hình với vận hành/benchmark; khó phân biệt "hệ thống khỏe" với "hệ thống đang silently drop". Frame kích thước khác nhau (ALERT_PUSH ~vài trăm byte vs frame 8KB trong test slow-client) khiến ngân sách bộ nhớ mỗi phiên dao động lớn.
 - **Giải pháp:** Khi `EVICTED_LOWER`: gọi `metrics.incSlowClientDrops()` + audit có throttle (ví dụ 1 sự kiện/phiên/chu kỳ) + đưa `queueDepth/evicted` vào mặt phẳng quan sát (trường bổ sung additive trong metrics của status contract, không phá contract hiện có). Tùy chọn: thêm ngưỡng byte song song ngưỡng frame.
 - **Lợi ích kỳ vọng:** Backpressure đo được (điều kiện tiên quyết của benchmark §6); phát hiện sớm client chậm trước khi bị ngắt; không đổi chính sách ngắt hiện hành.
@@ -205,13 +213,13 @@ Chưa kể: pass bóng (các mesh `castShadow=true` bị vẽ lại vào shadow 
 
 ### F5. Kính transmission + shadow map: LOD vật liệu và bóng tĩnh
 
-- **Hiện trạng:** `glass`/`glassDark` là `MeshPhysicalMaterial` với `transmission 0.6/0.4` (`materials.js:10-11`), nước `transmission 0.3` (`materials.js:17`). Three.js phải render thêm **pass transmission** (vẽ cảnh opaque vào render target) khi vật liệu transmission hiện diện. Bóng: 1 DirectionalLight, map 2048², PCFSoft, ortho ±65m (`lighting.js:75-83`, `main.js:77-78,99`); gần như mọi mesh đặc đều `castShadow=true` (`structure.js:51-52,62-63`, `interior.js:240`, `safety.js:46-47`). Mặt trời chỉ di chuyển khi cross-fade ngày/đêm (`lighting.js:224-250,260-267`).
+- **Hiện trạng:** `glass`/`glassDark` là `MeshPhysicalMaterial` với `transmission 0.6/0.4` (`materials.js:10-11`), nước `transmission 0.3` (`materials.js:17`). Three.js phải render thêm **pass transmission** (vẽ cảnh opaque vào render target) khi vật liệu transmission hiện diện. Bóng: 1 DirectionalLight, map 2048², `THREE.PCFShadowMap` (`lighting.js:63`, `main.js:149` — PR #24 đã thay thế `PCFSoftShadowMap` bị deprecate để đạt `0` Three.js warning), ortho ±65m; gần như mọi mesh đặc đều `castShadow=true` (`structure.js:51-52,62-63`, `interior.js:240`, `safety.js:46-47`). Mặt trời chỉ di chuyển khi cross-fade ngày/đêm (`lighting.js:224-250,260-267`).
 - **Vấn đề:** Ở overview, kính chiếm phần lớn mặt tiền (30 batch kính + 10 spandrel kính đậm, `facade.js:118-119`) → pass transmission gần như vẽ lại cả cảnh mỗi frame; shadow map vẽ lại toàn bộ mesh castShadow mỗi frame dù cảnh tĩnh (ước tính: pass bóng + pass transmission có thể nâng tổng submit từ ~550–670 lên trên 1000 draw call/frame — suy từ cấu trúc, chưa đo).
 - **Giải pháp:** (a) LOD vật liệu: overview/đêm dùng biến thể kính `MeshStandardMaterial` trong suốt opacity-only (không transmission); chỉ bật transmission khi zoom gần sảnh; (b) `renderer.shadowMap.autoUpdate=false` + `needsUpdate=true` chỉ khi cross-fade ngày/đêm hoặc explode/cutaway đang animation (cảnh còn lại tĩnh); (c) thu gọn shadow camera về footprint tháp (~±35m) hoặc 2 cascade để tăng mật độ texel hữu ích; (d) giữ trần 12 point light (đã có, `lighting.js:13,125-128`).
 - **Lợi ích kỳ vọng:** Loại 1 pass cảnh đầy đủ ở chế độ thường + phần lớn pass bóng ở trạng thái tĩnh → giảm mạnh draw call/frame và thời gian GPU (định lượng bằng §6.4, không hứa trước).
 - **Cách đo:** Frame time + `renderer.info.render.calls` với transmission bật/tắt, shadow autoUpdate bật/tắt; đối chiếu thị giác chế độ ngày/đêm; đo ở DPR 1 và 2.
 
-### F6. Giảm CPU mỗi frame: dirty-flag biến換 world & vòng lặp zone/strobe
+### F6. Giảm CPU mỗi frame: dirty-flag biến đổi world & vòng lặp zone/strobe
 
 - **Hiện trạng:** `statusViz.update` lặp 40 zone mỗi frame: `syncEntry` gọi `mesh.updateWorldMatrix(true,false)` + đi bộ cây cha kiểm tra visible + copy transform anchor (`statusViz.js:547-568,596-621`); `safety.update` dựng lại `criticalSet` từ status + lặp 40 strobe mỗi frame (`safety.js:360-386`); pulse beacon mái mỗi frame (`facade.js:298-302`).
 - **Vấn đề:** Phần lớn công việc này chỉ cần khi (a) status đổi hoặc (b) camera đang animate explode/cutaway/fly-to (`camera.js:658-668`); chạy lại mỗi frame là lãng phí CPU trên máy yếu/integrated GPU, gây jitter frame time.
@@ -221,11 +229,11 @@ Chưa kể: pass bóng (các mesh `castShadow=true` bị vẽ lại vào shadow 
 
 ### F7. Ngân sách draw call + đo đạc `renderer.info` (và tích hợp assembler)
 
-- **Hiện trạng:** `CONTRACT.md:25` chỉ đặt ngân sách tam giác (<300k), chưa có ngân sách draw call; đếm tam giác lúc build đã có (`environment.js:414-430`, `interior.js:247-253`), `statusViz.getStats`暴露 số zone/beacon/particle (`statusViz.js:637-650`). `main.js` đã ráp module qua `safeBuild()` (`main.js:143-165`); HUD `renderer.info` vẫn chưa có.
+- **Hiện trạng:** `CONTRACT.md:25` chỉ đặt ngân sách tam giác (<300k), chưa có ngân sách draw call; đếm tam giác lúc build đã có (`environment.js:414-430`, `interior.js:247-253`), `statusViz.getStats` xuất số zone/beacon/particle (`statusViz.js:637-650`). `main.js` đã ráp module qua `safeBuild()` (`main.js:143-165`); HUD `renderer.info` vẫn chưa có.
 - **Vấn đề:** Không có công cụ quan sát draw call/frame time thường trực → mọi tối ưu F1–F6 không kiểm chứng được; cảnh module (~550–670 draw call ước tính, §3.1) đang chạy thay twin ~66 draw call — cần ngân sách để không vượt khả năng máy đích.
 - **Giải pháp:** (a) Thêm HUD/overlay đo `renderer.info.render.calls/triangles`, `memory.textures/geometries`, `programs.length` + ring buffer frame time p50/p95/p99 (tái sử dụng pattern ring buffer của `reports.js`); (b) đặt ngân sách draw call pass chính (đề xuất khởi điểm ≤200 ở overview — **con số mục tiêu, phải hiệu chỉnh bằng đo đạc**, không phải kết quả đo); (c) benchmark cảnh module hiện tại, đối chiếu twin đơn giản chỉ khi cần (§6.4).
 - **Lợi ích kỳ vọng:** Mọi đề xuất 3D có số liệu kiểm chứng; phát hiện hồi quy hiệu năng ngay khi thêm module.
-- **Cách đo:** Chính HUD đó; quy trình §6.4; ghi kết quả vào bảng trống §6.5.
+- **Cách đo:** Chính HUD đó; quy trình §6.4; ghi kết quả vào các ô 3D còn trống ở §6.5B.
 
 ---
 
@@ -233,16 +241,16 @@ Chưa kể: pass bóng (các mesh `castShadow=true` bị vẽ lại vào shadow 
 
 | Mã | Đề xuất | Tác động kỳ vọng | Công sức | Rủi ro phá bất biến |
 |---|---|---|---|---|
-| B1 | Hết O(N²) openLedger khi enqueue | Rất cao (publish rộng) | Thấp | Thấp (ledger semantics giữ nguyên) |
-| B2 | Index tracked theo device | Cao (reconnect storm) | Thấp | Thấp |
+| B1 | Hết O(N²) openLedger khi enqueue — ✅ đã xử lý (Tier-2) | Rất cao (publish rộng) | Thấp | Thấp (ledger semantics giữ nguyên) |
+| B2 | Index tracked theo device — ✅ đã xử lý (Tier-2, `trackedByDevice`) | Cao (reconnect storm) | Thấp | Thấp |
 | B7 | Cách ly WS subscriber chậm — ✅ đã xử lý (H4, bounded async writer) | Cao (ổn định hệ thống) | Trung bình | Thấp (thêm chính sách, không sửa TLS) |
-| B4 | Gộp giao dịch dispatch | Cao (fanout) | Trung bình | **S-02: commit-before-offer phải giữ** |
-| B3 | Pool connection SQLite | Cao (mọi đường DB) | Trung bình | Trung bình (thread-safety connection) |
+| B4 | Gộp giao dịch dispatch + Sharded Fanout (4 workers) — ✅ đã xử lý (Tier-2) | Cao (fanout) | Trung bình | **S-02: commit-before-offer giữ nguyên** |
+| B3 | Pool connection SQLite *(PostgreSQL đã dùng HikariCP `--pg-pool-size 16`)* | Cao (mọi đường DB) | Trung bình | Trung bình (thread-safety connection) |
 | B9 | Hết N+1 + audit theo lô | Trung bình–cao | Trung bình | Audit an ninh vẫn đồng bộ |
-| B5 | Trần Argon2 đồng thời | Cao khi storm | Thấp | Không giảm tham số hash |
+| B5 | Trần Argon2 đồng thời | Cao khi storm | Thấp | Không giảm tham số hash (giữ OWASP 19 MiB) |
 | B6 | Diff delta số học | Trung bình | Trung bình | Contract status/1 không đổi |
 | B8 | synchronous=NORMAL (lab) | Trung bình | Thấp | Đánh đổi bền vững khi mất điện — ghi rõ |
-| B10 | Quan sát EVICTED_LOWER | Trung bình (đo đạc) | Thấp | Không đổi chính sách ngắt |
+| B10 | Quan sát EVICTED_LOWER — ✅ đã nối `incSlowClientDrops` (Tier-2) | Trung bình (đo đạc) | Thấp | Không đổi chính sách ngắt |
 | B11 | Histogram percentile | Thấp–trung bình | Thấp | Giữ nearest-rank + monotonic |
 | B12 | Simulator delay/heartbeat + đo client | Trung bình (chất lượng đo) | Thấp | Không đổi fault semantics |
 | F3 | Gom biển/strobe/tuyến | Rất cao (3D, ~150 calls) | Trung bình | Giữ tooltip metadata |
@@ -275,8 +283,8 @@ Thứ tự thực hiện khuyến nghị: **F7/B10 (quan trắc trước) → B1
 ### 6.1 Môi trường & cấu hình
 
 - Một máy macOS (server + simulator + dashboard cùng máy — ghi rõ hạn chế §6.6), JDK ≥24 (`pom.xml:19`), build bằng `mvn -q -DskipTests package` (người thực hiện chạy; tài liệu này không chạy build).
-- Server mặc định (`ServerConfig.Builder`, `ServerConfig.java:56-74`): TLS 9443, WS 9444, heartbeat 10s/3 missed, retry 3s/6s/12s tối đa 3, writer queue 256, statusBatch 500ms, devicesPerZone 12 (→ 480 device seed), Argon2 t=2/m=16MiB/p=1, preAuth TTL 10s, **maxConnections 512**.
-- Lưu ý CLI: `ServerMain` chỉ expose `--db --keystore --storepass --tls-port --ws-port --building --devices-per-zone --no-seed --heartbeat-ms --retry-base-ms`, cùng các cờ kênh phụ `--multicast-*`/`--no-multicast`, `--discovery-port`/`--no-discovery`/`--advertise-host`, `--rmi-port`/`--no-rmi`, `--http-port`/`--no-http` (`ServerMain.java`); khi benchmark nên giữ mặc định hoặc tắt các kênh phụ để cô lập đường TLS; các knob `statusBatchMs/maxConnections/argon2` chỉ chỉnh qua Builder → benchmark dùng mặc định, hoặc harness test riêng nếu cần biến thiên.
+- Server mặc định (`ServerConfig.Builder`, `ServerConfig.java`): TLS 9443, WS 9444 (`--ws-tls`), WebBridge 9445, TLS RMI 9446, HTTP 9447, HA TLS 9448 (`--ha-role primary`), TLS AlertArchive 9449, heartbeat 10s/3 missed, Operator absolute TTL 8h (`--operator-ttl-ms`), retry 3s/6s/12s tối đa 3, writer queue 256, **Sharded `FanoutEngine` 4 worker (`--fanout-workers 4`)**, statusBatch 500ms, devicesPerZone 12 (→ 480 device seed), **OWASP Argon2id `t=2 / m=19 MiB (19456 KiB) / p=1`**, preAuth TTL 10s, **maxConnections 512**, `dbDialect=SQLITE` (tùy chọn `--db-type postgres --pg-pool-size 16`).
+- Lưu ý CLI: `ServerMain` expose đầy đủ các cờ `--db --db-type --pg-url --pg-pool-size --keystore --storepass --tls-port --ws-port --ws-tls --require-mtls --bridge-port --archive-port --ha-role --ha-port --ha-primary --fanout-workers --operator-ttl-ms --unique-device-secrets --building --devices-per-zone --no-seed --heartbeat-ms --retry-base-ms`, cùng các cờ kênh phụ `--multicast-*`/`--no-multicast`, `--discovery-port`/`--no-discovery`/`--advertise-host`, `--rmi-port`/`--no-rmi`, `--http-port`/`--no-http` (`ServerMain.java`); khi benchmark nên giữ mặc định hoặc tắt các kênh phụ để cô lập đường TLS; các knob `statusBatchMs/maxConnections/argon2` chỉnh qua Builder/harness khi cần biến thiên.
 - **500 agent + operator nằm sát trần 512**; churn reconnect có thể tạo phiên pre-auth chồng lấn → nếu chạm trần, giảm còn 480 agent hoặc nâng trần qua harness (ghi rõ cấu hình đã dùng trong kết quả).
 
 ### 6.2 Provisioning & kịch bản tải
@@ -309,7 +317,7 @@ Chạy simulator với `--device-secret device-demo-secret` (khớp hash đã sa
 
 **Quy trình mỗi bậc 100/200/500:** DB mới (`scripts/initdb.sh` + seed) → khởi server → ramp fleet (stagger 5ms) → warm-up 60s → cửa sổ đo 300s → lặp 3 lần/kịch bản → ghi medoid + khoảng biến thiên. Không trộn kịch bản trong cùng cửa sổ đo.
 
-### 6.3 Chỉ số & cách thu thập (không bịa số — bảng kết quả để trống)
+### 6.3 Chỉ số & cách thu thập (không bịa số — ô chưa đo ở §6.5B để trống)
 
 **Phía server:**
 - `metrics_samples`: `delivery_latency_p50/p95/p99`, `transport_retries` (flush 30s, `AegisServer.java:177-186`; schema `002_showcase_expansion.sql:121`). Ngữ nghĩa end-to-end publish→ACK_RECEIVED (`FanoutEngine.java:377-382`) — ghi kèm chú giải B11.
@@ -345,7 +353,35 @@ WHERE a.ack_kind = 'RECEIVED'
 - Biến thể A/B cho F5: transmission bật/tắt, shadow `autoUpdate` bật/tắt; cho F2: culling bật/tắt; cho F3/F4: trước/sau khi gom batch/atlas.
 - Mục tiêu tham chiếu (KHÔNG phải kết quả đo): frame time p95 ≤ 16.7ms ở DPR1 trên máy đích cho chế độ overview; ngân sách draw call khởi điểm ≤200 (F7) — hiệu chỉnh bằng số thật.
 
-### 6.5 Bảng kết quả (TRỐNG — điền sau khi chạy thật)
+### 6.5 Bảng kết quả thực đo (Tier-2) & Ma trận mở rộng
+
+#### A. Kết quả thực đo Tier-2 đã thu thập (trích nguyên trạng từ `docs/evidence/`)
+
+1. **500-client Sharded Fanout (`docs/evidence/benchmark/tier2-500client-bench.json`, runId `9e81b02c9c68`, `macOS-15.7.3-arm64`, SQLite WAL, `--fanout-workers 4`, OWASP Argon2id `19 MiB`, stagger `15 ms`):**
+   - `500/500 ACK (100%)`, `0` retry, `0` FAILED, `0` slow-client drops/disconnects, `0` reconnects.
+   - `POST /api/publish` round-trip: **`32,79 ms`**.
+   - Độ trễ DB (`alerts.created_at → device_acks.acked_at`): **`p50 = 428,30 ms` · `p95 = 828,97 ms` · `p99 = 855,13 ms`** (`max = 859,94 ms`; Prometheus `p50=436 / p95=836 / p99=877 ms`).
+   - Chuỗi băm kiểm toán SHA-256: **`1.003 / 1.003 VALID`**.
+2. **Active-Standby HA `kill -9` Failover (`0` cảnh báo mất):**
+   - 2 tiến trình phần mềm (chuẩn): **`1,99 s`** (`docs/evidence/verify/smoke-2026-12-25.log`).
+   - 2 tiến trình phần mềm (`--require-mtls`): **`2,39 s`** (`docs/evidence/verify/smoke-mtls-2026-12-25.log`).
+   - Phần cứng thật **ESP32-S3** (`docs/evidence/hardware/2026-12-25-tier2-zone-beacon.md`): Standby thăng cấp `2.910,4 ms`, ESP32 `ONLINE` **`3,63 s`** (`3.630,7 ms`, `SYNC_RESULT` `3.834,2 ms`, audit **`14/14 VALID`**).
+   - Xuyên máy Mac → Windows: **`9,998 s`** (audit **`402/402 VALID`**).
+3. **Ưu tiên `CRITICAL`, Đồng bộ `SYNC` & Thu hồi quyền (`docs/evidence/core/cdc4c40107b1.json`):**
+   - **E1:** `CRITICAL` đạt trung vị **`176,5 ms`** vượt **10.000 `INFO`** (`10,9 s` / `10.939,5 ms`).
+   - **E5:** Reconnect `SYNC` (100 active / 1.000 cũ) hoàn tất trong **`0,27 s`**.
+   - **Thu hồi quyền tức thời:** `ADMIN_USER_TOGGLE` / `SessionRegistry.closeUser()` cắt socket TLS trong **`3,5 ms`**.
+4. **Multicast + TLS SYNC — Đánh đổi băng thông thực đo (`16 sub × 100 msg × 512 B` trên `239.10.10.10`, `TTL=1`):**
+
+| Chế độ (`docs/evidence/benchmark/fanout-tier2-*.json`) | Frames (server link) | Bytes (server link) | So sánh trung thực |
+|---|---:|---:|---|
+| `MULTICAST_HINT_PLUS_TLS_SYNC` (**Scoped 10%**, `2/16` đúng phạm vi) | **500** | **163.901 B** | **−84,8% frame / −85,5% byte** so với Full 100% pull (`3.300` / `1.134.238 B`, `0` out-of-scope TLS fetch, `1.400` hint bị bỏ qua); nhưng **+150,0% frame / +59,5% byte** so với `TCP_SCOPED_FANOUT` cùng phạm vi (`200` / `102.762 B`) |
+| `TCP_SCOPED_FANOUT` (cùng phạm vi `2/16`) | 200 | 102.762 B | Baseline TCP unicast nhắm đích (không tính TLS framing) |
+| `MULTICAST_HINT_PLUS_TLS_SYNC` (**Full 100%**, `16/16` đúng phạm vi) | 3.300 | 1.134.238 B | **+106,3% frame / +38,0% byte** so với `TCP_FANOUT` (`1.600` / `822.144 B`) |
+| `TCP_FANOUT` (toàn bộ `16/16`) | 1.600 | 822.144 B | Baseline TCP unicast toàn tòa nhà |
+| *Tầng datagram hint-only trên `en0` (8 sub × 200 msg)* | *−87,5% gói* | *−97,8% byte* | *Chỉ tầng datagram advisory hint (chưa gồm TLS SYNC)* |
+
+#### B. Ma trận benchmark mở rộng (ô trống = chưa chạy kịch bản tương ứng, không bịa số)
 
 | Bậc | Kịch bản | p50 (ms) | p95 (ms) | p99 (ms) | retry/100 delivery | FAILED | slow-client disc. | heartbeat suspect | CPU server % | RSS (MB) |
 |---|---|---|---|---|---|---|---|---|---|---|
@@ -353,7 +389,7 @@ WHERE a.ack_kind = 'RECEIVED'
 | 100 | mixed | | | | | | | | | |
 | 200 | clean | | | | | | | | | |
 | 200 | mixed | | | | | | | | | |
-| 500 | clean | | | | | | | | | |
+| **500** | **clean** *(runId `9e81b02c9c68`)* | **428,30** | **828,97** | **855,13** | **0** | **0** | **0** | **0** | *(chưa ghi)* | *(chưa ghi)* |
 | 500 | mixed | | | | | | | | | |
 | 500 | flaky | | | | | | | | | |
 
@@ -387,4 +423,4 @@ WHERE a.ack_kind = 'RECEIVED'
 - `aegis-dashboard`: `src/main.js`, `src/three/{CONTRACT.md, config, materials, structure, facade, interior, safety, environment, lighting, statusViz, camera}.js`.
 - `pom.xml` (Java release 24, sqlite-jdbc 3.46.1.0); `scripts/initdb.sh`, `scripts/gen-server-cert.sh`; `docs/guides/DEMO-RUNBOOK.md`, `docs/design/SECURITY.md`.
 
-*Tài liệu này chỉ phân tích và đề xuất; không sửa mã nguồn, không chạy build/test, không commit. Mọi số liệu hiệu năng thật sẽ được điền vào §6.5 sau khi thực thi kế hoạch benchmark.*
+*Tài liệu này kết hợp phân tích tĩnh mã nguồn với các kết quả đo thực nghiệm Tier-2 trích từ `docs/evidence/`; mọi ô chưa đo trong ma trận mở rộng ở §6.5 được giữ trống trung thực.*

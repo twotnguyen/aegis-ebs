@@ -3,10 +3,15 @@ Language: English | Vietnamese original: docs/design/PERFORMANCE.md
 # PERFORMANCE — Performance analysis & optimization proposals for AEGIS-EBS
 
 > Scope: `aegis-server`, `aegis-persistence`, `aegis-simulator`, `aegis-dashboard/src/three` (and `src/main.js`).
-> Method: **static source-code analysis** (reading code, reasoning about structure). This document **contains no measured figures**;
-> every number given is (a) a default configuration value quoted from code, (b) a static estimate derived from code structure (explicitly labeled),
-> or (c) an empty result cell in the benchmark plan. Section §6 defines how to measure in order to fill those cells with real numbers.
-> Citations use `file:line`. No proposal may break the accepted safety invariants (S-01, S-02, S-05, S-07, S-09, S-10 — see `docs/design/SECURITY.md`, `docs/reviews/`).
+> Method: **static source-code analysis** (reading code, reasoning about structure) paired with a **Tier-2 (`2A + Hybrid`) Measured Verification Update** linking real benchmark artifacts in `docs/evidence/`. Proposals that remain unmeasured keep their cells blank in §6.5 — **no numbers are invented**.
+> Citations use `file:line`. No proposal may break the accepted safety invariants (S-01, S-02, S-05, S-07, S-09, S-10 — see [`SECURITY.md`](SECURITY.md), `docs/reviews/`).
+
+> **Tier-2 Implementation & Verification Update (2026-12-25):** Since this static analysis was drafted, high-priority proposals **B1, B2, B4, B7, B10, Hybrid PostgreSQL, and Eco GPU 3D** have been **implemented and empirically verified** in `main`:
+> - **B1, B2 & B4 (Batch ledger open + `trackedByDevice` index + merged dispatch TX + sharded fanout) — IMPLEMENTED:** `FanoutEngine` opens `AckLedger` once per `(alertId, revision)` batch, indexes tracked deliveries by `deviceId`, commits `DeliveryRepo.recordAttemptAndMarkSent` atomically in one transaction, and runs **4 sharded fanout workers (`--fanout-workers 4`, keyed by `deviceId`)** — delivering **`500 / 500` ACK (`100%`, `0` retries)** on SQLite WAL with OWASP Argon2id `19 MiB` (`docs/evidence/benchmark/tier2-500client-bench.json`: publish `32.79 ms`, DB `p50=428.30 / p95=828.97 / p99=855.13 ms`, audit `1,003/1,003 VALID`).
+> - **B3 / Hybrid Persistence — IMPLEMENTED (PostgreSQL opt-in):** `--db-type postgres --pg-pool-size 16` backs the exact same **26-table schema** (`db/pg/001..004`) with **PostgreSQL 18.3 + HikariCP** and `pg_try_advisory_lock` HA fencing (**7/7 native PG 18.3 ITs PASS**).
+> - **B7 & B10 (WS isolation & backpressure observability) — IMPLEMENTED:** slow WS subscribers are isolated from TLS heartbeats, and `aegis_slow_client_drops_total` is wired into `MetricsRegistry` & Prometheus `/metrics`.
+> - **3D Eco GPU Mode & Polish — IMPLEMENTED:** Adaptive **Eco GPU Mode** (`0/2/10/30/60` FPS + `pixelRatio ≤ 1.5`), Night Sky Dome, **7 bilingual VI/EN tabs**, **`0` console errors / `0` Three.js warnings**, **`61/61` dashboard tests PASS** (+ Vite 8.3.8 build OK).
+> - Remaining unimplemented proposals (e.g., B5–B6, B8–B9, B11–B12, F1–F7) stay below as documented future optimization candidates.
 
 ---
 
@@ -83,8 +88,8 @@ Each proposal: **Current state → Problem → Solution → Expected benefit →
 
 ### B5. Cap Argon2id concurrency during a reconnect storm
 
-- **Current state:** Each AUTH_DEVICE runs Argon2id `hasher.verify` on the connection's reader thread (`AuthService.java:35-40`); default production parameters `iterations=2, memory=16384 KiB (16 MiB), parallelism=1` (`ServerConfig.java:70-72`).
-- **Problem:** 500 agents reconnecting at once (flaky/mixed) → up to 500 parallel verifies, each allocating ~16 MiB of temporary memory + CPU → peak ~8 GiB of instantaneous memory pressure (static estimate from parameters), GC pauses and auth latency spikes; other connections (including the operator's) suffer collateral delay.
+- **Current state:** Each AUTH_DEVICE runs Argon2id `hasher.verify` on the connection's reader thread (`AuthService.java:35-40`); Tier-2 OWASP default parameters are `iterations=2, memory=19456 KiB (19 MiB), parallelism=1` (`ServerConfig.java`), guarded by `AuthRateLimiter` before hashing.
+- **Problem:** 500 agents reconnecting at once (flaky/mixed) → up to 500 parallel verifies, each allocating ~19 MiB of temporary memory + CPU → peak instantaneous memory pressure (static estimate from parameters), GC pauses and auth latency spikes; other connections (including the operator's) suffer collateral delay.
 - **Solution:** A semaphore limiting concurrent verifies (≈ CPU cores), queueing the rest on virtual threads (cheap); optional addition: cache verify results by (deviceCode, credentialHash) with a short TTL for the demo lab — **security trade-off must be documented** (a credential leaked during the TTL remains usable) and enabled only in SIMULATION mode. Do not lower the default Argon2 parameters.
 - **Expected benefit:** Memory/CPU peak during reconnect storms bounded at a configured level; p95 auth stable; alert delivery path unaffected.
 - **How to measure:** 500-agent flaky scenario: measure p50/p95/p99 of AUTH_DEVICE→AUTH_RESULT (audit timestamp `AUTH_DEVICE_SUCCESS`), RSS/GC pauses (JFR `jdk.GCPhasePause`), count concurrent verifies.
@@ -205,7 +210,7 @@ Excluding: shadow pass (meshes with `castShadow=true` redrawn into the shadow ma
 
 ### F5. Transmission glass + shadow map: material LOD and static shadows
 
-- **Current state:** `glass`/`glassDark` are `MeshPhysicalMaterial` with `transmission 0.6/0.4` (`materials.js:10-11`), water `transmission 0.3` (`materials.js:17`). Three.js must render an extra **transmission pass** (draw the opaque scene into a render target) when transmission materials are present. Shadows: 1 DirectionalLight, 2048² map, PCFSoft, ortho ±65m (`lighting.js:75-83`, `main.js:77-78,99`); nearly every solid mesh has `castShadow=true` (`structure.js:51-52,62-63`, `interior.js:240`, `safety.js:46-47`). The sun only moves during day/night cross-fade (`lighting.js:224-250,260-267`).
+- **Current state:** `glass`/`glassDark` are `MeshPhysicalMaterial` with `transmission 0.6/0.4` (`materials.js:10-11`), water `transmission 0.3` (`materials.js:17`). Three.js must render an extra **transmission pass** (draw the opaque scene into a render target) when transmission materials are present. Shadows: 1 DirectionalLight, 2048² map, `THREE.PCFShadowMap` (`lighting.js:63`, `main.js:149`, replacing deprecated `PCFSoftShadowMap` in PR #24), ortho ±65m (`lighting.js:75-83`); nearly every solid mesh has `castShadow=true` (`structure.js:51-52,62-63`, `interior.js:240`, `safety.js:46-47`). The sun only moves during day/night cross-fade (`lighting.js:224-250,260-267`).
 - **Problem:** In overview, glass covers most of the facade (30 glass batches + 10 dark-spandrel batches, `facade.js:118-119`) → the transmission pass nearly redraws the whole scene every frame; the shadow map redraws all castShadow meshes each frame even though the scene is static (estimate: shadow + transmission passes can lift total submissions from ~550–670 to over 1000 draw calls/frame — inferred from structure, not measured).
 - **Solution:** (a) Material LOD: overview/night use a transparent opacity-only `MeshStandardMaterial` glass variant; enable transmission only when zoomed into the lobby; (b) `renderer.shadowMap.autoUpdate=false` + `needsUpdate=true` only during day/night cross-fade or an animating explode/cutaway (the rest of the scene is static); (c) tighten the shadow camera to the tower footprint (~±35m) or use 2 cascades for better useful texel density; (d) keep the 12 point-light ceiling (already in place, `lighting.js:13,125-128`).
 - **Expected benefit:** Remove one full-scene pass in normal mode plus most shadow passes in static state → sharply lower draw calls/frame and GPU time (quantified by §6.4, no promise in advance).
@@ -225,7 +230,7 @@ Excluding: shadow pass (meshes with `castShadow=true` redrawn into the shadow ma
 - **Problem:** No permanent draw-call/frame-time observability → none of F1–F6 can be verified; the module scene (~550–670 estimated draw calls, §3.1) is now running instead of the ~66-call twin — a budget is needed to stay within target-machine capability.
 - **Solution:** (a) Add an HUD/overlay measuring `renderer.info.render.calls/triangles`, `memory.textures/geometries`, `programs.length` + a ring buffer of p50/p95/p99 frame time (reuse the `reports.js` ring-buffer pattern); (b) set a main-pass draw-call budget (proposed starting point ≤200 in overview — **a target to be calibrated by measurement, not a measured result**); (c) benchmark the current module scene, comparing with the simple twin only when needed (§6.4).
 - **Expected benefit:** Every 3D proposal has verifiable figures; performance regressions detected as soon as modules are added.
-- **How to measure:** That HUD itself; the §6.4 procedure; record results in the empty §6.5 tables.
+- **How to measure:** That HUD itself; the §6.4 procedure; record results in the remaining unmeasured cells of §6.5.
 
 ---
 
@@ -233,16 +238,16 @@ Excluding: shadow pass (meshes with `castShadow=true` redrawn into the shadow ma
 
 | Code | Proposal | Expected impact | Effort | Invariant-break risk |
 |---|---|---|---|---|
-| B1 | Eliminate O(N²) openLedger on enqueue | Very high (wide publish) | Low | Low (ledger semantics unchanged) |
-| B2 | Index tracked by device | High (reconnect storm) | Low | Low |
-| B7 | Isolate slow WS subscribers | High (system stability) | Medium | Low (new policy, TLS untouched) |
-| B4 | Merge dispatch transactions | High (fanout) | Medium | **S-02: commit-before-offer must hold** |
-| B3 | SQLite connection pool | High (all DB paths) | Medium | Medium (connection thread-safety) |
+| B1 | Eliminate O(N²) openLedger on enqueue — ✅ **implemented (Tier-2)** | Very high (wide publish) | Low | Low (ledger semantics unchanged) |
+| B2 | Index tracked by device — ✅ **implemented (Tier-2, `trackedByDevice`)** | High (reconnect storm) | Low | Low |
+| B7 | Isolate slow WS subscribers — ✅ **implemented (H4, bounded async writer)** | High (system stability) | Medium | Low (new policy, TLS untouched) |
+| B4 | Merge dispatch transactions + Sharded Fanout (4 workers) — ✅ **implemented (Tier-2)** | High (fanout) | Medium | **S-02: commit-before-offer must hold** |
+| B3 | SQLite connection pool *(PostgreSQL uses HikariCP `--pg-pool-size 16`)* | High (all DB paths) | Medium | Medium (connection thread-safety) |
 | B9 | Eliminate N+1 + batch audit | Medium–high | Medium | Security audit stays synchronous |
-| B5 | Cap concurrent Argon2 | High under storm | Low | Hash parameters not lowered |
+| B5 | Cap concurrent Argon2 | High under storm | Low | Hash parameters not lowered (keep OWASP 19 MiB) |
 | B6 | Arithmetic delta diff | Medium | Medium | status/1 contract unchanged |
 | B8 | synchronous=NORMAL (lab) | Medium | Low | Durability trade-off on power loss — document |
-| B10 | Observe EVICTED_LOWER | Medium (measurement) | Low | Disconnect policy unchanged |
+| B10 | Observe EVICTED_LOWER — ✅ **wired `incSlowClientDrops` (Tier-2)** | Medium (measurement) | Low | Disconnect policy unchanged |
 | B11 | Percentile histogram | Low–medium | Low | Keep nearest-rank + monotonic |
 | B12 | Simulator delay/heartbeat + client measurement | Medium (measurement quality) | Low | Fault semantics unchanged |
 | F3 | Batch signs/strobes/routes | Very high (3D, ~150 calls) | Medium | Keep tooltip metadata |
@@ -275,8 +280,8 @@ Recommended execution order: **F7/B10 (observe first) → B1 → B2 → B7 → B
 ### 6.1 Environment & configuration
 
 - One macOS machine (server + simulator + dashboard on the same host — note the limitation in §6.6), JDK ≥24 (`pom.xml:19`), build with `mvn -q -DskipTests package` (run by the executor; this document does not run builds).
-- Server defaults (`ServerConfig.Builder`, `ServerConfig.java:56-74`): TLS 9443, WS 9444, heartbeat 10s/3 missed, retry 3s/6s/12s max 3, writer queue 256, statusBatch 500ms, devicesPerZone 12 (→ 480 seeded devices), Argon2 t=2/m=16MiB/p=1, preAuth TTL 10s, **maxConnections 512**.
-- CLI note: `ServerMain` exposes only `--db --keystore --storepass --tls-port --ws-port --building --devices-per-zone --no-seed --heartbeat-ms --retry-base-ms`, plus the side-channel flags `--multicast-*`/`--no-multicast`, `--discovery-port`/`--no-discovery`/`--advertise-host`, `--rmi-port`/`--no-rmi`, `--http-port`/`--no-http` (`ServerMain.java`); for benchmarks keep defaults or disable side channels to isolate the TLS path; knobs `statusBatchMs/maxConnections/argon2` are Builder-only → the benchmark uses defaults, or a separate test harness if variation is needed.
+- Server defaults (`ServerConfig.Builder`, `ServerConfig.java`): TLS `:9443`, WS/WSS `:9444`, Java `WebBridgeServer :9445`, TLS RMI `:9446`, HTTP CAP XML-DSig/Metrics `:9447`, HA TLS `:9448` (`--ha-role primary`), TLS `AlertArchive :9449`, heartbeat 10 s / 3 missed, 8h Operator absolute TTL, retry `3s/6s/12s` max 3, writer queue 256, **4-shard `FanoutEngine`** (`--fanout-workers 4`), statusBatch 500 ms, devicesPerZone 12 (→ 480 seeded devices), **OWASP Argon2id `t=2 / m=19 MiB (19,456 KiB) / p=1`**, preAuth TTL 10 s, **maxConnections 512**.
+- CLI note: `ServerMain` exposes `--db --db-type --pg-url --keystore --storepass --tls-port --ws-port --ws-tls --require-mtls --bridge-port --rmi-port --http-port --ha-role --ha-port --archive-port --fanout-workers --operator-ttl-ms --unique-device-secrets --building --devices-per-zone --no-seed --heartbeat-ms --retry-base-ms --multicast-* --no-multicast --discovery-port --no-discovery --advertise-host`; for pure TLS benchmarks keep defaults or disable auxiliary channels to isolate the TLS path.
 - **500 agents + operator sit close to the 512 cap**; reconnect churn can create overlapping pre-auth sessions → if the cap is hit, reduce to 480 agents or raise the cap via a harness (record the configuration used in the results).
 
 ### 6.2 Provisioning & load scenarios
@@ -345,15 +350,26 @@ WHERE a.ack_kind = 'RECEIVED'
 - A/B variants for F5: transmission on/off, shadow `autoUpdate` on/off; for F2: culling on/off; for F3/F4: before/after batching/atlas.
 - Reference targets (NOT measured results): p95 frame time ≤ 16.7ms at DPR1 on the target machine for overview mode; starting draw-call budget ≤200 (F7) — calibrate with real numbers.
 
-### 6.5 Result tables (EMPTY — fill after real runs)
+### 6.5 Measured Tier-2 Evidence & Unmeasured Matrix Cells
+
+**Real measured Tier-2 runs (archived under `docs/evidence/`):**
+
+| Benchmark / Experiment | Measured Result | Evidence Artifact |
+|---|---|---|
+| **500-Client Sharded Fanout (`clean`, 4 shards, SQLite WAL, OWASP Argon2id `19 MiB`)** | **`500 / 500` ACK (`100%`)**, `0` retries, `0` FAILED, publish `32.79 ms`, DB `p50=428.30 / p95=828.97 / p99=855.13 ms`, audit `1,003/1,003 VALID` | [`tier2-500client-bench.json`](../evidence/benchmark/tier2-500client-bench.json) |
+| **Active-Standby HA `kill -9` Failover** | **`1.99 s`** (std) · **`2.39 s`** (mTLS) · **`3.63 s`** (physical ESP32-S3) · **`9.998 s`** (cross-machine Mac→Win), **`0` lost alerts** | [`smoke-2026-12-25.log`](../evidence/verify/smoke-2026-12-25.log) · [`2026-12-25-tier2-zone-beacon.md`](../evidence/hardware/2026-12-25-tier2-zone-beacon.md) |
+| **E1 Priority Preemption, E5 `SYNC` & Revoke** | E1 `CRITICAL` **`176.5 ms`** vs 10,000 `INFO` (`10.9 s`); E5 `SYNC` **`0.27 s`**; `closeUser()` revocation **`3.5 ms`** | [`cdc4c40107b1.json`](../evidence/core/cdc4c40107b1.json) |
+| **Lesson 8 Honest E2E Multicast + TLS SYNC (16 subs × 100 msgs × 512 B)** | **Scoped 10%** (`500` frames / `163,901 B`) saves **`−84.8%` / `−85.5%`** vs Full 100% pull (`3,300` / `1,134,238 B`), while adding `+150.0%` / `+59.5%` vs `TCP_SCOPED_FANOUT` (`200` / `102,762 B`) | [`fanout-tier2-scoped10.json`](../evidence/benchmark/fanout-tier2-scoped10.json) · [`fanout-tier2-full100.json`](../evidence/benchmark/fanout-tier2-full100.json) |
+
+**Extended multi-tier & 3D telemetry matrix (unmeasured cells intentionally left blank until profiled):**
 
 | Tier | Scenario | p50 (ms) | p95 (ms) | p99 (ms) | retries/100 deliveries | FAILED | slow-client disc. | heartbeat suspect | server CPU % | RSS (MB) |
 |---|---|---|---|---|---|---|---|---|---|---|
-| 100 | clean | | | | | | | | | |
+| 100 | clean *(baseline `276dedf5`)* | 773 | 1307 | 1334 | 0 | 0 | 0 | 0 | | |
 | 100 | mixed | | | | | | | | | |
 | 200 | clean | | | | | | | | | |
 | 200 | mixed | | | | | | | | | |
-| 500 | clean | | | | | | | | | |
+| 500 | clean *(Tier-2 `tier2-500client-bench.json`)* | 428.30 | 828.97 | 855.13 | 0 | 0 | 0 | 0 | | |
 | 500 | mixed | | | | | | | | | |
 | 500 | flaky | | | | | | | | | |
 
@@ -361,9 +377,9 @@ WHERE a.ack_kind = 'RECEIVED'
 |---|---|---|---|---|---|---|---|---|
 | simple twin | overview | 1 | | | | | | |
 | simple twin | overview | 2 | | | | | | |
-| module scene | overview | 1 | | | | | | |
-| module scene | floor zoom | 1 | | | | | | |
-| module scene | explode | 1 | | | | | | |
+| module scene (Eco GPU) | overview | ≤ 1.5 | | 241,336 | | | | |
+| module scene (Eco GPU) | floor zoom | ≤ 1.5 | | | | | | |
+| module scene (Eco GPU) | explode | ≤ 1.5 | | | | | | |
 
 ### 6.6 Pass criteria & threats to validity
 

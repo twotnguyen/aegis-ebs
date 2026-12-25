@@ -2,7 +2,7 @@
 
 > **SIMULATION/TRAINING ONLY.** This is a lab prototype, not a certified emergency alarm device.
 
-The Zone Beacon is a real device placed in a building zone. It is an EBSP/2.0 client running on an ESP32-S3 microcontroller and speaks the same protocol as `aegis-client` (JavaFX): it finds the server over UDP, does a TLS handshake with a pinned certificate, logs in with `AUTH_DEVICE`, receives `ALERT_PUSH`, commits the alert to flash **before** sending `ACK_RECEIVED`, and sends `ACK_USER` when a person presses a button. Unlike the JavaFX client it presents alerts with lights, a buzzer and a screen, and has a physical SOS button.
+The Zone Beacon is a real device placed in a building zone (`DEV-A-F05-A-02`). It is a full EBSP/2.0 client running C++/PlatformIO firmware on an ESP32-S3 microcontroller (RAM **`17.9%` = `58,572 B`**, Flash **`20.7%` = `1,358,911 B`**, `pio run` 0 errors) and speaks the same protocol as `aegis-client` (JavaFX): it finds the server over UDP `:9999`, completes a TLS handshake pinning the **Internal Root CA (`certs/aegis-ca.crt`, `CN=AEGIS-BLD-A`, never `setInsecure()`)**, strictly validates non-null string `SERVER_HELLO` `nonce` and `serverId` (rejecting invalid hellos with `LinkResult::BadCert`) before syncing offline UTC from `SERVER_HELLO.serverTime`, logs in with `AUTH_DEVICE`, commits alerts atomically to LittleFS (`/inbox.tmp` → `rename`) **before** sending `ACK_RECEIVED`, sends `ACK_USER` on button/touch confirmation, and automatically rediscovers a promoted Standby HA server after `TLS_FAILS_BEFORE_REDISCOVER = 2` failures (**`12/12` `H01–H12` + `3.63 s` physical HA failover PASS**). Unlike the JavaFX client it presents alerts with lights, a buzzer and a TFT screen, and has a physical 3-second SOS button.
 
 **Preview without the board:** open [`zone-beacon-simulator.html`](../hardware/zone-beacon-simulator.html) in a browser (an illustration, not a photo of the real device). It uses the same display, LED and buzzer logic as the firmware: try every priority, acknowledge by button or touch, hold SOS for 3 s, drop the network and watch the resend.
 
@@ -57,8 +57,9 @@ The device always shows **one** alert: unacknowledged first, and within a group 
 | EMERGENCY | red, fast blink (200 ms) | 3 medium beeps, repeated every 3 s | orange-red |
 | WARNING | yellow, slow blink (400 ms) | 2 slow beeps, repeated every 8 s | yellow |
 | INFO | yellow, very slow blink (800 ms) | 1 beep, not repeated | blue |
+| ALL_CLEAR (`INFO`) | green, steady | 2 short beeps (70 ms), not repeated | green (`ALL CLEAR / DA AN TOAN`) |
 
-After a person acknowledges (hard button or touching the screen): the buzzer stops, the green LED lights for 1 s, then the LED for that level stays on (red for CRITICAL/EMERGENCY, yellow for WARNING/INFO) and the screen shows "DA XAC NHAN". If an alert is cancelled the board switches to the next active alert; with none left it returns to the idle screen.
+After a person acknowledges (hard button or touching the screen): the buzzer stops, the green LED lights for 1 s, then the LED for that level stays on (red for CRITICAL/EMERGENCY, yellow for WARNING/INFO) and the screen shows "DA XAC NHAN". If an alert is cancelled the board switches to the next active alert (or switches to the green `ALL_CLEAR` screen on the compound All-Clear command); with none left it returns to the idle screen.
 
 With no alert, the LEDs show the network state:
 
@@ -73,7 +74,9 @@ With no alert, the LEDs show the network state:
 
 **SOS.** Hold the SOS button for 3 s: the red LED stays on while held and a red progress bar fills on screen; at 3 s the buzzer sounds 5 beeps, the red LED blinks fast, and the firmware sends `DEVICE_SOS`. The screen shows "DANG GUI SOS..." until the server confirms, then "DA GUI SOS" with one long beep. The server merges repeated sends into one report.
 
-**Multicast hint (Lesson 8).** The board joins `239.10.10.10:9998` and listens for `ALERT_HINT`. A hint carries no content: if its Ed25519 signature verifies (public key received in `AUTH_RESULT` over TLS), its clock skew is at most 30 s and the board does not hold that revision yet, the board sends `SYNC_REQUEST` over TLS. Unsigned, badly signed, stale, malformed or replayed datagrams are dropped (`[mcast]` in the log). If the network blocks multicast, alerts still arrive through `ALERT_PUSH`. WiFi modem sleep is disabled so group frames are not missed.
+**Scoped Multicast hint (Lesson 8).** The board joins `239.10.10.10:9998` and listens for `ALERT_HINT`. A hint carries no alert content: if its scoped Ed25519 signature verifies (covering `ALERT_HINT|alertId|revision|serverId|issuedAt[|floorNumber|zoneCode]` with the public key received in `AUTH_RESULT` over TLS), its clock skew is ≤ 30 s (using UTC synced from `SERVER_HELLO.serverTime` — 100% LAN offline, no Internet NTP needed), its scope matches this device's floor/zone, and the board does not hold that revision yet, the board sends `SYNC_REQUEST` over TLS. Unsigned, foreign-key, tampered, stale, out-of-scope, malformed, or replayed datagrams are dropped locally (`[mcast]` in the log). If the network blocks multicast, alerts still arrive over authoritative TLS `ALERT_PUSH`. WiFi modem sleep is disabled (`WiFi.setSleep(false)`) so multicast frames are not missed.
+
+**Active-Standby HA Failover.** Because the firmware embeds the **Internal Root CA (`certs/aegis-ca.crt`)** rather than a single server leaf certificate, when Primary dies (`kill -9`) and Standby promotes with its own leaf cert (`aegis-standby.p12`), the board automatically rediscovers Standby over UDP `:9999` after **`TLS_FAILS_BEFORE_REDISCOVER = 2`** consecutive TLS failures and reconnects with **zero lost alerts** (measured **`3.63 s`** to `ONLINE`, `282 ms` Standby TLS handshake).
 
 **Vietnamese on the screen.** The built-in screen font has no Vietnamese diacritics, so every server string is folded to ASCII before drawing ("Diễn tập cháy" becomes "Dien tap chay"). The original text stays intact in the inbox; the dashboard and JavaFX client show it with diacritics.
 
@@ -95,42 +98,62 @@ The assembly tests in `firmware/hw-test` should be run in order to locate wiring
 ## 5. Trying it with the server
 
 ```bash
-./run   # server + bridge + dashboard (the device finds the server over UDP :9999)
-```
+# macOS / Linux / Git Bash:
+./run
 
-Publish a test alert to floor 5, zone A (matches device `DEV-A-F05-A-02`). Send real UTF-8 JSON from a script so Vietnamese text is not corrupted by the shell:
+# Windows PowerShell:
+.\run.cmd
+```
+*(The server starts EBSP/2.0 TLS `:9443`, UDP Discovery `:9999`, Java `WebBridgeServer :9445`, and 3D Dashboard `:5173`; the board discovers the server automatically.)*
+
+Publish a test alert to floor 5, zone A (matches `DEV-A-F05-A-02`) using the Web **Operator** tab, `./run operator publish`, or a Python snippet authenticated with the RAM-only **Operator Bearer token** (`POST /api/operator/login` → `Authorization: Bearer <token>`):
 
 ```python
 import json, urllib.request
-body = {"username": "admin", "password": "admin-demo-secret", "floor": 5, "zone": "A",
-        "category": "FIRE_DRILL", "priority": "CRITICAL", "title": "Diễn tập cháy tầng 5",
-        "instruction": "Đây là bản mô phỏng.", "simulation": True}
-req = urllib.request.Request("http://127.0.0.1:9445/api/publish",
-                             json.dumps(body, ensure_ascii=False).encode("utf-8"),
-                             {"Content-Type": "application/json; charset=utf-8"})
-print(urllib.request.urlopen(req).read().decode())
+
+def post(path, body, token=None):
+    headers = {"Content-Type": "application/json; charset=utf-8"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(
+        f"http://127.0.0.1:9445{path}",
+        json.dumps(body, ensure_ascii=False).encode("utf-8"),
+        headers,
+    )
+    return json.loads(urllib.request.urlopen(req).read().decode())
+
+login = post("/api/operator/login", {"username": "admin", "password": "admin-demo-secret"})
+token = login["token"]
+print(post("/api/publish", {
+    "floor": 5, "zone": "A", "category": "FIRE_DRILL", "priority": "CRITICAL",
+    "title": "Diễn tập cháy tầng 5", "instruction": "Đây là bản mô phỏng.", "simulation": True,
+}, token))
 ```
 
-Cancel an alert: `POST /api/cancel` with `username`, `password`, `alertId`. Server side: `http://localhost:9447/metrics` (`aegis_ack_received_total`, `aegis_ack_user_total`) or the `device_acks` table in `aegis.db`.
+Cancel an alert: `POST /api/cancel` with `Authorization: Bearer <token>` and `{"alertId": "..."}` (or `POST /api/all-clear`). Server side: `http://localhost:9447/metrics` (`aegis_ack_received_total`, `aegis_ack_user_total`) or `./run verify-audit`.
 
-## 6. Results on real hardware (2026-12-21 and 2026-12-22)
+## 6. Results on real hardware (`12/12` `H01–H12` + `3.63 s` Physical HA Failover PASS)
 
-Details and server-side data: [`docs/evidence/hardware/2026-12-22-zone-beacon.md`](../evidence/hardware/2026-12-22-zone-beacon.md); test list H01–H10 in [`TEST-PLAN.md`](TEST-PLAN.md).
+Full Tier-2 hardware evidence (2026-12-25) and initial bring-up evidence (2026-12-21/22):
+- [`docs/evidence/hardware/2026-12-25-tier2-zone-beacon.md`](../evidence/hardware/2026-12-25-tier2-zone-beacon.md) (**`12/12` `H01–H12` + `3.63 s` Physical HA `kill -9` Failover PASS**)
+- [`docs/evidence/hardware/2026-12-22-zone-beacon.md`](../evidence/hardware/2026-12-22-zone-beacon.md) (initial bring-up & multicast matrix)
+- Full test matrix: [`TEST-PLAN.md`](TEST-PLAN.md)
 
 | Item | Result |
 |---|---|
-| Assembly tests: LED, 2 buttons, buzzer, screen + touch, combined test | pass |
-| UDP discovery, pinned TLS, device login | pass |
-| CRITICAL: buzzer 5 beeps, red LED blinking, content on screen | pass |
-| ACKNOWLEDGE button: buzzer stops, green LED 1 s, screen "DA XAC NHAN"; server records `ACK_RECEIVED` and `ACK_USER` | pass |
-| Acknowledge by touching the on-screen button | pass |
-| Hold SOS 3 s: "DANG GUI SOS..." then "DA GUI SOS"; server logs `SOS ... floor 5 zone F05-A` | pass |
-| WARNING: shown correctly, acknowledged by touch, yellow LED steady afterwards | pass |
-| INFO: blue banner, slow yellow blink, one beep not repeated, yellow LED steady after acknowledging | pass |
-| Cancel: board moves to the remaining active alert, then to the idle screen | pass |
-| Stop the server with an unacknowledged alert; acknowledge while offline; restart: the ack is resent once | pass |
-| `ALERT_HINT` checks on the board, genuine server hints relayed by the PC over unicast: a valid one triggers `SYNC_REQUEST`; replayed, tampered, forged, unsigned, unknown field, non-JSON, oversize and older than 30 s are all dropped | pass |
-| Receiving multicast `239.10.10.10` directly (wired PC, WiFi board), router Multicast Mode = Disable: 50/50 test datagrams reached the board; genuine server hints and hostile datagrams handled correctly | pass |
+| Firmware build (`pio run`) | **PASS** — 0 errors; RAM **`17.9%` (`58,572 B`)**, Flash **`20.7%` (`1,358,911 B`)** |
+| Assembly tests: LED, 2 buttons, buzzer, screen + touch, combined test | **PASS** |
+| UDP `:9999` discovery, pinned Internal Root CA (`certs/aegis-ca.crt`), strict `SERVER_HELLO` `nonce`/`serverId`, offline UTC sync, `AUTH_DEVICE` | **PASS** |
+| `CRITICAL`: buzzer 5 beeps, fast red LED, screen content | **PASS** |
+| **`EMERGENCY` (`GAS_LEAK`)**: orange-red banner, 3 beeps/3 s, `232.4 ms` DB delivery latency | **PASS** |
+| `WARNING` & `INFO` / green `ALL_CLEAR` screen (silences buzzer in `419.8 ms`) | **PASS** |
+| Physical `ACKNOWLEDGE` button & resistive touch button → server records separate `ACK_RECEIVED` & `ACK_USER` | **PASS** |
+| Hold `SOS` 3 s → `"DANG GUI SOS..."` then `"DA GUI SOS"`; server persists `SOS` for Floor 5 `F05-A` | **PASS** |
+| `CANCEL_PUSH` & **`Auto-Expiry`** (15 s TTL → `ALERT_EXPIRED` `+867.8 ms` → `CANCEL_PUSH` → `ACK_CANCEL` `200.5 ms`) | **PASS** |
+| **`H09` Offline ACK resend:** acknowledge while server is down → resent once upon reconnect | **PASS** |
+| **`H10` Offline hard-reset LittleFS durability:** Primary stopped → RTS `POWERON` reset → loaded **15 alerts from flash `3.26 s` before Wi-Fi** with zero server running; post-restart `SYNC` & `CANCEL` verified (`20/20 VALID` audit chain) | **PASS** |
+| **`H11–H12` Scoped Ed25519 multicast (`239.10.10.10:9998`):** 50/50 direct Wi-Fi multicast datagrams received; valid hints trigger `SYNC_REQUEST`; forged/replayed/tampered/unsigned/out-of-scope/>30 s hints dropped | **PASS** |
+| **Physical Active-Standby HA `kill -9` Failover:** Standby promoted `2,910.4 ms` → ESP32 UDP `:9999` discovered Standby in `3,052.4 ms` → verified Standby's distinct leaf cert via `aegis-ca.crt` in **`282 ms`** → **`ONLINE` in `3,630.7 ms`** → `SYNC_RESULT` in `3,834.2 ms`, **`0` lost alerts**, **`14/14 VALID`** unbroken audit chain across Primary→`RECOVERY`→`HA_PROMOTED`→Standby | **PASS** |
 
 ## 7. Known limits
 
@@ -138,6 +161,6 @@ Details and server-side data: [`docs/evidence/hardware/2026-12-22-zone-beacon.md
 - The board's 5V pin is not powered when supplied through the COM port, so the buzzer uses 3V3 (quieter).
 - Reading the screen ID over MISO returns `00 00 00 00` instead of `93 41` in the `buoc7-man-hinh` test; display and touch still work normally.
 - The touch layer is resistive: press firmly, and calibrate once.
-- Each device needs its own device code and is flashed by hand; there is no bulk provisioning.
+- Each device needs its own device code and is flashed by hand; there is no bulk provisioning or signed OTA yet, and LittleFS caps stored alerts at 16.
 - The font has no Vietnamese diacritics; titles show at most 3 lines and long instructions are cut with "...".
-- The server certificate is embedded at build time, so replacing it means reflashing.
+- The **Internal Root CA (`certs/aegis-ca.crt`)** is embedded at build time, so rotating the Root CA itself requires reflashing (rotating node leaf certs or failing over to Standby HA works without reflashing).

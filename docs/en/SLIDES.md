@@ -11,7 +11,7 @@ Language: English | Vietnamese original: docs/report/SLIDES.md
 - **0.5 min Conclusion (11:30–12:00):** **Slide 17** → Invite committee Q&A.
 - **Appendix / Q&A (outside the 12-minute core, jump directly during Q&A):** Slides **`2, 8, 9, 10, 11, 12`** (`[Appendix / Q&A]`) and **Slide 18** (`[Demo Backup]`).
 
-**Verified Tier-2 evidence baseline (2026-12-25, `docs/evidence/verify/verify-2026-12-25.log` & `docs/evidence/hardware/2026-12-25-tier2-zone-beacon.md`):** **663/663 automated tests PASS** (0 fail, 0 error, 0 skip): **586 Java** across **83 surefire XML** reports (`protocol` 57 · `core` 76 · `persistence` 81 incl. `5/5` native PG 18.3 · `network-lab` 67 · `server` 189 incl. `2/2` native PG 18.3 w/ `pg_try_advisory_lock` + `5/5` HA epoch/failover · `client` 96 · `simulator` 20) + **52 Dashboard** (Vite 8.3.8 build OK) + **25 Python** (`14 task2 + 11 admin-bridge`) + real **ESP32-S3** firmware (`pio run` 0 errors, RAM **17.9%** `58,572 B`, Flash **20.7%** `1,358,911 B`, **12/12 hardware checks H01–H12 + `3.63 s` physical HA `kill -9` failover PASS**).
+**Verified Tier-2 evidence (Current `main` — `695 / 695` automated tests PASS, 0 fail, 0 error, 0 skip):** **`609` Java** (`protocol` 57 · `core` 76 · `persistence` 81 incl. `5/5` native PG 18.3 · `network-lab` 67 · `server` 199 incl. `2/2` native PG 18.3 w/ `pg_try_advisory_lock` + `5/5` HA epoch/failover · `client` 109 · `simulator` 20) + **`61` Dashboard** (Vite 8.3.8 build OK, 7 tabs, `0` console errors / `0` Three.js warnings) + **`25` Python** (`14 task2 + 11 admin-bridge`) + real **ESP32-S3** firmware (`pio run` 0 errors, RAM **17.9%** `58,572 B`, Flash **20.7%** `1,358,911 B`, **12/12 hardware checks H01–H12 + `3.63 s` physical HA `kill -9` failover PASS** in `docs/evidence/hardware/2026-12-25-tier2-zone-beacon.md`). *(Baseline log note: `docs/evidence/verify/verify-2026-12-25.log` records the `663/663` Tier-2 baseline of `586` Java across `83` surefire XMLs + `52` Dashboard + `25` Python before +32 regression tests in PR #23–#24 brought `main` to `695/695`.)*
 
 > ⚠️ **SIMULATION / TRAINING ONLY.** Every slide and demo carries the simulation label; it does not replace certified fire-alarm or evacuation systems. Every figure comes from a real verified run with runId, commit SHA, machine spec, and timestamp (`docs/evidence/`).
 
@@ -24,13 +24,13 @@ Language: English | Vietnamese original: docs/report/SLIDES.md
 | **TV1** — Coordinator & Architecture | **1, 3, 6, 7** (2m10s) | 2, 11 | Drives the projected **3D Digital Twin (Eco GPU)** on MacBook, hovers 40-room tooltips, clicks 3D room to target Operator, explains Tier-2 (2A + Hybrid) |
 | **TV2** — Features & Command | **4, 5** (1m25s) | 9 | Operates desktop JavaFX `OperatorApp` on **Windows Laptop** (`WARNING` SOP, `Escalate`, `UPDATE`, `ALL-CLEAR`, Admin Enroll/Toggle, Audit Verify) |
 | **TV3** — Client & ESP32 Hardware | *(scene handoff)* | 12 | Shows real **ESP32-S3** (pins `aegis-ca.crt`, **12/12 H01–H12 + `3.63 s` HA**) LEDs/buzzer/green `ALL_CLEAR` TFT; triggers physical ACK/SOS & operates `ClientApp` (`F05-B — Business Office`) |
-| **TV4** — Strengths, Evaluation & Evidence | **13, 14, 15, 16, 17** (2m25s) | 8, 10 | Leads Scene 3 (Retry/SYNC, Java Fleet 20, Fast channel) & Scene 4 (`./run verify-audit`, `./run rmi`, `./run archive`, `/cap/{id}.xml` XML-DSig, `/metrics`), presents **663/663 tests**, `500/500 ACK`, HA `1.99 s`/`3.63 s`, PG 18.3 & honest Lesson 8 |
+| **TV4** — Strengths, Evaluation & Evidence | **13, 14, 15, 16, 17** (2m25s) | 8, 10 | Leads Scene 3 (Retry/SYNC, Java Fleet 20, Fast channel) & Scene 4 (`./run verify-audit`, `./run rmi`, `./run archive`, `/cap/{id}.xml` XML-DSig, `/metrics`), presents **`695/695` tests** (`663` baseline + 32 PR #23–#24), `500/500 ACK`, HA `1.99 s`/`3.63 s`/`9.998 s`, PG 18.3 & honest Lesson 8 |
 
 **Direct mapping to the 4 lecturer questions:**
 1. **What is the project's model?** → **Slide 3** (*TV1 — Tier-2 (2A + Hybrid) 4-plane architecture: zero-Docker Edge SQLite WAL + Active-Standby HA `:9448` [monotonic `haEpoch` + PG `pg_try_advisory_lock`] + optional Enterprise PostgreSQL 18.3 HikariCP across 9 ports*).
-2. **What are the core & advanced practical features?** → **Slide 4** (*TV2 — 6/6 assignment requirements backed by `663/663 PASS` & `500/500 ACK`*), **Slide 5** (*TV2 — 4 daily-to-emergency priority tiers, 9 VI+EN SOPs, closed-loop 2-way `SOS → Escalate → Roll-Call → UPDATE rev 2 → ALL-CLEAR` signed with CAP 1.2 XML-DSig*), plus Appendix **Slides 11–12** (*4 Eco GPU interfaces + real ESP32-S3 12/12 H01–H12 & `3.63 s` HA*).
+2. **What are the core & advanced practical features?** → **Slide 4** (*TV2 — 6/6 assignment requirements backed by `695/695 PASS` & `500/500 ACK`*), **Slide 5** (*TV2 — 4 daily-to-emergency priority tiers, 9 VI+EN SOPs, closed-loop 2-way `SOS → Escalate → Roll-Call → UPDATE rev 2 → ALL-CLEAR` signed with CAP 1.2 XML-DSig*), plus Appendix **Slides 11–12** (*4 Eco GPU interfaces + real ESP32-S3 12/12 H01–H12 & `3.63 s` HA*).
 3. **What are the key advantages?** → **Slide 13** (*TV4 — Honest 3-column comparison: Basic Socket/UDP App · Cloud Push / MQTT Broker · AEGIS-EBS Tier-2 2A+Hybrid*).
-4. **Self-assessment of completeness (70% Networking · 30% Quality/UX/Real-world)?** → **Slide 14** (*TV4 — 70% CMP180 Lessons 1–9 w/ TLS RMI `:9446`, TLS AlertArchive `:9449`, HA `:9448`, `discoverTrusted()`, honest Lesson 8*), **Slide 15** (*TV4 — 30%: **663/663 tests**, `500/500 ACK`, HA `1.99 s`/`2.39 s` mTLS/ESP32 `3.63 s`, `12/12 HW` ESP32-S3, `7/7` native PG 18.3*), **Slide 16** (*TV4 — 4 honest remaining limitations after Tier-2 & future work*).
+4. **Self-assessment of completeness (70% Networking · 30% Quality/UX/Real-world)?** → **Slide 14** (*TV4 — 70% CMP180 Lessons 1–9 w/ TLS RMI `:9446`, TLS AlertArchive `:9449`, HA `:9448`, `discoverTrusted()`, honest Lesson 8*), **Slide 15** (*TV4 — 30%: **`695/695` tests**, `500/500 ACK`, HA `1.99 s`/`2.39 s` mTLS/ESP32 `3.63 s`/Mac→Win `9.998 s`, `12/12 HW` ESP32-S3, `7/7` native PG 18.3*), **Slide 16** (*TV4 — 4 honest remaining limitations after Tier-2 & future work*).
 
 ---
 
@@ -38,19 +38,19 @@ Language: English | Vietnamese original: docs/report/SLIDES.md
 
 | Order | Time Window | Slide / Segment | Duration | Speaker | Tag / Role |
 |---|---|---|---:|---|---|
-| 1 | 00:00 – 00:20 | **Slide 1:** Tier-2 Cover (`663/663 PASS · HA 1.99 s · 12/12 ESP32`) + 15s opening scenario | 20s | **TV1** | Core (1/10) |
+| 1 | 00:00 – 00:20 | **Slide 1:** Tier-2 Cover (`695/695 PASS · HA 1.99 s · 12/12 ESP32`) + 15s opening scenario | 20s | **TV1** | Core (1/10) |
 | 2 | 00:20 – 01:00 | **Slide 3:** Tier-2 (2A + Hybrid) Model: 4 Planes, HA `:9448` & Edge/Enterprise DB | 40s | **TV1** | **Question 1** (2/10) |
-| 3 | 01:00 – 01:35 | **Slide 4:** Core Features: Meeting 6/6 Assignment Requirements (`663/663`, `500/500 ACK`) | 35s | **TV2** | **Question 2A** (3/10) |
+| 3 | 01:00 – 01:35 | **Slide 4:** Core Features: Meeting 6/6 Assignment Requirements (`695/695`, `500/500 ACK`) | 35s | **TV2** | **Question 2A** (3/10) |
 | 4 | 01:35 – 02:25 | **Slide 5:** Advanced Features & Real-World Utility (4 tiers / 9 SOPs + SOS → All-Clear XML-DSig) | 50s | **TV2** | **Question 2B** (4/10) |
 | 5 | 02:25 – 03:00 | **Slide 6:** Self-Built Protocol EBSP/2.0 (37 message types + `SERVER_HELLO` nonce/serverId) | 35s | **TV1** | **70% Net** (5/10) |
 | 6 | 03:00 – 03:35 | **Slide 7:** 6-Step Alert Flow, Sharded Fanout & 2-Tier ACK (`500/500`, E1 `176.5 ms`, HA `1.99 s`) | 35s | **TV1** | **70% Net** (6/10) |
 | 7 | 03:35 – 04:10 | **Slide 13:** Key Advantages of AEGIS-EBS Tier-2 (honest 3-column comparison) | 35s | **TV4** | **Question 3** (7/10) |
 | 8 | 04:10 – 04:40 | **Slide 14:** 70% Networking Fundamentals (Lessons 1–9 · 9 ports · JEP 290 · HA · Lesson 8) | 30s | **TV4** | **Question 4A** (8/10) |
-| 9 | 04:40 – 05:10 | **Slide 15:** 30% Quality & Measured Evidence (**663 tests** · `500/500` · HA `1.99 s`/`3.63 s` · `12/12 HW`) | 30s | **TV4** | **Question 4B** (9/10) |
+| 9 | 04:40 – 05:10 | **Slide 15:** 30% Quality & Measured Evidence (**`695` tests** · `500/500` · HA `1.99 s`/`3.63 s` · `12/12 HW`) | 30s | **TV4** | **Question 4B** (9/10) |
 | 10 | 05:10 – 05:30 | **Slide 16:** Honest Remaining Limitations (after Tier-2) & Future Work | 20s | **TV4** | **Question 4C** (10/10) |
 | — | **05:30 – 09:00** | **Live Demo Scene 1+2:** `WARNING` Roll-Call `2/2` → ESP32 `SOS` → `Escalate` `CRITICAL` → 3D Eco GPU flash & room click → `UPDATE` rev 2 → `ALL-CLEAR` | **3.5m** | **TV1, TV2, TV3** | **Live Demo** |
 | — | **09:00 – 10:30** | **Live Demo Scene 3:** Close `ClientApp` / Java Fleet 20 + Retry `3s/6s/12s` → `FAILED` → Reconnect `SYNC` + `500/500 ACK`, E1/E5 & Lesson 8 | **1.5m** | **TV4, TV3** | **Live Demo** |
-| — | **10:30 – 11:30** | **Live Demo Scene 4:** `floor7` `FORBIDDEN` · Admin Enroll + disable user (`3.5 ms`) + Audit Verify UI · `./run verify-audit` · `./run rmi` · `./run archive` · `/cap/{id}.xml` (XML-DSig) | **1.0m** | **TV2, TV4** | **Live Demo** |
+| — | **10:30 – 11:30** | **Live Demo Scene 4:** `floor7` `FORBIDDEN` · Admin Search/Enroll/Disable (`3.5 ms`)/Logout + Audit Verify UI · `./run verify-audit` · `./run rmi` · `./run archive` · `/cap/{id}.xml` (XML-DSig) | **1.0m** | **TV2, TV4** | **Live Demo** |
 | 11 | **11:30 – 12:00** | **Slide 17:** 3-Pillar Conclusion (70% Net + 30% Tier-2 + Real-World) & Invite Q&A | 30s | **TV4** | **Conclusion** |
 
 ### `[Appendix / Q&A]` & `[Demo Backup]` Slides (Jump on Demand)
@@ -61,7 +61,7 @@ Language: English | Vietnamese original: docs/report/SLIDES.md
 | 8 | Idempotent Retry, Crash Recovery & Active-Standby HA | `[Appendix / Q&A]` | **TV4** | `3s/6s/12s` backoff, HA `:9448`, monotonic `haEpoch` + anti-split-brain, PG 18.3 `pg_try_advisory_lock` (`7/7`), `1.99 s`/`2.39 s`/`3.63 s` failover |
 | 9 | Tier-2 Defense-in-Depth: Internal PKI, mTLS, Audit Chain & XML-DSig | `[Appendix / Q&A]` | **TV2** | Internal Root CA + mTLS, Argon2id `19 MiB`, Operator `8h` TTL + RAM Bearer, SHA-256 Chain `004`, CAP XML-DSig, TLS RMI `:9446` + Archive `:9449` + WSS `:9444` |
 | 10 | Honest Lesson 8 E2E Multicast + TLS SYNC Pull Trade-offs | `[Appendix / Q&A]` | **TV4** | Apples-to-apples `TCP_SCOPED_FANOUT` (`102.8 KB`) vs `Scoped 10% E2E` (`163.9 KB`, −84.8% frames / −85.5% B vs `Full 100%`, +150.0% / +59.5% vs `TCP_SCOPED`) vs `TCP_FANOUT` vs `Full 100%` |
-| 11 | 4-Interface Ecosystem & Eco GPU 3D Digital Twin | `[Appendix / Q&A]` | **TV1** | Eco GPU (`0/2/10/30` vs `60` FPS, `DPR <= 1.5`), `52/52` dashboard tests (incl. `HA_PROMOTED`/`RECOVERY`/`SESSION_TTL_EXPIRED`), Audit Verify UI, HA/DB/mTLS badges |
+| 11 | 4-Interface Ecosystem & Eco GPU 3D Digital Twin | `[Appendix / Q&A]` | **TV1** | **7 tabs**, Eco GPU (`0/2/10/30` vs `60` FPS, `DPR <= 1.5`), **Night Sky Dome**, **`61/61`** dashboard tests (`0` console errors / `0` Three.js warnings), Admin search/floor/logout/Audit Verify UI, HA/DB/mTLS badges |
 | 12 | Real Hardware: ESP32-S3 Zone Beacon | `[Appendix / Q&A]` | **TV3** | RAM `17.9%` (`58,572 B`), Flash `20.7%` (`1,358,911 B`), pins `aegis-ca.crt`, strict `SERVER_HELLO` nonce/serverId, **12/12 H01–H12 PASS** + **`3.63 s` physical HA failover PASS** |
 | 18 | Backup Demo Cheat Sheet: 2-Machine + ESP32 + Tier-2 HA | `[Demo Backup]` | **TV1–TV4** | Exact live commands for 2-machine + ESP32 + Tier-2 HA + `./run verify-audit` + `./run rmi` + `./run archive` |
 
@@ -71,7 +71,7 @@ Language: English | Vietnamese original: docs/report/SLIDES.md
 
 ### Slide 1 — Cover *(Core 1/10 · TV1 · 00:00–00:20)*
 - **Title:** AEGIS — Emergency Broadcast System · Emergency notification & safety command system for office buildings (**Tier-2: 2A + Hybrid**).
-- **Headline badge:** **`663/663 PASS · HA 1.99 s · 12/12 ESP32`**.
+- **Headline badge:** **`695/695 PASS · HA 1.99 s · 12/12 ESP32`**.
 - **Team AEGIS-EBS (SE 2023–2027):** Nguyen Ngoc Tinh (2380614851 · TV1) · Bui Thanh Long An (2380600103 · TV2) · Nguyen Hoang Tung (2380602485 · TV3) · Vo Thanh Dong (2380600518 · TV4) · Advisor: Nguyen Van Can (ThS.) · 2025–2026.
 - **12.0-min schedule:** 10 core slides (**5.5m**) · Live demo (**6.0m**) · Close Slide 17 (**0.5m**).
 - **Mandatory disclaimer:** `SIMULATION / TRAINING — does not replace certified fire-alarm systems`.
@@ -87,7 +87,7 @@ Language: English | Vietnamese original: docs/report/SLIDES.md
   - **4. Discovery & Observability Plane (9 ports total):** UDP Discovery `:9999` (`discoverTrusted()`) · Scoped Multicast `239.10.10.10:9998` (Ed25519) · WS/WSS Status `:9444` (`--ws-tls`) · TLS RMI `:9446` (`rmi+tls://`, JEP 290 server/registry/client + mTLS/`--rmi-token`) · HTTP `:9447` (CAP 1.2 XML-DSig, Prometheus `/metrics`, `/healthz`) · TLS `AlertArchive :9449` (Lesson 6, JEP 290 + loopback mTLS).
 
 ### Slide 4 — Core Features: Meeting 6/6 Assignment Requirements *(Core 3/10 · Question 2A · TV2 · 01:00–01:35)*
-- 6/6 requirements table (`663/663 PASS`): (1) Multi-client Sharded `FanoutEngine` (4 workers by `deviceId`) over TLS `:9443` across 40 rooms → **500/500 ACK** (0 retry, publish `32.79 ms`); (2) 4 priority levels + anti-starvation `PriorityScheduler` (`burst <= 8`) → E1 `CRITICAL` **`176.5 ms`** vs 10,000 `INFO` (`10.9 s`); (3) 2-tier ACK (`ACK_RECEIVED` ≠ `ACK_USER`) + Live Roll-Call (`2/2` clean); (4) Exponential retry `3s/6s/12s + jitter` + `SYNC` (`0.27 s`) + Active-Standby HA `:9448` (**`1.99 s`** / **`2.39 s`** mTLS / **`3.63 s`** ESP32); (5) Append-only `audit_events` + **SHA-256 Audit Hash-Chain** (`004`, `./run verify-audit`) + **CAP 1.2 XML-DSig** + TLS RMI/Archive; (6) Internal Root CA / mTLS + 5-role server RBAC + **OWASP Argon2id `19 MiB`** + **Operator `8h` TTL** + 1-time Enroll & `closeUser` (`3.5 ms`).
+- 6/6 requirements table (**`695/695 PASS`**): (1) Multi-client Sharded `FanoutEngine` (4 workers by `deviceId`) over TLS `:9443` across 40 rooms → **500/500 ACK** (0 retry, publish `32.79 ms`); (2) 4 priority levels + anti-starvation `PriorityScheduler` (`burst <= 8`) → E1 `CRITICAL` **`176.5 ms`** vs 10,000 `INFO` (`10.9 s`); (3) 2-tier ACK (`ACK_RECEIVED` ≠ `ACK_USER`) + Live Roll-Call (`2/2` clean); (4) Exponential retry `3s/6s/12s + jitter` + `SYNC` (`0.27 s`) + Active-Standby HA `:9448` (**`1.99 s`** / **`2.39 s`** mTLS / **`3.63 s`** ESP32 / **`9.998 s`** Mac→Win); (5) Append-only `audit_events` + **SHA-256 Audit Hash-Chain** (`004`, `./run verify-audit`) + **CAP 1.2 XML-DSig** + TLS RMI/Archive; (6) Internal Root CA / mTLS + 5-role server RBAC + **OWASP Argon2id `19 MiB`** + **Operator `8h` TTL** + 1-time Enroll & `closeUser` (`3.5 ms`).
 
 ### Slide 5 — Advanced Features & Practical Application *(Core 4/10 · Question 2B · TV2 · 01:35–02:25)*
 - **4 daily-to-emergency priority tiers (9 VI+EN SOP templates matching `ServerStore.java`):** `CRITICAL` (`FIRE_EVAC`), `EMERGENCY` (`HAZMAT_LEAK`, `SECURITY_LOCKDOWN`, `MEDICAL_HELP` — live-verified on ESP32 in `232.4 ms`), `WARNING` (`POWER_OUTAGE`, `NET_OUTAGE`, `WATER_LEAK`), `INFO`/`ALL_CLEAR` (`PLANNED_MAINT`, 10-min green `ALL_CLEAR` signed with CAP 1.2 XML-DSig).
@@ -106,7 +106,7 @@ Language: English | Vietnamese original: docs/report/SLIDES.md
 - Attempt timeline `0s → +3s → +6s → +12s → FAILED` with jitter; stable `deliveryId` + atomic `recordAttemptAndMarkSent` + SQL rank guard + tombstone.
 - **Active-Standby HA (`:9448`) anti-split-brain:** `HaReplicationServer` streams `VACUUM INTO` snapshots + SHA-256 + TLS heartbeats (`ReentrantLock`, max 8 peers, `AuthRateLimiter`); **persisted monotonic `haEpoch` (`1→2→3`)** in `HA_PROMOTED` payload & `HA_AUTH_OK`/`HA_HEARTBEAT`/`HA_SNAPSHOT` (exposed on `/healthz` & `/api/health`) rejects stale-epoch heartbeats/auth; `everAuthenticated` + `SSLException` promotion guards (`5/5` `HaActiveStandbyIntegrationTest` PASS).
 - **Hybrid PostgreSQL 18.3 (`7/7` native PG 18.3 ITs PASS):** `--db-type postgres` (HikariCP, exact 26 tables) + dedicated keeper `Connection` holding **`pg_try_advisory_lock(hashtext('aegis_ha_leader:' || ?))`** fencing out dual-active Primaries and partitioned Standbys (`5/5` persistence + `2/2` server native PG 18.3 ITs).
-- **Live `kill -9` failover:** **`1.99 s`** standard (`smoke-2026-12-25.log`), **`2.39 s`** `--require-mtls` (`smoke-mtls-2026-12-25.log`), **`3.63 s`** physical ESP32-S3 `ONLINE` (`2026-12-25-tier2-zone-beacon.md`, 0 lost alerts, **`14/14 VALID`** unbroken audit chain).
+- **Live `kill -9` failover:** **`1.99 s`** standard (`smoke-2026-12-25.log`), **`2.39 s`** `--require-mtls` (`smoke-mtls-2026-12-25.log`), **`3.63 s`** physical ESP32-S3 `ONLINE` (`2026-12-25-tier2-zone-beacon.md`), **`9.998 s`** cross-machine Mac→Win (0 lost alerts, **`14/14 VALID`** unbroken audit chain).
 
 ### Slide 9 `[Appendix / Q&A]` — Tier-2 Defense-in-Depth: Internal PKI, mTLS, Audit Chain & XML-DSig *(TV2)*
 - **6 measured defense tests:** `floor7` `FORBIDDEN`; >10 bad logins `:9443/:9448` `RATE_LIMITED` before Argon2id; `ADMIN_*_TOGGLE` `closeUser/Device` in **`3.5 ms`**; `./run rmi` without client cert under `--require-mtls` → `certificate_required`; 1-byte tamper on `audit_events` → `./run verify-audit` exit `1` (`seq=2`); 1-char tamper on `/cap/{id}.xml` → `verifySignature = false`.
@@ -124,7 +124,7 @@ Language: English | Vietnamese original: docs/report/SLIDES.md
 - *(Hint-only datagram layer on `en0` — `fanout-report.json`, excluding TLS pull: `−87.5%` writes / `−97.8%` bytes).*
 
 ### Slide 11 `[Appendix / Q&A]` — 4-Interface Ecosystem & Eco GPU 3D Digital Twin *(TV1)*
-- Live 3D Digital Twin (`twin-enlarged-live.png`, 10 floors × 4 zones, **`52/52` dashboard tests PASS** incl. `HA_PROMOTED`/`RECOVERY`/`SESSION_TTL_EXPIRED` in `#admin-audit-action`, Vite 8.3.8 build OK): **Eco GPU Mode** default ON (`0/2/10/30` vs `60` FPS, `DPR <= 1.5`), RAM-only Operator Bearer, Audit Verify UI, HA/DB/mTLS status badges, 100% VI/EN i18n, click-to-target 3D rooms, JavaFX `OperatorApp` & `ClientApp` (`HTTPS` SAN, mTLS, HA auto-failover), ESP32-S3.
+- Live 3D Digital Twin (`twin-enlarged-live.png`, 10 floors × 4 zones, **7 tabs**, **`61/61` dashboard tests PASS**, `0` console errors / `0` Three.js warnings, Vite 8.3.8 build OK): **Eco GPU Mode** default ON (`0/2/10/30` vs `60` FPS, `DPR <= 1.5`), **Night Sky Dome**, RAM-only Operator/Admin Bearer, Admin 480-device search/floor filter + explicit Logout (`POST /api/admin/logout`) + Audit Verify UI, HA/DB/mTLS status badges, 100% VI/EN i18n, click-to-target 3D rooms, JavaFX `OperatorApp` (3 tabs + device search + `150/N` truncation notice) & `ClientApp` (`PopupActionController` multi-cycle popup `ACK_USER`, AWT-free `javax.sound.sampled`, dedicated SOS row, `HTTPS` SAN, mTLS, HA auto-failover), ESP32-S3.
 
 ### Slide 12 `[Appendix / Q&A]` — Real Hardware: ESP32-S3 Zone Beacon *(TV3)*
 - `pio run` 0 errors: RAM **17.9%** (`58,572 / 327,680 B`), Flash **20.7%** (`1,358,911 / 6,553,600 B`), pins **`certs/aegis-ca.crt`** (Internal Root CA, `CN=AEGIS-BLD-A`, never `setInsecure()`), strict `SERVER_HELLO` `nonce`/`serverId` validation (rejects missing/null), offline LAN UTC sync.
@@ -138,8 +138,8 @@ Language: English | Vietnamese original: docs/report/SLIDES.md
 - Concise Lesson 1–9 mapping (`docs/report/COURSE-MAP.md`): (1–2) 9 ports, 4B BE + `readFully()` (**57** protocol tests); (3) Virtual threads + Sharded `FanoutEngine` 4 workers (`500/500 ACK`); (4) `detectLanAddress()` filtering virtual NICs incl. `br-`/`veth`/`virbr`/`podman`/`cni`/`flannel`; (5) TLS `:9443` + Active-Standby HA `:9448` (`haEpoch` + PG lock, `5/5` HA + `2/2` PG server ITs); (6) TLS `AlertArchive :9449` (JEP 290 + loopback mTLS); (7) UDP Discovery `:9999` + `discoverTrusted()` + strict `SERVER_HELLO` nonce/serverId on Java & ESP32; (8) Scoped Ed25519 Multicast (`67` lab tests, honest −84.8%/−85.5% vs Full 100% pull and +150.0%/+59.5% vs `TCP_SCOPED_FANOUT`); (9) TLS RMI `:9446` (JEP 290 server/registry/client + mTLS/`--rmi-token`).
 
 ### Slide 15 — 30% Quality & Measured Metrics (Tier-2) *(Core 9/10 · Question 4B · TV4 · 04:40–05:10)*
-- **4 headline KPIs:** **`663`** automated tests PASS (`586 Java / 83 XML · 52 Web · 25 Py`) · **`500/500`** 100% ACK, 0 retry (publish `32.8 ms`, DB p95 `829 ms`) · **`1.99 s`** HA `kill -9` failover (`2.39 s` mTLS · **`3.63 s` ESP32-S3**) · **`12/12 HW`** ESP32-S3 `H01–H12` + HA PASS.
-- **2 summary cards:** Performance/HA/PG 18.3 (`7/7` native ITs, `500/500 ACK`, `1,003/1,003` audit chain, honest Lesson 8, E1 `176.5 ms`, E5 `0.27 s`) and Defense-in-Depth/Verification/Eco GPU (`663/663`, peer-review PASS, Internal Root CA/mTLS/WSS/Argon2id `19 MiB`/8h TTL/SHA-256 Chain/CAP XML-DSig, Eco GPU `52/52` incl. `HA_PROMOTED`/`RECOVERY`/`SESSION_TTL_EXPIRED`).
+- **4 headline KPIs:** **`695`** automated tests PASS (`609 Java · 61 Web · 25 Py`; `663` Tier-2 baseline + 32 PR #23–#24) · **`500/500`** 100% ACK, 0 retry (publish `32.8 ms`, DB p95 `829 ms`) · **`1.99 s`** HA `kill -9` failover (`2.39 s` mTLS · **`3.63 s` ESP32-S3** · `9.998 s` Mac→Win) · **`12/12 HW`** ESP32-S3 `H01–H12` + HA PASS.
+- **2 summary cards:** Performance/HA/PG 18.3 (`7/7` native ITs, `500/500 ACK`, `1,003/1,003` audit chain, honest Lesson 8, E1 `176.5 ms`, E5 `0.27 s`) and Defense-in-Depth/Verification/Eco GPU (`695/695`, peer-review PASS, Internal Root CA/mTLS/WSS/Argon2id `19 MiB`/8h TTL/SHA-256 Chain/CAP XML-DSig, 7-tab Eco GPU `61/61`, `0` console errors).
 
 ### Slide 16 — Honest Remaining Limitations (after Tier-2) & Future Work *(Core 10/10 · Question 4C · TV4 · 05:10–05:30)*
 - **4 honest remaining limits:**
@@ -150,11 +150,11 @@ Language: English | Vietnamese original: docs/report/SLIDES.md
 
 ### Slide 17 — Conclusion & Q&A *(Conclusion · TV4 · 11:30–12:00)*
 - **70% Networking:** Complete hand-built EBSP/2.0 across Lessons 1–9, upgraded with TLS RMI `:9446`, TLS AlertArchive `:9449`, Active-Standby HA `:9448` (`haEpoch` + PG lock), and honest Lesson 8 E2E benchmarks.
-- **30% Tier-2 Quality:** **`663/663` PASS**, **`12/12` ESP32-S3 + `3.63 s` HA**, **`500/500 ACK`**, HA failover **`1.99 s`/`2.39 s`**, PostgreSQL 18.3 Hybrid (`7/7` ITs), SHA-256 Audit Chain, CAP 1.2 XML-DSig, Eco GPU 3D (`52/52`).
+- **30% Tier-2 Quality:** **`695/695` PASS** (`609` Java + `61` Web + `25` Py), **`12/12` ESP32-S3 + `3.63 s` HA**, **`500/500 ACK`**, HA failover **`1.99 s`/`2.39 s`/`9.998 s`**, PostgreSQL 18.3 Hybrid (`7/7` ITs), SHA-256 Audit Chain, CAP 1.2 XML-DSig, 7-tab Eco GPU 3D (`61/61`, `0` console errors).
 - **Real-world utility:** 100% LAN offline PC + ESP32-S3, daily building ops (9 SOPs) + closed-loop `SOS → Escalate → Roll-Call → Update → All-Clear` (OASIS CAP 1.2). CTA: *"We welcome the committee's questions."*
 
 ### Slide 18 `[Demo Backup]` — 2-Machine + ESP32 + Tier-2 HA Command Cheat Sheet *(TV1–TV4)*
-- MacBook: `./run demo reset DEV-A-F05-A-02 DEV-A-F05-B-01 && ./run` (or `--ws-tls` / `--require-mtls` / `./run postgres`) · Windows: `run.cmd operator-ui auto` & `run.cmd client DEV-A-F05-B-01 auto` · ESP32-S3 (`aegis-ca.crt`, `DEV-A-F05-A-02`) · Scene 1+2 (`3.5m`) · Scene 3 (`1.5m`) · Scene 4 (`1.0m`: `floor7`, Admin Enroll/Toggle, Audit Verify UI, `./run verify-audit`, `./run rmi`, `./run archive`, `/cap/{id}.xml` XML-DSig) · Tier-2 HA live failover (`./run ha-primary` & `./run ha-standby` → `kill -9` → `1.99 s` / `3.63 s` ESP32) · CLI `--help` (`verify-audit`/`rmi`/`archive` exit `0`).
+- MacBook: `./run demo reset DEV-A-F05-A-02 DEV-A-F05-B-01 && ./run` (or `--ws-tls` / `--require-mtls` / `./run postgres`) · Windows PowerShell: `.\run.cmd operator-ui auto` & `.\run.cmd client DEV-A-F05-B-01 auto` · ESP32-S3 (`aegis-ca.crt`, `DEV-A-F05-A-02`) · Scene 1+2 (`3.5m`) · Scene 3 (`1.5m`) · Scene 4 (`1.0m`: `floor7`, Admin Search/Enroll/Toggle/Logout, Audit Verify UI, `./run verify-audit`, `./run rmi`, `./run archive`, `/cap/{id}.xml` XML-DSig) · Tier-2 HA live failover (`./run ha-primary` & `./run ha-standby` → `kill -9` → `1.99 s` / `3.63 s` ESP32) · CLI `--help` (`verify-audit`/`rmi`/`archive` exit `0`).
 
 ---
 

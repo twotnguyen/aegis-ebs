@@ -37,9 +37,9 @@
 | Type | Hướng | Payload chính |
 |---|---|---|
 | HELLO | C→S | clientType (DEVICE/OPERATOR/DASHBOARD), deviceId?, supportedVersions[], nonce |
-| SERVER_HELLO | S→C | version, sessionId, heartbeatIntervalMs, maxMissedHeartbeats, `serverTime` (UTC ISO-8601 — ESP32 dùng đồng bộ giờ LAN offline), statusFeed |
-| AUTH_DEVICE | C→S | deviceCode, credential |
-| AUTH_OPERATOR | C→S | username, password |
+| SERVER_HELLO | S→C | version, `serverId` (`AEGIS-BLD-A`), echoed `nonce` (bắt buộc khớp trên Java & ESP32-S3 khi discovery), sessionId, heartbeatIntervalMs, maxMissedHeartbeats, `serverTime` (UTC ISO-8601 — ESP32 dùng đồng bộ giờ LAN offline), statusFeed (`ws://` hoặc `wss://`) |
+| AUTH_DEVICE | C→S | deviceCode, credential (Argon2id `19 MiB` / `19.456 KiB`, `t=2`, `p=1`) |
+| AUTH_OPERATOR | C→S | username, password (Argon2id `19 MiB`; phiên Operator có **absolute TTL 8 giờ** — quá hạn ghi audit `SESSION_TTL_EXPIRED`) |
 | AUTH_RESULT | S→C | ok, sessionId, heartbeatIntervalMs; operator: `userId`, `role`; thiết bị: `deviceId`, `deviceCode`, `buildingId`, `floorId`, `floorNumber`, `zoneCode`, `zoneLabel`, `hintPublicKey` (Ed25519, Base64); bị chặn: `code=RATE_LIMITED`, `retryAfterSeconds` |
 | LOGOUT | C→S | — |
 | ERROR | S→C | code, message (sanitized) |
@@ -54,11 +54,11 @@
 | ALERT_UPDATE | requestId, alertId, revision mới, nội dung |
 | ALERT_CANCEL | requestId, alertId, reason |
 | ALERT_STATUS | alertId — điểm danh an toàn (`targeted`, `received`, `userAcked`, `failed`, `unconfirmed[]` tối đa 200 thiết bị) |
-| TEMPLATE_LIST | `{}` — trả `buildingId`, `templates[{code,category,priority,titleVi,bodyVi,titleEn,bodyEn}]`, `floors[{floorId,floorNumber,label}]`, `zones[{floorNumber,floorId,zoneCode,label}]` |
+| TEMPLATE_LIST | `{}` — trả `buildingId`, `templates[{code,category,priority,titleVi,bodyVi,titleEn,bodyEn}]`, `floors[{floorId,floorNumber,label}]`, `zones[{floorNumber,floorId,zoneCode,label}]`, `truncated` (ngân sách khung UTF-8 `<= 50 KiB`) |
 | COMMAND_RESULT | ok, alertId/incidentId, duplicate?, code?, message?, trường mở rộng theo lệnh |
 | ADMIN_GRANT_APPROVE | username, buildingId?, floorId?, floorNumber?, scope?=PUBLISH — chỉ `SYSTEM_ADMIN`; trả `COMMAND_RESULT{ok, grant, duplicate, auditId}` |
 | ADMIN_GRANT_REVOKE | grantId — chỉ `SYSTEM_ADMIN`; trả `COMMAND_RESULT{ok, grant, auditId}` |
-| ADMIN_QUERY | `kind` (`OVERVIEW\|USERS\|GRANTS\|DEVICES\|AUDIT`), `onlyEnabled?`, `limit?`, `action?`, `outcome?` — chỉ `SYSTEM_ADMIN`; lọc sạch `password_hash`/`credential_hash` |
+| ADMIN_QUERY | `kind` (`OVERVIEW\|USERS\|GRANTS\|DEVICES\|AUDIT`), `onlyEnabled?`, `limit?`, `query?` (lọc không phân biệt hoa/thường theo `device_code`/`zone_code`/`zone_label`), `floorNumber?` (1–10), `action?`, `outcome?` — chỉ `SYSTEM_ADMIN`; lọc sạch `password_hash`/`credential_hash`; `DEVICES` ưu tiên **online trước → disabled trước (khi `onlyEnabled=false`) → tầng/zone/mã**, trả `totalCount` (tổng khớp DB trước `LIMIT`), `returnedCount`, `truncated`, áp ngân sách UTF-8 payload mảng **`<= 50 KiB`** (`MAX_REPLY_ARRAY_BYTES = 50_000`, tổng payload `<= 56_000 B`) giữ toàn khung `<= 64 KiB` |
 | ADMIN_DEVICE_ENROLL | `deviceCode`, `buildingId?`, `floorNumber?`, `zoneCode` — chỉ `SYSTEM_ADMIN`; trả `{ok, device, oneTimeSecret, auditId}` (secret 1 lần duy nhất) |
 | ADMIN_DEVICE_TOGGLE | `deviceId\|deviceCode`, `enabled` — chỉ `SYSTEM_ADMIN`; tắt sẽ gọi `SessionRegistry.closeDevice()` ngắt socket ngay |
 | ADMIN_USER_TOGGLE | `userId\|username`, `enabled` — chỉ `SYSTEM_ADMIN` (chặn tự khóa); tắt sẽ gọi `SessionRegistry.closeUser()` ngắt socket operator ngay (đo 3,5 ms) |
@@ -75,23 +75,26 @@
 | SYNC_RESULT | S→C | alerts[] (active latest revision), tombstones[] (cancelled/expired) |
 | HEARTBEAT | C→S / S→C | ts |
 | HEARTBEAT_ACK | trả lời | ts |
-| DEVICE_SOS | C→S | `deviceId`, `note?` — chỉ phiên thiết bị; vị trí lấy từ phiên TLS, khử trùng 30s; trả `COMMAND_RESULT{ok, duplicate, sosId}` |
+| DEVICE_SOS | C→S | `deviceId`, `note?`, `kind?` — chỉ phiên thiết bị; vị trí lấy từ phiên TLS, khử trùng 30s, lưu bền `audit_events` (tải lại cửa sổ 30 phút sau restart); trả `COMMAND_RESULT{ok, duplicate, sosId}` |
 
-### Kênh UDP, HTTP và RMI (ngoài khung EBSP)
-| Kênh | Nội dung |
+### Các kênh phụ trợ ngoài khung EBSP (`:9444`–`:9449`, UDP `:9998`–`:9999`)
+| Kênh | Giao thức & Nội dung |
 |---|---|
-| UDP 9999 discovery | `DISCOVER_EBS{nonce,version}` → `{serverHost,tlsPort,nonce,serverId}` |
-| Multicast 239.10.10.10:9998 | `ALERT_HINT{alertId,revision,serverId,issuedAt,sig,floorNumber?,zoneCode?}`, ký Ed25519 bao phủ phạm vi; client lọc ngoài tầng/zone trước khi `SYNC_REQUEST` |
-| HTTP 9445 (loopback Java `WebBridgeServer`) | Cầu nối tích hợp sẵn cho Web Command Center: kiểm Origin allowlist, heartbeat nền giữ phiên Admin, yêu cầu auth (Bearer admin / operator) cho `/api/fleet/*`, chuyển tiếp qua `LoopbackEbspClient` TLS `:9443` |
-| HTTP 9447 (GET/HEAD) | `/cap/active` (Atom), `/cap/{id}.xml` (CAP 1.2 có `<responseType>` & default urgency/severity), `/metrics` (Prometheus 0.0.4), `/healthz` (`{"status":"UP","db":true}` hoặc 503) |
-| RMI 9446 (loopback) | `rmi://127.0.0.1:9446/EbsStats`: `overview()`, `activeAlerts()`, `recentAudit(n)` — gắn JEP 290 `ObjectInputFilter` cả **server (`SERVER_FILTER`) lẫn client** |
+| HTTP `:9445` (loopback Java `WebBridgeServer`) | Tích hợp sẵn trong `aegis-server` (**không chạy cầu nối Python** ở runtime); kiểm `Origin` chặt (`403` nguồn lạ/rỗng); token Bearer Operator & Admin **chỉ lưu RAM** (TTL 30m, cap 32; phiên TLS nền TTL tuyệt đối 8h `SESSION_TTL_EXPIRED`); chuyển tiếp qua `LoopbackEbspClient` TLS `:9443` (bật `HTTPS` SAN + hỗ trợ mTLS). **GET:** `/api/health` (`ok, mode, tlsPort, tlsOpen, bridgePort, fleetCount, haRole, haEpoch, dbDialect, wsTls, mtlsRequired, auditHeadHash`), `/api/templates`, `/api/fleet/stats`, `/api/admin/overview`, `/api/admin/users`, `/api/admin/grants`, `/api/admin/devices` (`query`, `floor`/`floorNumber`, `onlyEnabled`, `limit` → `totalCount`, `returnedCount`, `truncated`), `/api/admin/audit` (`action`, `outcome`, `limit`), `/api/admin/audit/verify` (kiểm định SHA-256 hash-chain). **POST:** `/api/operator/login`, `/api/operator/logout`, `/api/admin/login`, `/api/admin/logout`, `/api/publish`, `/api/update`, `/api/cancel`, `/api/all-clear`, `/api/alert-status`, `/api/fleet/start`, `/api/fleet/stop`, `/api/admin/grants/approve`, `/api/admin/grants/revoke`, `/api/admin/devices/enroll`, `/api/admin/devices/toggle`, `/api/admin/users/toggle`. |
+| **TLS RMI `:9446`** (loopback) | `rmi+tls://127.0.0.1:9446/EbsStats` (Bài 9): `overview()`, `activeAlerts()`, `recentAudit(n)` — **TLS bắt buộc**, chỉ nghe `127.0.0.1`, JEP 290 `ObjectInputFilter` cả **3 phía** (server `SERVER_FILTER` + registry + client), tùy chọn `--rmi-token` và `--require-mtls` |
+| HTTP `:9447` (GET/HEAD, loopback / `--lan-status`) | `/cap/active` (Atom 1.0), `/cap/{id}.xml` (**OASIS CAP 1.2 ký W3C Enveloped XML-DSig `RSA-SHA256`**, `<responseType>`, hợp lệ `CAP-v1.2.xsd`), `/metrics` (Prometheus 0.0.4), `/healthz` (`{"status":"UP\|DOWN\|STANDBY","role":"...","db":true\|false,"haEpoch":...,"lastSyncAt?":...}` hoặc `503`) |
+| **HA TLS `:9448`** (`--ha-role primary`) | Nhân bản **Active-Standby HA** (`HaReplicationServer` ↔ `HaStandbyAgent`): `HA_AUTH`/`HA_AUTH_OK`, `VACUUM INTO` snapshot + SHA-256 (`HA_SNAPSHOT`), `HA_HEARTBEAT` mang **`haEpoch` đơn điệu bền vững (`1→2→3`)**, bảo vệ bằng `AuthRateLimiter`, giới hạn 8 kết nối, tùy chọn `--require-mtls`, kết hợp `pg_try_advisory_lock` khi dùng PostgreSQL |
+| **TLS `AlertArchive` `:9449`** (loopback / `--lan-status`) | Lưu trữ đối tượng Java tuần tự hóa (Bài 6, `./run archive`) trên **TLS**, `Semaphore(16)` virtual threads + timeout 10 s + JEP 290 `ObjectInputFilter`; dưới `--require-mtls` ép loopback-only + `setNeedClientAuth(true)` |
+| UDP `:9999` discovery | `DISCOVER_EBS{nonce,version}` → `{serverHost,tlsPort,nonce,serverId}` (bắt buộc xác minh lại qua TLS Internal Root CA + `SERVER_HELLO` `nonce`/`serverId` trên cả Java & ESP32-S3) |
+| Multicast `239.10.10.10:9998` (TTL 1) | `ALERT_HINT{alertId,revision,serverId,issuedAt,sig,floorNumber?,zoneCode?}`, ký Ed25519 bao phủ phạm vi; client lọc ngoài tầng/zone hoặc lệch >30 s trước khi `SYNC_REQUEST` |
 
-### Dashboard status feed (WS `ws://host:9444/`, feed `status/1`)
+### Dashboard status feed (WS `ws://` hoặc `--ws-tls` `wss://host:9444/`, feed `status/1`)
+*Mặc định nghe loopback (`--lan-status` mở LAN); kiểm header `Origin` theo RFC 6455 nghiêm ngặt (`403 Forbidden` cho nguồn lạ hoặc `Origin:` rỗng).*
 | Type | Payload |
 |---|---|
-| STATUS_SUBSCRIBE | buildingId (RBAC: chặn EMPLOYEE/DEVICE, scope theo grant) |
-| STATUS_SNAPSHOT | buildingId, floors[{floorNumber, zones[{zoneCode, devicesTotal, online, received, acknowledged, failed, severity}]}], activeAlerts[], metrics{connected,p50,p95,p99,retryCount} |
-| STATUS_DELTA | floors thay đổi một phần, activeAlerts?, metrics? (merge) |
+| STATUS_SUBSCRIBE | buildingId (RBAC trên TLS: chặn EMPLOYEE/DEVICE, scope theo grant; snapshot có cờ `truncated` nếu cắt theo ngân sách khung `<= 56 KiB`) |
+| STATUS_SNAPSHOT | buildingId, floors[{floorNumber, zones[{zoneCode, devicesTotal, online, received, acknowledged, failed, severity}]}], activeAlerts[], sosReports[], metrics{connected,p50,p95,p99,retryCount} |
+| STATUS_DELTA | floors thay đổi một phần, activeAlerts?, sosReports?, metrics? (merge) |
 | INCIDENT_EVENT | incidentId, eventKind, actorId, correlationId, payload |
 | METRIC_SAMPLE | metricName, value, unit, tags |
 
@@ -114,7 +117,7 @@
 ```
 
 ## 5. Mã lỗi
-`AUTH_REQUIRED, ACCESS_DENIED, INVALID_SCOPE, INVALID_FRAME, INVALID_VERSION, MESSAGE_TOO_LARGE, RATE_LIMITED, CONFLICT, EXPIRED, SERVER_BUSY, INTERNAL_ERROR, NOT_FOUND, PRE_AUTH_EXPIRED, FORBIDDEN, BAD_REQUEST`.
+`AUTH_REQUIRED, NOT_AUTHENTICATED, ACCESS_DENIED, INVALID_SCOPE, INVALID_FRAME, INVALID_VERSION, MESSAGE_TOO_LARGE, RATE_LIMITED, CONFLICT, EXPIRED, SERVER_BUSY, INTERNAL_ERROR, NOT_FOUND, PRE_AUTH_EXPIRED, SESSION_TTL_EXPIRED, FORBIDDEN, BAD_REQUEST, BAD_PAYLOAD, NO_TARGETS`.
 
 ## 6. Quy ước ngữ nghĩa
 - **ACK 2 tầng**: `ACK_RECEIVED` (client lưu durable) ≠ `ACK_USER` (người bấm). Không suy ra lẫn nhau.
@@ -123,4 +126,4 @@
 - **Sync**: reconnect gửi `knownRevisions`; server trả active latest revision + tombstone; alert hủy/hết hạn không hồi sinh.
 - **Heartbeat**: 10s; suspect sau 3 miss; client-initiated HEARTBEAT + server HEARTBEAT_ACK.
 - **Priority**: CRITICAL > EMERGENCY > WARNING > INFO (application scheduling, fairness burst 8).
-- **Multicast/UDP**: chỉ hint, không phải lệnh tin cậy; client kiểm chữ ký Ed25519 (cửa sổ 30 s) rồi fetch nội dung qua TLS trước khi hiển thị.
+- **Multicast/UDP**: chỉ hint, không phải lệnh tin cậy; client kiểm chữ ký Ed25519 bao phủ phạm vi `floorNumber`/`zoneCode` (cửa sổ 30 s) rồi fetch nội dung qua TLS đã xác thực Internal Root CA trước khi hiển thị.

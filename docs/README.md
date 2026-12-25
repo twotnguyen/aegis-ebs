@@ -12,6 +12,7 @@ Bắt đầu từ đâu cũng được, hoặc đọc [NHAT-KY-DU-AN.md](NHAT-KY
 | [guides/BUILD.md](guides/BUILD.md) | Build tái lập, cài mới trong dưới 30 phút |
 | [guides/USER-GUIDE.md](guides/USER-GUIDE.md) | Hướng dẫn vận hành |
 | [guides/DEMO-DEFENSE-2MACHINES.md](guides/DEMO-DEFENSE-2MACHINES.md) | **Kịch bản demo bảo vệ 2 máy thật + ESP32-S3** (MacBook Server/3D Twin + Laptop Windows `OperatorApp`/`ClientApp`) |
+| [guides/DEMO-CORE.md](guides/DEMO-CORE.md) | Kịch bản kiểm chứng 6 yêu cầu cốt lõi của đề tài qua CLI |
 | [guides/DEMO-RUNBOOK.md](guides/DEMO-RUNBOOK.md) | Kịch bản demo 12 phút |
 | [guides/DEMO-3ROLES.md](guides/DEMO-3ROLES.md) | Demo 3 vai trò: digital twin, zone client JavaFX, admin console |
 | [guides/ZONE-CLIENT.md](guides/ZONE-CLIENT.md) | Client JavaFX nhận cảnh báo theo zone |
@@ -25,9 +26,9 @@ Bắt đầu từ đâu cũng được, hoặc đọc [NHAT-KY-DU-AN.md](NHAT-KY
 | [design/ARCHITECTURE.md](design/ARCHITECTURE.md) | Kiến trúc 4 mặt phẳng, triển khai, đồng thời |
 | [design/PROTOCOL.md](design/PROTOCOL.md) | Giao thức EBSP/2.0: framing, envelope, ACK, gửi lại |
 | [design/API.md](design/API.md) | Tham chiếu API và thông điệp |
-| [design/ERD.md](design/ERD.md) | Mô hình dữ liệu 26 bảng |
+| [design/ERD.md](design/ERD.md) | Mô hình dữ liệu **đúng 26 bảng** (`db/001..004` SQLite WAL == `db/pg/001..004` PostgreSQL 18.3, gồm `004_audit_hash_chain.sql`) |
 | [design/ADR.md](design/ADR.md) | Các quyết định kiến trúc nền tảng (ADR-001..ADR-008) |
-| [adr/](adr/) | Các ADR bổ sung (`0001` kênh TLS hợp nhất, `0002` mẫu lệnh kép All-Clear) |
+| [adr/](adr/) | Các ADR mở rộng: [`0001`](adr/0001-unified-tls-command-plane.md) kênh TLS hợp nhất · [`0002`](adr/0002-all-clear-compound-pattern.md) mẫu lệnh kép All-Clear · **[`0003`](adr/0003-tier2-ha-hybrid-trust-audit.md) kiến trúc Tier-2 (`2A + Hybrid`: Active-Standby HA `haEpoch`/PG lock, Internal Root CA + mTLS/WSS, Sharded Fanout, Audit Hash-Chain, XML-DSig, Eco GPU)** |
 | [design/SECURITY.md](design/SECURITY.md) | Threat model, RBAC, truststore, OWASP |
 | [design/SECURITY-ASSESSMENT.md](design/SECURITY-ASSESSMENT.md) | Đánh giá an toàn độc lập |
 | [design/PERFORMANCE.md](design/PERFORMANCE.md) | Phân tích hiệu năng |
@@ -58,18 +59,19 @@ Bắt đầu từ đâu cũng được, hoặc đọc [NHAT-KY-DU-AN.md](NHAT-KY
 | [report/COURSE-MAP.md](report/COURSE-MAP.md) | Bản đồ học phần Bài 1–9 sang lớp, test, lệnh demo |
 | [report/TEST-PLAN.md](report/TEST-PLAN.md) | 30 acceptance test và 16 kịch bản chaos |
 
-## Thiết kế gốc
+## Thiết kế gốc (Lịch sử — Historical Blueprints)
 
 | Thư mục | Nội dung |
 |---|---|
-| [plan/](plan/README.md) | Blueprint v2.0 (nguồn của các trích dẫn "blueprint §N"), ma trận 30 test chấp nhận, mẫu thông điệp giao thức |
+| [plan/](plan/README.md) | **Lưu trữ thiết kế gốc ban đầu** (Blueprint v2.0 — nguồn trích dẫn "blueprint §N", ma trận 30 test chấp nhận, mẫu thông điệp, bản nháp cũ). Không phải tài liệu hiện hành; khi lệch, `docs/design/`, `docs/adr/` và mã nguồn là bản chuẩn |
 
-## Bằng chứng và rà soát
+## Bằng chứng, rà soát và quy trình
 
-| Thư mục | Nội dung |
+| Thư mục / Tệp | Nội dung |
 |---|---|
-| [evidence/](evidence/) | Kết quả đo thật: verify, benchmark, chaos, simulator, fresh-install, dashboard, video, [thử phần cứng](evidence/hardware/2026-12-22-zone-beacon.md) |
-| [reviews/](reviews/) | Báo cáo peer-review độc lập từng module |
+| [evidence/](evidence/) | Kết quả đo thật: [`verify-2026-12-25.log`](evidence/verify/verify-2026-12-25.log) (baseline Tier-2 `663/663`; `main` hiện tại **`695/695`** sau PR #23–#24), [`tier2-500client-bench.json`](evidence/benchmark/tier2-500client-bench.json) (`500/500` ACK), [`fanout-tier2-scoped10.json`](evidence/benchmark/fanout-tier2-scoped10.json) & [`fanout-tier2-full100.json`](evidence/benchmark/fanout-tier2-full100.json), **[thử phần cứng Tier-2 & HA `3,63 s`](evidence/hardware/2026-12-25-tier2-zone-beacon.md)** (`12/12` `H01–H12`), [thử phần cứng Tier-1](evidence/hardware/2026-12-22-zone-beacon.md), chaos, simulator, dashboard, video |
+| [reviews/](reviews/) | Báo cáo peer-review độc lập từng module, **[peer-review Tier-2 (`PASS`)](reviews/tier2-hybrid-review.md)** và **[thẩm định hội đồng (`10,00/10,00`)](reviews/final-council-verdict.md)** |
+| [../Agents.md](../Agents.md) | Quy trình phát triển đa agent, bản đồ sở hữu module và tổng hợp bằng chứng kiểm định |
 
 ## Tài liệu học phần
 
