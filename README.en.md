@@ -51,7 +51,7 @@ The system runs a **Tier-2 (`2A + Hybrid`)** architecture: it defaults to a ligh
 | **JavaFX `ClientApp` — Multicast Fast Channel, SOS & HA Failover (`192.168.1.7`)** | **ESP32-S3 Zone Beacon Simulator — `CRITICAL` Alert, LEDs & Buzzer** |
 | ![Windows JavaFX ClientApp Post-Failover](docs/evidence/playbook/win-12-client-post-failover.png) | ![ESP32-S3 Zone Beacon CRITICAL](docs/evidence/playbook/esp32-04-critical.png) |
 
-> 📖 **Browse all 36 step-by-step live screenshots (Mac 3D · Windows JavaFX · ESP32-S3 · HA Failover · CLI/CAP/Audit):** [`docs/guides/VISUAL-DEMO-PLAYBOOK.md`](docs/guides/VISUAL-DEMO-PLAYBOOK.md) *(VI)* · **Interactive ESP32-S3 simulator:** [`docs/hardware/zone-beacon-simulator.html`](docs/hardware/zone-beacon-simulator.html) · **12-minute demo video:** [`docs/evidence/video/aegis-ebs-demo.mp4`](docs/evidence/video/aegis-ebs-demo.mp4).
+> 📖 **Browse all 50 synchronized 4-view screenshots across 10 core steps (Mac 3D · Windows `OperatorApp` & `ClientApp` · ESP32-S3 · HA Failover · CLI/CAP/Audit):** [`docs/guides/VISUAL-DEMO-PLAYBOOK.md`](docs/guides/VISUAL-DEMO-PLAYBOOK.md) *(VI)* · **Interactive ESP32-S3 simulator:** [`docs/hardware/zone-beacon-simulator.html`](docs/hardware/zone-beacon-simulator.html) · **12-minute demo video:** [`docs/evidence/video/aegis-ebs-demo.mp4`](docs/evidence/video/aegis-ebs-demo.mp4).
 
 ---
 
@@ -379,7 +379,7 @@ aegis-ebs/
 
 | Category | Key Documents | Summary |
 |---|---|---|
-| **Getting Started & Demos** | [`VISUAL-DEMO-PLAYBOOK.md`](docs/guides/VISUAL-DEMO-PLAYBOOK.md) · [`docs/en/BUILD.md`](docs/en/BUILD.md) · [`docs/en/USER-GUIDE.md`](docs/en/USER-GUIDE.md) · [`docs/en/DEMO-3ROLES.md`](docs/en/DEMO-3ROLES.md) · [`MASTER-GUIDE-AND-DEMO.md`](docs/guides/MASTER-GUIDE-AND-DEMO.md) | Visual step-by-step playbook (36 real screenshots, VI), reproducible build (< 30 min), operations guide, 3-role & 2-machine defense demos |
+| **Getting Started & Demos** | [`VISUAL-DEMO-PLAYBOOK.md`](docs/guides/VISUAL-DEMO-PLAYBOOK.md) · [`docs/en/BUILD.md`](docs/en/BUILD.md) · [`docs/en/USER-GUIDE.md`](docs/en/USER-GUIDE.md) · [`docs/en/DEMO-3ROLES.md`](docs/en/DEMO-3ROLES.md) · [`MASTER-GUIDE-AND-DEMO.md`](docs/guides/MASTER-GUIDE-AND-DEMO.md) | Visual step-by-step playbook (50 real screenshots in synchronized 4-view grids across 10 core steps, VI), reproducible build (< 30 min), operations guide, 3-role & 2-machine defense demos |
 | **Reports & Defense** | [`docs/en/BAO-CAO-SUMMARY.md`](docs/en/BAO-CAO-SUMMARY.md) · [`docs/en/SLIDES.md`](docs/en/SLIDES.md) · [`docs/en/DEFENSE-QA.md`](docs/en/DEFENSE-QA.md) · [`PRESENTATION-BRIEF.md`](docs/report/PRESENTATION-BRIEF.md) | Report summary, 12-min defense deck, 29 source-grounded defense Q&As |
 | **Architecture & Security** | [`docs/en/ARCHITECTURE.md`](docs/en/ARCHITECTURE.md) · [`docs/en/PROTOCOL.md`](docs/en/PROTOCOL.md) · [`docs/en/ERD.md`](docs/en/ERD.md) · [`docs/en/SECURITY.md`](docs/en/SECURITY.md) · [`GLOSSARY.md`](GLOSSARY.md) · [`docs/adr/`](docs/adr/) | 4-plane architecture, EBSP/2.0 wire spec, 26-table ERD, threat model, ADRs |
 | **ESP32-S3 Hardware** | [`docs/en/ZONE-BEACON.md`](docs/en/ZONE-BEACON.md) · [`docs/hardware/parts/`](docs/hardware/parts/INDEX.md) · [`2026-12-25-tier2-zone-beacon.md`](docs/evidence/hardware/2026-12-25-tier2-zone-beacon.md) | BOM, pinout, interactive breadboard guide, `12/12` + `3.63 s` HA hardware evidence |

@@ -51,7 +51,7 @@ Hệ thống triển khai theo kiến trúc **Tier-2 (`2A + Hybrid`)**: mặc đ
 | **JavaFX `ClientApp` — Multicast Fast Channel, SOS & HA Failover (`192.168.1.7`)** | **Mô phỏng ESP32-S3 Zone Beacon — Cảnh báo `CRITICAL`, LED & Còi** |
 | ![Windows JavaFX ClientApp sau HA Failover](docs/evidence/playbook/win-12-client-post-failover.png) | ![ESP32-S3 Zone Beacon CRITICAL](docs/evidence/playbook/esp32-04-critical.png) |
 
-> 📖 **Xem trọn bộ 36 ảnh chụp thực tế từng bước (Mac 3D · Windows JavaFX · ESP32-S3 · HA Failover · CLI/CAP/Audit):** [`docs/guides/VISUAL-DEMO-PLAYBOOK.md`](docs/guides/VISUAL-DEMO-PLAYBOOK.md) · **Trình mô phỏng ESP32-S3 tương tác:** [`docs/hardware/zone-beacon-simulator.html`](docs/hardware/zone-beacon-simulator.html) · **Video demo 12 phút:** [`docs/evidence/video/aegis-ebs-demo.mp4`](docs/evidence/video/aegis-ebs-demo.mp4).
+> 📖 **Xem trọn bộ 50 ảnh chụp thực tế đồng bộ 4 khung hình qua 10 bước cốt lõi (Mac 3D · Windows `OperatorApp` & `ClientApp` · ESP32-S3 · HA Failover · CLI/CAP/Audit):** [`docs/guides/VISUAL-DEMO-PLAYBOOK.md`](docs/guides/VISUAL-DEMO-PLAYBOOK.md) · **Trình mô phỏng ESP32-S3 tương tác:** [`docs/hardware/zone-beacon-simulator.html`](docs/hardware/zone-beacon-simulator.html) · **Video demo 12 phút:** [`docs/evidence/video/aegis-ebs-demo.mp4`](docs/evidence/video/aegis-ebs-demo.mp4).
 
 ---
 
@@ -380,7 +380,7 @@ aegis-ebs/
 
 | Nhóm | Tài liệu tiêu biểu | Nội dung chính |
 |---|---|---|
-| **Bắt đầu & Demo** | [`VISUAL-DEMO-PLAYBOOK.md`](docs/guides/VISUAL-DEMO-PLAYBOOK.md) · [`MASTER-GUIDE-AND-DEMO.md`](docs/guides/MASTER-GUIDE-AND-DEMO.md) · [`DEMO-DEFENSE-2MACHINES.md`](docs/guides/DEMO-DEFENSE-2MACHINES.md) · [`BUILD.md`](docs/guides/BUILD.md) | Sổ tay thực hành trực quan 36 ảnh chụp thực tế, cẩm nang sử dụng A–Z, kịch bản demo bảo vệ 2 máy + ESP32-S3, build tái lập < 30 phút |
+| **Bắt đầu & Demo** | [`VISUAL-DEMO-PLAYBOOK.md`](docs/guides/VISUAL-DEMO-PLAYBOOK.md) · [`MASTER-GUIDE-AND-DEMO.md`](docs/guides/MASTER-GUIDE-AND-DEMO.md) · [`DEMO-DEFENSE-2MACHINES.md`](docs/guides/DEMO-DEFENSE-2MACHINES.md) · [`BUILD.md`](docs/guides/BUILD.md) | Sổ tay thực hành trực quan 50 ảnh chụp thực tế (đồng bộ 4 màn hình qua 10 bước cốt lõi), cẩm nang sử dụng A–Z, kịch bản demo bảo vệ 2 máy + ESP32-S3, build tái lập < 30 phút |
 | **Báo cáo & Bảo vệ** | [`PRESENTATION-BRIEF.md`](docs/report/PRESENTATION-BRIEF.md) · [`BAO-CAO.md`](docs/report/BAO-CAO.md) · [`SLIDES.md`](docs/report/SLIDES.md) · [`COURSE-MAP.md`](docs/report/COURSE-MAP.md) · [`DEFENSE-QA.md`](docs/report/DEFENSE-QA.md) | Hồ sơ trả lời 4 câu hỏi giảng viên, Báo cáo mẫu HUTECH (`BAO-CAO.docx`), Slide (`SLIDES.pptx`), 29 câu Q&A bảo vệ |
 | **Kiến trúc & Bảo mật** | [`ARCHITECTURE.md`](docs/design/ARCHITECTURE.md) · [`PROTOCOL.md`](docs/design/PROTOCOL.md) · [`ERD.md`](docs/design/ERD.md) · [`SECURITY.md`](docs/design/SECURITY.md) · [`GLOSSARY.md`](GLOSSARY.md) · [`docs/adr/`](docs/adr/) | Kiến trúc 4 mặt phẳng, đặc tả EBSP/2.0, ERD 26 bảng, Threat Model, Từ điển nghiệp vụ, ADR 0001–0003 |
 | **Phần cứng ESP32-S3** | [`ZONE-BEACON.md`](docs/hardware/ZONE-BEACON.md) · [`docs/hardware/parts/`](docs/hardware/parts/INDEX.md) · [`2026-12-25-tier2-zone-beacon.md`](docs/evidence/hardware/2026-12-25-tier2-zone-beacon.md) | Linh kiện, sơ đồ nối dây, hướng dẫn lắp breadboard tương tác, kết quả đo `12/12` + HA `3,63 s` |
