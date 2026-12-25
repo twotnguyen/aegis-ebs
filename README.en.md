@@ -1,294 +1,403 @@
-Language: English | Vietnamese original: README.md
+<div align="center">
 
-# AEGIS-EBS — Advanced Emergency Governance & Intelligent Signaling
+# AEGIS-EBS
+### Advanced Emergency Governance & Intelligent Signaling
 
-**Emergency Broadcast System for office buildings** — capstone project for **CMP180 · Computer Network Programming** (HUTECH).
+**Emergency Broadcast System for Office Buildings**  
+Capstone Project for **CMP180 — Computer Network Programming** · Ho Chi Minh City University of Technology (**HUTECH**)
 
-> ⚠️ **SIMULATION / TRAINING ONLY.** This is an academic prototype; it does **not** replace certified fire alarm systems, evacuation public-address systems, or life-safety warning devices. Do not send fake alerts to people who are not participating in the demo.
+[![CI](https://github.com/twotnguyen/aegis-ebs/actions/workflows/ci.yml/badge.svg)](https://github.com/twotnguyen/aegis-ebs/actions/workflows/ci.yml)
+![Java 24](https://img.shields.io/badge/Java-24%20(Maven%20Reactor)-ED8B00?logo=openjdk&logoColor=white)
+![Protocol](https://img.shields.io/badge/Protocol-EBSP%2F2.0%20TLS%20%2B%20Ed25519-0284c7)
+![Tests](https://img.shields.io/badge/Automated%20Tests-695%2F695%20PASS-16a34a)
+![Hardware](https://img.shields.io/badge/ESP32--S3-12%2F12%20HW%20%2B%20HA%203.63s-7c3aed)
+![License](https://img.shields.io/badge/License-MIT-334155)
 
-A command center broadcasts emergency alerts to hundreds of clients on a LAN, **with priorities, two-layer acknowledgements, idempotent retries, crash recovery, scoped RBAC, and an audit trail**, together with a **3D digital twin**, a **network fault lab (chaos lab)** and a **real multicast experiment** — all built with **self-implemented Java Socket protocols**, with no broker or cloud push as the primary channel.
+🌐 [Tiếng Việt](README.md) · **English** (this page) · [English Docs Index](docs/en/README.md) · [Vietnamese Master Guide & 12-min Demo](docs/guides/MASTER-GUIDE-AND-DEMO.md)
 
----
+[Overview](#1-overview--verified-metrics) · [Visual Showcase](#2-interfaces--real-hardware-showcase) · [CMP180 Rubric](#3-assignment-requirements--7030-grading-rubric) · [Architecture](#4-system-architecture-4-planes--9-network-services) · [Features](#5-core--advanced-features) · [Quickstart](#6-quickstart) · [Security](#7-defense-in-depth-security-tier-2) · [Verification & Evidence](#8-testing--measured-evidence) · [Docs](#10-documentation-map)
 
-## Assignment and how it maps to the grading criteria
+</div>
 
-> **Assignment:** *Emergency Broadcast System for an office building.* Build a server that broadcasts emergency notices to many clients on the network, supporting priority levels, receipt acknowledgement, retry on failure, logging, and permissions for who may broadcast.
->
-> **Two-level grading:** networking-course fundamentals **70%**; completeness and professionalism (interface and functionality) **30%**. Combining knowledge and techniques from outside the course is encouraged.
-
-| Assignment requirement | Implementation | See |
-|---|---|---|
-| Server broadcasts to many clients on the network | TLS fan-out by building / floor / zone to JavaFX clients, a 100–1000 agent simulator, the 3D dashboard and a real ESP32 device | `docs/en/ARCHITECTURE.md` |
-| Priority levels | 4 levels `CRITICAL > EMERGENCY > WARNING > INFO`, starvation-free scheduling; each level has its own buzzer pattern and light colour on the device | `docs/en/PROTOCOL.md` |
-| Receipt acknowledgement | Two-layer ACK: `ACK_RECEIVED` (device persisted it) kept separate from `ACK_USER` (a person pressed) | `docs/en/TEST-PLAN.md` |
-| Retry on failure | Idempotent retry 3s/6s/12s + jitter, stable `deliveryId`, dedup, crash recovery | `docs/en/CHAOS-DESIGN.md` |
-| Logging | Append-only audit in the same transaction as the command, p50/p95/p99 metrics, Prometheus | `docs/en/SECURITY.md` |
-| Permissions for who may broadcast | Scoped RBAC (building / floor) checked server-side on every command; grant approve/revoke executed by the server | `docs/en/SECURITY.md` |
-
-| Criterion | How it is met | Docs |
-|---|---|---|
-| **Networking fundamentals (70%)** | Lessons 1–9: TCP/UDP, I/O streams, threads, `InetAddress`, `Socket`/`ServerSocket`, multi-client and object serialization, `DatagramSocket`, `MulticastSocket`, RMI. The EBSP/2.0 application protocol is hand-built on Java sockets, no broker | `docs/report/COURSE-MAP.md` (Vietnamese: lesson, class, test, demo command) |
-| **Completeness and professionalism (30%)** | Interface: 3D digital-twin dashboard (**Eco GPU Mode** 0/2/10/30/60 FPS, active-alert red flash + beacons, 40-room tooltips, click-to-target, HUD `aria-pressed`, unified 5-state legend with `INFO #38bdf8`, 100% VI/EN, in-memory Operator Bearer + Audit Chain Verify UI + `HA_PROMOTED`/`RECOVERY`/`SESSION_TTL_EXPIRED` filter), desktop JavaFX `OperatorApp` & `ClientApp`, touch screen + green `ALL_CLEAR` on real ESP32-S3 running 100% LAN offline. Tier-2 quality: **663/663 automated tests PASS**, **12/12 real ESP32-S3 hardware checks PASS** (`H01–H12`, incl. `H10` LittleFS & **3.63 s physical HA failover**), **1.99 s** (standard) / **2.39 s** (mTLS) Active-Standby HA failover with monotonic `haEpoch` + PG advisory lock fencing, **500/500 ACK** real benchmark, native PostgreSQL 18.3 Hybrid, SHA-256 Audit Hash-Chain, CAP 1.2 XML-DSig, independent peer-review `PASS` (0 open issues) | `docs/evidence/`, `docs/en/BAO-CAO-SUMMARY.md` |
-| **Techniques beyond the course** | Internal Root CA + mTLS + `wss://`, Ed25519, CAP 1.2 XML-DSig, SHA-256 Audit Hash-Chain, OWASP Argon2id 19 MiB, Prometheus, hand-written WebSocket, Hybrid SQLite WAL + PostgreSQL/HikariCP, Active-Standby HA TLS (`:9448`), Sharded FanoutEngine, virtual threads, chaos lab, ESP32-S3 microcontroller | `docs/report/COURSE-MAP.md` section 2 |
-
-### Screenshots
-
-| 3D digital twin (LIVE) | Admin console |
-|---|---|
-| ![3D digital twin driven by real status](docs/evidence/dashboard/twin-live-overview.png) | ![Admin console](docs/evidence/dashboard/admin-console-live.png) |
-
-12-minute demo video: [`docs/evidence/video/aegis-ebs-demo.mp4`](docs/evidence/video/aegis-ebs-demo.mp4). Documentation index: [`docs/README.md`](docs/README.md) (Vietnamese) and [`docs/en/README.md`](docs/en/README.md).
+> [!CAUTION]
+> **SIMULATION / TRAINING ONLY.** This is an academic prototype built for coursework. It does **not** replace certified fire-alarm panels, evacuation public-address systems, or life-safety warning devices. Every alert carries a `simulation: true` label; do not send fake alerts to people outside the demo.
 
 ---
 
-## 1. Features
+## 1. Overview & Verified Metrics
 
-**Reliability core (P0):**
-- Broadcast alerts by building / floor / zone (immutable target snapshot).
-- 4 priority levels `CRITICAL > EMERGENCY > WARNING > INFO`, with anti-starvation fairness scheduling.
-- **Separated two-layer ACK:** `ACK_RECEIVED` (client persisted durably) ≠ `ACK_USER` (a human pressed acknowledge).
-- Idempotent retries (3s/6s/12s + jitter, at most 3 attempts) with a stable `deliveryId` and a new `messageId` per attempt; duplicate suppression + cancel/expire tombstones.
-- Reconnect + SYNC (latest revision only; stale messages are not resurrected); crash recovery from SQLite WAL (`RecoveryScanner` for alerts/deliveries + durable `DEVICE_SOS` reload from `audit_events` within 30 min across server restarts, unchanged 26-table schema).
-- Scoped RBAC (building/floor, with strict isolation between building-wide `floorId == null` and floor-scoped grants) enforced on the server for every command; append-only audit; p50/p95/p99 metrics.
+**AEGIS-EBS** is an on-premise emergency command center (**100% LAN offline**, zero dependency on cloud push or third-party brokers on the primary path) that broadcasts prioritized alerts to hundreds of desktop workstations and physical audio-visual beacons over a **hand-built Java Socket application protocol (EBSP/2.0)** secured by **TLS 1.3 / Internal Root CA**.
 
-**Showcase (P1):**
-- **3D digital twin** (Three.js): 10 floors x 4 zones with active-alert red flash + beacon, 40-room tooltips, click-to-target 3D rooms, independent HUD `aria-pressed` toggles, unified 5-state legend including `INFO #38bdf8`, 100% VI/EN localization; incident timeline/replay; chaos panel; reports/export; delivery funnel.
-- **Network Chaos Lab:** drop/delay/duplicate ACK, disconnect, server restart — reproducible measurements with a fixed seed.
-- **Multicast on the main path (Lesson 8):** on every publish/update the server sends exactly one scoped `ALERT_HINT` (`floorNumber`/`zoneCode` signed with Ed25519) to `239.10.10.10:9998` (TTL 1). Clients (`ClientApp` & ESP32-S3) drop out-of-scope or invalid hints before issuing `SYNC_REQUEST` over TLS (preventing building-wide SYNC storms). Hints carry no content and are not trusted; TLS push + ACK/retry remains the fallback when the network blocks UDP. The JavaFX client shows a **Fast channel** line counting hints/SYNCs for the demo.
-- **UDP discovery (Lesson 7):** `--host auto` broadcasts `DISCOVER_EBS` to port 9999. The server replies with its LAN IP and TLS port; only the pinned-truststore TLS connection is trusted.
-- **TLS Serialization (Lesson 6):** `AlertArchive` serves over **TLS `:9449`** (bounded virtual threads `Semaphore(16)` + JEP 290 `ObjectInputFilter`). Deliberately kept off the primary JSON protocol. Run: `./run archive`.
-- **TLS RMI (Lesson 9):** exports read-only `EbsStatsService` over **TLS (`rmi+tls://127.0.0.1:9446/EbsStats`)**, loopback-only, with **JEP 290 `ObjectInputFilter` on server (`SERVER_FILTER`), registry, and client (`RmiStatsMain`)**, plus optional `--rmi-token` and `--require-mtls` (`--client-keystore`). Run: `./run rmi`.
-- **Active-Standby HA (`:9448`) & Hybrid Persistence (Tier-2):** zero-Docker SQLite WAL Edge default plus 2-node `./run ha-primary` + `./run ha-standby <host>:9448` (`VACUUM INTO` over TLS, persisted monotonic `haEpoch` + stale-epoch rejection against split-brain; real `kill -9` failover **1.99 s** standard / **2.39 s** under `--require-mtls` / **3.63 s** on physical ESP32-S3, 0 lost alerts) or optional Enterprise Hybrid PostgreSQL + HikariCP (`./run postgres` / optional `docker-compose.yml`) with `pg_try_advisory_lock` leader fencing across exact **26 tables**.
-- **SHA-256 Audit Hash-Chain & CAP 1.2 XML-DSig:** `004_audit_hash_chain.sql` keeps exact 26 tables, length-prefixed encoding (`null;` / `<len>:<val>;`), verified via `./run verify-audit` and Admin UI; `/cap/{id}.xml` signed with **W3C Enveloped XML-DSig (RSA-SHA256)** (`[Transform.ENVELOPED]`, `CAP-v1.2.xsd` compliant).
-- **Internal Root CA + mTLS + `wss://` + OWASP Argon2id 19 MiB:** `scripts/gen-server-cert.sh` issues Internal Root CA (`aegis-ca.p12`/`.crt`) + node (`serverAuth,clientAuth`) + client mTLS (`clientAuth`); both Java clients and ESP32-S3 firmware strictly enforce `SERVER_HELLO` `nonce`/`serverId` (rejecting missing/null fields) alongside `HTTPS` SAN; optional `--ws-tls`, `--require-mtls`, `--unique-device-secrets`, in-memory Operator Bearer + 8h absolute TTL.
-- **Sharded `FanoutEngine` (4 workers keyed by `deviceId`) & Eco GPU 3D Twin:** measured **500 TLS clients** achieved **500/500 ACK (100%)**, 0 retries, `POST /api/publish` **32.79 ms**, DB `p50=428.30 ms / p95=828.97 ms / p99=855.13 ms`, and **1,003/1,003** valid audit hash-chain rows; 3D twin adds **Eco GPU** adaptive FPS (0/2/10/30 vs 60).
-- **Multicast + TLS SYNC Pull (honest apples-to-apples trade-off):** measured 16 subs × 100 msgs × 512 B on `239.10.10.10`: **Scoped 10%** (`fanout-tier2-scoped10.json`, 2/16 in-scope, 0 out-of-scope TLS fetches, 1,400 hints ignored) uses `500` frames / `163,901 B` — saving **−84.8% frames / −85.5% bytes** vs unscoped `Full 100%` multicast+TLS pull (`3,300` frames / `1,134,238 B`, avoiding 2,800 out-of-scope SYNC storm frames), while costing **+150.0% frames / +59.5% bytes** vs equivalent same-scope `TCP_SCOPED_FANOUT` (`200` frames / `102,762 B`), transparently proving scoped multicast is an advisory fast-wake channel over authoritative TLS push rather than replacing targeted TCP unicast; **Full 100%** building-wide (`fanout-tier2-full100.json`) adds **+106.3% frames / +38.0% bytes** vs `TCP_FANOUT` (`1,600` frames / `822,144 B`).
-- **Real Zone Beacon device (ESP32-S3 — 100% LAN offline):** C++/PlatformIO client (`pio run` 0 errors, RAM **17.9%** `58,572 B`, Flash **20.7%** `1,358,911 B`, Standby TLS handshake **282 ms** / Primary **294–319 ms**), pins `certs/aegis-ca.crt`, strictly verifies `SERVER_HELLO` `nonce`/`serverId` before offline UTC sync, fast HA rediscovery (2 TLS failures), LittleFS inbox, green `ALL_CLEAR`. **12/12 physical hardware checks (`H01–H12`, incl. `EMERGENCY` `232.4 ms`, `Auto-Expiry` `200.5 ms`, `H10` LittleFS hard-reset durability) + 3.63 s physical Active-Standby HA failover PASS**: `docs/evidence/hardware/2026-12-25-tier2-zone-beacon.md` & `docs/en/ZONE-BEACON.md`.
+The system runs a **Tier-2 (`2A + Hybrid`)** architecture: it defaults to a lightweight **zero-Docker Edge mode** (SQLite WAL + **2-node Active-Standby HA** over Java TLS sockets `:9448`) for smooth 1- or 2-machine demos, while switching seamlessly to **Enterprise Hybrid PostgreSQL 18.3 + HikariCP** (`--db-type postgres`) across the exact same **26-table schema**.
 
-## 2. Architecture
+| Metric | Measured & Verified Result | Evidence |
+|---|---|---|
+| **Automated Test Suite** | **`695 / 695` PASS** (`609` Java · `61` Dashboard · `25` Python · GitHub Actions CI green) | [`verify-2026-12-25.log`](docs/evidence/verify/verify-2026-12-25.log) · PR #23–#24 |
+| **Sharded TLS Fan-out** | **`500 / 500` ACK (100%)** · `0` retries · publish `32.79 ms` · DB `p50=428.3 / p99=855.1 ms` | [`tier2-500client-bench.json`](docs/evidence/benchmark/tier2-500client-bench.json) |
+| **Active-Standby HA Failover** | **`1.99 s`** (standard) · **`2.39 s`** (mTLS) · **`3.63 s`** (real ESP32-S3) · **`0` lost alerts** | [`2026-12-25-tier2-zone-beacon.md`](docs/evidence/hardware/2026-12-25-tier2-zone-beacon.md) |
+| **Real ESP32-S3 Hardware** | **`12 / 12` PASS (`H01–H12`)** · `EMERGENCY` `232.4 ms` · `H10` LittleFS power-loss durability | [`ZONE-BEACON.md`](docs/en/ZONE-BEACON.md) |
+| **CMP180 Syllabus Coverage** | **`9 / 9` Lessons** (Lessons 1–9) mapped 1-to-1 to Java classes, tests, and live commands | [`COURSE-MAP.md`](docs/report/COURSE-MAP.md) |
+| **Web 3D & Desktop Polish** | **`0` Console Errors · `0` Three.js Warnings** · Eco GPU FPS · macOS/Windows JavaFX clients | [`tier2-hybrid-review.md`](docs/reviews/tier2-hybrid-review.md) |
 
-Java modular monolith with 4 planes: **command** (dashboard/operator) · **delivery** (TCP/TLS fanout + ACK/retry) · **persistence/observability** (SQLite WAL + audit + metrics) · **discovery/experiment** (UDP/multicast, untrusted).
+---
 
-| Module | Role | Tests |
+## 2. Interfaces & Real Hardware Showcase
+
+| 3D Digital Twin — Daylight Overview (`Twin`) | 3D Digital Twin — Night Mode & `⚡ Eco GPU` |
+| :---: | :---: |
+| ![3D Digital Twin Daylight](docs/evidence/dashboard/twin-current-overview.png) | ![3D Digital Twin Night Eco GPU](docs/evidence/dashboard/tier2-twin-night.png) |
+| **Admin Console — 480-Device Search & SHA-256 Audit Verification** | **Windows JavaFX Client — Multicast Fast Channel, 2-Layer ACK & SOS** |
+| ![Admin Console Search and Audit](docs/evidence/dashboard/tier2-admin-audit.png) | ![Windows JavaFX ClientApp](docs/evidence/dashboard/tier2-win-client.png) |
+
+<details>
+<summary><b>📟 View ESP32-S3 Zone Beacon Interactive Simulator & 12-Minute Demo Video</b></summary>
+
+<br>
+
+![Zone Beacon hardware simulator](docs/hardware/zone-beacon-simulator.png)
+
+- **Interactive browser simulator:** open [`docs/hardware/zone-beacon-simulator.html`](docs/hardware/zone-beacon-simulator.html) to publish alerts, press ACK, hold SOS for 3 seconds, simulate disconnects, and observe the TFT screen, 3 discrete LEDs, RGB LED, and buzzer patterns identically to the real ESP32-S3 firmware.
+- **Full 12-minute demo recording:** [`docs/evidence/video/aegis-ebs-demo.mp4`](docs/evidence/video/aegis-ebs-demo.mp4).
+
+</details>
+
+---
+
+## 3. Assignment Requirements & 70%/30% Grading Rubric
+
+> **Assignment:** *Emergency Broadcast System for an office building.* Build a server that broadcasts emergency alerts to many clients on the network with priority levels, receipt acknowledgement, retries on failure, logging, and authorization for who may publish.  
+> **Two-level grading:** Computer Network Programming fundamentals **70%** · Completeness, professionalism, UI/UX, and real-world applicability **30%**.
+
+### 1. Six Core Assignment Requirements
+
+| Requirement | Implementation in AEGIS-EBS | Documentation |
+|---|---|---|
+| **Multi-client network broadcast** | Sharded `FanoutEngine` (4 workers keyed by `deviceId`) over TLS `:9443` targeting building, floor, or 40 named rooms across JavaFX, 500+ simulator agents, Web 3D Twin, and physical ESP32-S3 | [`ARCHITECTURE.md`](docs/en/ARCHITECTURE.md) |
+| **Priority levels** | 4 levels `CRITICAL > EMERGENCY > WARNING > INFO` with anti-starvation scheduling (`MAX_BURST = 8`); measured `CRITICAL` `176.5 ms` bypassing 10,000 queued `INFO` (`10.9 s`) | [`PROTOCOL.md`](docs/en/PROTOCOL.md) |
+| **Receipt acknowledgement** | **Separated 2-layer ACK:** `ACK_RECEIVED` (durable flash/SQLite write) ≠ `ACK_USER` (human confirmation), paired with a live unconfirmed **Safety Roll-Call** view | [`TEST-PLAN.md`](docs/en/TEST-PLAN.md) |
+| **Retry on failure** | Idempotent backoff `3s / 6s / 12s + jitter` (up to 3 retries → `FAILED`), stable `deliveryId`, deduplication, cancel/expire tombstones, reconnect `SYNC`, and `RecoveryScanner` | [`CHAOS-DESIGN.md`](docs/en/CHAOS-DESIGN.md) |
+| **Audit logging** | Append-only `audit_events` committed in the same transaction, linked via a **SHA-256 hash-chain** (`./run verify-audit` catches 1-byte tampering), plus p50/p95/p99 & Prometheus metrics | [`SECURITY.md`](docs/en/SECURITY.md) |
+| **Publisher authorization** | **Scoped RBAC** (5 roles, building vs. floor isolation) enforced server-side on every command; server-transacted grant approve/revoke; revocation closes TLS sockets in `3.5 ms` | [`SECURITY.md`](docs/en/SECURITY.md) |
+
+### 2. Grading Rubric Alignment (70% Fundamentals · 30% Polish)
+
+| Axis | Weight | How AEGIS-EBS Delivers |
+|---|---:|---|
+| **Networking Fundamentals (CMP180)** | **70%** | Covers **Lessons 1–9**: TCP/UDP, binary I/O `readFully()`, multithreading & virtual threads, `InetAddress`, `SSLServerSocket`/`SSLSocket` with custom `4B BE + JSON` framing, multi-client & JEP 290 TLS object serialization, `DatagramSocket` discovery, Ed25519-signed `MulticastSocket` with honest benchmark trade-offs, and loopback **TLS RMI**. |
+| **Polish, Realism & Engineering** | **30%** | 4 synchronized endpoints (**Eco GPU Web 3D Twin**, **JavaFX `OperatorApp`**, **JavaFX `ClientApp`**, **real ESP32-S3**); closed-loop `SOS → Escalate → Roll-Call → Update → All-Clear`; **Active-Standby HA** (`1.99 s` / ESP32 `3.63 s`) + **Hybrid PostgreSQL 18.3**; **Internal Root CA + mTLS + `wss://`**; **OWASP Argon2id `19 MiB`**; **OASIS CAP 1.2 XML-DSig**; `695/695` automated tests & `12/12` hardware checks. |
+
+<details>
+<summary><b>📚 Detailed Mapping of CMP180 Lessons 1 → 9</b></summary>
+
+<br>
+
+| Lesson | CMP180 Topic | Implementation in AEGIS-EBS | Verification / Demo |
+|---|---|---|---|
+| **Lesson 1** | Networking foundations, TCP/UDP, Client–Server | 4-plane architecture separating authoritative TCP/TLS from advisory UDP | [`ARCHITECTURE.md`](docs/en/ARCHITECTURE.md) |
+| **Lesson 2** | Binary I/O streams (`InputStream`/`OutputStream`) | `FrameCodec` (`4B Big-Endian length` + UTF-8 JSON, `readFully()`, pre-allocation `64 KiB` cap) | `mvn -pl aegis-protocol test` |
+| **Lesson 3** | Multithreading (`ExecutorService`, concurrency) | Sharded `FanoutEngine` (4 workers by `deviceId`), virtual threads, bounded 256-item writer queue + slow-client eviction | `tier2-500client-bench.json` |
+| **Lesson 4** | Network addressing (`InetAddress`, `NetworkInterface`) | Real LAN NIC selection (filtering VPN/loopback on Windows/macOS), strict `HTTPS` SAN IP/DNS verification | `./run` + `--multicast-if` |
+| **Lesson 5** | `Socket` / `ServerSocket` & application protocols | `TlsGateway` (`:9443`), `HaReplicationServer` (`:9448`), hand-written `StatusFeedServer` (`:9444` WS/WSS), `EBSP/2.0` | `./run operator-ui auto` |
+| **Lesson 6** | Multi-client servers & object serialization | `SessionRegistry`, `AlertArchive` over **TLS `:9449`** (`ObjectOutputStream` + JEP 290 `ObjectInputFilter`) | `./run archive` |
+| **Lesson 7** | `DatagramSocket` / UDP | UDP Discovery `DISCOVER_EBS` (`:9999`) hardened with `nonce` + `serverId` echo inside TLS `SERVER_HELLO` | `./run client DEV-A-F05-B-01 auto` |
+| **Lesson 8** | `MulticastSocket` | Single **Scoped `ALERT_HINT`** (`floorNumber`/`zoneCode`, Ed25519-signed) to `239.10.10.10:9998` + apples-to-apples benchmark | `LabMain bench` |
+| **Lesson 9** | Java RMI | Read-only `EbsStatsService` over **TLS RMI (`:9446`)**, loopback-only, 3-sided JEP 290 filter, `--rmi-token` & mTLS | `./run rmi` |
+
+*(Full Vietnamese lesson-to-class matrix: [`docs/report/COURSE-MAP.md`](docs/report/COURSE-MAP.md).)*
+
+</details>
+
+---
+
+## 4. System Architecture (4 Planes · 9 Network Services)
+
+```mermaid
+flowchart TB
+  subgraph P1["1. Command Plane (Operations & Administration)"]
+    OP_FX["Desktop JavaFX OperatorApp<br/>(TLS/mTLS :9443 · HTTPS SAN · 3 Tabs)"]
+    WEB_UI["Web Command Center + 3D Twin<br/>(Vite :5173 · Eco GPU · 7 Tabs · VI/EN)"]
+    BRIDGE["Java WebBridgeServer<br/>(127.0.0.1:9445 · RAM-only Bearer · Loopback TLS)"]
+    WEB_UI -->|HTTP Loopback + Origin Check| BRIDGE
+  end
+
+  subgraph CORE["3. Core, Active-Standby HA & Hybrid Persistence (Java 24 · Internal Root CA)"]
+    GW["TlsGateway :9443 (TLS/mTLS)<br/>EBSP/2.0 (4B BE + UTF-8 JSON ≤ 64 KiB)"]
+    RTR["MessageRouter · AuthRateLimiter · ScopedRBAC (8h TTL)"]
+    ENG["AlertService · PriorityScheduler · Sharded FanoutEngine (4 workers) · AdminService"]
+    HA["Active-Standby HA TLS :9448<br/>VACUUM INTO + haEpoch (1→2→3) + PG Advisory Lock"]
+    DB[("Hybrid 26 Tables (001..004)<br/>Edge: SQLite WAL  |  Enterprise: PostgreSQL 18.3 HikariCP<br/>Outbox + SHA-256 Audit Hash-Chain")]
+    OBS["WS/WSS :9444 · TLS RMI :9446 (JEP 290) · HTTP CAP XML-DSig/Metrics :9447 · TLS Archive :9449"]
+    GW --> RTR --> ENG --> DB
+    ENG --> OBS
+    HA <--> DB
+  end
+
+  subgraph P2["2. Delivery Plane (Alert Endpoints)"]
+    CL_FX["Desktop JavaFX ClientApp<br/>(SQLite Inbox · 2-Layer ACK · HA Failover · SOS)"]
+    ESP["ESP32-S3 Zone Beacon (Real Hardware)<br/>(Pinned aegis-ca.crt · LittleFS · TFT/LED/Buzzer · HA 3.63 s)"]
+    SIM["Java Fleet Simulator<br/>(1–1,000 Agents · 500/500 ACK · Seeded Chaos)"]
+  end
+
+  subgraph P4["4. Discovery & Advisory Plane (Untrusted UDP)"]
+    UDP["UDP Discovery :9999 (discoverTrusted + SERVER_HELLO nonce)<br/>Scoped Multicast 239.10.10.10:9998 (Ed25519 floor/zone)"]
+  end
+
+  OP_FX <-->|TLS/mTLS :9443| GW
+  BRIDGE <-->|Loopback TLS :9443| GW
+  GW <-->|TLS/mTLS :9443 + 2-Layer ACK| CL_FX
+  GW <-->|TLS :9443 (Internal CA) + 2-Layer ACK| ESP
+  GW <-->|TLS :9443| SIM
+  ENG -.->|Ed25519-signed + scope| UDP
+  UDP -.->|Scope filter → TLS SYNC| CL_FX
+  UDP -.->|Scope filter → TLS SYNC| ESP
+  OBS -->|WS/WSS status/1| WEB_UI
+```
+
+### Network Port & Service Map
+
+| Port | Protocol | Default Bind | Role & Security Controls |
+|---:|---|---|---|
+| **`9443`** | TCP / **TLS 1.3** (opt. **mTLS**) | `0.0.0.0` | **Single authoritative EBSP/2.0 gateway** (Operator, Client, ESP32-S3, Simulator) · `AuthRateLimiter` · `64 KiB` frame cap |
+| **`9444`** | TCP / **WS** or **`wss://`** (`--ws-tls`) | `127.0.0.1` (`--lan-status`) | Real-time `status/1` stream for the 3D Digital Twin · strict RFC 6455 `Origin` validation (`403` foreign origin) |
+| **`9445`** | HTTP Loopback | `127.0.0.1` | Java `WebBridgeServer` for Web Operator & Admin tabs · in-memory Bearer token · loopback TLS to `:9443` |
+| **`9446`** | **TLS RMI** (`rmi+tls://`) | `127.0.0.1` | Read-only `EbsStatsService` (Lesson 9) · 3-sided JEP 290 `ObjectInputFilter` + `--rmi-token` + mTLS |
+| **`9447`** | HTTP | `127.0.0.1` | `/healthz` (HA/DB/Epoch/AuditHead), `/metrics` (Prometheus), `/cap/{id}.xml` (**CAP 1.2 XML-DSig**) |
+| **`9448`** | TCP / **TLS** (opt. **mTLS**) | `0.0.0.0` (HA) | **Active-Standby HA** replication channel (`VACUUM INTO` snapshot + SHA-256 + `haEpoch` + non-blocking heartbeats) |
+| **`9449`** | TCP / **TLS** (opt. **mTLS**) | `127.0.0.1` | Serialized `AlertArchive` (Lesson 6) · `Semaphore(16)` virtual threads + JEP 290 `ObjectInputFilter` |
+| **`9999`** | UDP Broadcast | `0.0.0.0` | `DISCOVER_EBS` (Lesson 7) — untrusted address hint; `nonce` + `serverId` must match TLS `SERVER_HELLO` |
+| **`9998`** | UDP Multicast (`239.10.10.10`) | LAN NIC (TTL=1) | Ed25519-signed scoped `ALERT_HINT` (`floorNumber`/`zoneCode`, Lesson 8) — out-of-scope hints dropped locally |
+| **`5173`** | HTTP (Dev UI) | `localhost` | Vite + Three.js **3D Digital Twin Dashboard** (7 bilingual VI/EN tabs) |
+
+### Project Modules
+
+| Module | Tech Stack & Responsibilities | Tests |
 |---|---|---:|
-| `aegis-protocol` | EBSP/2.0: length-prefix framing + DTO + validation | 57 |
-| `aegis-core` | AckLedger, RetryPolicy, DedupIndex, ScopedRBAC, TargetResolver, PriorityScheduler | 76 |
-| `aegis-persistence` | Hybrid SQLite WAL + PostgreSQL/HikariCP (`001..004`, exact 26 tables), SHA-256 Audit Hash-Chain, atomic `recordAttemptAndMarkSent`, transactional publish, recovery (incl. 5/5 native PostgreSQL 18.3 ITs) | 81 |
-| `aegis-server` | TLS gateway (Internal Root CA, `--require-mtls`), Active-Standby HA (`:9448`, `HaReplicationServer`/`HaStandbyAgent`, monotonic `haEpoch` + PG `pg_try_advisory_lock` fencing, 5/5 HA epoch/failover tests), Sharded `FanoutEngine` (4 workers), OWASP Argon2id 19 MiB, 8h operator absolute TTL, `WebBridgeServer` (`:9445`, in-memory Operator/Admin Bearer, `/api/admin/audit/verify`), `StatusFeedServer` (`ws://`/`--ws-tls` `wss://`, strict Origin), CAP 1.2 XML-DSig, TLS RMI (`:9446` + JEP 290), TLS `AlertArchive` (`:9449`, forced loopback + mTLS under `--require-mtls`), `AuditVerifyMain` (incl. 2/2 native PostgreSQL 18.3 ITs) | 189 |
-| `aegis-client` | JavaFX desktop `ClientApp` & `OperatorApp`, `TlsSupport.createVerifiedSocket` (`HTTPS` SAN + `SERVER_HELLO` `nonce`/`serverId` + mTLS), HA failover reconnect, durable inbox, two-layer ACK, scoped multicast wakeup | 96 |
-| `aegis-simulator` | Headless simulator 1–1000 agents (measured 500-client bench: 500/500 ACK, 0 retries) + fault injection | 20 |
-| `aegis-network-lab` | UDP discovery (`discoverTrusted()`), scoped Ed25519 multicast + `MULTICAST_HINT_PLUS_TLS_SYNC` benchmark vs `TCP_SCOPED_FANOUT` & `TCP_FANOUT`, TLS `AlertArchive` (Lesson 6, JEP 290) | 67 |
-| `aegis-dashboard` | Web Vite + Three.js 3D twin (**Eco GPU Mode**, active-alert flash, 40-room tooltips, click-to-target), Command Center v2 (in-memory Operator Bearer, Verify Audit Chain, `HA_PROMOTED`/`RECOVERY`/`SESSION_TTL_EXPIRED` filter, HA/DB/mTLS badges, 100% VI/EN), timeline/chaos/reports/funnel | 52 |
-| `firmware/zone-beacon` | ESP32-S3 device (C++/PlatformIO, `pio run` 0 errors, RAM **17.9%** `58,572 B`, Flash **20.7%** `1,358,911 B`): pinned `certs/aegis-ca.crt`, strict `SERVER_HELLO` `nonce`/`serverId` check (rejects missing/null), offline UTC sync, fast HA rediscovery, LittleFS inbox, green `ALL_CLEAR`. **12/12 real hardware checks `H01–H12` + `EMERGENCY` + `Auto-Expiry` + `H10` LittleFS + `3.63 s` physical HA failover PASS** (`docs/evidence/hardware/2026-12-25-tier2-zone-beacon.md`) | — |
+| [`aegis-protocol`](aegis-protocol) | EBSP/2.0: `FrameCodec` (`4B BE + JSON`), DTOs, `Role`/`Priority` enums, immutable validation | **57** |
+| [`aegis-core`](aegis-core) | `AckLedger`, `RetryPolicy`, `DedupIndex`, `ScopedRbac`, `TargetResolver`, `PriorityScheduler` | **76** |
+| [`aegis-persistence`](aegis-persistence) | Dual `DbDialect` (SQLite WAL + PostgreSQL 18.3 HikariCP, **26 tables** `001..004`), SHA-256 `AuditRepo`, atomic `recordAttemptAndMarkSent`, `RecoveryScanner` *(incl. 5/5 native PG ITs)* | **81** |
+| [`aegis-server`](aegis-server) | `TlsGateway`, `MessageRouter` (`<= 50 KiB` frame budget + DB device search/count), 4-shard `FanoutEngine`, `HaReplicationServer`/`HaStandbyAgent` (`haEpoch` + `pg_try_advisory_lock`), `WebBridgeServer`, `StatusFeedServer`, `CapXmlSigner`, TLS RMI, TLS `AlertArchive`, `AuditVerifyMain`, Argon2id `19 MiB` *(incl. 2/2 native PG ITs)* | **199** |
+| [`aegis-client`](aegis-client) | JavaFX `OperatorApp` (3 tabs + device search) & `ClientApp` (reusable multi-cycle `PopupActionController`, AWT-free `javax.sound.sampled`, SOS, HA rediscovery), `OperatorCli`, `TlsSupport` (`HTTPS` SAN + mTLS) | **109** |
+| [`aegis-simulator`](aegis-simulator) | Headless simulator for `1–1,000` agents + 6 seeded fault-injection scenarios (`clean`, `lossy`, `delayed`, `duplicate`, `flaky`, `mixed`) | **20** |
+| [`aegis-network-lab`](aegis-network-lab) | `TrustedDiscovery`, Ed25519 Scoped Multicast, TLS `AlertArchive` (JEP 290), `FanoutBenchmark` (`TCP_SCOPED_FANOUT` vs `MULTICAST_HINT_PLUS_TLS_SYNC`) | **67** |
+| [`aegis-dashboard`](aegis-dashboard) | Vite + Three.js **3D Digital Twin** (Eco GPU `0/2/10/30/60` FPS, 40 interactive rooms, Night Sky Dome, 7 tabs incl. Admin Search/Logout/Audit Verify, 100% VI/EN) | **61** |
+| [`firmware/zone-beacon`](firmware/zone-beacon) | C++/PlatformIO for **ESP32-S3** (RAM `17.9%`, Flash `20.7%`): pinned `aegis-ca.crt`, strict `SERVER_HELLO` `nonce`/`serverId`, offline UTC sync, LittleFS inbox, fast HA rediscovery, TFT + 3 LEDs + buzzer + ACK/SOS | **12/12 HW** |
+| [`scripts/`](scripts) | `demo-web.sh`, `gen-server-cert.sh` (Internal Root CA + mTLS), `ebsp.py`, Python integration suites (`test-task2.py` + `test-admin-bridge.py`) | **25** |
 
-**Latest verification on 2026-12-25 (`docs/evidence/verify/verify-2026-12-25.log`, independent peer-review `PASS` with 0 open findings in `docs/reviews/tier2-hybrid-review.md`):** **586 Java tests** across **83 surefire XMLs** (`mvn verify`, 0 fail/err/skip — including 5/5 `PostgresHybridIntegrationTest` + 2/2 `ServerPostgresIntegrationTest` with advisory lock fencing on native PostgreSQL 18.3 and 5/5 HA epoch/failover) + **52 dashboard tests** (`npm test` + Vite 8.3.8 build OK) + **25 Python tests** (`test-task2.py` 14 + `test-admin-bridge.py` 11) = **663/663 automated tests PASS** + `ESP32-S3 pio run` 0 errors + **12/12 real ESP32-S3 hardware checks & 3.63 s physical HA failover PASS**. Ports (9 services): TLS `9443` · status WS/WSS `9444` · loopback Java `WebBridgeServer` `9445` · **TLS RMI** `9446` (loopback, JEP 290 server+registry+client) · HTTP CAP XML-DSig/Metrics/Healthz `9447` · **HA TLS replication `9448`** · **TLS `AlertArchive` `9449`** · UDP discovery `9999` · multicast `239.10.10.10:9998` · Vite `5173`.
+---
 
-## 3. Technology
+## 5. Core & Advanced Features
 
-Java 24 (Maven 3.10) · `Socket`/`ServerSocket`/`SSLSocket`/`SSLServerSocket` · `DatagramSocket`/`MulticastSocket` · `ObjectOutputStream`/`ObjectInputFilter` · Java RMI · `ExecutorService`/virtual threads · Ed25519 (JDK) · JDK `HttpServer` · SQLite WAL (`sqlite-jdbc`) · Jackson (JSON) · Argon2id (`argon2-jvm`) · JavaFX 24 · Three.js + Vite (Node 26) · JUnit 5 · ESP32-S3 (Arduino/PlatformIO, LovyanGFX, mbedTLS).
+### 1. Four Priority Levels Mapped to 9 Real-World Building SOPs (VI + EN)
 
-## 4. Directory structure
-
-```
-aegis-ebs/
-├── pom.xml                  # Maven reactor (7 Java modules)
-├── run                     # ./run (Git Bash) · run.cmd (cmd/PowerShell)
-├── aegis-protocol/  aegis-core/  aegis-persistence/  aegis-server/
-├── aegis-client/    aegis-simulator/  aegis-network-lab/
-├── aegis-dashboard/         # Node + Vite + Three.js (3D twin)
-├── firmware/                # zone-beacon (real ESP32-S3 device) + hw-test (bring-up tests)
-├── scripts/                 # dev.sh, test.sh, initdb.sh, gen-server-cert.sh, demo-web.sh
-├── docs/                    # index: docs/README.md (Vietnamese)
-│   ├── design/              #   architecture, protocol, ERD, security, performance, ADR
-│   ├── guides/              #   build, operation, demo scripts
-│   ├── report/              #   report (BAO-CAO), slides, defense Q&A, test plan
-│   ├── hardware/            #   Zone Beacon ESP32-S3 + parts/ (parts, wiring, assembly)
-│   ├── evidence/  reviews/  #   measured evidence · per-module peer reviews
-│   ├── course/              #   CMP180/CMP381 textbooks and slides
-│   └── en/                  #   English edition of the main documents
-├── certs/                   # locally generated demo TLS material (not committed)
-└── .github/workflows/ci.yml
-```
-
-## 5. Quickstart
-
-### Web-only demo — recommended for the defense
-
-One command from the repo directory (or `bash <path>/run` from anywhere):
-
-```bash
-./run
-```
-
-On cmd/PowerShell type `run.cmd`. The wrapper calls `scripts/demo-web.sh`, so there is no long path to remember.
-
-- Open `http://localhost:5173` → **Operator** tab (the sixth tab; HTTP bridge at `http://localhost:9445`).
-- **Fleet Start (20)** → **Publish FIRE_DRILL F05** (red zone + ACKs on the LIVE dashboard) → **Retry demo** (1 silent device, `FAILED` after 3s/6s/12s) → **Cancel**.
-- Press `Ctrl+C` to stop. The manual setup commands below are only needed for a real studio/chaos setup; see `docs/guides/USER-GUIDE.md` section 0 for details.
-
-### Two-machine demo (Mac as server, PC as client) on the same LAN
-
-1. **Mac:** `./run` (server + bridge + dashboard). The banner prints `multicast : 239.10.10.10:9998` and `discovery : udp :9999`.
-2. Copy **`certs/aegis-truststore.p12`** from the Mac to the same path in the repo on the PC. It contains only the public certificate, no keys.
-3. **PC:** `run.cmd client DEV-A-F05-B-01 auto`. The client finds the server over UDP and joins the multicast group.
-4. Publish on the dashboard. The popup appears (press **Acknowledge** right on it to send `ACK_USER`) and the **Fast channel** line on the PC increments `signed hints`. `SYNC woken` usually stays at 0 because the TLS push arrives before the hint; it only grows when a push is delayed or lost, which is the multicast wake-up's job.
-
-On first run Windows asks for a Java firewall rule: choose **Private network**. If the Wi-Fi blocks multicast or broadcast, use `run.cmd client DEV-A-F05-B-01 <Mac-IP>`; alerts still arrive via TLS push. Disable the two UDP channels on the server with `--no-multicast` / `--no-discovery`; force a NIC with `--multicast-if en0`.
-
-### Zone Beacon: a real ESP32-S3 device
-
-An ESP32-S3 board with a touch screen, 3 LEDs, a buzzer and 2 buttons acts as an EBSP/2.0 client for one zone: alerts arrive over pinned TLS and the buzzer, LEDs and screen present them by priority until a human acknowledges (button or touching the screen, sending `ACK_USER`); holding the SOS button for 3 s sends `DEVICE_SOS`. An acknowledgement made while offline is kept and sent after reconnect. Pin map, behaviour table, flashing steps and real test results: `docs/hardware/ZONE-BEACON.md` (Vietnamese).
-
-```bash
-cd firmware/zone-beacon
-cp include/secrets.example.h include/secrets.h        # fill in 2.4 GHz WiFi + device code
-python tools/gen_server_cert_h.py ../../certs/aegis-ca.crt
-python -m platformio run -t upload --upload-port COM4  # the USB port labelled COM
-```
-
-### Three-role demo model
-
-The demo is presented through three distinct roles (details: `docs/en/DEMO-3ROLES.md`):
-
-| Role | Screen | Action in the demo |
+| Priority | Real-World Scenarios (`ServerStore` SOPs) | Workstation (`ClientApp`) & Hardware (`ESP32-S3`) Behavior |
 |---|---|---|
-| **3D twin** | Three.js dashboard (`http://localhost:5173`) | Viewing screen: zones change color by severity, timeline/replay, delivery funnel. Observe only; it issues no commands. |
-| **Zone client** | JavaFX desktop (`DEV-A-F05-B-01`) | Receives `ALERT_PUSH` for zone `F05-B` only; stores a durable inbox then sends `ACK_RECEIVED`; a person presses **Acknowledge** to send `ACK_USER`. |
-| **Admin console** | Admin tab on the dashboard | Monitors fleet/status; approves/revokes `PUBLISH` grants via the server commands `ADMIN_GRANT_APPROVE`/`ADMIN_GRANT_REVOKE` (SYSTEM_ADMIN only, grant + audit in one transaction); reads the `audit_events` log through the extended bridge. |
+| **`CRITICAL`** | Fire / smoke evacuation (`FIRE_EVAC`) | Preempts queue immediately · Red card + popup · Flashing red 3D zone + beacon · Fast red LED + 5-beep/3s siren until `ACK_USER` |
+| **`EMERGENCY`** | Gas/hazmat leak (`HAZMAT_LEAK`), Security lockdown (`SECURITY_LOCKDOWN`), Medical emergency (`MEDICAL_HELP`) | High priority · Orange-red card · Flashing red LED + 3-beep/3s alarm *(verified on real ESP32-S3 at `232.4 ms`)* |
+| **`WARNING`** | Power outage (`POWER_OUTAGE`), LAN outage (`NET_OUTAGE`), Water leak (`WATER_LEAK`) | Amber card · Yellow LED + 2 slow beeps every 8s without causing panic |
+| **`INFO`** | Scheduled maintenance (`PLANNED_MAINT`), **All-Clear (`ALL_CLEAR`)** | Blue card / **green `ALL_CLEAR` screen** (10-min auto-expiry) · Silences siren & dismisses popups · Emits signed **CAP 1.2 `<responseType>AllClear</responseType>`** |
 
-Five-step flow: admin approves grant -> operator publishes `F05-B` -> JavaFX client popup + Acknowledge -> twin changes color -> admin reads audit. Tailscale works for TCP/TLS/dashboard over `100.x` addresses, **not** for Lesson 8 multicast (TTL=1, L3 overlay) - use a physical LAN or the unicast fallback.
+### 2. Closed-Loop Two-Way Incident Lifecycle
+
+1. **Field SOS (`DEVICE_SOS`):** Triggered from `ClientApp` or a 3-second button hold on **ESP32-S3**; server binds verified floor/zone metadata from the TLS session and persists SOS across restarts (30-min window).
+2. **One-Click Escalation (`Escalate`):** Operator inspects incoming SOS in `OperatorApp` or Web Command Center and escalates in one click (preventing false alarms).
+3. **Live Safety Roll-Call:** Separates `ACK_RECEIVED` (persisted on device) from `ACK_USER` (confirmed by human), pinpointing every unconfirmed room/device.
+4. **Revision Update & All-Clear (`UPDATE rev 2` → `ALL_CLEAR`):** Pushes updated guidance without resurrecting stale revisions on `SYNC`, then closes the incident cleanly with the compound All-Clear pattern (ADR-0002).
+
+### 3. Active-Standby HA & Hybrid Persistence
+
+- **Zero-Docker Edge Default:** Two Java nodes (`./run ha-primary` + `./run ha-standby <ip>:9448`) replicate SQLite atomically via `VACUUM INTO` + SHA-256 over TLS. On Primary `kill -9`, Standby promotes with monotonic **`haEpoch` (`1 → 2 → 3`)** (rejecting stale epochs against split-brain), while Windows `ClientApp` and **real ESP32-S3** auto-rediscover and reconnect with **zero lost alerts**.
+- **Enterprise Hybrid PostgreSQL 18.3:** Switch with `--db-type postgres` (`./run postgres` or optional `docker-compose.yml`), sharing the exact **26 tables** (`db/pg/001..004`) with distributed **`pg_try_advisory_lock`** leader fencing.
+
+---
+
+## 6. Quickstart
 
 ### Prerequisites
+- **JDK 24+** (Zulu / Temurin / Homebrew) & **Maven 3.9+**
+- **Node.js 20+** & **npm** (for the Web 3D Dashboard)
+- *(Optional)* **PostgreSQL 18** or **Docker** (only for Enterprise Hybrid `--db-type postgres`), **PlatformIO** (only when reflashing ESP32-S3).
+
+### Option 1 — Single-Machine Quick Demo (1 Command, Zero Docker)
+
 ```bash
-brew install maven          # Java 24+ (Temurin), Maven 3.10
-# Node 26 + npm for the dashboard (already installed or install via brew/node)
+# macOS / Linux / Git Bash:
+./run
+
+# Windows PowerShell:
+.\run.cmd
 ```
 
-### Build + test + DB
+1. Open **`http://localhost:5173`** and wait for the status pill to turn **`LIVE`** (`TRỰC TIẾP`).
+2. Switch to the **Operator** tab → sign in with `admin` / `admin-demo-secret`.
+3. Click **Start Fleet (20)** → publish **Fire Drill F05** → watch the 3D floor flash red, inspect Roll-Call, trigger **Retry Demo** (3s/6s/12s → `FAILED`), and close with **All-Clear**.
+4. Open the **Admin** tab to search across 480 devices, enroll/disable a device, manage grants, and click **Verify Audit Chain (SHA-256)**.
+5. Press `Ctrl+C` in the terminal to stop cleanly.
+
+### Option 2 — Two-Machine Physical Demo + ESP32-S3
+
+> 📖 Step-by-step 4-scene defense runbook: [`docs/guides/DEMO-DEFENSE-2MACHINES.md`](docs/guides/DEMO-DEFENSE-2MACHINES.md) (Vietnamese) & [`docs/en/DEMO-3ROLES.md`](docs/en/DEMO-3ROLES.md).
+
+1. **Machine 1 (macOS — Primary Server + 3D Digital Twin):**
+   ```bash
+   ./run demo reset DEV-A-F05-A-02 DEV-A-F05-B-01 && ./run
+   ```
+2. **Copy public truststore:** Copy `certs/aegis-truststore.p12` (public Root CA only, no private keys) to the same path on Machine 2.
+3. **Machine 2 (Windows Laptop — 2 PowerShell windows):**
+   ```powershell
+   # Window 1 — Desktop JavaFX Operator & Admin Console:
+   .\run.cmd operator-ui auto
+
+   # Window 2 — Desktop JavaFX Workstation Client (Floor 5):
+   .\run.cmd client DEV-A-F05-B-01 auto
+   ```
+4. **Power ESP32-S3 (`DEV-A-F05-A-02`):** Connects over 2.4 GHz Wi-Fi → UDP Discovery → pinned Internal Root CA TLS → `ONLINE`.
+
+### Unified `./run` (`run.cmd`) Command Reference
+
+| Command | Action |
+|---|---|
+| `./run` | Start Edge Server (SQLite WAL) + WebBridge + Web 3D Dashboard (`:5173`) |
+| `./run --ws-tls --require-mtls` | Start hardened mode (`wss://` + mandatory client mTLS certificates) |
+| `./run operator-ui auto` | Launch JavaFX Desktop **Operator & Admin Console** (auto-discovers LAN server) |
+| `./run client DEV-A-F05-B-01 auto` | Launch JavaFX Desktop **Workstation Client** for a specific device |
+| `./run operator publish\|status\|cancel` | 100% Java CLI Operator over TLS `:9443` |
+| `./run ha-primary` / `./run ha-standby <ip>:9448` | Launch 2-node **Active-Standby HA** cluster (`:9448` TLS replication) |
+| `./run postgres` | Launch **Enterprise Hybrid** mode backed by PostgreSQL + HikariCP |
+| `./run verify-audit [--db ...] [--json]` | Verify integrity of the **SHA-256 Audit Hash-Chain** |
+| `./run rmi` / `./run archive` | Query **TLS RMI `:9446`** (Lesson 9) & **TLS `AlertArchive` `:9449`** (Lesson 6) |
+| `./run --help` | Print full command and environment variable reference |
+
+### Default Demo Accounts *(Lab Only — Auto-seeded with Argon2id `19 MiB`)*
+
+| Username | Password | Role | Scope |
+|---|---|---|---|
+| `admin` | `admin-demo-secret` | `SYSTEM_ADMIN` | Full access: users, grants, devices, audit verification |
+| `secops` | `secops-demo-secret` | `SECURITY_OPERATOR` | Publish/update/cancel across building `AEGIS-BLD-A` |
+| `floor7` | `floor7-demo-secret` | `FLOOR_MANAGER` | Restricted to **Floor 7** only (Floor 5 → `FORBIDDEN`) |
+| `employee` | `employee-demo-secret` | `EMPLOYEE` | Receive alerts & `ACK_USER` only, cannot publish |
+| `DEV-A-F{01..10}-{A..D}-{01..12}` | `device-demo-secret` | `DEVICE` | 480 seeded devices (use `--unique-device-secrets` for per-device keys) |
+
+<details>
+<summary><b>🔧 Manual & Advanced Commands (Build, Tests, Internal Root CA, Simulator, Multicast Benchmark, ESP32-S3 Flash)</b></summary>
+
+#### Build & Run Full Automated Test Suite
 ```bash
 bash scripts/dev.sh            # mvn -DskipTests package
-bash scripts/test.sh           # mvn test  (586 Java tests across 83 XML files)
-bash scripts/initdb.sh         # creates aegis.db: 26 tables, clean foreign_key_check
+bash scripts/test.sh           # run all 609 Java tests
+cd aegis-dashboard && npm test && npm run build   # 61 tests + Vite build
 ```
 
-**Demo data — 2 modes, NEVER mix them in the same DB** (details: `docs/guides/BUILD.md`):
-- **Mode 1 — real demo (recommended):** only run `initdb.sh`, then start the server. `ServerStore.seedWorld` automatically loads the demo world with real Argon2id hashes: building `AEGIS-BLD-A` (code A), 10 floors x 4 zones x 12 devices = **480 devices** `DEV-A-F01-A-01`…`DEV-A-F10-D-12`. **Do NOT** load `seed_demo.sql` into this DB (seedWorld will skip because the building already exists, and the placeholder hashes in that file will block every login).
-- **Mode 2 — offline dataset (for viewing ERD/SQL/dashboard mock):** use a separate DB file:
+#### Generate 2-Tier PKI Certificates (Internal Root CA + Node + Client mTLS)
 ```bash
-bash scripts/initdb.sh demo.db
-sqlite3 demo.db < aegis-persistence/src/main/resources/db/seed_demo.sql
-sqlite3 demo.db 'PRAGMA foreign_key_check;'   # must be clean (no output)
-```
-`seed_demo.sql` is synchronized with the **actual server world** (same building/device codes/users/grants) but its hashes are intentionally PLACEHOLDER values — to log in on this DB you must replace them with PasswordHasher output (recipe in `docs/guides/BUILD.md`).
-
-### Demo Internal Root CA TLS certificates (2-tier PKI, LAB ONLY)
-```bash
-bash scripts/gen-server-cert.sh   # generates Internal Root CA (certs/aegis-ca.p12/.crt) + certs/aegis-server.p12 + aegis-truststore.p12 (password: aegis-demo)
+bash scripts/gen-server-cert.sh certs aegis-demo --force \
+  --extra-san ip:192.168.1.9 --extra-san ip:192.168.1.7
+bash scripts/gen-server-cert.sh certs aegis-demo --node standby --force \
+  --extra-san ip:192.168.1.9 --extra-san ip:192.168.1.7
+bash scripts/gen-server-cert.sh certs aegis-demo --client-cert dev01 --force
 ```
 
-### Run the server
-```bash
-mvn -q -pl aegis-server dependency:build-classpath -Dmdep.outputFile=cp.txt
-# Note: cp.txt is in aegis-server/ (the module dir). The classpath must also include
-# target/classes of the sibling modules in the working tree — aegis-* jars installed
-# in ~/.m2 may be OLD (missing new classes → NoClassDefFoundError when a client connects).
-java -cp "aegis-server/target/classes:aegis-core/target/classes:aegis-persistence/target/classes:aegis-protocol/target/classes:aegis-network-lab/target/classes:$(cat aegis-server/cp.txt)" \
-  aegis.server.ServerMain --db aegis.db --keystore certs/aegis-server.p12 --storepass aegis-demo
-# TLS :9443 · status WS :9444 · RMI :9446 · HTTP :9447 · multicast/discovery on
-# optional: --tls-port --ws-port --building --devices-per-zone --no-seed --heartbeat-ms --retry-base-ms
-#           --multicast-group --multicast-port --multicast-if --no-multicast
-#           --discovery-port --no-discovery --advertise-host --rmi-port --no-rmi
-#           --http-port --no-http
-```
-Demo logins (mode 1 — seeded by the server, printed at startup): `admin/admin-demo-secret` (SYSTEM_ADMIN), `secops/secops-demo-secret` (building), `floor7/floor7-demo-secret` (floor 7), `employee/employee-demo-secret` (EMPLOYEE). Device credential: `device-demo-secret` (shared fleet hash, lab only); device code `DEV-A-F{nn}-{A..D}-{01..12}`.
-
-### Run the JavaFX client
-```bash
-mvn -pl aegis-client javafx:run -Djavafx.args="--host localhost --port 9443 \
-  --device-id DEV-A-F05-A-01 --device-secret device-demo-secret \
-  --truststore ../certs/aegis-truststore.p12 \
-  --truststore-password aegis-demo --inbox client-inbox.db --sound"
-# javafx:run forks with working dir = aegis-client/ → the truststore uses ../certs/…
-# --device-id must be a REAL device in the server seed (DEV-A-F{nn}-{A..D}-{01..12})
-# and --device-secret must match; the default DEV-SIM-0001/simulation-secret is rejected.
-```
-
-### Run the simulator (100–200 agents + fault injection)
+#### Run Load & Chaos Simulator (100–500 Agents)
 ```bash
 mvn -pl aegis-simulator org.codehaus.mojo:exec-maven-plugin:3.2.0:exec \
   -Dexec.executable=java -Dexec.args="-classpath %classpath aegis.simulator.SimulatorMain \
   --agents 150 --scenario mixed --seed 42 --host localhost --port 9443 \
   --device-prefix SIM-DEV --device-secret device-demo-secret \
   --truststore ../certs/aegis-truststore.p12 --truststore-password aegis-demo --duration 30"
-# scenarios: clean | lossy | delayed | duplicate | flaky | mixed
-# exec:exec forks with working dir = aegis-simulator/ → the truststore uses ../certs/…
 ```
-> ⚠️ **The fleet must be registered first.** The simulator assigns device codes `<prefix>-0001…<prefix>-NNNN`;
-> the server only authenticates devices already present in the `devices` table (no auto-enroll). The `SIM-DEV-*`
-> fleet is **NOT** in the server seed → running immediately produces `auth rejections (permanent)`.
-> Register the fleet with the Argon2id hash of `device-demo-secret` — verified recipe
-> (jshell + SQL, 2/2 successful consecutively) in `docs/guides/BUILD.md`, section "Simulator fleet".
+*(Pre-enroll `SIM-DEV-*` in `devices` first — see [`docs/en/BUILD.md`](docs/en/BUILD.md).)*
 
-### Run the 3D dashboard
-```bash
-cd aegis-dashboard && npm install && npm run dev   # http://localhost:5173
-# automatically connects to ws://localhost:9444; without a server it runs a MOCK FEED
-```
-
-### Multicast / UDP lab + benchmark
+#### Run Multicast Benchmark (Lesson 8)
 ```bash
 mvn -q -pl aegis-network-lab compile exec:java \
-  -Dexec.mainClass=aegis.networklab.LabMain -Dexec.args="bench --subscribers 8 --messages 200"
-# other commands: probe | serve | discover | publish | subscribe  (see aegis-network-lab/src/main/resources/lab-guide.md)
+  -Dexec.mainClass=aegis.networklab.LabMain \
+  -Dexec.args="bench --subscribers 16 --messages 100"
 ```
 
-## 6. Testing & evidence
+#### Flash Real ESP32-S3 Hardware (`firmware/zone-beacon`)
+```bash
+cd firmware/zone-beacon
+cp include/secrets.example.h include/secrets.h        # configure 2.4 GHz Wi-Fi + device ID
+python3 tools/gen_server_cert_h.py ../../certs/aegis-ca.crt
+pio run -t upload --upload-port /dev/cu.usbmodem5D330671011
+```
 
-- `mvn verify` runs the whole reactor; exact figures come from `target/surefire-reports/*.xml`.
-- Test plan: `docs/report/TEST-PLAN.md` (30 acceptance tests + 16 chaos scenarios C01–C16).
-- Independent per-module peer reviews: `docs/reviews/` (verdict + issues + recommendations).
-- **500-client Sharded Fanout (`docs/evidence/benchmark/tier2-500client-bench.json`, `runId=9e81b02c9c68`):** 500 TLS devices (4 shards, OWASP Argon2id 19 MiB, SQLite WAL, seed 42) authenticated in **10.85 s** → `POST /api/publish` **32.79 ms** → **500/500 ACK (100%)**, **0 retries**, DB latency **`p50 = 428.30 ms / p95 = 828.97 ms / p99 = 855.13 ms`** (max 859.94 ms), `verify-audit` **VALID (`1,003/1,003` rows)**.
-- **2-Process & Physical ESP32-S3 `kill -9` Active-Standby HA Failover (`smoke-2026-12-25.log`, `smoke-mtls-2026-12-25.log`, `docs/evidence/hardware/2026-12-25-tier2-zone-beacon.md`):** Standby promoted to `UP/PROMOTED` in **1.99 s** (`1,992.88 ms`, standard) and **2.39 s** (`2,390.52 ms`, under `--require-mtls`), **0 lost alerts**; on the physical ESP32-S3 board, killing Primary (`kill -9`) triggered Standby promotion in `2,910.4 ms`, ESP32 UDP `:9999` discovery in `3,052.4 ms`, distinct Standby leaf cert verification via `aegis-ca.crt` in `282 ms`, `ONLINE` in **`3,630.7 ms`** (`3.63 s`), and `SYNC_RESULT` in `3,834.2 ms` (0 lost alerts, unbroken **`14/14 VALID`** SHA-256 audit chain). All **12/12 physical hardware checks `H01–H12`** (incl. `EMERGENCY` `232.4 ms`, `Auto-Expiry` 15 s TTL → `ACK_CANCEL` `200.5 ms`, `H10` hard-reset LittleFS loading 15 alerts `3.26 s` before Wi-Fi offline) **PASS**.
-- **Scoped vs Full Multicast + TLS SYNC Pull — apples-to-apples comparison (16 subs × 100 msgs × 512 B on `239.10.10.10`):** Scoped 10% (`fanout-tier2-scoped10.json`, 2/16 in-scope) uses `500` frames / `163,901 B` (0 out-of-scope TLS fetches, 1,400 hints ignored) — saving **−84.8% frames / −85.5% bytes** vs unscoped `Full 100%` multicast+TLS pull (`3,300` frames / `1,134,238 B`, avoiding 2,800 SYNC storm frames), while costing **+150.0% frames / +59.5% bytes** vs same-scope `TCP_SCOPED_FANOUT` (`200` frames / `102,762 B`), transparently showing multicast's role as an advisory fast-wake channel over authoritative TLS push; Full 100% (`fanout-tier2-full100.json`) adds **+106.3% frames / +38.0% bytes** vs `TCP_FANOUT` (`1,600` frames / `822,144 B`).
-- Measurement evidence is stored in `docs/evidence/`: `verify/verify-2026-12-25.log` (**663/663 tests**: 586 Java across 83 XMLs + 52 Dashboard + 25 Python + `ESP32-S3 pio run` 0 errors), `verify/smoke-2026-12-25.log`, `verify/smoke-mtls-2026-12-25.log`, `hardware/2026-12-25-tier2-zone-beacon.md` (**12/12 H01–H12 + 3.63 s physical HA failover**), `benchmark/` (`tier2-500client-bench.json`, `fanout-tier2-scoped10.json`, `fanout-tier2-full100.json`, `fanout-report.json`), `core/cdc4c40107b1.json`, `chaos/`, `dashboard/`, `fresh-install/`, `video/aegis-ebs-demo.mp4`; independent Tier-2 peer-review is in `docs/reviews/tier2-hybrid-review.md` (`PASS`, 0 open issues). Each run records runId/commit SHA/measurement machine.
-- **Web-only demo (`scripts/demo-web.sh`):** evidence `docs/evidence/dashboard/web-only-demo-live.{png}` + `web-only-demo-meta.json` — Fleet Start 20 → publish F05 (12 deliveries, ACKs) → Retry F01-A (11 RECEIVED + 1 FAILED with attempt_count=4) → Cancel, all actions performed in the Operator tab.
-- **No invented figures** — every reported result comes from an actual run with runId/commit SHA/measurement machine.
+#### Offline Dataset (`seed_demo.sql` — Separate DB Only)
+```bash
+bash scripts/initdb.sh demo-offline.db
+sqlite3 demo-offline.db < aegis-persistence/src/main/resources/db/seed_demo.sql
+sqlite3 demo-offline.db 'PRAGMA foreign_key_check;'
+```
 
-## 7. Security (Tier-2)
+</details>
 
-Internal Root CA (`aegis-ca.p12`/`.crt`) + `HTTPS` SAN + strict `SERVER_HELLO` `nonce`/`serverId` (on both Java & ESP32-S3) + optional `--require-mtls` & `--ws-tls`; anti-split-brain monotonic `haEpoch` + PostgreSQL `pg_try_advisory_lock` leader fencing; server-side scoped RBAC + in-memory Operator Bearer + 8h absolute TTL; **OWASP Argon2id 19 MiB** (`19,456 KiB`) + optional `--unique-device-secrets`; 64 KiB frame cap; bounded writer queue of 256 + slow-client eviction; `requestId` idempotency; **SHA-256 Audit Hash-Chain (`004` + `./run verify-audit`)**; **W3C Enveloped CAP 1.2 XML-DSig**; scoped Ed25519 multicast hints; `AuthRateLimiter` on both `:9443` and HA `:9448`; **TLS RMI (`:9446`)** & **TLS `AlertArchive` (`:9449`, forced loopback + mTLS under `--require-mtls`)** with JEP 290 `ObjectInputFilter`. **Honest limitations:** self-managed Internal Root CA (no public CA / OCSP), lab default passwords, external `headHash` anchoring is a production upgrade. Details: `docs/en/SECURITY.md` and `docs/adr/0003-tier2-ha-hybrid-trust-audit.md`.
+---
 
-## 8. Documentation
+## 7. Defense-in-Depth Security (Tier-2)
 
-| File | Contents |
-|---|---|
-| [`docs/guides/MASTER-GUIDE-AND-DEMO.md`](docs/guides/MASTER-GUIDE-AND-DEMO.md) | **Master User Guide (A–Z) & 12-Minute Defense Demo Playbook** (unified single-door guide, Vietnamese) |
-| `GLOSSARY.md` | **Domain Glossary** (34 standardized terms including Tier-2 HA/Hybrid/PKI/Audit terms) |
-| `docs/report/PRESENTATION-BRIEF.md` | **Defense Presentation Brief** mapped to the 4 mandatory lecturer questions (Model · Features · Advantages · 70%/30% Assessment) |
-| `docs/guides/DEMO-DEFENSE-2MACHINES.md` | **2-Machine + ESP32-S3 Live Defense Demo Script** (MacBook + Windows Laptop + 4 live scenes) |
-| `docs/adr/` | Architectural Decision Records (`0001` unified TLS command plane, `0002` All-Clear compound pattern, `0003` Tier-2 2A+Hybrid HA/PKI/Audit) |
-| `docs/report/COURSE-MAP.md` | **Course map**: Lessons 1–9 + beyond-curriculum techniques → class → test → demo (Vietnamese) |
-| `docs/en/DEFENSE-QA.md` | Defense questions with source-grounded answers (Q1–Q29) |
-| `docs/design/PROTOCOL.md` | EBSP/2.0 wire contract (framing, envelope, message catalog, ACK/retry) |
-| `docs/design/ARCHITECTURE.md` | 4-plane diagrams + deployment + concurrency (mermaid) |
-| `docs/design/ERD.md` | ERD with 26 tables + 36 FK relationships |
-| `docs/design/SECURITY.md` | Threat model, controls, RBAC matrix, truststore guide, OWASP |
-| `docs/report/BAO-CAO.md` | Project report in the HUTECH MauBCMH template (4 chapters) |
-| `docs/report/SLIDES.md` | 12-minute defense slide outline + Q&A |
-| `docs/guides/BUILD.md` | Reproducible build, fresh install < 30 minutes |
-| `docs/guides/DEMO-RUNBOOK.md` | 12-minute demo script |
-| `docs/course/` | CMP180 course textbook (PDF + text version + figures), Lesson 1–4 slides, the CMP381 textbook, a lookup index and Lesson 1–4 notes, for cross-checking `COURSE-MAP.md` (Vietnamese) |
-| `docs/hardware/parts/` | Zone Beacon hardware: parts list with shop links, wiring diagram, step-by-step breadboard assembly guide (`huong-dan-lap-rap.html`) — Vietnamese |
-| `docs/hardware/ZONE-BEACON.md` | Real ESP32-S3 device: parts, pin map, behaviour per priority, flashing, hardware test results (Vietnamese) |
-| `docs/en/DEMO-3ROLES.md` | Three-role demo model (3D twin / JavaFX zone client / admin console) + 5-step flow + Tailscale |
-| `Agents.md` | Multi-agent orchestration + peer-review process used to build the project |
+- **2-Tier PKI (Internal Root CA) & Mutual Verification:** `certs/aegis-ca.crt`/`.p12` signs distinct leaf certificates for Primary, Standby (`EKU=serverAuth,clientAuth`), and clients (`EKU=clientAuth`). Enforces `HTTPS` SAN verification and strict `SERVER_HELLO` `nonce`/`serverId` checks on both Java and ESP32-S3; supports `--require-mtls` and `--ws-tls` (`wss://` with strict `Origin` checks).
+- **Credentials & Sessions:** **OWASP Argon2id `19 MiB`** (`19,456 KiB`), optional `--unique-device-secrets` (`chmod 0600`), in-memory Operator Bearer tokens with **8-hour absolute TTL** (`SESSION_TTL_EXPIRED`), and explicit Admin logout revocation.
+- **Audit Integrity & Open Standards:** Length-prefixed **SHA-256 Audit Hash-Chain** (`004_audit_hash_chain.sql`) verified via `./run verify-audit` and Admin UI; **OASIS CAP 1.2 XML** signed with **W3C Enveloped XML-DSig (`RSA-SHA256`)** passing `CAP-v1.2.xsd`.
+- **Transport & Deserialization Hardening:** `AuthRateLimiter` on both `:9443` and HA `:9448`; `64 KiB` wire frame cap; bounded 256-entry writer queue + slow-client eviction; **Ed25519** signed multicast hints; **JEP 290 `ObjectInputFilter`** protecting both **TLS RMI (`:9446`)** and **TLS `AlertArchive` (`:9449`)**.
 
-English parallel documentation: [`README.en.md`](README.en.md) and [`docs/en/README.md`](docs/en/README.md); language switching is described in [`docs/design/I18N.md`](docs/design/I18N.md).
+> [!NOTE]
+> **Honest Scope & Limitations:** Uses a self-managed lab Internal Root CA (no public CA/OCSP), includes default lab demo credentials, and external WORM/S3 `headHash` anchoring is left as a production deployment step. Full threat model: [`docs/en/SECURITY.md`](docs/en/SECURITY.md) & [`docs/adr/0003-tier2-ha-hybrid-trust-audit.md`](docs/adr/0003-tier2-ha-hybrid-trust-audit.md).
 
-## 9. Academic context
+---
 
-CMP180 project — Computer Network Programming, HUTECH. Advisor: Nguyen Van Can (ThS.). Academic year 2025–2026. References: CMP180 textbook (Lessons 1–9), OASIS CAP 1.2, RFC 8032 (Ed25519), RFC 8085, OWASP, SQLite WAL, Three.js. See the References section of `docs/report/BAO-CAO.md`.
+## 8. Testing & Measured Evidence
 
-## 10. License
+> All numbers below are measured from real runs archived with `runId`, commit SHA, and machine specs under [`docs/evidence/`](docs/evidence/).
 
-Source code and the documents we wrote: [MIT](LICENSE). **Exceptions:** `docs/course/` (textbooks, slides, CMP381) belongs to the university and its authors and is not under the MIT licence; product photos in `docs/hardware/parts/hinh-anh/` belong to the sellers.
+| Verification Suite | Measured Result | Artifact |
+|---|---|---|
+| **Full Automated Suite (`main@2fc92f0`)** | **`695 / 695` PASS** (`609` Java + `61` Dashboard + `25` Python; `663` baseline + `32` regression tests in PR #23–#24) | [`verify-2026-12-25.log`](docs/evidence/verify/verify-2026-12-25.log) · GitHub CI |
+| **500-Client Sharded TLS Benchmark** | `500/500` ACK (`100%`), `0` retries, publish `32.79 ms`, DB `p50=428.30 / p95=828.97 / p99=855.13 ms`, `1,003/1,003 VALID` audit chain | [`tier2-500client-bench.json`](docs/evidence/benchmark/tier2-500client-bench.json) |
+| **Active-Standby HA Failover (`kill -9`)** | 2-process: **`1.99 s`** (std) · **`2.39 s`** (mTLS) · Real ESP32-S3: **`3.63 s`** (`282 ms` Standby TLS, `14/14 VALID`) · Cross-machine Mac→Win: `9.998 s` (`402/402 VALID`), `0` lost alerts | [`smoke-2026-12-25.log`](docs/evidence/verify/smoke-2026-12-25.log) · [`2026-12-25-tier2-zone-beacon.md`](docs/evidence/hardware/2026-12-25-tier2-zone-beacon.md) |
+| **Real ESP32-S3 Hardware (`H01–H12`)** | **`12/12` PASS**: `EMERGENCY` `232.4 ms`, `Auto-Expiry` 15s TTL → `ACK_CANCEL` `200.5 ms`, `H10` offline hard-reset loaded 15 LittleFS alerts in `3.26 s` before Wi-Fi | [`2026-12-25-tier2-zone-beacon.md`](docs/evidence/hardware/2026-12-25-tier2-zone-beacon.md) |
+| **`CRITICAL` Preemption & `SYNC`** | E1: `CRITICAL` **`176.5 ms`** ahead of 10,000 `INFO` (`10.9 s`); E5: Reconnect `SYNC` **`0.27 s`**; Grant revocation TLS close **`3.5 ms`** | [`cdc4c40107b1.json`](docs/evidence/core/cdc4c40107b1.json) |
+| **Multicast + TLS SYNC Trade-off** | 16 subs × 100 msgs × 512 B on `239.10.10.10`: **Scoped 10%** (`500` frames / `163,901 B`) saves **`−84.8%` frames / `−85.5%` bytes** vs unscoped Full 100% pull (`3,300` frames / `1,134,238 B`), while adding `+59.5%` bytes vs same-scope `TCP_SCOPED_FANOUT` (`200` frames / `102,762 B`) — transparently confirming multicast as an advisory wake-up aid | [`fanout-tier2-scoped10.json`](docs/evidence/benchmark/fanout-tier2-scoped10.json) · [`fanout-tier2-full100.json`](docs/evidence/benchmark/fanout-tier2-full100.json) |
+| **Peer Review & Evaluation Council** | Independent Tier-2 peer review **`PASS`** (`0` open findings) · Blind council unanimous **`10.00 / 10.00`** (`7.00` Networking + `3.00` Polish) | [`tier2-hybrid-review.md`](docs/reviews/tier2-hybrid-review.md) · [`final-council-verdict.md`](docs/reviews/final-council-verdict.md) |
+
+---
+
+## 9. Directory Structure
+
+```text
+aegis-ebs/
+├── pom.xml                        # Maven multi-module reactor (7 Java modules)
+├── run  /  run.cmd                # Unified launcher (macOS / Linux / Windows)
+├── docker-compose.yml             # Optional PostgreSQL 18 for Enterprise Hybrid mode
+├── aegis-protocol/                # EBSP/2.0 protocol: framing, DTOs, validation
+├── aegis-core/                    # Domain core: ACK, Retry, Dedup, RBAC, PriorityScheduler
+├── aegis-persistence/             # Hybrid SQLite WAL + PostgreSQL 18.3 (26 tables, Audit Hash-Chain)
+├── aegis-server/                  # TLS Gateway, Sharded Fanout, Active-Standby HA, WebBridge, CAP, RMI
+├── aegis-client/                  # JavaFX Desktop OperatorApp & ClientApp + OperatorCli
+├── aegis-simulator/               # Fleet simulator 1–1,000 agents + Chaos fault injection
+├── aegis-network-lab/             # UDP Discovery, Scoped Ed25519 Multicast, TLS AlertArchive, Benchmark
+├── aegis-dashboard/               # Vite + Three.js 3D Digital Twin (Eco GPU, 7 Tabs, VI/EN)
+├── firmware/                      # zone-beacon (real ESP32-S3) + hw-test (bring-up suite)
+├── scripts/                       # dev.sh, test.sh, gen-server-cert.sh, demo-web.sh, ebsp.py
+├── docs/                          # Design, reports, slides, hardware guides, evidence (VI & EN)
+└── .github/workflows/ci.yml       # GitHub Actions CI (Java 24 + PostgreSQL + Dashboard + Python)
+```
+
+---
+
+## 10. Documentation Map
+
+| Category | Key Documents | Summary |
+|---|---|---|
+| **Getting Started & Demos** | [`docs/en/BUILD.md`](docs/en/BUILD.md) · [`docs/en/USER-GUIDE.md`](docs/en/USER-GUIDE.md) · [`docs/en/DEMO-3ROLES.md`](docs/en/DEMO-3ROLES.md) · [`MASTER-GUIDE-AND-DEMO.md`](docs/guides/MASTER-GUIDE-AND-DEMO.md) | Reproducible build (< 30 min), operations guide, 3-role & 2-machine defense demos |
+| **Reports & Defense** | [`docs/en/BAO-CAO-SUMMARY.md`](docs/en/BAO-CAO-SUMMARY.md) · [`docs/en/SLIDES.md`](docs/en/SLIDES.md) · [`docs/en/DEFENSE-QA.md`](docs/en/DEFENSE-QA.md) · [`PRESENTATION-BRIEF.md`](docs/report/PRESENTATION-BRIEF.md) | Report summary, 12-min defense deck, 29 source-grounded defense Q&As |
+| **Architecture & Security** | [`docs/en/ARCHITECTURE.md`](docs/en/ARCHITECTURE.md) · [`docs/en/PROTOCOL.md`](docs/en/PROTOCOL.md) · [`docs/en/ERD.md`](docs/en/ERD.md) · [`docs/en/SECURITY.md`](docs/en/SECURITY.md) · [`GLOSSARY.md`](GLOSSARY.md) · [`docs/adr/`](docs/adr/) | 4-plane architecture, EBSP/2.0 wire spec, 26-table ERD, threat model, ADRs |
+| **ESP32-S3 Hardware** | [`docs/en/ZONE-BEACON.md`](docs/en/ZONE-BEACON.md) · [`docs/hardware/parts/`](docs/hardware/parts/INDEX.md) · [`2026-12-25-tier2-zone-beacon.md`](docs/evidence/hardware/2026-12-25-tier2-zone-beacon.md) | BOM, pinout, interactive breadboard guide, `12/12` + `3.63 s` HA hardware evidence |
+| **Testing & Process** | [`docs/en/TEST-PLAN.md`](docs/en/TEST-PLAN.md) · [`docs/evidence/`](docs/evidence/) · [`docs/reviews/`](docs/reviews/) · [`AGENTS.md`](AGENTS.md) | 30 acceptance tests, 16 chaos scenarios (`C01–C16`), benchmarks, peer reviews |
+
+---
+
+## 11. Academic Info & License
+
+- **Course:** CMP180 — Computer Network Programming · Ho Chi Minh City University of Technology (**HUTECH**) · Academic Year **2025–2026**
+- **Advisor:** M.Sc. Nguyễn Văn Cẩn
+- **Team:** Nguyễn Ngọc Tình · Bùi Thanh Long Ẩn · Nguyễn Hoàng Tùng · Võ Thành Đông
+- **License:** Author-written source code and documentation are released under the **[MIT License](LICENSE)**. *Exceptions:* [`docs/course/`](docs/course/README.md) belongs to the university/textbook authors, and vendor part photos in `docs/hardware/parts/hinh-anh/` belong to their respective sellers.
