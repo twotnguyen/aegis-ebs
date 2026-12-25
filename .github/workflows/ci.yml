@@ -25,14 +25,20 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      # Temurin JDK 24 matches maven.compiler.release=24 in the root pom.
+      # Zulu JDK 24 matches maven.compiler.release=24 in the root pom (resilient to Adoptium API outages).
       # cache: maven restores ~/.m2/repository keyed on the pom files.
-      - name: Set up JDK 24 (Temurin)
-        uses: actions/setup-java@v4
+      - name: Set up JDK 24 (Zulu)
+        uses: actions/setup-java@v5
         with:
-          distribution: temurin
+          distribution: zulu
           java-version: '24'
           cache: maven
+
+      - name: Expose preinstalled PostgreSQL binaries if available
+        run: |
+          for d in /usr/lib/postgresql/*/bin; do
+            if [ -d "$d" ]; then echo "$d" >> "$GITHUB_PATH"; fi
+          done
 
       # Node 26 for aegis-dashboard (Vite 8). cache: npm restores ~/.npm
       # keyed on aegis-dashboard/package-lock.json (npm ci requires the lockfile).
@@ -88,10 +94,10 @@ jobs:
         uses: actions/checkout@v4
 
       # keytool (from the JDK) generates the demo TLS certificate the firmware pins.
-      - name: Set up JDK 24 (Temurin)
-        uses: actions/setup-java@v4
+      - name: Set up JDK 24 (Zulu)
+        uses: actions/setup-java@v5
         with:
-          distribution: temurin
+          distribution: zulu
           java-version: '24'
 
       - name: Set up Python
