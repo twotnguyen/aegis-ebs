@@ -353,9 +353,19 @@ public final class OperatorSession implements AutoCloseable {
     return request("ADMIN_QUERY", MAPPER.createObjectNode().put("kind", "GRANTS")).payload();
   }
 
+  /** Conservative default device query limit staying safely inside the 64 KiB EBSP frame budget. */
+  public static final int DEFAULT_ADMIN_DEVICES_LIMIT = 150;
+
   public JsonNode adminDevices(boolean onlyEnabled) throws IOException, FrameException {
+    return adminDevices(onlyEnabled, DEFAULT_ADMIN_DEVICES_LIMIT);
+  }
+
+  public JsonNode adminDevices(boolean onlyEnabled, int limit) throws IOException, FrameException {
+    int effectiveLimit = limit > 0 ? limit : DEFAULT_ADMIN_DEVICES_LIMIT;
     return request("ADMIN_QUERY", MAPPER.createObjectNode()
-        .put("kind", "DEVICES").put("onlyEnabled", onlyEnabled).put("limit", 300)).payload();
+        .put("kind", "DEVICES")
+        .put("onlyEnabled", onlyEnabled)
+        .put("limit", effectiveLimit)).payload();
   }
 
   public JsonNode adminAudit(int limit, String action, String outcome) throws IOException, FrameException {

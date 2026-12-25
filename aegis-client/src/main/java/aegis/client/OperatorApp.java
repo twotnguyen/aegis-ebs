@@ -10,12 +10,16 @@ import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
+import javafx.scene.Node;
 import javafx.scene.Scene;
 import javafx.scene.control.Alert;
 import javafx.scene.control.Button;
+import javafx.scene.control.ButtonType;
 import javafx.scene.control.CheckBox;
 import javafx.scene.control.ComboBox;
+import javafx.scene.control.DialogPane;
 import javafx.scene.control.Label;
+import javafx.scene.control.Labeled;
 import javafx.scene.control.ListCell;
 import javafx.scene.control.PasswordField;
 import javafx.scene.control.ScrollPane;
@@ -32,6 +36,8 @@ import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.Region;
 import javafx.scene.layout.VBox;
+import javafx.scene.text.TextAlignment;
+import javafx.stage.Modality;
 import javafx.stage.Stage;
 import javafx.util.Duration;
 
@@ -45,6 +51,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 
 /**
@@ -172,6 +179,10 @@ public class OperatorApp extends Application {
   private TextField enrollCodeField;
   private CheckBox onlyEnabledBox;
   private Label adminFeedback;
+  private Label devicesStatusLabel;
+  private final AtomicLong adminRefreshGen = new AtomicLong();
+  private final AtomicLong adminDevicesGen = new AtomicLong();
+  private final AtomicLong adminAuditGen = new AtomicLong();
 
   @Override
   public void start(Stage stage) {
@@ -279,8 +290,8 @@ public class OperatorApp extends Application {
     HBox.setHgrow(spacer, Priority.ALWAYS);
 
     HBox bar = new HBox(8,
-        muted("Host:"), hostField, muted("Port:"), portField,
-        muted("Tài khoản:"), userField, muted("Mật khẩu:"), passField,
+        fixedLabel("Host:"), hostField, fixedLabel("Port:"), portField,
+        fixedLabel("Tài khoản:"), userField, fixedLabel("Mật khẩu:"), passField,
         connectBtn, disconnectBtn, spacer, connBadge);
     bar.setAlignment(Pos.CENTER_LEFT);
     bar.setPadding(new Insets(8, 12, 8, 12));
@@ -332,7 +343,7 @@ public class OperatorApp extends Application {
     instructionArea = new TextArea("Di chuyển ngay theo cầu thang bộ gần nhất, không dùng thang máy. (MÔ PHỎNG)");
     instructionArea.setWrapText(true);
     instructionArea.setPrefRowCount(4);
-    simBox = new CheckBox("Chế độ diễn tập (SIMULATION / CAP Exercise)");
+    simBox = noMnemonicCheckBox("Chế độ diễn tập (SIMULATION / CAP Exercise)");
     simBox.setSelected(true);
     simBox.setStyle("-fx-text-fill:" + TEXT_MAIN + ";");
 
@@ -397,8 +408,12 @@ public class OperatorApp extends Application {
     });
     HBox statsBar = new HBox(8, statTargeted, statReceived, statAcked, statFailed, rcRefresh);
     statsBar.setAlignment(Pos.CENTER_LEFT);
+    statsBar.setMinHeight(Region.USE_PREF_SIZE);
+    statsBar.setPadding(new Insets(4, 0, 4, 0));
+    VBox.setVgrow(statsBar, Priority.NEVER);
 
     rollCallListLabel = muted(rollCallHeading("ACTIVE"));
+    rollCallListLabel.setMinHeight(Region.USE_PREF_SIZE);
     unconfirmedTable = new TableView<>(unconfirmed);
     unconfirmedTable.setPlaceholder(new Label("Tất cả thiết bị đã xác nhận hoặc chưa chọn cảnh báo."));
     unconfirmedTable.getColumns().setAll(List.of(
@@ -476,11 +491,15 @@ public class OperatorApp extends Application {
     ovAlerts = statBox("Alerts hoạt động", "–", "#b91c1c");
     ovAudit = statBox("Audit", "–", "#334155");
     Button refreshAll = accentBtn("Làm mới toàn bộ Admin", "#0284c7");
-    refreshAll.setOnAction(e -> refreshAdminAll());
+    refreshAll.setOnAction(e -> refreshAdminAll(true));
     adminFeedback = new Label("Chỉ SYSTEM_ADMIN truy cập được (xác thực qua EBSP/2.0 TLS).");
     adminFeedback.setStyle("-fx-text-fill:#93c5fd;");
+    adminFeedback.setWrapText(true);
     HBox ovBar = new HBox(8, ovUsers, ovGrants, ovDevices, ovOnline, ovAlerts, ovAudit, refreshAll);
     ovBar.setAlignment(Pos.CENTER_LEFT);
+    ovBar.setMinHeight(Region.USE_PREF_SIZE);
+    ovBar.setPadding(new Insets(4, 0, 4, 0));
+    VBox.setVgrow(ovBar, Priority.NEVER);
 
     // Users & Grants
     usersTable = new TableView<>(usersData);
@@ -524,10 +543,12 @@ public class OperatorApp extends Application {
     enrollBtn.setOnAction(e -> doEnrollDevice());
     Button toggleDevBtn = accentBtn("Bật / Khóa thiết bị đang chọn", "#d97706");
     toggleDevBtn.setOnAction(e -> doToggleDevice());
-    onlyEnabledBox = new CheckBox("Chỉ hiện thiết bị đang bật");
+    onlyEnabledBox = noMnemonicCheckBox("Chỉ hiện thiết bị đang bật");
     onlyEnabledBox.setSelected(true);
     onlyEnabledBox.setStyle("-fx-text-fill:" + TEXT_MAIN + ";");
     onlyEnabledBox.setOnAction(e -> refreshAdminDevices());
+    devicesStatusLabel = muted("");
+    devicesStatusLabel.setWrapText(true);
 
     devicesTable = new TableView<>(devicesData);
     devicesTable.setPrefHeight(190);
@@ -568,6 +589,7 @@ public class OperatorApp extends Application {
         card("Quản lý & Cấp phát thiết bị (Per-device Argon2id Secret)",
             new HBox(8, muted("Mã mới:"), enrollCodeField, muted("Tầng:"), enrollFloorBox, muted("Zone:"), enrollZoneBox,
                 enrollBtn, toggleDevBtn, onlyEnabledBox),
+            devicesStatusLabel,
             devicesTable),
         card("Nhật ký kiểm toán bất biến (Append-Only Audit)",
             new HBox(8, muted("Action:"), auditActionBox, muted("Outcome:"), auditOutcomeBox, auditRefreshBtn),
@@ -617,7 +639,7 @@ public class OperatorApp extends Application {
               + (s.discoveryNote().isEmpty() ? "" : " · " + s.discoveryNote()), "#4ade80");
           poller.play();
           pollLive();
-          if (s.isAdmin()) refreshAdminAll();
+          if (s.isAdmin()) refreshAdminAll(true);
         });
       } catch (Exception ex) {
         Platform.runLater(() -> {
@@ -999,14 +1021,35 @@ public class OperatorApp extends Application {
     return list;
   }
 
+  static String formatDevicesStatusHint(JsonNode res) {
+    if (res == null || !res.isObject()) return "";
+    int shown = res.has("returnedCount")
+        ? res.path("returnedCount").asInt(res.path("devices").size())
+        : res.path("devices").size();
+    int total = res.path("totalCount").asInt(shown);
+    boolean truncated = res.path("truncated").asBoolean(false) || total > shown;
+    if (truncated) {
+      String totalText = total > shown ? Integer.toString(total) : (shown + "+");
+      return "Hiển thị " + shown + " / " + totalText + " thiết bị (giới hạn khung EBSP 64 KiB)";
+    }
+    return shown > 0 ? ("Hiển thị " + shown + " thiết bị") : "";
+  }
+
   // ---- Admin actions ---------------------------------------------------------
 
   private void refreshAdminAll() {
+    refreshAdminAll(false);
+  }
+
+  private void refreshAdminAll(boolean showLoadStatus) {
     OperatorSession s = session;
     if (s == null || !s.isAdmin()) return;
     boolean onlyEnabled = onlyEnabledBox.isSelected();
     String auditAction = auditActionBox.getValue();
     String auditOutcome = auditOutcomeBox.getValue();
+    long gen = adminRefreshGen.incrementAndGet();
+    long devGen = adminDevicesGen.incrementAndGet();
+    long audGen = adminAuditGen.incrementAndGet();
     bg.execute(() -> {
       try {
         JsonNode ov = s.adminOverview();
@@ -1015,6 +1058,7 @@ public class OperatorApp extends Application {
         JsonNode dv = s.adminDevices(onlyEnabled);
         JsonNode au = s.adminAudit(80, auditAction, auditOutcome);
         Platform.runLater(() -> {
+          if (session != s || adminRefreshGen.get() != gen) return;
           ovUsers.setText("Users\n" + ov.path("users").asInt());
           ovGrants.setText("Grants\n" + ov.path("grants").asInt());
           ovDevices.setText("Devices bật/tổng\n" + ov.path("devicesEnabled").asInt() + "/" + ov.path("devicesTotal").asInt());
@@ -1023,11 +1067,25 @@ public class OperatorApp extends Application {
           ovAudit.setText("Audit\n" + ov.path("audit").asInt());
           applyUsers(us);
           applyGrants(gr);
-          applyDevices(dv);
-          applyAudit(au);
+          if (adminDevicesGen.get() == devGen) applyDevices(dv);
+          if (adminAuditGen.get() == audGen) applyAudit(au);
+          if (showLoadStatus) {
+            String devHint = formatDevicesStatusHint(dv);
+            boolean truncated = dv != null && (dv.path("truncated").asBoolean(false)
+                || dv.path("totalCount").asInt(0) > dv.path("devices").size());
+            if (truncated && !devHint.isEmpty()) {
+              setFeedback(adminFeedback, "Đã tải Admin · " + devHint, "#fbbf24");
+            } else {
+              setFeedback(adminFeedback, "Đã tải bảng quản trị hệ thống (SYSTEM_ADMIN · TLS).", "#4ade80");
+            }
+          }
         });
       } catch (Exception ex) {
-        Platform.runLater(() -> setFeedback(adminFeedback, "Lỗi tải Admin: " + ex.getMessage(), "#f87171"));
+        Platform.runLater(() -> {
+          if (session == s) {
+            setFeedback(adminFeedback, "Lỗi tải Admin: " + ex.getMessage(), "#f87171");
+          }
+        });
       }
     });
   }
@@ -1036,11 +1094,21 @@ public class OperatorApp extends Application {
     OperatorSession s = session;
     if (s == null || !s.isAdmin()) return;
     boolean onlyEnabled = onlyEnabledBox.isSelected();
+    long devGen = adminDevicesGen.incrementAndGet();
     bg.execute(() -> {
       try {
         JsonNode dv = s.adminDevices(onlyEnabled);
-        Platform.runLater(() -> applyDevices(dv));
-      } catch (Exception ignored) {}
+        Platform.runLater(() -> {
+          if (session != s || adminDevicesGen.get() != devGen) return;
+          applyDevices(dv);
+        });
+      } catch (Exception ex) {
+        Platform.runLater(() -> {
+          if (session == s) {
+            setFeedback(adminFeedback, "Lỗi tải danh sách thiết bị: " + ex.getMessage(), "#f87171");
+          }
+        });
+      }
     });
   }
 
@@ -1049,11 +1117,21 @@ public class OperatorApp extends Application {
     if (s == null || !s.isAdmin()) return;
     String auditAction = auditActionBox.getValue();
     String auditOutcome = auditOutcomeBox.getValue();
+    long audGen = adminAuditGen.incrementAndGet();
     bg.execute(() -> {
       try {
         JsonNode au = s.adminAudit(80, auditAction, auditOutcome);
-        Platform.runLater(() -> applyAudit(au));
-      } catch (Exception ignored) {}
+        Platform.runLater(() -> {
+          if (session != s || adminAuditGen.get() != audGen) return;
+          applyAudit(au);
+        });
+      } catch (Exception ex) {
+        Platform.runLater(() -> {
+          if (session == s) {
+            setFeedback(adminFeedback, "Lỗi tải nhật ký kiểm toán: " + ex.getMessage(), "#f87171");
+          }
+        });
+      }
     });
   }
 
@@ -1086,6 +1164,15 @@ public class OperatorApp extends Application {
           d.path("online").asBoolean(), d.path("enrolledAt").asText()));
     }
     devicesData.setAll(rows);
+    if (devicesStatusLabel != null) {
+      String hint = formatDevicesStatusHint(res);
+      boolean truncated = res != null && (res.path("truncated").asBoolean(false)
+          || res.path("totalCount").asInt(0) > rows.size());
+      devicesStatusLabel.setText(hint);
+      devicesStatusLabel.setStyle(truncated
+          ? "-fx-text-fill:#fbbf24;-fx-font-size:12;-fx-font-weight:bold;"
+          : "-fx-text-fill:" + TEXT_MUTED + ";-fx-font-size:12;");
+    }
   }
 
   private void applyAudit(JsonNode res) {
@@ -1177,6 +1264,7 @@ public class OperatorApp extends Application {
             String secret = r.path("oneTimeSecret").asText();
             setFeedback(adminFeedback, "Đã đăng ký " + code + " với mật khẩu riêng (Argon2id).", "#4ade80");
             Alert dlg = new Alert(Alert.AlertType.INFORMATION);
+            dlg.initModality(Modality.NONE);
             dlg.setTitle("Cấp phát thiết bị thành công");
             dlg.setHeaderText("Mật khẩu riêng cho " + code + " (chỉ hiển thị 1 lần duy nhất!)");
             TextArea ta = new TextArea("Device Code : " + code + "\nOne-Time Secret: " + secret
@@ -1184,7 +1272,8 @@ public class OperatorApp extends Application {
             ta.setEditable(false);
             ta.setPrefRowCount(5);
             dlg.getDialogPane().setContent(ta);
-            dlg.showAndWait();
+            disableMnemonicParsing(dlg.getDialogPane(), ButtonType.OK);
+            dlg.show();
             refreshAdminAll();
           } else {
             setFeedback(adminFeedback, "Từ chối: " + r.path("message").asText(), "#f87171");
@@ -1222,6 +1311,8 @@ public class OperatorApp extends Application {
 
   private static VBox card(String title, javafx.scene.Node... children) {
     Label h = new Label(title);
+    h.setMnemonicParsing(false);
+    h.setMinHeight(Region.USE_PREF_SIZE);
     h.setStyle("-fx-text-fill:" + TEXT_MAIN + ";-fx-font-size:14;-fx-font-weight:bold;");
     VBox v = new VBox(8);
     v.getChildren().add(h);
@@ -1237,11 +1328,39 @@ public class OperatorApp extends Application {
     return l;
   }
 
-  private static Label statBox(String label, String value, String color) {
+  private static Label fixedLabel(String text) {
+    Label l = muted(text);
+    l.setMinWidth(Region.USE_PREF_SIZE);
+    return l;
+  }
+
+  /** Headless-testable Roll-Call / Overview stat-card layout avoiding 125% DPI vertical clipping. */
+  record StatCardLayout(double minWidth, double minHeight, double vPadding, double hPadding,
+                        double lineSpacing, boolean mnemonicParsing) {
+    String cssStyle(String color) {
+      return "-fx-background-color:" + color
+          + ";-fx-text-fill:white;-fx-font-weight:bold;-fx-font-size:12;"
+          + "-fx-line-spacing:" + (int) lineSpacing + ";"
+          + "-fx-padding:" + (int) vPadding + " " + (int) hPadding + ";"
+          + "-fx-background-radius:6;-fx-alignment:center;";
+    }
+  }
+
+  static StatCardLayout statCardLayout() {
+    return new StatCardLayout(104.0, Region.USE_PREF_SIZE, 10.0, 14.0, 3.0, false);
+  }
+
+  static Label statBox(String label, String value, String color) {
+    StatCardLayout layout = statCardLayout();
     Label l = new Label(label + "\n" + value);
-    l.setStyle("-fx-background-color:" + color + ";-fx-text-fill:white;-fx-font-weight:bold;"
-        + "-fx-padding:6 12;-fx-background-radius:6;-fx-alignment:center;");
-    l.setMinWidth(95);
+    l.setMnemonicParsing(layout.mnemonicParsing());
+    l.setTextAlignment(TextAlignment.CENTER);
+    l.setAlignment(Pos.CENTER);
+    l.setPadding(new Insets(layout.vPadding(), layout.hPadding(), layout.vPadding(), layout.hPadding()));
+    l.setStyle(layout.cssStyle(color));
+    l.setMinWidth(layout.minWidth());
+    l.setMinHeight(layout.minHeight());
+    l.setPrefHeight(Region.USE_COMPUTED_SIZE);
     return l;
   }
 
@@ -1251,10 +1370,33 @@ public class OperatorApp extends Application {
     return f;
   }
 
-  private static Button accentBtn(String text, String color) {
-    Button b = new Button(text);
+  static ClientApp.ControlSpec literalControlSpec(String text) {
+    return new ClientApp.ControlSpec(text, false);
+  }
+
+  static Button accentBtn(String text, String color) {
+    ClientApp.ControlSpec spec = literalControlSpec(text);
+    Button b = new Button(spec.text());
+    b.setMnemonicParsing(spec.mnemonicParsing());
     b.setStyle("-fx-background-color:" + color + ";-fx-text-fill:white;-fx-font-weight:bold;-fx-background-radius:6;-fx-padding:6 12;-fx-cursor:hand;");
     return b;
+  }
+
+  static CheckBox noMnemonicCheckBox(String text) {
+    ClientApp.ControlSpec spec = literalControlSpec(text);
+    CheckBox cb = new CheckBox(spec.text());
+    cb.setMnemonicParsing(spec.mnemonicParsing());
+    return cb;
+  }
+
+  static void disableMnemonicParsing(DialogPane pane, ButtonType... types) {
+    if (pane == null) return;
+    for (ButtonType bt : types) {
+      Node node = pane.lookupButton(bt);
+      if (node instanceof Labeled labeled) {
+        labeled.setMnemonicParsing(false);
+      }
+    }
   }
 
   private static void setFeedback(Label label, String text, String color) {

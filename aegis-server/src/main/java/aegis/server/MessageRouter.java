@@ -34,6 +34,16 @@ import java.util.Optional;
  */
 public final class MessageRouter {
   private static final Logger LOG = LoggerFactory.getLogger(MessageRouter.class);
+  /**
+   * Conservative UTF-8 byte ceiling for array-bearing command replies, well below
+   * {@link Protocol#MAX_FRAME_BYTES} (65,536 B) so the full encoded EBSP/2.0 frame
+   * (including 4-byte length prefix, envelope headers, correlationId, and metadata)
+   * never triggers {@code FrameException} and drops the client TLS socket.
+   */
+  static final int MAX_REPLY_ARRAY_BYTES = 50_000;
+  static final int MAX_REPLY_PAYLOAD_BYTES = 56_000;
+  private static final int ENVELOPE_BASE_OVERHEAD_BYTES = 256;
+  private static final int REPLY_METADATA_RESERVE_BYTES = 160;
 
   private final ServerConfig config;
   private final AuthService auth;
@@ -600,24 +610,21 @@ public final class MessageRouter {
       return;
     }
     if (!rbacForAlert(session, env, alert.get(), "ALERT_STATUS")) return;
-    replyOutcome(session, env, true, null, null, alertStatus(alert.get()));
+    replyOutcome(session, env, true, null, null, alertStatus(alert.get(), env));
   }
 
-  /** Listed devices are capped so the reply stays inside one frame. */
-  private static final int MAX_STATUS_DEVICES = 200;
-
-  private ObjectNode alertStatus(Alert alert) throws SQLException {
+  private ObjectNode alertStatus(Alert alert, Envelope req) throws SQLException {
     int received = 0;
     int userAcked = 0;
     int failed = 0;
-    ArrayNode unconfirmed = Json.MAPPER.createArrayNode();
+    ArrayNode allUnconfirmed = Json.MAPPER.createArrayNode();
     java.util.List<ServerStore.DeviceStatus> rows = store.deviceStatuses(alert.id(), alert.currentRevision());
     for (ServerStore.DeviceStatus row : rows) {
       if (row.received()) received++;
       if (row.userAcked()) userAcked++;
       if ("FAILED".equals(row.state())) failed++;
-      if (row.userAcked() || unconfirmed.size() >= MAX_STATUS_DEVICES) continue;
-      unconfirmed.addObject().put("deviceCode", row.deviceCode()).put("floorNumber", row.floorNumber())
+      if (row.userAcked()) continue;
+      allUnconfirmed.addObject().put("deviceCode", row.deviceCode()).put("floorNumber", row.floorNumber())
           .put("zoneCode", row.zoneCode()).put("zoneLabel", row.zoneLabel())
           .put("state", row.state()).put("received", row.received())
           .put("attempts", row.attempts());
@@ -625,12 +632,13 @@ public final class MessageRouter {
     ObjectNode out = Json.obj();
     out.put("alertId", alert.id()).put("revision", alert.currentRevision()).put("state", alert.state().name())
         .put("targeted", rows.size()).put("received", received).put("userAcked", userAcked)
-        .put("failed", failed).put("truncated", rows.size() - userAcked > unconfirmed.size());
+        .put("failed", failed);
     store.alertScope(alert.id()).ifPresent(sc -> {
       if (sc.floorNumber() != null) out.put("floorNumber", sc.floorNumber());
       if (sc.zoneCode() != null) out.put("zoneCode", sc.zoneCode());
     });
-    out.set("unconfirmed", unconfirmed);
+    fitArrayToFrameBudget(out, "unconfirmed", allUnconfirmed,
+        remainingArrayBudget(req, out, MAX_REPLY_ARRAY_BYTES));
     return out;
   }
 
@@ -674,6 +682,16 @@ public final class MessageRouter {
     ObjectNode snapshot = status.snapshot();
     if (role == Role.FLOOR_MANAGER) {
       scopeSnapshotToGrants(snapshot, session, buildingId, grants);
+    }
+    if (utf8Bytes(snapshot) > MAX_REPLY_PAYLOAD_BYTES
+        && snapshot.get("activeAlerts") instanceof ArrayNode alerts) {
+      snapshot.remove("activeAlerts");
+      int budget = remainingArrayBudget(env, snapshot, MAX_REPLY_ARRAY_BYTES);
+      ArrayNode fittedAlerts = fitArrayBytes(alerts, budget);
+      snapshot.set("activeAlerts", fittedAlerts);
+      if (fittedAlerts.size() < alerts.size()) {
+        snapshot.put("truncated", true);
+      }
     }
     reply(session, "STATUS_SNAPSHOT", env.messageId(), snapshot);
   }
@@ -727,9 +745,30 @@ public final class MessageRouter {
     requireOperator(session);
     ObjectNode extra = Json.obj();
     extra.put("buildingId", config.buildingId());
-    extra.set("templates", store.listTemplates());
-    extra.set("floors", store.listFloors(config.buildingId()));
-    extra.set("zones", store.listZones(config.buildingId()));
+    ArrayNode templates = store.listTemplates();
+    ArrayNode floors = store.listFloors(config.buildingId());
+    ArrayNode zones = store.listZones(config.buildingId());
+
+    int rem = remainingArrayBudget(env, extra, MAX_REPLY_ARRAY_BYTES);
+    int flrAndZoneBytes = utf8Bytes(floors) + utf8Bytes(zones) + 32;
+    int tplBudget = Math.max(2, rem - Math.min(rem / 2, flrAndZoneBytes));
+    ArrayNode fittedTemplates = fitArrayBytes(templates, tplBudget);
+    extra.set("templates", fittedTemplates);
+
+    rem = remainingArrayBudget(env, extra, MAX_REPLY_ARRAY_BYTES);
+    int zoneBytes = utf8Bytes(zones) + 16;
+    int flrBudget = Math.max(2, rem - Math.min(rem / 2, zoneBytes));
+    ArrayNode fittedFloors = fitArrayBytes(floors, flrBudget);
+    extra.set("floors", fittedFloors);
+
+    rem = remainingArrayBudget(env, extra, MAX_REPLY_ARRAY_BYTES);
+    ArrayNode fittedZones = fitArrayBytes(zones, rem);
+    extra.set("zones", fittedZones);
+
+    boolean truncated = fittedTemplates.size() < templates.size()
+        || fittedFloors.size() < floors.size()
+        || fittedZones.size() < zones.size();
+    extra.put("truncated", truncated);
     replyOutcome(session, env, true, null, null, extra);
   }
 
@@ -749,8 +788,10 @@ public final class MessageRouter {
         ObjectNode ov = store.overviewCounts(config.buildingId(), sessions.onlineDeviceCount());
         ov.fields().forEachRemaining(e -> extra.set(e.getKey(), e.getValue()));
       }
-      case "USERS" -> extra.set("users", store.listUsers());
-      case "GRANTS" -> extra.set("grants", store.listGrants());
+      case "USERS" -> fitArrayToFrameBudget(extra, "users", store.listUsers(),
+          remainingArrayBudget(env, extra, MAX_REPLY_ARRAY_BYTES));
+      case "GRANTS" -> fitArrayToFrameBudget(extra, "grants", store.listGrants(),
+          remainingArrayBudget(env, extra, MAX_REPLY_ARRAY_BYTES));
       case "DEVICES" -> {
         java.util.Set<String> online = new java.util.HashSet<>();
         for (ClientSession s : sessions.deviceSessions()) {
@@ -758,13 +799,17 @@ public final class MessageRouter {
         }
         boolean onlyEnabled = Json.optBool(p, "onlyEnabled", false);
         int limit = Json.optInt(p, "limit", 200);
-        extra.set("devices", store.listDevices(config.buildingId(), online, onlyEnabled, limit));
+        ArrayNode devices = store.listDevices(config.buildingId(), online, onlyEnabled, limit);
+        fitArrayToFrameBudget(extra, "devices", devices,
+            remainingArrayBudget(env, extra, MAX_REPLY_ARRAY_BYTES));
       }
       case "AUDIT" -> {
         int limit = Json.optInt(p, "limit", 100);
         String action = Json.optText(p, "action", null);
         String outcome = Json.optText(p, "outcome", null);
-        extra.set("audit", store.listAudit(limit, action, outcome));
+        ArrayNode auditRows = store.listAudit(limit, action, outcome);
+        fitArrayToFrameBudget(extra, "audit", auditRows,
+            remainingArrayBudget(env, extra, MAX_REPLY_ARRAY_BYTES));
       }
       default -> {
         replyOutcome(session, env, false, "BAD_REQUEST", "unknown ADMIN_QUERY kind: " + kind, null);
@@ -772,6 +817,66 @@ public final class MessageRouter {
       }
     }
     replyOutcome(session, env, true, null, null, extra);
+  }
+
+  /** Exact UTF-8 JSON byte length matching Jackson / {@code FrameCodecImpl.encode}. */
+  static int utf8Bytes(JsonNode node) {
+    try {
+      return Json.MAPPER.writeValueAsBytes(node).length;
+    } catch (Exception e) {
+      throw new IllegalStateException("cannot measure JSON bytes", e);
+    }
+  }
+
+  /**
+   * Remaining UTF-8 byte budget for an array placed inside {@code extra} for a reply
+   * correlated to {@code req}, guaranteed to keep the full wire frame within
+   * {@link Protocol#MAX_FRAME_BYTES}.
+   */
+  static int remainingArrayBudget(Envelope req, ObjectNode extra, int maxArrayBytes) {
+    int corrBytes = (req == null || req.messageId() == null)
+        ? 64
+        : utf8Bytes(Json.MAPPER.getNodeFactory().textNode(req.messageId()));
+    int envelopeOverhead = ENVELOPE_BASE_OVERHEAD_BYTES + corrBytes;
+    int existingExtra = utf8Bytes(extra);
+    int frameRemaining = Protocol.MAX_FRAME_BYTES - Protocol.PREFIX_BYTES
+        - envelopeOverhead - existingExtra - REPLY_METADATA_RESERVE_BYTES;
+    int payloadRemaining = MAX_REPLY_PAYLOAD_BYTES - existingExtra - REPLY_METADATA_RESERVE_BYTES;
+    return Math.max(2, Math.min(maxArrayBytes, Math.min(frameRemaining, payloadRemaining)));
+  }
+
+  /** Copies the longest prefix of {@code source} whose UTF-8 JSON array fits within {@code maxArrayBytes}. */
+  static ArrayNode fitArrayBytes(ArrayNode source, int maxArrayBytes) {
+    int budget = Math.max(2, maxArrayBytes);
+    ArrayNode fitted = Json.MAPPER.createArrayNode();
+    int used = 2; // "[]"
+    if (source != null) {
+      for (JsonNode item : source) {
+        int itemBytes = utf8Bytes(item);
+        int delta = (fitted.isEmpty() ? 0 : 1) + itemBytes;
+        if (used + delta > budget) {
+          break;
+        }
+        fitted.add(item);
+        used += delta;
+      }
+    }
+    return fitted;
+  }
+
+  /**
+   * Fits {@code source} into {@code extra[arrayField]} within {@code maxArrayBytes} UTF-8 bytes
+   * and populates {@code totalCount}, {@code returnedCount}, and {@code truncated}.
+   */
+  static ArrayNode fitArrayToFrameBudget(ObjectNode extra, String arrayField,
+                                         ArrayNode source, int maxArrayBytes) {
+    int totalCount = source == null ? 0 : source.size();
+    ArrayNode fitted = fitArrayBytes(source, maxArrayBytes);
+    extra.set(arrayField, fitted);
+    extra.put("totalCount", totalCount);
+    extra.put("returnedCount", fitted.size());
+    extra.put("truncated", fitted.size() < totalCount);
+    return fitted;
   }
 
   private void adminDeviceEnroll(ClientSession session, Envelope env) throws SQLException {
