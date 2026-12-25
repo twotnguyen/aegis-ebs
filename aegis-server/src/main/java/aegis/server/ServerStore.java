@@ -1333,36 +1333,64 @@ public final class ServerStore {
     return arr;
   }
 
-  /** Safe device list (never includes credential_hash). */
+  /**
+   * Safe device list (never includes credential_hash). Prioritizes currently online devices first
+   * (then enabled DESC, floor_number, zone_code, device_code) so live devices on upper floors are
+   * never lost when a reply is trimmed to the EBSP/2.0 frame budget.
+   */
   public com.fasterxml.jackson.databind.node.ArrayNode listDevices(String buildingId, Set<String> onlineIds,
                                                                    boolean onlyEnabled, int limit)
       throws SQLException {
-    com.fasterxml.jackson.databind.node.ArrayNode arr = Json.MAPPER.createArrayNode();
+    int capped = Math.max(1, Math.min(limit, 500));
+    boolean hasOnline = onlineIds != null && !onlineIds.isEmpty();
     String sql = "SELECT d.id, d.device_code, f.floor_number, COALESCE(z.zone_code, ''), "
         + "COALESCE(z.label, z.zone_code, ''), d.enabled, d.enrolled_at "
         + "FROM devices d JOIN floors f ON f.id=d.floor_id "
         + "LEFT JOIN zone_devices zd ON zd.device_id=d.id LEFT JOIN zones z ON z.id=zd.zone_id "
         + "WHERE f.building_id=?" + (onlyEnabled ? " AND d.enabled=1" : "")
-        + " ORDER BY d.enabled DESC, f.floor_number, d.device_code LIMIT ?";
+        + " ORDER BY d.enabled DESC, f.floor_number, COALESCE(z.zone_code, ''), d.device_code"
+        + (hasOnline ? "" : " LIMIT ?");
+    List<com.fasterxml.jackson.databind.node.ObjectNode> onlineRows = hasOnline ? new ArrayList<>() : List.of();
+    List<com.fasterxml.jackson.databind.node.ObjectNode> offlineRows = new ArrayList<>();
     try (Connection c = db.open(); PreparedStatement ps = c.prepareStatement(sql)) {
       ps.setString(1, buildingId);
-      ps.setInt(2, Math.max(1, Math.min(limit, 500)));
+      if (!hasOnline) ps.setInt(2, capped);
       try (ResultSet rs = ps.executeQuery()) {
         while (rs.next()) {
           String id = rs.getString(1);
-          arr.addObject()
-              .put("deviceId", id)
-              .put("deviceCode", rs.getString(2))
-              .put("floorNumber", rs.getInt(3))
-              .put("zoneCode", rs.getString(4))
-              .put("zoneLabel", rs.getString(5))
-              .put("enabled", rs.getInt(6) == 1)
-              .put("online", onlineIds.contains(id))
-              .put("enrolledAt", rs.getString(7));
+          boolean isOnline = hasOnline && onlineIds.contains(id);
+          if (isOnline) {
+            onlineRows.add(deviceRowNode(rs, id, true));
+            if (onlineRows.size() >= capped) break;
+          } else if (offlineRows.size() < capped) {
+            offlineRows.add(deviceRowNode(rs, id, false));
+          }
         }
       }
     }
+    com.fasterxml.jackson.databind.node.ArrayNode arr = Json.MAPPER.createArrayNode();
+    for (com.fasterxml.jackson.databind.node.ObjectNode n : onlineRows) {
+      if (arr.size() >= capped) break;
+      arr.add(n);
+    }
+    for (com.fasterxml.jackson.databind.node.ObjectNode n : offlineRows) {
+      if (arr.size() >= capped) break;
+      arr.add(n);
+    }
     return arr;
+  }
+
+  private static com.fasterxml.jackson.databind.node.ObjectNode deviceRowNode(
+      ResultSet rs, String id, boolean online) throws SQLException {
+    return Json.obj()
+        .put("deviceId", id)
+        .put("deviceCode", rs.getString(2))
+        .put("floorNumber", rs.getInt(3))
+        .put("zoneCode", rs.getString(4))
+        .put("zoneLabel", rs.getString(5))
+        .put("enabled", rs.getInt(6) == 1)
+        .put("online", online)
+        .put("enrolledAt", rs.getString(7));
   }
 
   /** Safe audit list (human actor names resolved, never leaks secrets). */

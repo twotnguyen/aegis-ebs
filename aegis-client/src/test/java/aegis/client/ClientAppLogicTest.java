@@ -135,4 +135,131 @@ class ClientAppLogicTest {
     assertEquals(0, blank.floorNumber());
     assertEquals("", blank.zoneCode());
   }
+
+  @Test
+  void clientAppHasZeroAwtToolkitAndZeroBlockingShowAndWaitReferences() throws Exception {
+    java.nio.file.Path sourcePath = java.nio.file.Path.of("src/main/java/aegis/client/ClientApp.java");
+    if (!java.nio.file.Files.exists(sourcePath)) {
+      sourcePath = java.nio.file.Path.of("aegis-client/src/main/java/aegis/client/ClientApp.java");
+    }
+    assertTrue(java.nio.file.Files.exists(sourcePath), "ClientApp.java not found at " + sourcePath.toAbsolutePath());
+    String src = java.nio.file.Files.readString(sourcePath);
+    assertFalse(src.contains("java.awt.Toolkit"), "ClientApp must not reference java.awt.Toolkit");
+    assertFalse(src.contains("java.awt."), "ClientApp must not import or reference java.awt.*");
+    assertFalse(src.contains("getDefaultToolkit"), "ClientApp must not invoke AWT getDefaultToolkit()");
+    assertFalse(src.contains(".showAndWait("), "ClientApp must not block FX/UIA with Dialog.showAndWait()");
+  }
+
+  @Test
+  void popupTrackerHandlesRapidCriticalCancelAllClearFailoverSequences() {
+    ClientApp.PopupTracker tracker = new ClientApp.PopupTracker();
+
+    // Sequence 1 (live push order): CRITICAL -> CANCEL -> ALL_CLEAR
+    assertEquals(ClientApp.PopupDecision.SHOW_NEW,
+        tracker.onIncoming("CRIT-1", 1, "CRITICAL", "FIRE"));
+    assertEquals("CRIT-1", tracker.activeAlertId());
+    assertTrue(tracker.onClosedOrCancelled("CRIT-1"));
+    assertNull(tracker.activeAlertId());
+    assertNull(tracker.activePriority());
+    assertEquals(ClientApp.PopupDecision.SHOW_NEW,
+        tracker.onIncoming("ALLCLEAR-1", 1, "INFO", "ALL_CLEAR"));
+    assertEquals("ALLCLEAR-1", tracker.activeAlertId());
+    assertEquals(ClientApp.PopupDecision.SKIP_DUPLICATE,
+        tracker.onIncoming("ALLCLEAR-1", 1, "INFO", "ALL_CLEAR"));
+    assertFalse(tracker.onClosedOrCancelled("CRIT-1"),
+        "stale cancel of old CRITICAL must not close active ALL_CLEAR popup");
+    assertEquals("ALLCLEAR-1", tracker.activeAlertId());
+
+    // Sequence 2 (SYNC_RESULT order: ALL_CLEAR arrives BEFORE CANCEL of old CRITICAL)
+    assertEquals(ClientApp.PopupDecision.REPLACE_ACTIVE,
+        tracker.onIncoming("CRIT-2", 1, "CRITICAL", "FIRE"));
+    assertEquals("CRIT-2", tracker.activeAlertId());
+    assertEquals(ClientApp.PopupDecision.REPLACE_ACTIVE,
+        tracker.onIncoming("ALLCLEAR-2", 1, "INFO", "ALL_CLEAR"));
+    assertEquals("ALLCLEAR-2", tracker.activeAlertId());
+    assertFalse(tracker.onClosedOrCancelled("CRIT-2"),
+        "delayed tombstone for CRIT-2 must leave ALLCLEAR-2 popup visible");
+    assertEquals("ALLCLEAR-2", tracker.activeAlertId());
+
+    // Sequence 3 (multi-round failover churn with revision update)
+    assertEquals(ClientApp.PopupDecision.REPLACE_ACTIVE,
+        tracker.onIncoming("CRIT-3", 1, "CRITICAL", "FIRE"));
+    assertEquals(ClientApp.PopupDecision.REPLACE_ACTIVE,
+        tracker.onIncoming("CRIT-3", 2, "CRITICAL", "FIRE"));
+    assertTrue(tracker.onClosedOrCancelled("CRIT-3"));
+    assertEquals(ClientApp.PopupDecision.SHOW_NEW,
+        tracker.onIncoming("ALLCLEAR-3", 1, "INFO", "ALL_CLEAR"));
+    assertEquals("ALLCLEAR-3", tracker.activeAlertId());
+  }
+
+  @Test
+  void reloadGateDiscardsStaleAsyncInboxSnapshots() {
+    ClientApp.ReloadGate gate = new ClientApp.ReloadGate();
+    long g1 = gate.begin();
+    long g2 = gate.begin();
+    assertFalse(gate.isLatest(g1), "older async read must be rejected once newer read starts");
+    assertTrue(gate.isLatest(g2));
+
+    // Live onAlert/onCancel invalidates any in-flight older snapshot
+    gate.invalidate();
+    assertFalse(gate.isLatest(g2), "snapshot started before live mutation must not overwrite newer UI rows");
+    long g3 = gate.begin();
+    assertTrue(gate.isLatest(g3));
+  }
+
+  @Test
+  void clientAppControlsDisableMnemonicParsingPreservingLiteralUnderscores() throws Exception {
+    ClientApp.ControlSpec ackSpec = ClientApp.literalControlSpec("✓ Xác nhận dòng đang chọn (ACK_USER)");
+    assertFalse(ackSpec.mnemonicParsing(), "ACK_USER button must disable mnemonic parsing");
+    assertEquals("✓ Xác nhận dòng đang chọn (ACK_USER)", ackSpec.renderedText());
+    assertTrue(ackSpec.renderedText().contains("ACK_USER"));
+
+    ClientApp.ControlSpec sosSpec = ClientApp.literalControlSpec("Báo sự cố khẩn cấp (DEVICE_SOS)");
+    assertFalse(sosSpec.mnemonicParsing(), "DEVICE_SOS button must disable mnemonic parsing");
+    assertEquals("Báo sự cố khẩn cấp (DEVICE_SOS)", sosSpec.renderedText());
+
+    ClientApp.ControlSpec acSpec = ClientApp.literalControlSpec("Âm thanh ALL_CLEAR");
+    assertFalse(acSpec.mnemonicParsing(), "CheckBox must disable mnemonic parsing");
+    assertEquals("Âm thanh ALL_CLEAR", acSpec.renderedText());
+
+    // Sanity contrast: mnemonicParsing=true would have stripped '_' into ACKUSER
+    assertEquals("Xác nhận (ACKUSER)", new ClientApp.ControlSpec("Xác nhận (ACK_USER)", true).renderedText());
+
+    // Verify every Button/CheckBox in ClientApp.java routes through the no-mnemonic helpers
+    // and DialogPane buttons call disableMnemonicParsing(...)
+    java.nio.file.Path sourcePath = java.nio.file.Path.of("src/main/java/aegis/client/ClientApp.java");
+    if (!java.nio.file.Files.exists(sourcePath)) {
+      sourcePath = java.nio.file.Path.of("aegis-client/src/main/java/aegis/client/ClientApp.java");
+    }
+    String src = java.nio.file.Files.readString(sourcePath);
+    assertEquals(1, countOccurrences(src, "new Button("),
+        "all Buttons in ClientApp must go through noMnemonicButton()");
+    assertEquals(1, countOccurrences(src, "new CheckBox("),
+        "all CheckBoxes in ClientApp must go through noMnemonicCheckBox()");
+    assertTrue(src.contains("setMnemonicParsing(spec.mnemonicParsing())"));
+    assertTrue(src.contains("disableMnemonicParsing(pane, ACKNOWLEDGE, LATER)"));
+    assertTrue(src.contains("disableMnemonicParsing(dlg.getDialogPane(), sendBtn, ButtonType.CANCEL)"));
+  }
+
+  private static int countOccurrences(String haystack, String needle) {
+    int count = 0, idx = 0;
+    while ((idx = haystack.indexOf(needle, idx)) >= 0) {
+      count++;
+      idx += needle.length();
+    }
+    return count;
+  }
+
+  @Test
+  void awtFreeChimeSynthesizerProducesValidPcm() {
+    byte[] normal = ClientApp.synthesizeChimePcm(false);
+    byte[] critical = ClientApp.synthesizeChimePcm(true);
+    assertTrue(normal.length >= 2000 && normal.length % 2 == 0);
+    assertTrue(critical.length > normal.length && critical.length % 2 == 0);
+    boolean hasSignal = false;
+    for (byte b : critical) {
+      if (b != 0) { hasSignal = true; break; }
+    }
+    assertTrue(hasSignal, "synthesized PCM must contain non-zero audio samples");
+  }
 }

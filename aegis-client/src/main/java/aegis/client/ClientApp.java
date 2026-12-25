@@ -15,15 +15,17 @@ import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
+import javafx.scene.Node;
 import javafx.scene.Scene;
-import javafx.scene.control.Alert;
 import javafx.scene.control.Button;
 import javafx.scene.control.ButtonBar;
 import javafx.scene.control.ButtonType;
 import javafx.scene.control.CheckBox;
 import javafx.scene.control.ComboBox;
 import javafx.scene.control.Dialog;
+import javafx.scene.control.DialogPane;
 import javafx.scene.control.Label;
+import javafx.scene.control.Labeled;
 import javafx.scene.control.SelectionMode;
 import javafx.scene.control.TableCell;
 import javafx.scene.control.TableColumn;
@@ -38,7 +40,10 @@ import javafx.stage.Modality;
 import javafx.stage.Stage;
 
 import javax.net.ssl.SSLContext;
-import java.awt.Toolkit;
+import javax.sound.sampled.AudioFormat;
+import javax.sound.sampled.AudioSystem;
+import javax.sound.sampled.DataLine;
+import javax.sound.sampled.SourceDataLine;
 import java.io.IOException;
 import java.time.Clock;
 import java.time.LocalTime;
@@ -48,6 +53,7 @@ import java.util.List;
 import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -70,6 +76,85 @@ public class ClientApp extends Application {
 
   private static final ButtonType ACKNOWLEDGE = new ButtonType("Xác nhận an toàn (ACK_USER)", ButtonBar.ButtonData.OK_DONE);
   private static final ButtonType LATER = new ButtonType("Để sau", ButtonBar.ButtonData.CANCEL_CLOSE);
+  private static final float CHIME_SAMPLE_RATE = 16_000f;
+
+  /** Headless-testable button/checkbox literal-text configuration (mnemonic parsing disabled). */
+  record ControlSpec(String text, boolean mnemonicParsing) {
+    String renderedText() {
+      if (!mnemonicParsing || text == null) return text;
+      int idx = text.indexOf('_');
+      return idx < 0 ? text : text.substring(0, idx) + text.substring(idx + 1);
+    }
+  }
+
+  static ControlSpec literalControlSpec(String text) {
+    return new ControlSpec(text, false);
+  }
+
+  static Button noMnemonicButton(String text) {
+    ControlSpec spec = literalControlSpec(text);
+    Button b = new Button(spec.text());
+    b.setMnemonicParsing(spec.mnemonicParsing());
+    return b;
+  }
+
+  static CheckBox noMnemonicCheckBox(String text) {
+    ControlSpec spec = literalControlSpec(text);
+    CheckBox cb = new CheckBox(spec.text());
+    cb.setMnemonicParsing(spec.mnemonicParsing());
+    return cb;
+  }
+
+  static void disableMnemonicParsing(DialogPane pane, ButtonType... types) {
+    if (pane == null) return;
+    for (ButtonType bt : types) {
+      Node node = pane.lookupButton(bt);
+      if (node instanceof Labeled labeled) {
+        labeled.setMnemonicParsing(false);
+      }
+    }
+  }
+
+  /** Monotonic generation gate ensuring stale async inbox reads never overwrite newer UI rows. */
+  static final class ReloadGate {
+    private final AtomicLong generation = new AtomicLong();
+
+    long begin() { return generation.incrementAndGet(); }
+
+    void invalidate() { generation.incrementAndGet(); }
+
+    boolean isLatest(long gen) { return generation.get() == gen; }
+  }
+
+  /** Synthesizes a short 16-bit mono PCM sine chime purely via javax.sound.sampled (zero AWT). */
+  static byte[] synthesizeChimePcm(boolean critical) {
+    if (critical) {
+      byte[] p1 = sineTonePcm(CHIME_SAMPLE_RATE, 880.0, 140, 0.35);
+      byte[] gap = new byte[(int) (CHIME_SAMPLE_RATE * 0.05) * 2];
+      byte[] p2 = sineTonePcm(CHIME_SAMPLE_RATE, 1174.66, 180, 0.35);
+      byte[] out = new byte[p1.length + gap.length + p2.length];
+      System.arraycopy(p1, 0, out, 0, p1.length);
+      System.arraycopy(p2, 0, out, p1.length + gap.length, p2.length);
+      return out;
+    }
+    return sineTonePcm(CHIME_SAMPLE_RATE, 783.99, 160, 0.30);
+  }
+
+  private static byte[] sineTonePcm(float sampleRate, double freqHz, int durationMs, double amplitude) {
+    int samples = Math.max(1, (int) (sampleRate * durationMs / 1000.0));
+    byte[] buf = new byte[samples * 2];
+    int fadeSamples = Math.min(samples / 6, Math.max(1, (int) (sampleRate * 0.015)));
+    for (int i = 0; i < samples; i++) {
+      double env = 1.0;
+      if (i < fadeSamples) env = (double) i / fadeSamples;
+      else if (i > samples - fadeSamples) env = (double) (samples - i) / fadeSamples;
+      short val = (short) Math.round(
+          Math.sin(2.0 * Math.PI * freqHz * i / sampleRate) * amplitude * env * Short.MAX_VALUE);
+      buf[2 * i] = (byte) (val & 0xFF);
+      buf[2 * i + 1] = (byte) ((val >>> 8) & 0xFF);
+    }
+    return buf;
+  }
 
   enum PopupDecision { SKIP_DUPLICATE, SHOW_NEW, REPLACE_ACTIVE, KEEP_HIGHER_PRIORITY }
 
@@ -171,10 +256,16 @@ public class ClientApp extends Application {
   private volatile AlertClientEngine engine;
   private final ObservableList<AlertRow> rows = FXCollections.observableArrayList();
   private final PopupTracker popupTracker = new PopupTracker();
+  private final ReloadGate inboxReloadGate = new ReloadGate();
+  private final AtomicBoolean initialInboxLoaded = new AtomicBoolean(false);
+  private final AtomicBoolean chimePlaying = new AtomicBoolean(false);
   private final AtomicBoolean closed = new AtomicBoolean(false);
-  private Alert activePopup;
+  private Dialog<ButtonType> activePopup;
+  private Label popupHeaderLabel;
+  private Label popupBodyLabel;
   private AlertRow activePopupRow;
   private boolean closingPopupProgrammatically;
+  private Dialog<String> activeSosDialog;
 
   private Label statusBadge;
   private Label locationLabel;
@@ -248,18 +339,18 @@ public class ClientApp extends Application {
     });
     VBox.setVgrow(table, Priority.ALWAYS);
 
-    Button ackButton = new Button("✓ Xác nhận dòng đang chọn (ACK_USER)");
+    Button ackButton = noMnemonicButton("✓ Xác nhận dòng đang chọn (ACK_USER)");
     ackButton.setStyle("-fx-background-color:#15803d;-fx-text-fill:white;-fx-font-weight:bold;-fx-background-radius:6;-fx-padding:7 12;");
     ackButton.setOnAction(ev -> {
       AlertRow row = table.getSelectionModel().getSelectedItem();
       if (row != null) triggerUserAck(row);
     });
 
-    Button sosButton = new Button("🆘 BÁO SỰ CỐ / SOS");
+    Button sosButton = noMnemonicButton("🆘 BÁO SỰ CỐ / SOS");
     sosButton.setStyle("-fx-background-color:#dc2626;-fx-text-fill:white;-fx-font-weight:bold;-fx-background-radius:6;-fx-padding:7 14;");
     sosButton.setOnAction(ev -> openSosDialog());
 
-    Button syncButton = new Button("Đồng bộ ngay (SYNC)");
+    Button syncButton = noMnemonicButton("Đồng bộ ngay (SYNC)");
     syncButton.setStyle("-fx-background-color:#334155;-fx-text-fill:white;-fx-background-radius:6;-fx-padding:7 12;");
     syncButton.setOnAction(ev -> {
       AlertClientEngine eng = engine;
@@ -272,7 +363,7 @@ public class ClientApp extends Application {
     sosStatusLabel = new Label("");
     sosStatusLabel.setStyle("-fx-text-fill:#fde047;-fx-font-size:12;-fx-font-weight:bold;");
 
-    soundBox = new CheckBox("Âm thanh cảnh báo");
+    soundBox = noMnemonicCheckBox("Âm thanh cảnh báo");
     soundBox.setSelected(cfg.soundEnabled());
     soundBox.setStyle("-fx-text-fill:#e2e8f0;");
 
@@ -388,7 +479,7 @@ public class ClientApp extends Application {
     heroInstruction.setStyle("-fx-text-fill:#e2e8f0;-fx-font-size:14;");
     heroInstruction.setWrapText(true);
 
-    heroAckBtn = new Button("✓ XÁC NHẬN AN TOÀN / ĐÃ ĐỌC (GỬI ACK_USER)");
+    heroAckBtn = noMnemonicButton("✓ XÁC NHẬN AN TOÀN / ĐÃ ĐỌC (GỬI ACK_USER)");
     heroAckBtn.setStyle("-fx-background-color:#16a34a;-fx-text-fill:white;-fx-font-size:14;-fx-font-weight:bold;-fx-padding:8 18;-fx-background-radius:6;-fx-cursor:hand;");
     heroAckBtn.setVisible(false);
     heroAckBtn.setManaged(false);
@@ -474,6 +565,7 @@ public class ClientApp extends Application {
     heroAckBtn.setDisable(true);
     eng.ackUserAsync(row.alertId.get(), cfg.userId()).thenAccept(ok -> Platform.runLater(() -> {
       if (Boolean.TRUE.equals(ok)) {
+        inboxReloadGate.invalidate();
         row.userAcked.set(true);
         closePopup(row.alertId.get());
       }
@@ -488,11 +580,20 @@ public class ClientApp extends Application {
       sosStatusLabel.setText("Chưa kết nối tới máy chủ.");
       return;
     }
+    if (activeSosDialog != null && activeSosDialog.isShowing()) {
+      if (activeSosDialog.getDialogPane().getScene() != null
+          && activeSosDialog.getDialogPane().getScene().getWindow() instanceof Stage s) {
+        s.toFront();
+      }
+      return;
+    }
     Dialog<String> dlg = new Dialog<>();
+    dlg.initModality(Modality.NONE);
     dlg.setTitle("Báo sự cố khẩn cấp (DEVICE_SOS)");
     dlg.setHeaderText("Gửi tín hiệu SOS từ " + formatLocation() + " tới Phòng trực An ninh (SIMULATION)");
     ButtonType sendBtn = new ButtonType("GỬI SOS NGAY", ButtonBar.ButtonData.OK_DONE);
     dlg.getDialogPane().getButtonTypes().addAll(sendBtn, ButtonType.CANCEL);
+    disableMnemonicParsing(dlg.getDialogPane(), sendBtn, ButtonType.CANCEL);
 
     ComboBox<String> kind = new ComboBox<>(FXCollections.observableArrayList(
         "Phát hiện khói / cháy", "Rò rỉ nước / sự cố kỹ thuật", "Cúp điện / gián đoạn mạng",
@@ -510,10 +611,18 @@ public class ClientApp extends Application {
       String extra = noteField.getText().trim();
       return extra.isEmpty() ? kind.getValue() : kind.getValue() + " — " + extra;
     });
-
-    dlg.showAndWait().ifPresent(note -> {
+    dlg.setOnShowing(ev -> disableMnemonicParsing(dlg.getDialogPane(), sendBtn, ButtonType.CANCEL));
+    dlg.setOnHidden(ev -> {
+      if (activeSosDialog == dlg) activeSosDialog = null;
+      String note = dlg.getResult();
+      if (note == null) return;
+      AlertClientEngine currentEng = engine;
+      if (currentEng == null) {
+        sosStatusLabel.setText("Chưa kết nối tới máy chủ.");
+        return;
+      }
       sosStatusLabel.setText("Đang gửi SOS...");
-      eng.sendSos(note).thenAccept(res -> Platform.runLater(() -> {
+      currentEng.sendSos(note).thenAccept(res -> Platform.runLater(() -> {
         if (res.path("ok").asBoolean(false)) {
           sosStatusLabel.setText("✓ Đã gửi SOS tới Phòng trực (id: " + res.path("sosId").asText() + ")");
         } else {
@@ -521,6 +630,8 @@ public class ClientApp extends Application {
         }
       }));
     });
+    activeSosDialog = dlg;
+    dlg.show();
   }
 
   private String formatLocation() {
@@ -532,10 +643,52 @@ public class ClientApp extends Application {
     return cfg.deviceId();
   }
 
+  private Dialog<ButtonType> ensureAlertPopup() {
+    if (activePopup != null) return activePopup;
+    Dialog<ButtonType> popup = new Dialog<>();
+    popup.initModality(Modality.NONE);
+    popup.setResizable(true);
+    DialogPane pane = popup.getDialogPane();
+    pane.getButtonTypes().setAll(ACKNOWLEDGE, LATER);
+    disableMnemonicParsing(pane, ACKNOWLEDGE, LATER);
+
+    popupHeaderLabel = new Label();
+    popupHeaderLabel.setMnemonicParsing(false);
+    popupHeaderLabel.setWrapText(true);
+    popupHeaderLabel.setMaxWidth(Double.MAX_VALUE);
+    popupHeaderLabel.setMinHeight(Region.USE_PREF_SIZE);
+
+    popupBodyLabel = new Label();
+    popupBodyLabel.setMnemonicParsing(false);
+    popupBodyLabel.setWrapText(true);
+    popupBodyLabel.setMaxWidth(Double.MAX_VALUE);
+    popupBodyLabel.setMinHeight(Region.USE_PREF_SIZE);
+    popupBodyLabel.setStyle("-fx-font-size:13;-fx-text-fill:#0f172a;-fx-padding:4 2;");
+
+    VBox content = new VBox(10, popupHeaderLabel, popupBodyLabel);
+    content.setPadding(new Insets(12));
+    content.setPrefWidth(480);
+    content.setMinHeight(Region.USE_PREF_SIZE);
+    pane.setContent(content);
+    pane.setMinHeight(Region.USE_PREF_SIZE);
+
+    popup.setOnShowing(ev -> disableMnemonicParsing(pane, ACKNOWLEDGE, LATER));
+    popup.setOnHidden(ev -> {
+      AlertRow target = activePopupRow;
+      ButtonType choice = popup.getResult();
+      activePopupRow = null;
+      if (target != null) popupTracker.onClosedOrCancelled(target.alertId.get());
+      if (!closingPopupProgrammatically && choice == ACKNOWLEDGE && target != null) {
+        triggerUserAck(target);
+      }
+    });
+    activePopup = popup;
+    return popup;
+  }
+
   private void showAlertPopup(AlertRow row) {
     AlertRecord alert = row.record;
     boolean allClear = "ALL_CLEAR".equalsIgnoreCase(alert.category());
-    Alert.AlertType wantedType = allClear ? Alert.AlertType.INFORMATION : Alert.AlertType.WARNING;
     String title = allClear ? "SIMULATION — Đã an toàn (All-Clear)" : "SIMULATION — Cảnh báo khẩn cấp";
     String header = (allClear ? "✓ ĐÃ AN TOÀN — " : "⚠ " + alert.priority() + " — ") + alert.title();
     String body = (alert.instruction() == null ? "" : alert.instruction() + "\n\n")
@@ -543,35 +696,35 @@ public class ClientApp extends Application {
         + " | Mức độ: " + alert.priority() + " | Loại: " + alert.category()
         + "\nHết hạn: " + (alert.expiresAt() == null ? "—" : alert.expiresAt())
         + "\n\nSIMULATION / TRAINING — Bấm Xác nhận để ghi nhận ACK_USER về máy chủ.";
+    String headerBg = allClear ? "#15803d" : switch (alert.priority() == null ? "" : alert.priority()) {
+      case "CRITICAL" -> "#991b1b";
+      case "EMERGENCY" -> "#c2410c";
+      case "WARNING" -> "#b45309";
+      default -> "#1d4ed8";
+    };
 
-    if (activePopup != null && activePopup.isShowing() && activePopup.getAlertType() == wantedType) {
-      // Reuse the single open non-modal popup in place instead of stacking multiple windows
-      activePopupRow = row;
-      activePopup.setTitle(title);
-      activePopup.setHeaderText(header);
-      activePopup.setContentText(body);
-      return;
-    }
-    closeActivePopupInternal();
-    Alert popup = new Alert(wantedType, body, ACKNOWLEDGE, LATER);
-    popup.initModality(Modality.NONE);
-    popup.setTitle(title);
-    popup.setHeaderText(header);
-    activePopup = popup;
+    // Reuse a SINGLE non-modal Dialog across WARNING <-> INFORMATION/ALL_CLEAR transitions
+    // so we never destroy/recreate Win32 top-level windows mid-pulse.
+    Dialog<ButtonType> popup = ensureAlertPopup();
     activePopupRow = row;
-    popup.setOnHidden(ev -> {
-      if (activePopup == popup) {
-        AlertRow target = activePopupRow;
-        ButtonType choice = popup.getResult();
-        activePopup = null;
-        activePopupRow = null;
-        if (target != null) popupTracker.onClosedOrCancelled(target.alertId.get());
-        if (!closingPopupProgrammatically && choice == ACKNOWLEDGE && target != null) {
-          triggerUserAck(target);
-        }
+    popup.setTitle(title);
+    popupHeaderLabel.setText(header);
+    popupHeaderLabel.setStyle("-fx-background-color:" + headerBg
+        + ";-fx-text-fill:white;-fx-font-size:14;-fx-font-weight:bold;"
+        + "-fx-padding:10 14;-fx-background-radius:6;");
+    popupBodyLabel.setText(body);
+    disableMnemonicParsing(popup.getDialogPane(), ACKNOWLEDGE, LATER);
+
+    if (!popup.isShowing()) {
+      popup.setResult(null);
+      popup.show();
+    } else {
+      popup.getDialogPane().requestLayout();
+      if (popup.getDialogPane().getScene() != null
+          && popup.getDialogPane().getScene().getWindow() instanceof Stage s) {
+        s.sizeToScene();
       }
-    });
-    popup.show();
+    }
   }
 
   private void closePopup(String alertId) {
@@ -580,18 +733,49 @@ public class ClientApp extends Application {
   }
 
   private void closeActivePopupInternal() {
-    Alert popup = activePopup;
+    Dialog<ButtonType> popup = activePopup;
     if (popup == null) return;
-    activePopup = null;
     activePopupRow = null;
     if (popup.isShowing()) {
       closingPopupProgrammatically = true;
       try {
-        popup.close();
+        popup.hide();
       } finally {
         closingPopupProgrammatically = false;
       }
     }
+  }
+
+  private void closeSosDialogInternal() {
+    Dialog<String> dlg = activeSosDialog;
+    activeSosDialog = null;
+    if (dlg != null && dlg.isShowing()) {
+      dlg.setResult(null);
+      dlg.hide();
+    }
+  }
+
+  private void playAlertChimeAsync(boolean critical) {
+    if (closed.get() || !chimePlaying.compareAndSet(false, true)) return;
+    Thread.ofVirtual().name("aegis-client-chime").start(() -> {
+      try {
+        byte[] pcm = synthesizeChimePcm(critical);
+        AudioFormat fmt = new AudioFormat(CHIME_SAMPLE_RATE, 16, 1, true, false);
+        DataLine.Info info = new DataLine.Info(SourceDataLine.class, fmt);
+        if (!AudioSystem.isLineSupported(info)) return;
+        try (SourceDataLine line = (SourceDataLine) AudioSystem.getLine(info)) {
+          line.open(fmt);
+          line.start();
+          line.write(pcm, 0, pcm.length);
+          line.drain();
+          line.stop();
+        }
+      } catch (Throwable ignored) {
+        // Headless or busy audio driver must never block or fail UI
+      } finally {
+        chimePlaying.set(false);
+      }
+    });
   }
 
   @Override
@@ -599,7 +783,12 @@ public class ClientApp extends Application {
 
   private void shutdown() {
     closed.set(true);
-    try { Platform.runLater(this::closeActivePopupInternal); } catch (Throwable ignored) {}
+    try {
+      Platform.runLater(() -> {
+        closeActivePopupInternal();
+        closeSosDialogInternal();
+      });
+    } catch (Throwable ignored) {}
     MulticastHintSubscriber sub = hintSubscriber;
     if (sub != null) sub.close();
     AlertClientEngine eng = engine;
@@ -668,11 +857,41 @@ public class ClientApp extends Application {
   }
 
   private void reloadFromInbox() {
-    rows.clear();
-    for (InboxStore.ActiveAlert a : inbox.activeAlertsWithAck()) {
-      rows.add(new AlertRow(a.alert(), a.userAcked()));
-    }
-    refreshHero();
+    InboxStore store = inbox;
+    if (store == null || closed.get()) return;
+    long gen = inboxReloadGate.begin();
+    Thread.ofVirtual().name("aegis-client-inbox-reload").start(() -> {
+      List<InboxStore.ActiveAlert> active;
+      try {
+        active = store.activeAlertsWithAck();
+      } catch (Throwable ex) {
+        if (!closed.get()) {
+          System.err.println("[client] async inbox reload failed: " + ex.getMessage());
+        }
+        return;
+      }
+      Platform.runLater(() -> {
+        if (closed.get() || !inboxReloadGate.isLatest(gen)) return;
+        initialInboxLoaded.set(true);
+        AlertRow prevSel = table.getSelectionModel().getSelectedItem();
+        String prevSelId = prevSel == null ? null : prevSel.alertId.get();
+        rows.clear();
+        for (InboxStore.ActiveAlert a : active) {
+          rows.add(new AlertRow(a.alert(), a.userAcked()));
+        }
+        refreshHero();
+        if (prevSelId != null) {
+          for (AlertRow r : rows) {
+            if (prevSelId.equals(r.alertId.get())) {
+              table.getSelectionModel().select(r);
+              return;
+            }
+          }
+        }
+        if (displayedHero != null) table.getSelectionModel().select(displayedHero);
+        else table.getSelectionModel().clearSelection();
+      });
+    });
   }
 
   private static TableColumn<AlertRow, String> col(String name, double width,
@@ -755,6 +974,7 @@ public class ClientApp extends Application {
     public void onAlert(AlertRecord alert, boolean fresh) {
       if (!fresh) return;
       Platform.runLater(() -> {
+        inboxReloadGate.invalidate();
         rows.removeIf(r -> r.alertId.get().equals(alert.alertId()));
         AlertRow row = new AlertRow(alert, false);
         rows.add(0, row);
@@ -764,12 +984,16 @@ public class ClientApp extends Application {
         if (displayedHero != null) table.getSelectionModel().select(displayedHero);
         else table.getSelectionModel().clearSelection();
         if (soundBox.isSelected()) {
-          try { Toolkit.getDefaultToolkit().beep(); } catch (Throwable ignored) { }
+          boolean critical = "CRITICAL".equals(row.priority.get()) || "EMERGENCY".equals(row.priority.get());
+          playAlertChimeAsync(critical);
         }
         PopupDecision decision = popupTracker.onIncoming(
             alert.alertId(), alert.revision(), row.priority.get(), alert.category());
         if (decision == PopupDecision.SHOW_NEW || decision == PopupDecision.REPLACE_ACTIVE) {
           showAlertPopup(row);
+        }
+        if (!initialInboxLoaded.get()) {
+          reloadFromInbox();
         }
       });
     }
@@ -777,6 +1001,7 @@ public class ClientApp extends Application {
     @Override
     public void onCancel(String alertId, long revision, String reason) {
       Platform.runLater(() -> {
+        inboxReloadGate.invalidate();
         closePopup(alertId);
         rows.removeIf(r -> r.alertId.get().equals(alertId));
         refreshHero();

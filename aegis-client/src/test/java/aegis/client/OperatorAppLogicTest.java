@@ -164,4 +164,69 @@ class OperatorAppLogicTest {
     assertEquals(java.nio.file.Path.of("/tmp/op-cli.p12"), cliOverride.clientKeystore());
     assertEquals("cli-pass", cliOverride.clientKeystorePassword());
   }
+
+  @Test
+  void devicesStatusHintReportsTruncationAndTotalCountClearly() {
+    ObjectNode truncated = MAPPER.createObjectNode()
+        .put("ok", true)
+        .put("truncated", true)
+        .put("totalCount", 480)
+        .put("returnedCount", 150);
+    truncated.putArray("devices");
+    String hint = OperatorApp.formatDevicesStatusHint(truncated);
+    assertTrue(hint.contains("150"), "hint must include displayed count: " + hint);
+    assertTrue(hint.contains("480"), "hint must include totalCount: " + hint);
+    assertTrue(hint.contains("64 KiB"), "hint must explain EBSP 64 KiB frame limit: " + hint);
+
+    ObjectNode full = MAPPER.createObjectNode()
+        .put("ok", true)
+        .put("truncated", false)
+        .put("totalCount", 40)
+        .put("returnedCount", 40);
+    full.putArray("devices");
+    String fullHint = OperatorApp.formatDevicesStatusHint(full);
+    assertTrue(fullHint.contains("40"), fullHint);
+    assertFalse(fullHint.contains("64 KiB"), fullHint);
+  }
+
+  @Test
+  void operatorAppControlsDisableMnemonicParsingAndStatCardsPreventVerticalClipping() throws Exception {
+    ClientApp.ControlSpec btnSpec = OperatorApp.literalControlSpec("Xác nhận (ACK_USER / ALL_CLEAR)");
+    assertFalse(btnSpec.mnemonicParsing(), "OperatorApp buttons must disable mnemonic parsing so '_' is preserved");
+    assertEquals("Xác nhận (ACK_USER / ALL_CLEAR)", btnSpec.renderedText());
+
+    OperatorApp.StatCardLayout layout = OperatorApp.statCardLayout();
+    assertFalse(layout.mnemonicParsing());
+    assertEquals(javafx.scene.layout.Region.USE_PREF_SIZE, layout.minHeight(),
+        "Roll-Call stat card must use Region.USE_PREF_SIZE minHeight so digits never clip at 125% DPI");
+    assertTrue(layout.vPadding() >= 10.0, "stat card vertical padding must be generous: " + layout.vPadding());
+    assertTrue(layout.minWidth() >= 100.0, "stat card minWidth must fit Vietnamese labels: " + layout.minWidth());
+    String css = layout.cssStyle("#334155");
+    assertTrue(css.contains("-fx-padding:10 14"), css);
+    assertTrue(css.contains("-fx-line-spacing:3"), css);
+
+    // Verify all Button/CheckBox factories in OperatorApp.java disable mnemonic parsing and avoid showAndWait()
+    java.nio.file.Path sourcePath = java.nio.file.Path.of("src/main/java/aegis/client/OperatorApp.java");
+    if (!java.nio.file.Files.exists(sourcePath)) {
+      sourcePath = java.nio.file.Path.of("aegis-client/src/main/java/aegis/client/OperatorApp.java");
+    }
+    String src = java.nio.file.Files.readString(sourcePath);
+    assertEquals(1, countOccurrences(src, "new Button("),
+        "all Buttons in OperatorApp must go through accentBtn()");
+    assertEquals(1, countOccurrences(src, "new CheckBox("),
+        "all CheckBoxes in OperatorApp must go through noMnemonicCheckBox()");
+    assertFalse(src.contains(".showAndWait("),
+        "OperatorApp must not block FX/UIA with Dialog.showAndWait()");
+    assertTrue(src.contains("statsBar.setMinHeight(Region.USE_PREF_SIZE)"));
+    assertTrue(src.contains("ovBar.setMinHeight(Region.USE_PREF_SIZE)"));
+  }
+
+  private static int countOccurrences(String haystack, String needle) {
+    int count = 0, idx = 0;
+    while ((idx = haystack.indexOf(needle, idx)) >= 0) {
+      count++;
+      idx += needle.length();
+    }
+    return count;
+  }
 }
