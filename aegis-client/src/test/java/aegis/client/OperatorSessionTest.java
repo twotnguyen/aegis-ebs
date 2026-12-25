@@ -203,4 +203,68 @@ class OperatorSessionTest {
       assertEquals(10, limited.path("devices").size());
     }
   }
+
+  @Test
+  void adminDevicesOverloadForwardsOptionalQueryAndFloorNumberOverTls() throws Exception {
+    java.util.List<JsonNode> seenQueries = new java.util.concurrent.CopyOnWriteArrayList<>();
+    TestUtil.TlsPair tls = TestUtil.generateTls(tmp.resolve("mock-filter-tls"));
+    javax.net.ssl.SSLContext serverCtx = TlsSupport.serverContext(tls.keystore(), tls.password());
+    try (TestServer mock = new TestServer((idx, s) -> {
+      aegis.protocol.Envelope hello = s.read();
+      com.fasterxml.jackson.databind.node.ObjectNode sh = TestServer.MAPPER.createObjectNode()
+          .put("version", aegis.protocol.Protocol.VERSION)
+          .put("serverId", "MOCK-BLD")
+          .put("heartbeatIntervalMs", 10_000);
+      sh.putArray("supportedVersions").add(aegis.protocol.Protocol.VERSION);
+      s.write("SERVER_HELLO", hello.messageId(), sh);
+
+      aegis.protocol.Envelope auth = s.read();
+      s.write("AUTH_RESULT", auth.messageId(), TestServer.MAPPER.createObjectNode()
+          .put("ok", true).put("userId", "u-admin").put("role", "SYSTEM_ADMIN")
+          .put("heartbeatIntervalMs", 10_000));
+
+      while (!s.socket.isClosed()) {
+        aegis.protocol.Envelope req = s.read();
+        if ("ADMIN_QUERY".equals(req.type())) {
+          seenQueries.add(req.payload());
+          com.fasterxml.jackson.databind.node.ObjectNode reply = TestServer.MAPPER.createObjectNode()
+              .put("ok", true).put("truncated", false).put("totalCount", 0).put("returnedCount", 0);
+          reply.putArray("devices");
+          s.write("COMMAND_RESULT", req.messageId(), reply);
+        }
+      }
+    }, serverCtx);
+         OperatorSession op = OperatorSession.connect("127.0.0.1", mock.port(),
+             tls.truststore(), tls.password(), "admin", "secret")) {
+
+      assertTrue(op.adminDevices(false, 150, "WIN-QA", 5).path("ok").asBoolean());
+      assertTrue(op.adminDevices(true, 50, "  F05-A  ", null).path("ok").asBoolean());
+      assertTrue(op.adminDevices(false, 100, "   ", 10).path("ok").asBoolean());
+      assertTrue(op.adminDevices(false).path("ok").asBoolean());
+    }
+
+    assertEquals(4, seenQueries.size());
+
+    JsonNode q1 = seenQueries.get(0);
+    assertEquals("DEVICES", q1.path("kind").asText());
+    assertFalse(q1.path("onlyEnabled").asBoolean());
+    assertEquals(150, q1.path("limit").asInt());
+    assertEquals("WIN-QA", q1.path("query").asText());
+    assertEquals(5, q1.path("floorNumber").asInt());
+
+    JsonNode q2 = seenQueries.get(1);
+    assertTrue(q2.path("onlyEnabled").asBoolean());
+    assertEquals(50, q2.path("limit").asInt());
+    assertEquals("F05-A", q2.path("query").asText());
+    assertFalse(q2.has("floorNumber"), "null floorNumber must be omitted");
+
+    JsonNode q3 = seenQueries.get(2);
+    assertFalse(q3.has("query"), "blank query must be omitted");
+    assertEquals(10, q3.path("floorNumber").asInt());
+
+    JsonNode q4 = seenQueries.get(3);
+    assertFalse(q4.has("query"), "1-arg overload must omit query");
+    assertFalse(q4.has("floorNumber"), "1-arg overload must omit floorNumber");
+    assertEquals(OperatorSession.DEFAULT_ADMIN_DEVICES_LIMIT, q4.path("limit").asInt());
+  }
 }

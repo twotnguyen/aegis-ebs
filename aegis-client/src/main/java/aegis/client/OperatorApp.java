@@ -2,6 +2,7 @@ package aegis.client;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import javafx.animation.KeyFrame;
+import javafx.animation.PauseTransition;
 import javafx.animation.Timeline;
 import javafx.application.Application;
 import javafx.application.Platform;
@@ -177,6 +178,10 @@ public class OperatorApp extends Application {
   private TableView<DeviceRow> devicesTable;
   private ComboBox<String> grantUserBox, grantFloorBox, enrollFloorBox, enrollZoneBox, auditActionBox, auditOutcomeBox;
   private TextField enrollCodeField;
+  private TextField deviceSearchField;
+  private ComboBox<String> deviceFloorFilterBox;
+  private PauseTransition deviceSearchDebounce;
+  private boolean resettingDeviceFilters;
   private CheckBox onlyEnabledBox;
   private Label adminFeedback;
   private Label devicesStatusLabel;
@@ -546,12 +551,63 @@ public class OperatorApp extends Application {
     onlyEnabledBox = noMnemonicCheckBox("Chỉ hiện thiết bị đang bật");
     onlyEnabledBox.setSelected(true);
     onlyEnabledBox.setStyle("-fx-text-fill:" + TEXT_MAIN + ";");
+    onlyEnabledBox.setMinWidth(Region.USE_PREF_SIZE);
     onlyEnabledBox.setOnAction(e -> refreshAdminDevices());
+
+    deviceSearchField = styledField("", 220);
+    deviceSearchField.setPromptText("Tìm mã thiết bị / khu...");
+    deviceFloorFilterBox = new ComboBox<>(FXCollections.observableArrayList(deviceFloorFilterChoices()));
+    deviceFloorFilterBox.setValue(DEVICE_FLOOR_ALL_LABEL);
+    Button searchDevBtn = accentBtn("Lọc thiết bị", "#0284c7");
+    Button clearDevFilterBtn = accentBtn("Xóa lọc", "#475569");
+
+    deviceSearchDebounce = new PauseTransition(Duration.millis(220));
+    deviceSearchDebounce.setOnFinished(e -> refreshAdminDevices());
+    deviceSearchField.textProperty().addListener((obs, oldVal, newVal) -> {
+      if (!resettingDeviceFilters) deviceSearchDebounce.playFromStart();
+    });
+    deviceSearchField.setOnAction(e -> {
+      deviceSearchDebounce.stop();
+      refreshAdminDevices();
+    });
+    deviceFloorFilterBox.setOnAction(e -> {
+      if (!resettingDeviceFilters) {
+        deviceSearchDebounce.stop();
+        refreshAdminDevices();
+      }
+    });
+    searchDevBtn.setOnAction(e -> {
+      deviceSearchDebounce.stop();
+      refreshAdminDevices();
+    });
+    clearDevFilterBtn.setOnAction(e -> {
+      resettingDeviceFilters = true;
+      try {
+        deviceSearchDebounce.stop();
+        deviceSearchField.clear();
+        deviceFloorFilterBox.setValue(DEVICE_FLOOR_ALL_LABEL);
+      } finally {
+        resettingDeviceFilters = false;
+      }
+      refreshAdminDevices();
+    });
+
+    HBox enrollRow = new HBox(8,
+        fixedLabel("Mã mới:"), enrollCodeField, fixedLabel("Tầng:"), enrollFloorBox,
+        fixedLabel("Zone:"), enrollZoneBox, enrollBtn, toggleDevBtn);
+    enrollRow.setAlignment(Pos.CENTER_LEFT);
+
+    HBox deviceFilterRow = new HBox(8,
+        fixedLabel("Tìm kiếm:"), deviceSearchField, fixedLabel("Lọc tầng:"), deviceFloorFilterBox,
+        onlyEnabledBox, searchDevBtn, clearDevFilterBtn);
+    deviceFilterRow.setAlignment(Pos.CENTER_LEFT);
+
     devicesStatusLabel = muted("");
     devicesStatusLabel.setWrapText(true);
 
     devicesTable = new TableView<>(devicesData);
     devicesTable.setPrefHeight(190);
+    devicesTable.setPlaceholder(new Label("Không có thiết bị nào khớp bộ lọc."));
     devicesTable.getColumns().setAll(List.of(
         col("Device Code", 145, DeviceRow::deviceCode),
         col("Tầng", 50, DeviceRow::floor),
@@ -587,8 +643,8 @@ public class OperatorApp extends Application {
             new HBox(8, muted("User:"), grantUserBox, muted("Tầng:"), grantFloorBox, approveGrantBtn, revokeGrantBtn),
             grantsTable),
         card("Quản lý & Cấp phát thiết bị (Per-device Argon2id Secret)",
-            new HBox(8, muted("Mã mới:"), enrollCodeField, muted("Tầng:"), enrollFloorBox, muted("Zone:"), enrollZoneBox,
-                enrollBtn, toggleDevBtn, onlyEnabledBox),
+            enrollRow,
+            deviceFilterRow,
             devicesStatusLabel,
             devicesTable),
         card("Nhật ký kiểm toán bất biến (Append-Only Audit)",
@@ -670,6 +726,7 @@ public class OperatorApp extends Application {
 
   private void disconnectNow() {
     poller.stop();
+    if (deviceSearchDebounce != null) deviceSearchDebounce.stop();
     OperatorSession s = session;
     session = null;
     if (s != null) s.close();
@@ -1021,6 +1078,38 @@ public class OperatorApp extends Application {
     return list;
   }
 
+  static final String DEVICE_FLOOR_ALL_LABEL = "Tất cả tầng";
+
+  static List<String> deviceFloorFilterChoices() {
+    List<String> choices = new ArrayList<>(11);
+    choices.add(DEVICE_FLOOR_ALL_LABEL);
+    for (int f = 1; f <= 10; f++) {
+      choices.add("Tầng " + f);
+    }
+    return choices;
+  }
+
+  static Integer parseDeviceFloorFilter(String choice) {
+    if (choice == null) return null;
+    String s = choice.trim();
+    if (s.isEmpty() || DEVICE_FLOOR_ALL_LABEL.equalsIgnoreCase(s)) return null;
+    if (s.startsWith("Tầng ")) {
+      s = s.substring("Tầng ".length()).trim();
+    }
+    try {
+      int f = Integer.parseInt(s);
+      return f > 0 ? f : null;
+    } catch (NumberFormatException e) {
+      return null;
+    }
+  }
+
+  static String normalizeDeviceSearchQuery(String raw) {
+    if (raw == null) return null;
+    String trimmed = raw.trim();
+    return trimmed.isEmpty() ? null : trimmed;
+  }
+
   static String formatDevicesStatusHint(JsonNode res) {
     if (res == null || !res.isObject()) return "";
     int shown = res.has("returnedCount")
@@ -1045,6 +1134,8 @@ public class OperatorApp extends Application {
     OperatorSession s = session;
     if (s == null || !s.isAdmin()) return;
     boolean onlyEnabled = onlyEnabledBox.isSelected();
+    String query = normalizeDeviceSearchQuery(deviceSearchField == null ? null : deviceSearchField.getText());
+    Integer floor = parseDeviceFloorFilter(deviceFloorFilterBox == null ? null : deviceFloorFilterBox.getValue());
     String auditAction = auditActionBox.getValue();
     String auditOutcome = auditOutcomeBox.getValue();
     long gen = adminRefreshGen.incrementAndGet();
@@ -1055,7 +1146,7 @@ public class OperatorApp extends Application {
         JsonNode ov = s.adminOverview();
         JsonNode us = s.adminUsers();
         JsonNode gr = s.adminGrants();
-        JsonNode dv = s.adminDevices(onlyEnabled);
+        JsonNode dv = s.adminDevices(onlyEnabled, OperatorSession.DEFAULT_ADMIN_DEVICES_LIMIT, query, floor);
         JsonNode au = s.adminAudit(80, auditAction, auditOutcome);
         Platform.runLater(() -> {
           if (session != s || adminRefreshGen.get() != gen) return;
@@ -1094,10 +1185,12 @@ public class OperatorApp extends Application {
     OperatorSession s = session;
     if (s == null || !s.isAdmin()) return;
     boolean onlyEnabled = onlyEnabledBox.isSelected();
+    String query = normalizeDeviceSearchQuery(deviceSearchField == null ? null : deviceSearchField.getText());
+    Integer floor = parseDeviceFloorFilter(deviceFloorFilterBox == null ? null : deviceFloorFilterBox.getValue());
     long devGen = adminDevicesGen.incrementAndGet();
     bg.execute(() -> {
       try {
-        JsonNode dv = s.adminDevices(onlyEnabled);
+        JsonNode dv = s.adminDevices(onlyEnabled, OperatorSession.DEFAULT_ADMIN_DEVICES_LIMIT, query, floor);
         Platform.runLater(() -> {
           if (session != s || adminDevicesGen.get() != devGen) return;
           applyDevices(dv);

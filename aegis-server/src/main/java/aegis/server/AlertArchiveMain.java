@@ -21,9 +21,25 @@ public final class AlertArchiveMain {
 
   private AlertArchiveMain() { }
 
-  public static void main(String[] args) throws Exception {
-    int code = run(args, System.out, System.err);
-    if (code != 0) System.exit(code);
+  public static void main(String[] args) {
+    try {
+      int code = run(args, System.out, System.err);
+      if (code != 0) System.exit(code);
+    } catch (Exception e) {
+      System.err.println("error: " + formatError(e));
+      System.exit(1);
+    }
+  }
+
+  private static String formatError(Throwable e) {
+    String msg = e.getMessage();
+    if (msg == null || msg.isBlank()) {
+      Throwable cause = e.getCause();
+      msg = (cause != null && cause.getMessage() != null && !cause.getMessage().isBlank())
+          ? cause.getMessage()
+          : e.getClass().getSimpleName();
+    }
+    return msg.replaceAll("\\s+", " ").trim();
   }
 
   static int run(String[] args, PrintStream out, PrintStream err) throws Exception {

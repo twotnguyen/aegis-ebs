@@ -1,10 +1,10 @@
 // lighting.js — cinematic lighting rig for AEGIS Tower B01.
-// Sun/moon DirectionalLight with 2048 PCF-soft shadow map covering the tower,
+// Sun/moon DirectionalLight with 2048 PCF shadow map covering the tower,
 // HemisphereLight (sky/ground) + subtle AmbientLight fill, warm interior
 // ceiling lighting per floor (1 capped PointLight + emissive panels), lobby
 // and landscape night lighting. Day/night modes cross-fade intensity, colors,
-// sky tint and ACESFilmic exposure. Perf: max 12 point lights — everything
-// else (ceiling panels, lamp heads, bollards) is emissive-only geometry.
+// sky dome gradient, fog and ACESFilmic exposure. Perf: max 12 point lights —
+// everything else (ceiling panels, lamp heads, bollards) is emissive-only.
 import * as THREE from 'three';
 import { BUILDING, floorY, totalHeight, zoneRect } from './config.js';
 import { makeMaterials } from './materials.js';
@@ -12,10 +12,24 @@ import { makeMaterials } from './materials.js';
 // Hard cap on real point lights: 10 interior (1/floor) + 1 lobby + 1 plaza.
 export const MAX_POINT_LIGHTS = 12;
 
-// Sky palette shared with environment.js / assembler for background + fog.
+// Sky palette shared with environment.js / assembler for background, fog & dome.
 export const SKY = {
-  day:   { background: 0xbfd9ee, fog: 0xcfdfee, hemiSky: 0xbdd7ff, hemiGround: 0x9a8f7a },
-  night: { background: 0x0a1020, fog: 0x0b1122, hemiSky: 0x1c2b4d, hemiGround: 0x0c0f14 },
+  day: {
+    background: 0xbfd9ee,
+    fog: 0xcfdfee,
+    hemiSky: 0xbdd7ff,
+    hemiGround: 0x9a8f7a,
+    domeTop: 0x2c6fbb,
+    domeHorizon: 0xd9ecf4,
+  },
+  night: {
+    background: 0x060b18,
+    fog: 0x0b1122,
+    hemiSky: 0x1c2b4d,
+    hemiGround: 0x0c0f14,
+    domeTop: 0x040712,
+    domeHorizon: 0x101c36,
+  },
 };
 
 // Per-mode lighting presets (three r155+ physical units: point = candela).
@@ -41,12 +55,12 @@ const lerp = (a, b, t) => a + (b - a) * t;
 let rendererRef = null;
 let exposureNow = PRESET.day.exposure;
 
-// Configure the renderer: shadows (PCFSoft) + ACESFilmic tone mapping.
+// Configure the renderer: shadows (PCF) + ACESFilmic tone mapping.
 // Assembler calls this once with its WebGLRenderer; exposure then tracks mode.
 export function applyRenderer(renderer) {
   if (!renderer) return renderer;
   renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = exposureNow;
   rendererRef = renderer;
@@ -211,14 +225,23 @@ export function build(ctx) {
     hemiGround: [new THREE.Color(SKY.day.hemiGround), new THREE.Color(SKY.night.hemiGround)],
     bg: [new THREE.Color(SKY.day.background), new THREE.Color(SKY.night.background)],
     fog: [new THREE.Color(SKY.day.fog), new THREE.Color(SKY.night.fog)],
+    domeTop: [new THREE.Color(SKY.day.domeTop), new THREE.Color(SKY.night.domeTop)],
+    domeHorizon: [new THREE.Color(SKY.day.domeHorizon), new THREE.Color(SKY.night.domeHorizon)],
     sunPos: [new THREE.Vector3(...PRESET.day.sunPos), new THREE.Vector3(...PRESET.night.sunPos)],
     tmp: new THREE.Color(),
   };
 
+  let skyDomeRef = null;
   const findScene = () => {
     let o = group;
     while (o) { if (o.isScene) return o; o = o.parent; }
     return null;
+  };
+  const findSkyDome = () => {
+    if (skyDomeRef && skyDomeRef.parent) return skyDomeRef;
+    const scope = root || findScene();
+    skyDomeRef = scope?.getObjectByName?.('env-sky-dome') ?? null;
+    return skyDomeRef;
   };
 
   function apply(m) {
@@ -238,12 +261,20 @@ export function build(ctx) {
     panelMat.emissiveIntensity = lerp(d.panel, n.panel, m);
     lampMat.emissiveIntensity = lerp(d.lamp, n.lamp, m);
     bollardMat.emissiveIntensity = lerp(d.bollard, n.bollard, m);
-    // Sky tint: only when scene background/fog are plain colors (a sky dome
-    // mesh owned by environment.js is left untouched).
+    // Sky tint: cross-fade scene background/fog AND environment sky dome gradient.
     const scene = findScene();
     if (scene) {
       if (scene.background && scene.background.isColor) scene.background.lerpColors(C.bg[0], C.bg[1], m);
       if (scene.fog && scene.fog.color) scene.fog.color.lerpColors(C.fog[0], C.fog[1], m);
+    }
+    const skyDome = findSkyDome();
+    if (skyDome) {
+      if (typeof skyDome.userData?.setNightMix === 'function') {
+        skyDome.userData.setNightMix(m);
+      } else if (skyDome.material?.uniforms) {
+        skyDome.material.uniforms.topColor?.value?.lerpColors?.(C.domeTop[0], C.domeTop[1], m);
+        skyDome.material.uniforms.horizonColor?.value?.lerpColors?.(C.domeHorizon[0], C.domeHorizon[1], m);
+      }
     }
     exposureNow = lerp(d.exposure, n.exposure, m);
     if (rendererRef) rendererRef.toneMappingExposure = exposureNow;

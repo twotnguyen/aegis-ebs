@@ -32,7 +32,7 @@ public final class OperatorCli {
              status ALERT_ID --user U          (who has not confirmed yet)
       common: [--host 127.0.0.1] [--port 9443] [--truststore certs/aegis-truststore.p12]
               [--truststore-password aegis-demo] [--client-keystore PATH] [--client-keypass PASS]
-              [--request-id ID]
+              [--request-id ID] [-h|--help]
       Omit --zone for a whole floor, --floor too for the whole building.
       Password: env AEGIS_PASSWORD, otherwise prompted.
       Optional mTLS env: AEGIS_CLIENT_KEYSTORE, AEGIS_CLIENT_KEYPASS.""";
@@ -51,6 +51,10 @@ public final class OperatorCli {
   }
 
   static int run(String[] args, Map<String, String> env, PrintStream out) {
+    if (isHelpRequest(args)) {
+      out.println(USAGE);
+      return 0;
+    }
     Map<String, String> opt = new HashMap<>();
     String command;
     ObjectNode payload = MAPPER.createObjectNode();
@@ -183,6 +187,22 @@ public final class OperatorCli {
       out.println("Outcome unknown. Repeating with --request-id " + requestId + " cannot send it twice.");
       return 1;
     }
+  }
+
+  private static boolean isHelpRequest(String[] args) {
+    if (args == null || args.length == 0) return false;
+    if ("-h".equals(args[0]) || "--help".equals(args[0]) || "help".equalsIgnoreCase(args[0])) {
+      return true;
+    }
+    int i = 1;
+    if (("cancel".equals(args[0]) || "status".equals(args[0])) && args.length > 1 && !args[1].startsWith("-")) {
+      i = 2;
+    }
+    for (; i < args.length; i++) {
+      if ("-h".equals(args[i]) || "--help".equals(args[i])) return true;
+      if (args[i].startsWith("--")) i++;
+    }
+    return false;
   }
 
   private static String required(Map<String, String> opt, String name) {

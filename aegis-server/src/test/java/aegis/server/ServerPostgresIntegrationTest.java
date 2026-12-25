@@ -208,6 +208,21 @@ class ServerPostgresIntegrationTest {
         assertTrue(auditQuery.payload().path("ok").asBoolean(), auditQuery.payload().toString());
         assertTrue(auditQuery.payload().path("audit").size() >= 4);
 
+        Envelope devSearch = op.request("ADMIN_QUERY", Json.obj()
+            .put("kind", "DEVICES").put("query", "f05-a").put("floorNumber", 5).put("limit", 10), 10000);
+        assertTrue(devSearch.payload().path("ok").asBoolean(), devSearch.payload().toString());
+        assertEquals(1, devSearch.payload().path("totalCount").asInt(), devSearch.payload().toString());
+        assertEquals(1, devSearch.payload().path("returnedCount").asInt(), devSearch.payload().toString());
+        assertFalse(devSearch.payload().path("truncated").asBoolean(), devSearch.payload().toString());
+        assertEquals("DEV-A-F05-A-01", devSearch.payload().path("devices").get(0).path("deviceCode").asText());
+
+        Envelope devPaged = op.request("ADMIN_QUERY", Json.obj()
+            .put("kind", "DEVICES").put("limit", 5), 10000);
+        assertTrue(devPaged.payload().path("ok").asBoolean(), devPaged.payload().toString());
+        assertEquals(40, devPaged.payload().path("totalCount").asInt(), devPaged.payload().toString());
+        assertEquals(5, devPaged.payload().path("returnedCount").asInt(), devPaged.payload().toString());
+        assertTrue(devPaged.payload().path("truncated").asBoolean(), devPaged.payload().toString());
+
         Envelope sos = dev.request("DEVICE_SOS", Json.obj()
             .put("deviceId", devId).put("kind", "MEDICAL").put("note", "PG SOS check"), 10000);
         assertTrue(sos.payload().path("ok").asBoolean(), sos.payload().toString());
@@ -241,6 +256,22 @@ class ServerPostgresIntegrationTest {
       JsonNode cliJson = Json.MAPPER.readTree(cliOut.toString(StandardCharsets.UTF_8));
       assertTrue(cliJson.path("valid").asBoolean(), cliJson.toString());
       assertEquals(v.headHash(), cliJson.path("headHash").asText());
+
+      // Separate JVM subprocess: --json stdout must be 100% pure parseable JSON (zero HikariCP log spam on stdout)
+      String javaBin = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+      Process proc = new ProcessBuilder(javaBin, "-cp", System.getProperty("java.class.path"),
+          "aegis.server.AuditVerifyMain",
+          "--pg-url", jdbcUrl, "--pg-user", PG_USER, "--pg-pass", "", "--json").start();
+      String subOut = new String(proc.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+      String subErr = new String(proc.getErrorStream().readAllBytes(), StandardCharsets.UTF_8);
+      assertEquals(0, proc.waitFor(), "stdout=" + subOut + " stderr=" + subErr);
+      assertFalse(subOut.toLowerCase().contains("hikari"),
+          "AuditVerifyMain --json stdout must contain zero HikariCP logs, got:\n" + subOut);
+      JsonNode subJson = Json.MAPPER.readTree(subOut);
+      assertTrue(subJson.path("valid").asBoolean(), subOut);
+      assertEquals(v.headHash(), subJson.path("headHash").asText(), subOut);
+      assertFalse(subErr.toLowerCase().contains("com.zaxxer.hikari"),
+          "com.zaxxer.hikari DEBUG/INFO must be suppressed at WARN level, got:\n" + subErr);
     }
   }
 

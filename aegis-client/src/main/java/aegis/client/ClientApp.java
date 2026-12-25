@@ -13,6 +13,7 @@ import javafx.beans.property.SimpleStringProperty;
 import javafx.beans.property.StringProperty;
 import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
+import javafx.event.ActionEvent;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.Node;
@@ -74,8 +75,10 @@ import java.util.function.Predicate;
  */
 public class ClientApp extends Application {
 
-  private static final ButtonType ACKNOWLEDGE = new ButtonType("Xác nhận an toàn (ACK_USER)", ButtonBar.ButtonData.OK_DONE);
-  private static final ButtonType LATER = new ButtonType("Để sau", ButtonBar.ButtonData.CANCEL_CLOSE);
+  static final ButtonType ACKNOWLEDGE_BUTTON = new ButtonType("Xác nhận an toàn (ACK_USER)", ButtonBar.ButtonData.OK_DONE);
+  static final ButtonType LATER_BUTTON = new ButtonType("Để sau", ButtonBar.ButtonData.CANCEL_CLOSE);
+  private static final ButtonType ACKNOWLEDGE = ACKNOWLEDGE_BUTTON;
+  private static final ButtonType LATER = LATER_BUTTON;
   private static final float CHIME_SAMPLE_RATE = 16_000f;
 
   /** Headless-testable button/checkbox literal-text configuration (mnemonic parsing disabled). */
@@ -205,6 +208,115 @@ public class ClientApp extends Application {
   }
 
   /**
+   * Pure, headless-testable action controller for the single reused non-modal alert popup.
+   * Coordinates {@link PopupTracker} with direct button {@link ActionEvent} filters
+   * ({@code ACKNOWLEDGE}, {@code LATER}), OS window dismiss ({@code onHidden}), and guarded
+   * programmatic resets/hides so JavaFX {@code Dialog.setResult(null)} (which synchronously fires
+   * {@code close() -> onHidden}) never clobbers the newly bound alert and {@code ACK_USER} fires
+   * reliably on 1st, 2nd, 3rd+ popup shows without double-firing.
+   */
+  static final class PopupActionController<T> {
+    private final PopupTracker tracker;
+    private final Function<T, String> alertIdOf;
+    private final Function<T, Long> revisionOf;
+    private final Consumer<T> ackHandler;
+    private final Runnable hidePopup;
+    private T activeItem;
+    private String lastAckedKey;
+    private boolean programmaticClose;
+
+    PopupActionController(PopupTracker tracker,
+                          Function<T, String> alertIdOf,
+                          Function<T, Long> revisionOf,
+                          Consumer<T> ackHandler,
+                          Runnable hidePopup) {
+      this.tracker = tracker;
+      this.alertIdOf = alertIdOf;
+      this.revisionOf = revisionOf;
+      this.ackHandler = ackHandler;
+      this.hidePopup = hidePopup;
+    }
+
+    void runProgrammaticPopupOp(Runnable op) {
+      boolean prev = programmaticClose;
+      programmaticClose = true;
+      try {
+        op.run();
+      } finally {
+        programmaticClose = prev;
+      }
+    }
+
+    void bindActive(T item) {
+      this.activeItem = item;
+    }
+
+    T activeItem() {
+      return activeItem;
+    }
+
+    boolean onAcknowledgeAction() {
+      T target = activeItem;
+      if (target == null) {
+        runProgrammaticPopupOp(hidePopup);
+        return false;
+      }
+      String id = alertIdOf.apply(target);
+      String key = id + "#" + revisionOf.apply(target);
+      activeItem = null;
+      tracker.onClosedOrCancelled(id);
+      boolean dispatched = false;
+      if (!key.equals(lastAckedKey)) {
+        lastAckedKey = key;
+        ackHandler.accept(target);
+        dispatched = true;
+      }
+      runProgrammaticPopupOp(hidePopup);
+      return dispatched;
+    }
+
+    void onLaterAction() {
+      T target = activeItem;
+      activeItem = null;
+      if (target != null) {
+        tracker.onClosedOrCancelled(alertIdOf.apply(target));
+      }
+      runProgrammaticPopupOp(hidePopup);
+    }
+
+    void onDialogHidden(ButtonType result) {
+      if (programmaticClose) return;
+      T target = activeItem;
+      activeItem = null;
+      if (target == null) return;
+      String id = alertIdOf.apply(target);
+      tracker.onClosedOrCancelled(id);
+      if (result == ACKNOWLEDGE_BUTTON) {
+        String key = id + "#" + revisionOf.apply(target);
+        if (!key.equals(lastAckedKey)) {
+          lastAckedKey = key;
+          ackHandler.accept(target);
+        }
+      }
+    }
+
+    boolean closeIfShowing(String alertId) {
+      if (!tracker.onClosedOrCancelled(alertId)) return false;
+      closeActive();
+      return true;
+    }
+
+    void closeActive() {
+      T target = activeItem;
+      activeItem = null;
+      if (target != null) {
+        tracker.onClosedOrCancelled(alertIdOf.apply(target));
+      }
+      runProgrammaticPopupOp(hidePopup);
+    }
+  }
+
+  /**
    * Index of the Hero Card row: unacknowledged rows beat acknowledged ones, then highest
    * priority; ties keep the earliest index (rows are newest-first). Returns -1 when empty.
    */
@@ -256,6 +368,12 @@ public class ClientApp extends Application {
   private volatile AlertClientEngine engine;
   private final ObservableList<AlertRow> rows = FXCollections.observableArrayList();
   private final PopupTracker popupTracker = new PopupTracker();
+  private final PopupActionController<AlertRow> popupController = new PopupActionController<>(
+      popupTracker,
+      r -> r.alertId.get(),
+      r -> r.record.revision(),
+      this::triggerUserAck,
+      this::hideActivePopupDialog);
   private final ReloadGate inboxReloadGate = new ReloadGate();
   private final AtomicBoolean initialInboxLoaded = new AtomicBoolean(false);
   private final AtomicBoolean chimePlaying = new AtomicBoolean(false);
@@ -263,8 +381,6 @@ public class ClientApp extends Application {
   private Dialog<ButtonType> activePopup;
   private Label popupHeaderLabel;
   private Label popupBodyLabel;
-  private AlertRow activePopupRow;
-  private boolean closingPopupProgrammatically;
   private Dialog<String> activeSosDialog;
 
   private Label statusBadge;
@@ -341,6 +457,7 @@ public class ClientApp extends Application {
 
     Button ackButton = noMnemonicButton("✓ Xác nhận dòng đang chọn (ACK_USER)");
     ackButton.setStyle("-fx-background-color:#15803d;-fx-text-fill:white;-fx-font-weight:bold;-fx-background-radius:6;-fx-padding:7 12;");
+    ackButton.setMinWidth(Region.USE_PREF_SIZE);
     ackButton.setOnAction(ev -> {
       AlertRow row = table.getSelectionModel().getSelectedItem();
       if (row != null) triggerUserAck(row);
@@ -348,10 +465,12 @@ public class ClientApp extends Application {
 
     Button sosButton = noMnemonicButton("🆘 BÁO SỰ CỐ / SOS");
     sosButton.setStyle("-fx-background-color:#dc2626;-fx-text-fill:white;-fx-font-weight:bold;-fx-background-radius:6;-fx-padding:7 14;");
+    sosButton.setMinWidth(Region.USE_PREF_SIZE);
     sosButton.setOnAction(ev -> openSosDialog());
 
     Button syncButton = noMnemonicButton("Đồng bộ ngay (SYNC)");
     syncButton.setStyle("-fx-background-color:#334155;-fx-text-fill:white;-fx-background-radius:6;-fx-padding:7 12;");
+    syncButton.setMinWidth(Region.USE_PREF_SIZE);
     syncButton.setOnAction(ev -> {
       AlertClientEngine eng = engine;
       if (eng == null) return;
@@ -362,17 +481,25 @@ public class ClientApp extends Application {
 
     sosStatusLabel = new Label("");
     sosStatusLabel.setStyle("-fx-text-fill:#fde047;-fx-font-size:12;-fx-font-weight:bold;");
+    sosStatusLabel.setWrapText(true);
+    sosStatusLabel.setMaxWidth(Double.MAX_VALUE);
+    sosStatusLabel.setMinHeight(Region.USE_PREF_SIZE);
+    sosStatusLabel.setVisible(false);
+    sosStatusLabel.setManaged(false);
 
     soundBox = noMnemonicCheckBox("Âm thanh cảnh báo");
     soundBox.setSelected(cfg.soundEnabled());
     soundBox.setStyle("-fx-text-fill:#e2e8f0;");
+    soundBox.setMinWidth(Region.USE_PREF_SIZE);
 
     Region spacer = new Region();
     HBox.setHgrow(spacer, Priority.ALWAYS);
-    HBox buttons = new HBox(10, ackButton, sosButton, syncButton, sosStatusLabel, spacer, soundBox);
+    HBox buttons = new HBox(10, ackButton, sosButton, syncButton, spacer, soundBox);
     buttons.setAlignment(Pos.CENTER_LEFT);
-    buttons.setPadding(new Insets(10, 14, 10, 14));
-    buttons.setStyle("-fx-background-color:#1e293b;-fx-border-color:#334155;-fx-border-width:1 0 0 0;");
+
+    VBox bottomBar = new VBox(6, sosStatusLabel, buttons);
+    bottomBar.setPadding(new Insets(10, 14, 10, 14));
+    bottomBar.setStyle("-fx-background-color:#1e293b;-fx-border-color:#334155;-fx-border-width:1 0 0 0;");
 
     VBox center = new VBox(10, heroCard, table);
     center.setPadding(new Insets(8, 14, 8, 14));
@@ -382,7 +509,7 @@ public class ClientApp extends Application {
     top.setStyle("-fx-background-color:#1e293b;-fx-border-color:#334155;-fx-border-width:0 0 1 0;");
     root.setTop(top);
     root.setCenter(center);
-    root.setBottom(buttons);
+    root.setBottom(bottomBar);
 
     reloadFromInbox();
 
@@ -474,13 +601,18 @@ public class ClientApp extends Application {
     heroTitle = new Label("Không có cảnh báo đang hiệu lực");
     heroTitle.setStyle("-fx-text-fill:white;-fx-font-size:20;-fx-font-weight:bold;");
     heroTitle.setWrapText(true);
+    heroTitle.setMaxWidth(Double.MAX_VALUE);
+    heroTitle.setMinHeight(Region.USE_PREF_SIZE);
 
     heroInstruction = new Label("Thiết bị sẵn sàng nhận cảnh báo khẩn cấp qua kênh TCP/TLS và Multicast có chữ ký Ed25519.");
     heroInstruction.setStyle("-fx-text-fill:#e2e8f0;-fx-font-size:14;");
     heroInstruction.setWrapText(true);
+    heroInstruction.setMaxWidth(Double.MAX_VALUE);
+    heroInstruction.setMinHeight(Region.USE_PREF_SIZE);
 
     heroAckBtn = noMnemonicButton("✓ XÁC NHẬN AN TOÀN / ĐÃ ĐỌC (GỬI ACK_USER)");
     heroAckBtn.setStyle("-fx-background-color:#16a34a;-fx-text-fill:white;-fx-font-size:14;-fx-font-weight:bold;-fx-padding:8 18;-fx-background-radius:6;-fx-cursor:hand;");
+    heroAckBtn.setMinWidth(Region.USE_PREF_SIZE);
     heroAckBtn.setVisible(false);
     heroAckBtn.setManaged(false);
     heroAckBtn.setOnAction(e -> {
@@ -489,6 +621,7 @@ public class ClientApp extends Application {
 
     VBox card = new VBox(8, topRow, heroTitle, heroInstruction, heroAckBtn);
     card.setPadding(new Insets(14, 16, 14, 16));
+    card.setMinHeight(Region.USE_PREF_SIZE);
     card.setStyle("-fx-background-color:#1e293b;-fx-background-radius:10;-fx-border-color:#22c55e;-fx-border-width:2;-fx-border-radius:10;");
     return card;
   }
@@ -574,10 +707,17 @@ public class ClientApp extends Application {
     }));
   }
 
+  private void setSosStatus(String text) {
+    boolean show = text != null && !text.isBlank();
+    sosStatusLabel.setText(show ? text : "");
+    sosStatusLabel.setVisible(show);
+    sosStatusLabel.setManaged(show);
+  }
+
   private void openSosDialog() {
     AlertClientEngine eng = engine;
     if (eng == null) {
-      sosStatusLabel.setText("Chưa kết nối tới máy chủ.");
+      setSosStatus("Chưa kết nối tới máy chủ.");
       return;
     }
     if (activeSosDialog != null && activeSosDialog.isShowing()) {
@@ -618,15 +758,15 @@ public class ClientApp extends Application {
       if (note == null) return;
       AlertClientEngine currentEng = engine;
       if (currentEng == null) {
-        sosStatusLabel.setText("Chưa kết nối tới máy chủ.");
+        setSosStatus("Chưa kết nối tới máy chủ.");
         return;
       }
-      sosStatusLabel.setText("Đang gửi SOS...");
+      setSosStatus("Đang gửi SOS...");
       currentEng.sendSos(note).thenAccept(res -> Platform.runLater(() -> {
         if (res.path("ok").asBoolean(false)) {
-          sosStatusLabel.setText("✓ Đã gửi SOS tới Phòng trực (id: " + res.path("sosId").asText() + ")");
+          setSosStatus("✓ Đã gửi SOS tới Phòng trực (id: " + res.path("sosId").asText() + ")");
         } else {
-          sosStatusLabel.setText("✕ Gửi SOS thất bại: " + res.path("message").asText(res.path("code").asText()));
+          setSosStatus("✕ Gửi SOS thất bại: " + res.path("message").asText(res.path("code").asText()));
         }
       }));
     });
@@ -672,16 +812,23 @@ public class ClientApp extends Application {
     pane.setContent(content);
     pane.setMinHeight(Region.USE_PREF_SIZE);
 
+    Node ackNode = pane.lookupButton(ACKNOWLEDGE);
+    if (ackNode instanceof Button ackBtn) {
+      ackBtn.addEventFilter(ActionEvent.ACTION, ev -> {
+        ev.consume();
+        popupController.onAcknowledgeAction();
+      });
+    }
+    Node laterNode = pane.lookupButton(LATER);
+    if (laterNode instanceof Button laterBtn) {
+      laterBtn.addEventFilter(ActionEvent.ACTION, ev -> {
+        ev.consume();
+        popupController.onLaterAction();
+      });
+    }
+
     popup.setOnShowing(ev -> disableMnemonicParsing(pane, ACKNOWLEDGE, LATER));
-    popup.setOnHidden(ev -> {
-      AlertRow target = activePopupRow;
-      ButtonType choice = popup.getResult();
-      activePopupRow = null;
-      if (target != null) popupTracker.onClosedOrCancelled(target.alertId.get());
-      if (!closingPopupProgrammatically && choice == ACKNOWLEDGE && target != null) {
-        triggerUserAck(target);
-      }
-    });
+    popup.setOnHidden(ev -> popupController.onDialogHidden(popup.getResult()));
     activePopup = popup;
     return popup;
   }
@@ -706,7 +853,6 @@ public class ClientApp extends Application {
     // Reuse a SINGLE non-modal Dialog across WARNING <-> INFORMATION/ALL_CLEAR transitions
     // so we never destroy/recreate Win32 top-level windows mid-pulse.
     Dialog<ButtonType> popup = ensureAlertPopup();
-    activePopupRow = row;
     popup.setTitle(title);
     popupHeaderLabel.setText(header);
     popupHeaderLabel.setStyle("-fx-background-color:" + headerBg
@@ -716,9 +862,13 @@ public class ClientApp extends Application {
     disableMnemonicParsing(popup.getDialogPane(), ACKNOWLEDGE, LATER);
 
     if (!popup.isShowing()) {
-      popup.setResult(null);
+      // Reset cached Dialog result BEFORE binding active row and inside programmatic guard:
+      // JavaFX Dialog.setResult(null) invalidates resultProperty -> synchronously fires close()/onHidden.
+      popupController.runProgrammaticPopupOp(() -> popup.setResult(null));
+      popupController.bindActive(row);
       popup.show();
     } else {
+      popupController.bindActive(row);
       popup.getDialogPane().requestLayout();
       if (popup.getDialogPane().getScene() != null
           && popup.getDialogPane().getScene().getWindow() instanceof Stage s) {
@@ -728,21 +878,17 @@ public class ClientApp extends Application {
   }
 
   private void closePopup(String alertId) {
-    if (!popupTracker.onClosedOrCancelled(alertId)) return;
-    closeActivePopupInternal();
+    popupController.closeIfShowing(alertId);
   }
 
   private void closeActivePopupInternal() {
+    popupController.closeActive();
+  }
+
+  private void hideActivePopupDialog() {
     Dialog<ButtonType> popup = activePopup;
-    if (popup == null) return;
-    activePopupRow = null;
-    if (popup.isShowing()) {
-      closingPopupProgrammatically = true;
-      try {
-        popup.hide();
-      } finally {
-        closingPopupProgrammatically = false;
-      }
+    if (popup != null && popup.isShowing()) {
+      popup.hide();
     }
   }
 

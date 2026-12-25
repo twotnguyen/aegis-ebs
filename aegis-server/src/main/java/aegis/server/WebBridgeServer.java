@@ -310,6 +310,16 @@ final class WebBridgeServer {
         ObjectNode req = Json.obj().put("kind", "DEVICES")
             .put("onlyEnabled", "true".equalsIgnoreCase(query.get("onlyEnabled")))
             .put("limit", parseInt(query.get("limit"), 200, 1, 500));
+        String q = query.get("query");
+        if (q != null && !q.isBlank()) {
+          req.put("query", q.trim());
+        }
+        String rawFloor = query.get("floorNumber");
+        if (rawFloor == null || rawFloor.isBlank()) rawFloor = query.get("floor");
+        Integer floorNumber = parseOptionalFloor(rawFloor);
+        if (floorNumber != null) {
+          req.put("floorNumber", floorNumber);
+        }
         forwardAdminQuery(ex, req);
       }
       case "/api/admin/audit" -> {
@@ -1048,6 +1058,23 @@ final class WebBridgeServer {
       return Math.max(lo, Math.min(v, hi));
     } catch (NumberFormatException e) {
       return fallback;
+    }
+  }
+
+  private static Integer parseOptionalFloor(String raw) {
+    if (raw == null) return null;
+    String s = raw.trim();
+    if (s.isEmpty() || "ALL".equalsIgnoreCase(s)) return null;
+    if ((s.startsWith("F") || s.startsWith("f")) && s.length() > 1) {
+      s = s.substring(1);
+    }
+    try {
+      int v = Integer.parseInt(s);
+      if (v == 0) return null;
+      if (v < 0) throw new BadRequest("invalid floor: " + raw);
+      return v;
+    } catch (NumberFormatException e) {
+      throw new BadRequest("invalid floor: " + raw);
     }
   }
 

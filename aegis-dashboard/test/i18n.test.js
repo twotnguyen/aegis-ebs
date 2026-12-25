@@ -189,3 +189,42 @@ test('Tier-2 dynamic i18n keys (Eco GPU, Operator session, Health pills, Audit v
     assert.deepEqual(placeholders(DICT.vi[key]), placeholders(DICT.en[key]), `placeholder mismatch for ${key}`);
   }
 });
+
+test('Polish VI/EN i18n parity: zero literal "giao hàng" regressions and localized Chaos/Admin labels', () => {
+  const i18nSrc = readFileSync(fileURLToPath(new URL('../src/i18n.js', import.meta.url)), 'utf8');
+  assert.equal(
+    /giao hàng/i.test(i18nSrc),
+    false,
+    'src/i18n.js must not contain literal "giao hàng" translations',
+  );
+  for (const [k, val] of Object.entries(DICT.vi)) {
+    assert.equal(/giao hàng/i.test(val), false, `DICT.vi.${k} contains literal "giao hàng": ${val}`);
+  }
+
+  // Chaos ACTIVE / IDLE must be localized in VI (not untranslated English)
+  assert.notEqual(DICT.vi['common.active'], 'ACTIVE', 'DICT.vi["common.active"] must be localized');
+  assert.notEqual(DICT.vi['common.idle'], 'IDLE', 'DICT.vi["common.idle"] must be localized');
+  assert.equal(DICT.en['common.active'], 'ACTIVE');
+  assert.equal(DICT.en['common.idle'], 'IDLE');
+
+  // All new Polish keys must exist in both VI and EN with matching placeholders
+  const polishKeys = [
+    'admin.logout',
+    'admin.signedOut',
+    'admin.devices.searchPlaceholder',
+    'admin.devices.searchAria',
+    'admin.devices.floorAria',
+    'admin.devices.allFloors',
+    'admin.devices.summary',
+    'admin.devices.summaryTruncated',
+    'chaos.status.sent',
+    'chaos.status.acknowledged',
+    'chaos.result.okMock',
+  ];
+  const placeholders = (str) => [...str.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort();
+  for (const key of polishKeys) {
+    assert.ok(Object.hasOwn(DICT.vi, key), `missing DICT.vi.${key}`);
+    assert.ok(Object.hasOwn(DICT.en, key), `missing DICT.en.${key}`);
+    assert.deepEqual(placeholders(DICT.vi[key]), placeholders(DICT.en[key]), `placeholder mismatch for ${key}`);
+  }
+});

@@ -799,9 +799,39 @@ public final class MessageRouter {
         }
         boolean onlyEnabled = Json.optBool(p, "onlyEnabled", false);
         int limit = Json.optInt(p, "limit", 200);
-        ArrayNode devices = store.listDevices(config.buildingId(), online, onlyEnabled, limit);
-        fitArrayToFrameBudget(extra, "devices", devices,
+        String query = Json.optText(p, "query", null);
+        Integer floorNumber = null;
+        if (p.hasNonNull("floorNumber")) {
+          JsonNode fn = p.get("floorNumber");
+          if (fn.isIntegralNumber()) {
+            int v = fn.asInt();
+            if (v < 0) throw new Json.BadPayload("invalid floorNumber: " + v);
+            if (v > 0) floorNumber = v;
+          } else if (fn.isTextual()) {
+            String s = fn.asText().trim();
+            if (!s.isEmpty() && !"ALL".equalsIgnoreCase(s)) {
+              try {
+                int v = Integer.parseInt(s);
+                if (v < 0) throw new Json.BadPayload("invalid floorNumber: " + s);
+                if (v > 0) floorNumber = v;
+              } catch (NumberFormatException e) {
+                throw new Json.BadPayload("invalid floorNumber: " + s);
+              }
+            }
+          } else {
+            throw new Json.BadPayload("invalid floorNumber");
+          }
+        }
+        int dbTotal = store.countDevices(config.buildingId(), onlyEnabled, query, floorNumber);
+        ArrayNode devices = store.listDevices(config.buildingId(), online, onlyEnabled, limit,
+            query, floorNumber);
+        ArrayNode fitted = fitArrayToFrameBudget(extra, "devices", devices,
             remainingArrayBudget(env, extra, MAX_REPLY_ARRAY_BYTES));
+        int returnedCount = fitted.size();
+        int effectiveTotal = Math.max(dbTotal, returnedCount);
+        extra.put("totalCount", effectiveTotal);
+        extra.put("returnedCount", returnedCount);
+        extra.put("truncated", returnedCount < effectiveTotal);
       }
       case "AUDIT" -> {
         int limit = Json.optInt(p, "limit", 100);

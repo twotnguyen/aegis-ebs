@@ -262,4 +262,144 @@ class ClientAppLogicTest {
     }
     assertTrue(hasSignal, "synthesized PCM must contain non-zero audio samples");
   }
+
+  private record PopupItem(String alertId, long revision, String priority, String category) {}
+
+  @Test
+  void reusedPopupAckUserFiresEveryTimeAcrossMultipleShowsAndAllClear() {
+    ClientApp.PopupTracker tracker = new ClientApp.PopupTracker();
+    java.util.List<String> acked = new java.util.ArrayList<>();
+    boolean[] dialogShowing = {false};
+    javafx.scene.control.ButtonType[] cachedResult = {null};
+    ClientApp.PopupActionController<PopupItem>[] controllerRef = new ClientApp.PopupActionController[1];
+
+    // Simulates JavaFX Dialog.hide() firing onHidden synchronously
+    Runnable hideDialog = () -> {
+      if (dialogShowing[0]) {
+        dialogShowing[0] = false;
+        controllerRef[0].onDialogHidden(cachedResult[0]);
+      }
+    };
+
+    ClientApp.PopupActionController<PopupItem> controller = new ClientApp.PopupActionController<>(
+        tracker, PopupItem::alertId, PopupItem::revision,
+        item -> acked.add(item.alertId() + "#" + item.revision()),
+        hideDialog);
+    controllerRef[0] = controller;
+
+    // Simulates ClientApp.showAlertPopup() reusing ONE Dialog where JavaFX Dialog.setResult(null)
+    // synchronously triggers Dialog.close() -> onHidden(LATER) whenever cachedResult != null!
+    java.util.function.Consumer<PopupItem> showReusedPopup = item -> {
+      ClientApp.PopupDecision d = tracker.onIncoming(
+          item.alertId(), item.revision(), item.priority(), item.category());
+      assertTrue(d == ClientApp.PopupDecision.SHOW_NEW || d == ClientApp.PopupDecision.REPLACE_ACTIVE,
+          "expected popup to display for " + item + ", got " + d);
+      if (!dialogShowing[0]) {
+        controller.runProgrammaticPopupOp(() -> {
+          if (cachedResult[0] != null) {
+            cachedResult[0] = ClientApp.LATER_BUTTON;
+            controller.onDialogHidden(cachedResult[0]);
+          }
+        });
+        controller.bindActive(item);
+        dialogShowing[0] = true;
+      } else {
+        controller.bindActive(item);
+      }
+    };
+
+    // 1st show (CRITICAL) -> ACK_USER -> close
+    PopupItem a1 = new PopupItem("ALT-1", 1, "CRITICAL", "FIRE");
+    showReusedPopup.accept(a1);
+    assertTrue(dialogShowing[0]);
+    cachedResult[0] = ClientApp.ACKNOWLEDGE_BUTTON; // even if JavaFX left prior result cached
+    assertTrue(controller.onAcknowledgeAction());
+    assertFalse(dialogShowing[0]);
+    assertNull(tracker.activeAlertId());
+    // Trailing duplicate onHidden must NEVER double-fire
+    controller.onDialogHidden(ClientApp.ACKNOWLEDGE_BUTTON);
+    assertEquals(List.of("ALT-1#1"), acked);
+
+    // 2nd show (different CRITICAL alert on SAME reused Dialog) -> ACK_USER -> close
+    PopupItem a2 = new PopupItem("ALT-2", 1, "CRITICAL", "FIRE");
+    showReusedPopup.accept(a2);
+    assertTrue(dialogShowing[0]);
+    assertEquals("ALT-2", tracker.activeAlertId(),
+        "setResult(null) reset must NOT wipe PopupTracker activeAlertId on 2nd show");
+    assertEquals(a2, controller.activeItem(),
+        "setResult(null) reset must NOT wipe activePopupRow on 2nd show");
+    assertTrue(controller.onAcknowledgeAction());
+    assertFalse(dialogShowing[0]);
+    assertNull(tracker.activeAlertId());
+    assertEquals(List.of("ALT-1#1", "ALT-2#1"), acked);
+
+    // 3rd show (ALL_CLEAR on SAME reused Dialog) -> ACK_USER -> close
+    PopupItem a3 = new PopupItem("ALT-3", 1, "INFO", "ALL_CLEAR");
+    showReusedPopup.accept(a3);
+    assertTrue(dialogShowing[0]);
+    assertTrue(controller.onAcknowledgeAction());
+    assertFalse(dialogShowing[0]);
+    assertNull(tracker.activeAlertId());
+    assertEquals(List.of("ALT-1#1", "ALT-2#1", "ALT-3#1"), acked,
+        "triggerUserAck must fire 3/3 across 1st, 2nd, and 3rd (ALL_CLEAR) popup shows");
+
+    // 4th show -> LATER button closes without acking; 5th show -> ACK_USER still fires
+    PopupItem a4 = new PopupItem("ALT-4", 1, "WARNING", "POWER_OUTAGE");
+    showReusedPopup.accept(a4);
+    controller.onLaterAction();
+    assertFalse(dialogShowing[0]);
+    assertNull(tracker.activeAlertId());
+    assertEquals(3, acked.size(), "LATER must never invoke triggerUserAck");
+
+    // 5th show -> in-place update rev 1 -> rev 2 -> ACK_USER fires for rev 2
+    PopupItem a5v1 = new PopupItem("ALT-5", 1, "CRITICAL", "FIRE");
+    PopupItem a5v2 = new PopupItem("ALT-5", 2, "CRITICAL", "FIRE");
+    showReusedPopup.accept(a5v1);
+    showReusedPopup.accept(a5v2);
+    assertTrue(dialogShowing[0]);
+    assertTrue(controller.onAcknowledgeAction());
+    assertFalse(dialogShowing[0]);
+    assertEquals(List.of("ALT-1#1", "ALT-2#1", "ALT-3#1", "ALT-5#2"), acked);
+
+    // 6th show -> OS window 'X' dismiss -> no ack; 7th show -> ACK_USER fires
+    PopupItem a6 = new PopupItem("ALT-6", 1, "INFO", "MAINTENANCE");
+    showReusedPopup.accept(a6);
+    dialogShowing[0] = false;
+    controller.onDialogHidden(ClientApp.LATER_BUTTON);
+    assertNull(tracker.activeAlertId());
+    assertEquals(4, acked.size(), "OS dismiss must never invoke triggerUserAck");
+
+    PopupItem a7 = new PopupItem("ALT-7", 1, "CRITICAL", "SECURITY");
+    showReusedPopup.accept(a7);
+    assertTrue(controller.onAcknowledgeAction());
+    assertEquals(List.of("ALT-1#1", "ALT-2#1", "ALT-3#1", "ALT-5#2", "ALT-7#1"), acked);
+  }
+
+  @Test
+  void clientAppLayoutPreventsBottomBarSqueezingAndHeroInstructionClipping() throws Exception {
+    java.nio.file.Path sourcePath = java.nio.file.Path.of("src/main/java/aegis/client/ClientApp.java");
+    if (!java.nio.file.Files.exists(sourcePath)) {
+      sourcePath = java.nio.file.Path.of("aegis-client/src/main/java/aegis/client/ClientApp.java");
+    }
+    String src = java.nio.file.Files.readString(sourcePath);
+
+    // Reused popup direct ActionEvent filters + guarded result reset
+    assertTrue(src.contains("addEventFilter(ActionEvent.ACTION"),
+        "ClientApp must wire direct ActionEvent.ACTION filters on reused popup buttons");
+    assertTrue(src.contains("popup.setResult(null)"),
+        "ClientApp must explicitly reset popup result before showing");
+
+    // Bottom bar controls must never squeeze into ellipses when SOS UUID is long
+    assertTrue(src.contains("ackButton.setMinWidth(Region.USE_PREF_SIZE)"));
+    assertTrue(src.contains("sosButton.setMinWidth(Region.USE_PREF_SIZE)"));
+    assertTrue(src.contains("syncButton.setMinWidth(Region.USE_PREF_SIZE)"));
+    assertTrue(src.contains("soundBox.setMinWidth(Region.USE_PREF_SIZE)"));
+    assertFalse(src.contains("new HBox(10, ackButton, sosButton, syncButton, sosStatusLabel"),
+        "sosStatusLabel must be placed on its own row, not inside the button HBox");
+    assertTrue(src.contains("sosStatusLabel.setWrapText(true)"));
+
+    // Multi-line hero evacuation instructions must never clip to 1 line
+    assertTrue(src.contains("heroInstruction.setMinHeight(Region.USE_PREF_SIZE)"));
+    assertTrue(src.contains("heroInstruction.setMaxWidth(Double.MAX_VALUE)"));
+  }
 }

@@ -32,7 +32,7 @@ Environment:
   AEGIS_HA_SECRET              Shared HA replication secret (default: aegis-ha-demo)
   AEGIS_STANDBY_DB             Standby SQLite DB path (default: aegis-standby.db)
   AEGIS_PG_URL / USER / PASS   PostgreSQL connection (default: jdbc:postgresql://127.0.0.1:5432/aegis)
-  AEGIS_CLIENT_KEYSTORE / PASS Optional client PKCS12 keystore for mTLS (client / operator-ui / rmi)
+  AEGIS_CLIENT_KEYSTORE / PASS Optional client PKCS12 keystore for mTLS (client / operator-ui / rmi / archive)
   AEGIS_SERVER_EXTRA_ARGS      Extra CLI flags forwarded to ServerMain in demo-web.sh
   AEGIS_FORCE_BUILD=1          Force Maven reactor rebuild before launch
 EOF
@@ -179,19 +179,44 @@ case "$CMD" in
     ensure_server_cp "aegis/server/AlertArchiveMain.class"
     HAS_TS=0
     HAS_TP=0
+    HAS_CKS=0
+    HAS_CKP=0
+    HAS_HELP=0
     for a in "$@"; do
       case "$a" in
+        -h|--help) HAS_HELP=1 ;;
         --truststore|--truststore=*) HAS_TS=1 ;;
         --trustpass|--trustpass=*) HAS_TP=1 ;;
+        --client-keystore|--client-keystore=*) HAS_CKS=1 ;;
+        --client-keypass|--client-keypass=*) HAS_CKP=1 ;;
       esac
     done
     ARC_DEFAULTS=()
-    DEFAULT_TS="$DIR/certs/aegis-truststore.p12"
-    if [ "$HAS_TS" = "0" ] && [ -f "$DEFAULT_TS" ]; then
-      ARC_DEFAULTS+=(--truststore "$(to_java_path "$DEFAULT_TS")")
-    fi
-    if [ "$HAS_TP" = "0" ] && [ -f "$DEFAULT_TS" ]; then
-      ARC_DEFAULTS+=(--trustpass "${AEGIS_TRUSTPASS:-aegis-demo}")
+    if [ "$HAS_HELP" = "0" ]; then
+      DEFAULT_TS="$DIR/certs/aegis-truststore.p12"
+      if [ "$HAS_TS" = "0" ] && [ -f "$DEFAULT_TS" ]; then
+        ARC_DEFAULTS+=(--truststore "$(to_java_path "$DEFAULT_TS")")
+      fi
+      if [ "$HAS_TP" = "0" ] && [ -f "$DEFAULT_TS" ]; then
+        ARC_DEFAULTS+=(--trustpass "${AEGIS_TRUSTPASS:-aegis-demo}")
+      fi
+      if [ "$HAS_CKS" = "0" ] && [ -n "${AEGIS_CLIENT_KEYSTORE:-}" ]; then
+        CKS="$AEGIS_CLIENT_KEYSTORE"
+        case "$CKS" in
+          /*|[A-Za-z]:/*|[A-Za-z]:\\*) ;;
+          *) CKS="$DIR/$CKS" ;;
+        esac
+        if [ ! -f "$CKS" ]; then
+          echo "archive: client keystore not found: $CKS" >&2
+          exit 1
+        fi
+        ARC_DEFAULTS+=(--client-keystore "$(to_java_path "$CKS")")
+        if [ "$HAS_CKP" = "0" ]; then
+          ARC_DEFAULTS+=(--client-keypass "${AEGIS_CLIENT_KEYPASS:-${AEGIS_TRUSTPASS:-aegis-demo}}")
+        fi
+      elif [ "$HAS_CKP" = "0" ] && [ "$HAS_CKS" = "1" ] && [ -n "${AEGIS_CLIENT_KEYPASS:-}" ]; then
+        ARC_DEFAULTS+=(--client-keypass "$AEGIS_CLIENT_KEYPASS")
+      fi
     fi
     exec java -cp "$SERVER_CP" aegis.server.AlertArchiveMain "${ARC_DEFAULTS[@]+"${ARC_DEFAULTS[@]}"}" "$@"
     ;;

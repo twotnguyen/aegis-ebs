@@ -3,7 +3,8 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as THREE from 'three';
 
@@ -11,7 +12,8 @@ import { makeMockSnapshot, makeMockDelta, applyDelta, deriveSeverity } from '../
 import { build as buildStatusViz } from '../src/three/statusViz.js';
 import { build as buildSafety } from '../src/three/safety.js';
 import { build as buildCamera } from '../src/three/camera.js';
-import { build as buildLighting } from '../src/three/lighting.js';
+import { build as buildEnvironment } from '../src/three/environment.js';
+import { build as buildLighting, applyRenderer as applyLightingRenderer, SKY } from '../src/three/lighting.js';
 import { build as buildUi } from '../src/three/ui.js';
 import { STATUS_COLORS } from '../src/three/config.js';
 import { getLang, setLang, t } from '../src/i18n.js';
@@ -23,7 +25,7 @@ import {
   EVENT_KINDS,
 } from '../src/events.js';
 import { applyEventToState, createReplay } from '../src/replay.js';
-import { createChaosEngine } from '../src/chaos.js';
+import { createChaosEngine, formatChaosCommandStatus } from '../src/chaos.js';
 import { createFunnelTracker } from '../src/funnel.js';
 import { createMetricsHistory, toCSV, sparklineSVG } from '../src/reports.js';
 import { isStatusSnapshot } from '../src/ws.js';
@@ -51,6 +53,8 @@ import {
   createOperatorSessionClient,
   extractHealthBadges,
   formatAuditChainStatus,
+  buildAdminDevicesUrl,
+  formatAdminDevicesSummary,
 } from '../src/logic.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -1724,4 +1728,216 @@ test('P10: index.html #admin-audit-action includes Tier-2 audit actions and has 
     assert.ok(options.includes(action), `#admin-audit-action must include ${action}`);
   }
   assert.equal(html.includes('bridge.quản trị'), false, 'index.html must not contain bridge.quản trị typo');
+});
+
+// --- Polish Slice 1: Admin Devices search, truncation summary, Admin sign-out ---
+
+test('Pol-1: buildAdminDevicesUrl encodes onlyEnabled, limit, query, and floor cleanly', () => {
+  assert.equal(
+    buildAdminDevicesUrl('/api/admin/devices', { onlyEnabled: true, limit: 200, query: '', floor: '' }),
+    '/api/admin/devices?onlyEnabled=true&limit=200',
+  );
+  assert.equal(
+    buildAdminDevicesUrl('/api/admin/devices', { onlyEnabled: false, limit: 200, query: 'DEV-WEB-QA-01', floor: '5' }),
+    '/api/admin/devices?onlyEnabled=false&limit=200&query=DEV-WEB-QA-01&floor=5',
+  );
+  assert.equal(
+    buildAdminDevicesUrl('/api/admin/devices', { onlyEnabled: true, limit: 200, query: '  F05-A  ', floor: 'ALL' }),
+    '/api/admin/devices?onlyEnabled=true&limit=200&query=F05-A',
+  );
+});
+
+test('Pol-1: formatAdminDevicesSummary reports exact N / M count and truncation hint in VI and EN', () => {
+  const prevLang = getLang();
+  try {
+    setLang('vi');
+    const truncVi = formatAdminDevicesSummary({ returnedCount: 200, totalCount: 482, truncated: true }, t);
+    assert.equal(truncVi.isTruncated, true);
+    assert.equal(truncVi.shown, 200);
+    assert.equal(truncVi.total, 482);
+    assert.ok(truncVi.text.includes('200 / 482'), `expected 200 / 482 in: ${truncVi.text}`);
+
+    const fullVi = formatAdminDevicesSummary({ returnedCount: 1, totalCount: 1, truncated: false }, t);
+    assert.equal(fullVi.isTruncated, false);
+    assert.ok(fullVi.text.includes('1 / 1'), `expected 1 / 1 in: ${fullVi.text}`);
+
+    setLang('en');
+    const truncEn = formatAdminDevicesSummary({ returnedCount: 200, totalCount: 482, truncated: false }, t);
+    assert.equal(truncEn.isTruncated, true); // shown < total implies truncated even if flag omitted
+    assert.ok(truncEn.text.includes('Showing 200 / 482 devices'), `expected EN summary in: ${truncEn.text}`);
+
+    // Legacy response without totalCount falls back cleanly to returnedCount
+    const legacyEn = formatAdminDevicesSummary({ returnedCount: 12 }, t);
+    assert.equal(legacyEn.isTruncated, false);
+    assert.equal(legacyEn.total, 12);
+    assert.ok(legacyEn.text.includes('12 / 12'));
+  } finally {
+    setLang(prevLang);
+  }
+});
+
+test('Pol-2: createAdminSessionClient exposes hasToken() and notifies onSessionChange', async () => {
+  const events = [];
+  const client = createAdminSessionClient({
+    getCredentials: () => ({ username: 'admin', password: 'secret' }),
+    onSessionChange: (hasTok) => events.push(hasTok),
+    fetchFn: async (path) => {
+      if (path === '/api/admin/login') return { ok: true, token: 'tok-abc' };
+      return { ok: true };
+    },
+  });
+  assert.equal(client.hasToken(), false);
+  await client.request('/api/admin/overview');
+  assert.equal(client.hasToken(), true);
+  assert.deepEqual(events, [true]);
+
+  await client.logout();
+  assert.equal(client.hasToken(), false);
+  assert.deepEqual(events, [true, false]);
+
+  // resetAdminStateForAccountChange also clears devicesTotal / devicesTruncated
+  const st = {
+    token: 't', loaded: true, overview: {}, fleet: {}, users: [1], grants: [1],
+    devices: [1], devicesTotal: 482, devicesTruncated: true, audit: [1], auditVerify: {},
+  };
+  resetAdminStateForAccountChange(st);
+  assert.equal(st.devicesTotal, 0);
+  assert.equal(st.devicesTruncated, false);
+});
+
+test('Pol-1 & Pol-2: index.html and panels.js wire #admin-device-search, #admin-device-floor, #admin-devices-summary, and #admin-logout', () => {
+  const html = readFileSync(fileURLToPath(new URL('../index.html', import.meta.url)), 'utf8');
+  const panelsSrc = readFileSync(fileURLToPath(new URL('../src/panels.js', import.meta.url)), 'utf8');
+
+  assert.ok(html.includes('id="admin-device-search"'), 'index.html must include #admin-device-search');
+  assert.ok(html.includes('id="admin-device-floor"'), 'index.html must include #admin-device-floor');
+  assert.ok(html.includes('id="admin-devices-summary"'), 'index.html must include #admin-devices-summary');
+  assert.ok(html.includes('id="admin-logout"'), 'index.html must include #admin-logout');
+
+  const floorSelect = html.match(/<select\s+id="admin-device-floor"[^>]*>([\s\S]*?)<\/select>/);
+  assert.ok(floorSelect, 'expected <select id="admin-device-floor">');
+  for (let n = 1; n <= 10; n += 1) {
+    assert.ok(floorSelect[1].includes(`value="${n}"`), `#admin-device-floor must include floor ${n}`);
+  }
+
+  assert.ok(panelsSrc.includes('buildAdminDevicesUrl('), 'panels.js must build devices URL with query/floor params');
+  assert.ok(panelsSrc.includes('formatAdminDevicesSummary('), 'panels.js must render truncation summary');
+  assert.ok(panelsSrc.includes("$('admin-logout')"), 'panels.js must wire #admin-logout click handler');
+  assert.ok(panelsSrc.includes('adminClient.hasToken()'), 'panels.js must check adminClient.hasToken()');
+});
+
+// --- Polish Slice 2: Favicon, zero Three.js deprecations, Night sky dome ---
+
+test('Pol-3: index.html includes inline SVG favicon and src/ has zero THREE.Clock or PCFSoftShadowMap deprecations', () => {
+  const html = readFileSync(fileURLToPath(new URL('../index.html', import.meta.url)), 'utf8');
+  assert.match(
+    html,
+    /<link\s+rel="icon"\s+type="image\/svg\+xml"\s+href="data:image\/svg\+xml,[^"]+"/,
+    'index.html must include an inline SVG <link rel="icon"> to prevent /favicon.ico 404',
+  );
+
+  const srcRoot = fileURLToPath(new URL('../src', import.meta.url));
+  const files = [];
+  const walk = (dir) => {
+    for (const ent of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, ent.name);
+      if (ent.isDirectory()) walk(full);
+      else if (ent.isFile() && ent.name.endsWith('.js')) files.push(full);
+    }
+  };
+  walk(srcRoot);
+
+  for (const file of files) {
+    const src = readFileSync(file, 'utf8');
+    assert.equal(src.includes('THREE.Clock'), false, `deprecated THREE.Clock found in ${file}`);
+    assert.equal(src.includes('PCFSoftShadowMap'), false, `removed PCFSoftShadowMap found in ${file}`);
+  }
+
+  const fakeRenderer = { shadowMap: { enabled: false, type: null }, toneMapping: null, toneMappingExposure: 1 };
+  applyLightingRenderer(fakeRenderer);
+  assert.equal(fakeRenderer.shadowMap.enabled, true);
+  assert.equal(fakeRenderer.shadowMap.type, THREE.PCFShadowMap);
+});
+
+test('Pol-4e: switching lighting day <-> night cross-fades environment sky dome to dark night sky', () => {
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(SKY.day.background);
+  scene.fog = new THREE.Fog(SKY.day.fog, 150, 470);
+  const root = new THREE.Group();
+  scene.add(root);
+
+  const env = buildEnvironment({ THREE, root });
+  const lighting = buildLighting({ THREE, root });
+  const skyDome = env.group.getObjectByName('env-sky-dome');
+  assert.ok(skyDome?.material?.uniforms?.topColor && skyDome?.material?.uniforms?.horizonColor, 'expected sky dome uniforms');
+
+  // Day starts with bright daytime horizon
+  assert.ok(skyDome.material.uniforms.horizonColor.value.b > 0.7, 'expected bright daytime horizonColor initially');
+
+  // Switch to Night and advance cross-fade
+  lighting.setMode('night');
+  for (let i = 0; i < 40; i += 1) lighting.update(0.1);
+
+  const nightTop = skyDome.material.uniforms.topColor.value;
+  const nightHorizon = skyDome.material.uniforms.horizonColor.value;
+  assert.ok(nightTop.r < 0.1 && nightTop.g < 0.1 && nightTop.b < 0.15, `expected dark night topColor, got ${nightTop.getHexString()}`);
+  assert.ok(nightHorizon.r < 0.15 && nightHorizon.g < 0.2 && nightHorizon.b < 0.3, `expected dark night horizonColor (no pale band), got ${nightHorizon.getHexString()}`);
+
+  // Switch back to Day and advance cross-fade
+  lighting.setMode('day');
+  for (let i = 0; i < 40; i += 1) lighting.update(0.1);
+  assert.ok(skyDome.material.uniforms.horizonColor.value.b > 0.7, 'expected daytime horizonColor restored');
+
+  lighting.dispose();
+  env.dispose();
+});
+
+// --- Polish Slice 3: Chaos i18n formatting & CSS/layout guards ---
+
+test('Pol-4f: formatChaosCommandStatus localizes sent and acknowledged OK (mock) cleanly in VI & EN', async () => {
+  const prevLang = getLang();
+  try {
+    const chaos = createChaosEngine({ ackDelayMs: 5 });
+    const rec = chaos.command('DROP_ACK', { enabled: true });
+
+    setLang('vi');
+    assert.equal(formatChaosCommandStatus(rec, t), t('chaos.status.sent'));
+    setLang('en');
+    assert.equal(formatChaosCommandStatus(rec, t), 'sent');
+
+    await sleep(30);
+    assert.equal(rec.status, 'acknowledged');
+
+    setLang('vi');
+    const viAck = formatChaosCommandStatus(rec, t);
+    assert.equal(viAck.includes('acknowledged'), false, `VI chaos status leaked EN: ${viAck}`);
+    assert.equal(viAck.includes('(mock)'), false, `VI chaos result leaked EN: ${viAck}`);
+    assert.ok(viAck.includes(t('chaos.status.acknowledged')));
+    assert.ok(viAck.includes(t('chaos.result.okMock')));
+
+    setLang('en');
+    assert.equal(formatChaosCommandStatus(rec, t), 'acknowledged · OK (mock)');
+  } finally {
+    setLang(prevLang);
+  }
+});
+
+test('Pol-4a..4d: CSS & HTML apply day-mode glass contrast, Operator .panel-head wrap, and Audit table column fit', () => {
+  const html = readFileSync(fileURLToPath(new URL('../index.html', import.meta.url)), 'utf8');
+  const css = readFileSync(fileURLToPath(new URL('../src/styles.css', import.meta.url)), 'utf8');
+  const panelsSrc = readFileSync(fileURLToPath(new URL('../src/panels.js', import.meta.url)), 'utf8');
+
+  // Operator header uses dedicated .panel-head + .panel-head-pills so h2 never crushes into 4 lines
+  assert.ok(html.includes('class="panel-head"'), 'index.html must wrap Operator/Admin header in .panel-head');
+  assert.ok(html.includes('class="panel-head-pills"'), 'index.html must place header status pills in .panel-head-pills');
+  assert.ok(css.includes('.panel-head-pills'), 'styles.css must style .panel-head-pills');
+
+  // Day-mode glass contrast on .brand, #lang-toggle, and #hud-foot
+  assert.match(css, /\.brand\s*\{[^}]*background:\s*rgba\(15,\s*23,\s*42,/);
+  assert.match(css, /#lang-toggle\s*\{[^}]*background:\s*rgba\(15,\s*23,\s*42,/);
+  assert.match(css, /#hud-foot\s*\{[^}]*background:\s*rgba\(15,\s*23,\s*42,/);
+
+  // Audit table compact fixed layout prevents KẾT QUẢ column right-edge clipping
+  assert.ok(css.includes('#admin-audit-table'), 'styles.css must tune #admin-audit-table column widths');
+  assert.ok(panelsSrc.includes('formatChaosCommandStatus('), 'panels.js must localize chaos log status via formatChaosCommandStatus');
 });
