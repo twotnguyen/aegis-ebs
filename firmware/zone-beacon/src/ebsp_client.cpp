@@ -21,12 +21,13 @@ static String uuid4() {
   return String(s);
 }
 
-LinkResult EbspClient::connect(const String& host, uint16_t port) {
+LinkResult EbspClient::connect(const String& host, uint16_t port, const String& expectedServerId,
+                               const String& discoveryNonce) {
   close();
   retryAfterMs_ = 0;
-  // Trust anchor = the AEGIS server's own (self-signed) certificate, nothing else: no public CA
-  // can vouch for an impostor. We dial the discovered IP but verify the name written in the cert,
-  // and mbedTLS also checks signature + validity dates (that is why NTP must sync first).
+  // Trust anchor = the embedded AEGIS certificate (Internal Root CA or leaf self-signed cert),
+  // nothing else: no public CA can vouch for an impostor. We dial the discovered IP but verify
+  // the CN/SAN written in the cert, and mbedTLS also checks signature + validity dates.
   IPAddress ip;
   if (!ip.fromString(host)) {
     Serial.printf("[tls] server host '%s' is not an IP address\n", host.c_str());
@@ -50,7 +51,13 @@ LinkResult EbspClient::connect(const String& host, uint16_t port) {
   hello["clientType"] = "DEVICE";
   hello["deviceId"] = AEGIS_DEVICE_CODE;
   hello["supportedVersions"].add(AEGIS_PROTOCOL_VERSION);
-  if (!sendFrame("HELLO", nullptr, hello)) return LinkResult::NetError;
+  if (discoveryNonce.length() > 0) {
+    hello["nonce"] = discoveryNonce;
+  }
+  if (!sendFrame("HELLO", nullptr, hello)) {
+    close();
+    return LinkResult::NetError;
+  }
 
   JsonDocument env;
   if (!readFrameBlocking(env, HANDSHAKE_TIMEOUT_MS) || env["type"] != "SERVER_HELLO") {
@@ -59,6 +66,26 @@ LinkResult EbspClient::connect(const String& host, uint16_t port) {
     return LinkResult::NetError;
   }
   JsonVariantConst helloPayload = env["payload"];
+  // Discovery -> TLS binding: if the server echoes nonce/serverId inside TLS SERVER_HELLO,
+  // verify exact match against UDP discovery before trusting serverTime or sending credentials.
+  if (discoveryNonce.length() > 0 && !helloPayload["nonce"].isNull()) {
+    const char* echoedNonce = helloPayload["nonce"].as<const char*>();
+    if (!echoedNonce || discoveryNonce != echoedNonce) {
+      Serial.println("[ebsp] SERVER_HELLO nonce mismatch — rejecting potential spoof");
+      close();
+      return LinkResult::BadCert;
+    }
+  }
+  if (expectedServerId.length() > 0 && expectedServerId != "static-fallback" &&
+      !helloPayload["serverId"].isNull()) {
+    const char* actualServerId = helloPayload["serverId"].as<const char*>();
+    if (!actualServerId || expectedServerId != actualServerId) {
+      Serial.printf("[ebsp] SERVER_HELLO serverId mismatch (expected '%s', got '%s') — rejecting potential spoof\n",
+                    expectedServerId.c_str(), actualServerId ? actualServerId : "<non-string>");
+      close();
+      return LinkResult::BadCert;
+    }
+  }
   captureHeartbeat(helloPayload);
   // Sync system UTC directly from the pinned TLS server's SERVER_HELLO.serverTime so offline
   // LAN deployments (without Internet NTP) still get exact second-level UTC for Ed25519 hints.
@@ -72,7 +99,10 @@ LinkResult EbspClient::connect(const String& host, uint16_t port) {
   JsonDocument auth;
   auth["deviceCode"] = AEGIS_DEVICE_CODE;
   auth["credential"] = AEGIS_DEVICE_SECRET;
-  if (!sendFrame("AUTH_DEVICE", nullptr, auth)) return LinkResult::NetError;
+  if (!sendFrame("AUTH_DEVICE", nullptr, auth)) {
+    close();
+    return LinkResult::NetError;
+  }
 
   env.clear();
   if (!readFrameBlocking(env, HANDSHAKE_TIMEOUT_MS) || env["type"] != "AUTH_RESULT") {

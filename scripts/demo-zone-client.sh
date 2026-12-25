@@ -39,12 +39,15 @@ Tham số (có thể bỏ qua từ trái sang phải để dùng mặc định):
 Biến môi trường:
   DEVICE_SECRET          mặc định device-demo-secret (credential seed demo của server)
   USER_ID                UUID user enabled cho ACK_USER (tự lấy từ aegis.db khi server là 127.0.0.1/localhost; bỏ trống = ACK theo device)
+  AEGIS_CLIENT_KEYSTORE  PKCS12 client keystore cho chế độ mTLS (vd: certs/client-dev01.p12; bỏ trống = server-auth TLS)
+  AEGIS_CLIENT_KEYPASS   Mật khẩu client keystore cho mTLS (mặc định bằng TRUSTSTORE_PASSWORD khi AEGIS_CLIENT_KEYSTORE được đặt)
 
 Ví dụ:
   bash scripts/demo-zone-client.sh
   bash scripts/demo-zone-client.sh --no-build DEV-A-F05-B-01 auto
   bash scripts/demo-zone-client.sh DEV-A-F05-B-02 127.0.0.1 9443
   bash scripts/demo-zone-client.sh DEV-A-F05-A-01 100.x.y.z 9443
+  AEGIS_CLIENT_KEYSTORE=certs/client-dev01.p12 bash scripts/demo-zone-client.sh DEV-A-F05-A-01 auto
 
 SIMULATION/TRAINING ONLY. Nhấn Ctrl+C để đóng cửa sổ client.
 EOF
@@ -70,6 +73,8 @@ TS_PASSWORD="${POSITIONAL[4]:-aegis-demo}"
 INBOX="${POSITIONAL[5]:-client-inbox-${DEVICE_CODE}.db}"
 DEVICE_SECRET="${DEVICE_SECRET:-device-demo-secret}"
 USER_ID="${USER_ID:-}"
+CLIENT_KEYSTORE="${AEGIS_CLIENT_KEYSTORE:-}"
+CLIENT_KEYPASS="${AEGIS_CLIENT_KEYPASS:-}"
 # the local aegis.db only matches the server when the server runs on this machine: a remote
 # server has its own user UUIDs and rejects a foreign one (FORBIDDEN "unknown or disabled user")
 case "$SERVER_HOST" in 127.0.0.1|localhost) LOCAL_SERVER=1 ;; *) LOCAL_SERVER=0 ;; esac
@@ -98,6 +103,20 @@ case "$INBOX" in
   /*|[A-Za-z]:/*|[A-Za-z]:\\*) ;;
   *) INBOX="$REPO/$INBOX" ;;
 esac
+if [ -n "$CLIENT_KEYSTORE" ]; then
+  case "$CLIENT_KEYSTORE" in
+    /*|[A-Za-z]:/*|[A-Za-z]:\\*) ;;
+    *) CLIENT_KEYSTORE="$REPO/$CLIENT_KEYSTORE" ;;
+  esac
+  if [ ! -f "$CLIENT_KEYSTORE" ]; then
+    echo "demo-zone-client: không thấy client keystore (mTLS): $CLIENT_KEYSTORE" >&2
+    echo "demo-zone-client: sinh cert client bằng: bash scripts/gen-server-cert.sh certs aegis-demo --client-cert <name>" >&2
+    exit 1
+  fi
+  if [ -z "$CLIENT_KEYPASS" ]; then
+    CLIENT_KEYPASS="$TS_PASSWORD"
+  fi
+fi
 
 if [ ! -f "$TRUSTSTORE" ]; then
   echo "demo-zone-client: không thấy truststore: $TRUSTSTORE" >&2
@@ -106,18 +125,21 @@ if [ ! -f "$TRUSTSTORE" ]; then
 fi
 
 # Git Bash paths (/c/...) mean nothing to a Windows JVM: hand Java C:/... paths.
+CLIENT_KEYSTORE_JAVA=""
 case "$(uname -s)" in
   MINGW*|MSYS*|CYGWIN*|Windows_NT)
     CP_SEP=';'
     JREPO="$(cygpath -m "$REPO")"
     TRUSTSTORE_JAVA="$(cygpath -m "$TRUSTSTORE")"
     INBOX_JAVA="$(cygpath -m "$INBOX")"
+    [ -n "$CLIENT_KEYSTORE" ] && CLIENT_KEYSTORE_JAVA="$(cygpath -m "$CLIENT_KEYSTORE")"
     ;;
   *)
     CP_SEP=':'
     JREPO="$REPO"
     TRUSTSTORE_JAVA="$TRUSTSTORE"
     INBOX_JAVA="$INBOX"
+    CLIENT_KEYSTORE_JAVA="$CLIENT_KEYSTORE"
     ;;
 esac
 
@@ -218,6 +240,11 @@ done
 
 echo "demo-zone-client: device=$DEVICE_CODE -> tls://$SERVER_HOST:$TLS_PORT"
 echo "demo-zone-client: truststore=$TRUSTSTORE_JAVA inbox=$INBOX_JAVA"
+if [ -n "$CLIENT_KEYSTORE_JAVA" ]; then
+  echo "demo-zone-client: mTLS client keystore=$CLIENT_KEYSTORE_JAVA"
+  export AEGIS_CLIENT_KEYSTORE="$CLIENT_KEYSTORE_JAVA"
+  export AEGIS_CLIENT_KEYPASS="$CLIENT_KEYPASS"
+fi
 echo "demo-zone-client: SIMULATION/TRAINING ONLY — không phải báo động thật"
 
 ARGS=(
@@ -232,6 +259,9 @@ ARGS=(
 if [ -n "$USER_ID" ]; then
   ARGS+=(--user-id "$USER_ID")
 fi
+if [ -n "$CLIENT_KEYSTORE_JAVA" ]; then
+  ARGS+=(--client-keystore "$CLIENT_KEYSTORE_JAVA" --client-keypass "$CLIENT_KEYPASS")
+fi
 
 if [ -n "$FX_MP" ]; then
   exec java --module-path "$FX_MP" --add-modules javafx.controls,javafx.graphics \
@@ -242,5 +272,9 @@ USER_ARG=""
 if [ -n "$USER_ID" ]; then
   USER_ARG="--user-id $USER_ID"
 fi
+MTLS_ARG=""
+if [ -n "$CLIENT_KEYSTORE_JAVA" ]; then
+  MTLS_ARG="--client-keystore $CLIENT_KEYSTORE_JAVA --client-keypass $CLIENT_KEYPASS"
+fi
 exec mvn -pl aegis-client javafx:run \
-  "-Djavafx.args=--host $SERVER_HOST --port $TLS_PORT --device-id $DEVICE_CODE $USER_ARG --device-secret $DEVICE_SECRET --truststore $TRUSTSTORE_JAVA --truststore-password $TS_PASSWORD --inbox $INBOX_JAVA"
+  "-Djavafx.args=--host $SERVER_HOST --port $TLS_PORT --device-id $DEVICE_CODE $USER_ARG --device-secret $DEVICE_SECRET --truststore $TRUSTSTORE_JAVA --truststore-password $TS_PASSWORD --inbox $INBOX_JAVA $MTLS_ARG"

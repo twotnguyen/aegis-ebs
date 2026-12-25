@@ -142,3 +142,50 @@ test('DICT.en contains zero Vietnamese diacritics and panels.js has no hardcoded
     .map(([ln, line]) => `panels.js:${ln}: ${line}`);
   assert.deepEqual(leakedPanels, []);
 });
+
+test('Tier-2 dynamic i18n keys (Eco GPU, Operator session, Health pills, Audit verify) have full VI/EN parity and matching placeholders', () => {
+  const requiredKeys = [
+    'view.ecoGpu',
+    'hud.ecoGpuTitleOn',
+    'hud.ecoGpuTitleOff',
+    'operator.login',
+    'operator.logout',
+    'operator.sessionSignedOut',
+    'operator.sessionActive',
+    'operator.logLoginOk',
+    'operator.logLogoutOk',
+    'operator.reauthRequired',
+    'operator.missingCreds',
+    'health.ha.STANDALONE',
+    'health.ha.PRIMARY',
+    'health.ha.STANDBY',
+    'health.ha.PROMOTED',
+    'health.haShort.STANDALONE',
+    'health.haShort.PRIMARY',
+    'health.haShort.STANDBY',
+    'health.haShort.PROMOTED',
+    'health.db.SQLITE',
+    'health.db.POSTGRESQL',
+    'health.dbShort.SQLITE',
+    'health.dbShort.POSTGRESQL',
+    'health.wsTlsOn',
+    'health.wsTlsOff',
+    'health.wsTlsShortOn',
+    'health.wsTlsShortOff',
+    'health.mtlsOn',
+    'health.mtlsOff',
+    'health.mtlsShortOn',
+    'health.mtlsShortOff',
+    'health.auditHead',
+    'admin.audit.verify',
+    'admin.audit.verifyIntact',
+    'admin.audit.verifyIntactLegacy',
+    'admin.audit.verifyTampered',
+  ];
+  const placeholders = (str) => [...str.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort();
+  for (const key of requiredKeys) {
+    assert.ok(Object.hasOwn(DICT.vi, key), `missing DICT.vi.${key}`);
+    assert.ok(Object.hasOwn(DICT.en, key), `missing DICT.en.${key}`);
+    assert.deepEqual(placeholders(DICT.vi[key]), placeholders(DICT.en[key]), `placeholder mismatch for ${key}`);
+  }
+});

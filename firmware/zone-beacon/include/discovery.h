@@ -3,11 +3,13 @@
 
 // UDP discovery (Bài 7): broadcast DISCOVER_EBS {version, nonce}, accept only a
 // DISCOVER_EBS_REPLY echoing the same nonce. The reply is untrusted: it only says
-// where to try the TLS handshake, which authenticates the server later.
+// where to try the TLS handshake, which authenticates the server and binds the
+// discovery nonce + serverId inside SERVER_HELLO over TLS.
 struct ServerInfo {
   String host;
   uint16_t tlsPort = 0;
   String serverId;
+  String nonce;  // random hex nonce echoed in DISCOVER_EBS_REPLY (empty for static fallback)
   IPAddress repliedFrom;
 };
 

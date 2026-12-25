@@ -8,6 +8,9 @@
 //  - createAdminSessionClient / classifyBridgeError (single-flight login + 401 retry)
 //  - buildAdminGrantPayload
 //  - shouldPollRollCall / classifyRollCallStatus
+//  - computeTargetFps / computePixelRatio / readEcoGpuPref / writeEcoGpuPref
+//  - createOperatorSessionClient
+//  - extractHealthBadges / formatAuditChainStatus
 // ---------------------------------------------------------------------------
 
 import { SEVERITIES, deriveSeverity } from './data.js';
@@ -313,9 +316,15 @@ export function classifyBridgeError(err) {
  * Coalesces concurrent admin logins behind one shared in-flight promise (`loginInFlight`)
  * and performs at most 1 clean re-login retry on HTTP 401.
  */
-export function createAdminSessionClient({ fetchFn, getCredentials, loginPath = '/api/admin/login' }) {
+export function createAdminSessionClient({
+  fetchFn,
+  getCredentials,
+  loginPath = '/api/admin/login',
+  logoutPath = '/api/admin/logout',
+}) {
   let token = null;
   let loginInFlight = null;
+  let sessionGen = 0;
 
   function invalidateToken(expectedToken) {
     if (expectedToken === undefined || token === expectedToken) {
@@ -326,6 +335,7 @@ export function createAdminSessionClient({ fetchFn, getCredentials, loginPath = 
   async function ensureLogin() {
     if (token) return token;
     if (!loginInFlight) {
+      const gen = sessionGen;
       loginInFlight = (async () => {
         const creds = getCredentials?.() ?? {};
         const username = String(creds.username ?? '').trim();
@@ -343,6 +353,13 @@ export function createAdminSessionClient({ fetchFn, getCredentials, loginPath = 
           err.status = 401;
           err.code = 'NO_TOKEN';
           err.detail = 'Admin login returned no session token';
+          throw err;
+        }
+        if (gen !== sessionGen) {
+          try { await fetchFn(logoutPath, {}, { Authorization: `Bearer ${data.token}` }); } catch { /* best-effort */ }
+          const err = new Error('Admin session cancelled');
+          err.status = 401;
+          err.code = 'SESSION_CANCELLED';
           throw err;
         }
         token = data.token;
@@ -370,10 +387,22 @@ export function createAdminSessionClient({ fetchFn, getCredentials, loginPath = 
     }
   }
 
+  async function logout() {
+    const prevToken = token;
+    sessionGen += 1;
+    token = null;
+    if (!prevToken) return false;
+    try {
+      await fetchFn(logoutPath, {}, { Authorization: `Bearer ${prevToken}` });
+    } catch { /* best-effort logout */ }
+    return true;
+  }
+
   return {
     request,
     ensureLogin,
     invalidateToken,
+    logout,
     getToken: () => token,
   };
 }
@@ -432,6 +461,7 @@ export function resetAdminStateForAccountChange(state) {
   state.grants = [];
   state.devices = [];
   state.audit = [];
+  state.auditVerify = null;
   return state;
 }
 
@@ -522,4 +552,345 @@ export function formatRoomColumn({ floorNumber, zoneCode, zoneLabel } = {}) {
   if (zc) parts.push(zc);
   if (label) parts.push(label);
   return parts.length ? parts.join(' · ') : '–';
+}
+
+// --- Tier-2: Eco GPU adaptive frame pacing & pixel ratio ---------------------
+
+export const ECO_GPU_STORAGE_KEY = 'aegis.ecoGpu';
+
+/**
+ * Pure frame-budget selector for the 3D digital twin render loop.
+ *  - hidden=true -> 0 FPS (pause completely, skip renderer.render())
+ *  - eco=false   -> 60 FPS (full native rAF rate)
+ *  - eco=true:
+ *      - panelOpen && !replaying && !interacting -> 2 FPS (overlay tab covers 3D)
+ *      - interacting || activeAlerts || replaying -> 30 FPS
+ *      - otherwise (idle Twin view, no active alerts) -> 10 FPS
+ */
+export function computeTargetFps({
+  eco = true,
+  hidden = false,
+  panelOpen = false,
+  activeAlerts = false,
+  interacting = false,
+  replaying = false,
+} = {}) {
+  if (hidden) return 0;
+  if (!eco) return 60;
+  if (replaying || interacting) return 30;
+  if (panelOpen) return 2;
+  const hasAlerts = Array.isArray(activeAlerts) ? activeAlerts.length > 0 : Boolean(activeAlerts);
+  if (hasAlerts) return 30;
+  return 10;
+}
+
+/** Cap renderer pixel ratio: max 1.5 in Eco GPU mode, max 2 when Eco is off. */
+export function computePixelRatio(dpr, eco = true) {
+  const safeDpr = typeof dpr === 'number' && Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
+  return Math.min(safeDpr, eco ? 1.5 : 2);
+}
+
+/** Read Eco GPU preference (defaults to true = ON; headless/storage-safe). */
+export function readEcoGpuPref(storage) {
+  try {
+    const store = storage === undefined ? globalThis.localStorage : storage;
+    const raw = store?.getItem?.(ECO_GPU_STORAGE_KEY);
+    if (raw === '0' || raw === 'false') return false;
+    if (raw === '1' || raw === 'true') return true;
+  } catch { /* storage disabled / unavailable */ }
+  return true;
+}
+
+/** Persist Eco GPU preference (best-effort; headless/storage-safe). */
+export function writeEcoGpuPref(enabled, storage) {
+  const value = Boolean(enabled);
+  try {
+    const store = storage === undefined ? globalThis.localStorage : storage;
+    store?.setItem?.(ECO_GPU_STORAGE_KEY, value ? '1' : '0');
+  } catch { /* storage disabled / unavailable */ }
+  return value;
+}
+
+// --- Tier-2: Operator Bearer session client (strictly in-memory) -------------
+
+function stripPasswordField(body) {
+  if (!body || typeof body !== 'object') return body;
+  if (!Object.hasOwn(body, 'password')) return body;
+  const copy = { ...body };
+  delete copy.password;
+  return copy;
+}
+
+/**
+ * In-memory Operator Bearer session manager:
+ *  - Never writes tokens to localStorage/sessionStorage.
+ *  - Coalesces concurrent logins behind a single in-flight POST /api/operator/login.
+ *  - Attaches `Authorization: Bearer <token>` and strips `password` from JSON body.
+ *  - Clears token on HTTP 401 (with optional single re-login retry for interactive actions,
+ *    or zero retry when `{ retry: false }` for background Roll-Call polling).
+ *  - Calls POST /api/operator/logout (best-effort) on logout/account switch.
+ *  - Backward-compatible fallback to body credentials if an older server returns 404/405
+ *    on /api/operator/login.
+ */
+export function createOperatorSessionClient({
+  fetchFn,
+  getCredentials,
+  loginPath = '/api/operator/login',
+  logoutPath = '/api/operator/logout',
+  onSessionChange,
+}) {
+  let token = null;
+  let session = null;
+  let loginInFlight = null;
+  let legacyBodyAuth = false;
+  let sessionGen = 0;
+
+  function notify() {
+    try {
+      onSessionChange?.({ token, session });
+    } catch { /* listener errors must not break requests */ }
+  }
+
+  function invalidateToken(expectedToken) {
+    if (expectedToken === undefined || token === expectedToken) {
+      const changed = token !== null || session !== null;
+      token = null;
+      session = null;
+      if (changed) notify();
+    }
+  }
+
+  async function ensureLogin() {
+    if (token) return token;
+    if (legacyBodyAuth) return null;
+    if (!loginInFlight) {
+      const gen = sessionGen;
+      loginInFlight = (async () => {
+        const creds = getCredentials?.() ?? {};
+        const username = String(creds.username ?? '').trim();
+        const password = String(creds.password ?? '');
+        if (!username || !password) {
+          const err = new Error('Operator credentials required');
+          err.status = 401;
+          err.code = 'MISSING_CREDENTIALS';
+          err.detail = 'Operator credentials required';
+          throw err;
+        }
+        try {
+          const data = await fetchFn(loginPath, { username, password }, {});
+          if (!data?.token) {
+            const err = new Error('Operator login returned no session token');
+            err.status = 401;
+            err.code = 'NO_TOKEN';
+            err.detail = 'Operator login returned no session token';
+            throw err;
+          }
+          if (gen !== sessionGen) {
+            // Account changed or logout occurred while login was in flight — revoke stale token.
+            try { await fetchFn(logoutPath, {}, { Authorization: `Bearer ${data.token}` }); } catch { /* best-effort */ }
+            return null;
+          }
+          token = data.token;
+          session = {
+            username: String(data.username || username),
+            role: String(data.role || ''),
+          };
+          notify();
+          return token;
+        } catch (err) {
+          if (err?.status === 404 || err?.status === 405) {
+            // Legacy Wave-1 bridge without /api/operator/login: fall back to body credentials.
+            legacyBodyAuth = true;
+            return null;
+          }
+          throw err;
+        }
+      })().finally(() => {
+        loginInFlight = null;
+      });
+    }
+    return loginInFlight;
+  }
+
+  async function request(path, body = {}, opts = {}) {
+    const retry = opts.retry !== undefined ? Boolean(opts.retry) : true;
+    const usedToken = await ensureLogin();
+    if (!usedToken && legacyBodyAuth) {
+      const creds = getCredentials?.() ?? {};
+      return fetchFn(path, { ...creds, ...(body && typeof body === 'object' ? body : {}) }, {});
+    }
+    if (!usedToken) {
+      // Login was invalidated mid-flight by account switch; try once more if retry enabled.
+      if (retry) return request(path, body, { retry: false });
+      const err = new Error('Operator session cancelled');
+      err.status = 401;
+      err.code = 'SESSION_CANCELLED';
+      throw err;
+    }
+    const cleanBody = stripPasswordField(body);
+    try {
+      return await fetchFn(path, cleanBody, { Authorization: `Bearer ${usedToken}` });
+    } catch (err) {
+      if (err?.status === 401) {
+        invalidateToken(usedToken);
+        if (retry) {
+          await ensureLogin();
+          return request(path, body, { retry: false });
+        }
+      }
+      throw err;
+    }
+  }
+
+  async function logout() {
+    const prevToken = token;
+    sessionGen += 1;
+    legacyBodyAuth = false;
+    const changed = token !== null || session !== null;
+    token = null;
+    session = null;
+    if (changed) notify();
+    if (!prevToken) return false;
+    try {
+      await fetchFn(logoutPath, {}, { Authorization: `Bearer ${prevToken}` });
+    } catch { /* best-effort logout */ }
+    return true;
+  }
+
+  return {
+    login: ensureLogin,
+    request,
+    logout,
+    invalidateToken,
+    getToken: () => token,
+    getSession: () => (session ? { ...session } : null),
+  };
+}
+
+// --- Tier-2: Health cluster/DB/TLS badges & Audit SHA-256 chain verify -------
+
+const HA_ROLES = new Set(['STANDALONE', 'PRIMARY', 'STANDBY', 'PROMOTED']);
+const DB_DIALECTS = new Set(['SQLITE', 'POSTGRESQL']);
+
+/**
+ * Extract compact status pills from optional Wave-2 GET /api/health fields:
+ * `{ haRole, dbDialect, wsTls, mtlsRequired, auditHeadHash }`.
+ * Gracefully returns [] when an older server omits these fields.
+ */
+export function extractHealthBadges(health) {
+  if (!health || typeof health !== 'object') return [];
+  const badges = [];
+
+  if (typeof health.haRole === 'string' && health.haRole.trim()) {
+    const role = health.haRole.trim().toUpperCase();
+    if (HA_ROLES.has(role)) {
+      const tone = role === 'PRIMARY' ? 'ok'
+        : role === 'PROMOTED' ? 'warn'
+          : role === 'STANDBY' ? 'info'
+            : 'muted';
+      badges.push({
+        id: 'ha',
+        tone,
+        labelKey: `health.ha.${role}`,
+        shortKey: `health.haShort.${role}`,
+        topBar: true,
+      });
+    }
+  }
+
+  if (typeof health.dbDialect === 'string' && health.dbDialect.trim()) {
+    const dialect = health.dbDialect.trim().toUpperCase();
+    if (DB_DIALECTS.has(dialect)) {
+      badges.push({
+        id: 'db',
+        tone: dialect === 'POSTGRESQL' ? 'info' : 'muted',
+        labelKey: `health.db.${dialect}`,
+        shortKey: `health.dbShort.${dialect}`,
+        topBar: true,
+      });
+    }
+  }
+
+  if (typeof health.wsTls === 'boolean') {
+    badges.push({
+      id: 'wsTls',
+      tone: health.wsTls ? 'ok' : 'muted',
+      labelKey: health.wsTls ? 'health.wsTlsOn' : 'health.wsTlsOff',
+      shortKey: health.wsTls ? 'health.wsTlsShortOn' : 'health.wsTlsShortOff',
+      topBar: true,
+    });
+  }
+
+  if (typeof health.mtlsRequired === 'boolean') {
+    badges.push({
+      id: 'mtls',
+      tone: health.mtlsRequired ? 'ok' : 'muted',
+      labelKey: health.mtlsRequired ? 'health.mtlsOn' : 'health.mtlsOff',
+      shortKey: health.mtlsRequired ? 'health.mtlsShortOn' : 'health.mtlsShortOff',
+      topBar: health.mtlsRequired,
+    });
+  }
+
+  if (typeof health.auditHeadHash === 'string' && health.auditHeadHash.trim()) {
+    const full = health.auditHeadHash.trim();
+    badges.push({
+      id: 'auditHead',
+      tone: 'info',
+      labelKey: 'health.auditHead',
+      shortKey: 'health.auditHead',
+      vars: { head: full.slice(0, 12) },
+      fullTitle: full,
+      topBar: false,
+    });
+  }
+
+  return badges;
+}
+
+/**
+ * Format GET /api/admin/audit/verify response into a localized integrity badge
+ * or red tamper alert banner.
+ */
+export function formatAuditChainStatus(result, translate) {
+  if (!result || typeof result !== 'object' || typeof result.valid !== 'boolean') {
+    return { status: 'unknown', kind: 'muted', text: '', headShort: '', fullHead: '' };
+  }
+  const fullHead = typeof result.headHash === 'string' ? result.headHash.trim() : '';
+  const headShort = fullHead ? fullHead.slice(0, 12) : '–';
+  const totalRows = Number.isFinite(Number(result.totalRows)) ? Number(result.totalRows) : null;
+  const chainedRows = Number.isFinite(Number(result.chainedRows)) ? Number(result.chainedRows) : null;
+
+  if (result.valid) {
+    const count = totalRows ?? chainedRows ?? 0;
+    const hasLegacy = totalRows !== null && chainedRows !== null && chainedRows < totalRows;
+    const text = hasLegacy
+      ? translate('admin.audit.verifyIntactLegacy', { count, chained: chainedRows, head: headShort })
+      : translate('admin.audit.verifyIntact', { count, head: headShort });
+    return {
+      status: 'valid',
+      kind: 'ok',
+      text,
+      headShort,
+      fullHead,
+      totalRows: count,
+      chainedRows: chainedRows ?? count,
+    };
+  }
+
+  const seq = result.firstBrokenSeq != null && result.firstBrokenSeq !== ''
+    ? String(result.firstBrokenSeq)
+    : '?';
+  const idPart = result.firstBrokenId ? ` (${result.firstBrokenId})` : '';
+  const reasonPart = result.reason ? ` — ${result.reason}` : '';
+  const text = translate('admin.audit.verifyTampered', { seq, id: idPart, reason: reasonPart });
+  return {
+    status: 'tampered',
+    kind: 'error',
+    text,
+    headShort,
+    fullHead,
+    firstBrokenSeq: result.firstBrokenSeq ?? null,
+    firstBrokenId: result.firstBrokenId ?? null,
+    reason: result.reason ?? '',
+  };
 }

@@ -8,6 +8,7 @@ import aegis.protocol.FrameCodecImpl;
 import aegis.protocol.MessageType;
 import aegis.protocol.Protocol;
 
+import javax.net.ssl.SSLContext;
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -16,38 +17,65 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.PublicKey;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.stream.Stream;
 
 /**
- * TCP fanout vs real multicast vs unicast-UDP fallback (Bài 8.1.1: "tại mỗi thời điểm trên đường
- * truyền multicast chỉ có một gói tin được gởi đi" vs nhân bản tại nguồn).
+ * TCP fanout vs real multicast vs unicast-UDP fallback vs honest end-to-end Scoped Multicast Hint
+ * + Pinned TLS Pull (Bài 8.1.1: "tại mỗi thời điểm trên đường truyền multicast chỉ có một gói tin
+ * được gởi đi" vs nhân bản tại nguồn).
  *
  * Measured per mode, same JVM/host (System.nanoTime is comparable):
- * - publisherPackets/Bytes: copies the source places on its link (send/write calls),
- * - receivedCopies/Bytes: total deliveries across N subscribers (network/kernel replication),
+ * - publisherPackets/Bytes: copies/frames crossing the source/server link,
+ * - receivedCopies/Bytes: total deliveries across subscribers (network/kernel replication + pulls),
  * - latency: send→receive per message per subscriber (avg/p50/p95/max),
- * - fanoutWallMillis: time for the publisher to push all M messages.
+ * - fanoutWallMillis: wall time for the publisher/end-to-end delivery of all M messages.
  *
- * TCP mode carries FULL content (EBSP ALERT_PUSH frames) N times; multicast/unicast modes carry
- * the small advisory ALERT_HINT once (multicast) or N times (fallback) — the architectural point:
- * with multicast, full content is fetched over TLS only by subscribers that need it.
+ * TCP mode carries FULL content (EBSP ALERT_PUSH frames) N times; multicast/unicast modes isolate
+ * the small advisory ALERT_HINT transport; {@link #MODE_MCAST_PULL} measures the full end-to-end
+ * AEGIS architecture (Ed25519-signed scoped multicast hint + pinned TLS SYNC_REQUEST/SYNC_RESULT
+ * only for in-scope subscribers), counting ALL hint and TLS SYNC frames honestly.
  */
 public final class FanoutBenchmark {
 
-  public record Config(int subscribers, int messages, int payloadBytes, MulticastConfig mcast) {
+  public record Config(int subscribers, int messages, int payloadBytes, MulticastConfig mcast,
+                       double targetRatio) {
     public Config {
       if (subscribers < 1 || subscribers > 256) throw new IllegalArgumentException("subscribers 1..256");
       if (messages < 1 || messages > 100_000) throw new IllegalArgumentException("messages 1..100000");
       if (payloadBytes < 64 || payloadBytes > 65_000) throw new IllegalArgumentException("payloadBytes 64..65000");
       if (mcast == null) throw new IllegalArgumentException("null mcast config");
+      if (Double.isNaN(targetRatio) || targetRatio <= 0.0 || targetRatio > 1.0) {
+        throw new IllegalArgumentException("targetRatio must be in (0.0, 1.0]: " + targetRatio);
+      }
     }
-    public static Config defaults() { return new Config(8, 100, 512, MulticastConfig.defaults()); }
+
+    /** Backward-compatible 4-arg constructor: defaults targetRatio to 1.0 (building-wide). */
+    public Config(int subscribers, int messages, int payloadBytes, MulticastConfig mcast) {
+      this(subscribers, messages, payloadBytes, mcast, 1.0);
+    }
+
+    public static Config defaults() {
+      return new Config(8, 100, 512, MulticastConfig.defaults(), 1.0);
+    }
+
+    public Config withTargetRatio(double ratio) {
+      return new Config(subscribers, messages, payloadBytes, mcast, ratio);
+    }
   }
 
   public record ModeResult(String mode, long publisherPackets, long publisherBytes,
@@ -61,11 +89,11 @@ public final class FanoutBenchmark {
   public static final String MODE_TCP = "TCP_FANOUT";
   public static final String MODE_MCAST = "MULTICAST";
   public static final String MODE_UNICAST = "UNICAST_UDP_FALLBACK";
+  public static final String MODE_MCAST_PULL = "MULTICAST_HINT_PLUS_TLS_SYNC";
 
   private final Config cfg;
   private final ObjectMapper mapper = new ObjectMapper();
   private final FrameCodec codec = new FrameCodecImpl(mapper);
-  private final LabDatagramCodec hintCodec = new LabDatagramCodec();
 
   public FanoutBenchmark(Config cfg) { this.cfg = cfg; }
 
@@ -75,7 +103,16 @@ public final class FanoutBenchmark {
     modes.add(tcpFanout());
     if (probe.available()) modes.add(multicast());
     modes.add(unicastFallback(probe));
+    modes.add(multicastHintPlusTlsSync(probe));
     return new Result(Instant.now().toString(), environment(), cfg, probe, List.copyOf(modes));
+  }
+
+  /**
+   * Honest end-to-end benchmark: Ed25519-signed scoped multicast (or unicast fallback) ALERT_HINT
+   * followed by real pinned-TLS SYNC_REQUEST → SYNC_RESULT only by in-scope subscribers.
+   */
+  public ModeResult multicastHintPlusTlsSync() throws Exception {
+    return multicastHintPlusTlsSync(MulticastSupport.probe(cfg.mcast()));
   }
 
   // ---- TCP fanout: N full-content copies over N TCP connections ----
@@ -234,6 +271,226 @@ public final class FanoutBenchmark {
       for (UnicastHintSubscriber s : subs) s.close();
       pub.close();
     }
+  }
+
+  // ---- Honest end-to-end: Ed25519-signed scoped multicast hint + pinned TLS SYNC pull ----
+  private ModeResult multicastHintPlusTlsSync(MulticastSupport.ProbeResult probe) throws Exception {
+    int n = cfg.subscribers(), m = cfg.messages();
+    int inScopeCount = Math.min(n, Math.max(1, (int) Math.round(n * cfg.targetRatio())));
+    int outOfScopeCount = n - inScopeCount;
+    boolean scoped = cfg.targetRatio() < 1.0;
+    Integer targetFloor = scoped ? 5 : null;
+    String targetZone = scoped ? "F05-A" : null;
+
+    String issuedAt = Instant.now().toString();
+    int baseSyncLen = estimateSyncResultLength("bench-sync-" + m, m, issuedAt);
+    String padding = "x".repeat(Math.max(0, cfg.payloadBytes() - baseSyncLen));
+    AlertDirectory directory = new AlertDirectory();
+    for (int seq = 1; seq <= m; seq++) {
+      directory.put(new AlertContent("bench-sync-" + seq, seq, "Bench alert " + seq,
+          padding, "HIGH", issuedAt));
+    }
+
+    long[] sendNanos = new long[m + 1];
+    long[][] recvNanos = new long[n][m + 1];
+    AtomicLong[] perSubFetches = new AtomicLong[n];
+    for (int i = 0; i < n; i++) perSubFetches[i] = new AtomicLong();
+    AtomicLong outOfScopeIgnored = new AtomicLong();
+    AtomicLong outOfScopeTlsFetches = new AtomicLong();
+    AtomicLong lastDeliveryNanos = new AtomicLong();
+    CountDownLatch deliveriesRemaining = new CountDownLatch(inScopeCount * m);
+
+    HintSigner signer = new HintSigner();
+    PublicKey hintPubKey = HintSigner.decodePublicKey(signer.publicKeyBase64());
+
+    Path tempCertDir = Files.createTempDirectory("aegis-bench-tls-");
+    long wall;
+    long hintPacketsSent;
+    long hintBytesSent;
+    long totalHintBytesRecv = 0;
+    long syncReqs;
+    long syncResults;
+    long syncReqBytes;
+    long syncRespBytes;
+    String hintTransport;
+
+    try {
+      LabKeytool.LabKeystores ks = LabKeytool.generate(tempCertDir, LabDefaults.SERVER_ID);
+      SSLContext serverCtx = LabTlsContexts.server(ks.serverKeystore(), ks.password());
+      SSLContext clientCtx = LabTlsContexts.client(ks.trustKeystore(), ks.password());
+
+      try (LabTlsServer tlsServer = new LabTlsServer(serverCtx, LabDefaults.SERVER_ID, directory)) {
+        int tlsPort = tlsServer.start(0);
+        List<LabTlsClient> tlsClients = new ArrayList<>(n);
+        List<BlockingQueue<AlertHint>> queues = new ArrayList<>(n);
+        List<Thread> workers = new ArrayList<>(n);
+        List<HintSubscriber> hintSubs = new ArrayList<>(n);
+        HintPublisher pub = null;
+        final AlertHint poison = new AlertHint("__stop__", 1, "__stop__");
+
+        try {
+          for (int i = 0; i < n; i++) {
+            tlsClients.add(LabTlsClient.connect("127.0.0.1", tlsPort, clientCtx));
+            queues.add(new LinkedBlockingQueue<>());
+          }
+
+          HintListener[] listeners = new HintListener[n];
+          for (int i = 0; i < n; i++) {
+            final int idx = i;
+            final boolean isInScope = i < inScopeCount;
+            final int myFloor = scoped
+                ? (isInScope ? 5 : 6 + ((i - inScopeCount) % 10))
+                : 5 + (i % 10);
+            final String myZone = scoped
+                ? (isInScope ? "F05-A" : String.format(Locale.ROOT, "F%02d-B", myFloor))
+                : String.format(Locale.ROOT, "F%02d-A", myFloor);
+            final LabTlsClient tlsClient = tlsClients.get(idx);
+            final BlockingQueue<AlertHint> q = queues.get(idx);
+
+            Thread worker = new Thread(() -> {
+              while (true) {
+                AlertHint h;
+                try {
+                  h = q.take();
+                } catch (InterruptedException ex) {
+                  Thread.currentThread().interrupt();
+                  return;
+                }
+                if (h == poison) return;
+                int seq = (int) h.revision();
+                if (seq < 1 || seq > m || recvNanos[idx][seq] != 0) continue;
+                try {
+                  var fetched = tlsClient.fetchAlert(h.alertId());
+                  if (fetched.isPresent()) {
+                    long now = System.nanoTime();
+                    recvNanos[idx][seq] = now;
+                    lastDeliveryNanos.accumulateAndGet(now, Math::max);
+                    perSubFetches[idx].incrementAndGet();
+                    if (!isInScope) outOfScopeTlsFetches.incrementAndGet();
+                    deliveriesRemaining.countDown();
+                  }
+                } catch (Exception ignore) {
+                  // shortfall shows up in receivedCopies
+                }
+              }
+            }, "bench-tls-pull-" + i);
+            worker.setDaemon(true);
+            worker.start();
+            workers.add(worker);
+
+            listeners[i] = hint -> {
+              if (!HintSigner.verify(hint, hintPubKey, System.currentTimeMillis())) return;
+              if (!hint.matchesScope(myFloor, myZone)) {
+                outOfScopeIgnored.incrementAndGet();
+                return;
+              }
+              q.offer(hint);
+            };
+          }
+
+          if (probe.available()) {
+            pub = new MulticastHintPublisher(cfg.mcast());
+            hintTransport = "MULTICAST";
+            for (int i = 0; i < n; i++) {
+              hintSubs.add(new MulticastHintSubscriber(cfg.mcast(), listeners[i]));
+            }
+            Thread.sleep(150); // let IGMP joins settle before the first datagram
+          } else {
+            UnicastHintPublisher up = new UnicastHintPublisher();
+            pub = up;
+            hintTransport = "UNICAST_FALLBACK";
+            for (int i = 0; i < n; i++) {
+              UnicastHintSubscriber us = new UnicastHintSubscriber(listeners[i]);
+              hintSubs.add(us);
+              up.addTarget(us.unicastEndpoint());
+            }
+          }
+
+          long t0 = System.nanoTime();
+          for (int seq = 1; seq <= m; seq++) {
+            AlertHint signedHint = signer.sign("bench-sync-" + seq, seq, LabDefaults.SERVER_ID,
+                System.currentTimeMillis(), targetFloor, targetZone);
+            sendNanos[seq] = System.nanoTime();
+            pub.publish(signedHint);
+          }
+          boolean allDelivered = deliveriesRemaining.await(30, TimeUnit.SECONDS);
+          long endNanos = allDelivered ? System.nanoTime() : Math.max(t0, lastDeliveryNanos.get());
+          wall = (endNanos - t0) / 1_000_000;
+
+          // Let out-of-scope subscribers finish receiving remaining UDP hints so receive counters are accurate
+          awaitHints(() -> {
+            for (HintSubscriber s : hintSubs) if (s.hintsReceived() < m) return false;
+            return true;
+          }, 2_000);
+        } finally {
+          for (HintSubscriber s : hintSubs) s.close();
+          if (pub != null) pub.close();
+          for (BlockingQueue<AlertHint> q : queues) q.offer(poison);
+          for (Thread w : workers) {
+            try { w.join(3000); } catch (InterruptedException ex) { Thread.currentThread().interrupt(); }
+          }
+          for (LabTlsClient c : tlsClients) {
+            try { c.close(); } catch (IOException ignore) { }
+          }
+        }
+
+        hintPacketsSent = pub.packetsSent();
+        hintBytesSent = pub.bytesSent();
+        for (HintSubscriber s : hintSubs) totalHintBytesRecv += s.bytesReceived();
+        syncReqs = tlsServer.syncRequests();
+        syncResults = tlsServer.syncResults();
+        syncReqBytes = tlsServer.syncRequestBytes();
+        syncRespBytes = tlsServer.syncResultBytes();
+      }
+    } finally {
+      deleteRecursive(tempCertDir);
+    }
+
+    long totalDeliveries = 0;
+    for (AtomicLong c : perSubFetches) totalDeliveries += c.get();
+    long totalPubPackets = hintPacketsSent + syncReqs + syncResults;
+    long totalPubBytes = hintBytesSent + syncReqBytes + syncRespBytes;
+    long totalRecvBytes = totalHintBytesRecv + syncRespBytes;
+    long[] stats = latencyStats(sendNanos, recvNanos, n, m);
+
+    String note = String.format(Locale.ROOT,
+        "End-to-end Ed25519-signed scoped hint + pinned TLS SYNC (targetRatio=%.2f, inScope=%d/%d, "
+            + "outOfScope=%d/%d, hintTransport=%s): hintsSent=%d (%d B), tlsSyncRequests=%d (%d B), "
+            + "tlsSyncResults=%d (%d B), outOfScopeHintsIgnored=%d, outOfScopeTlsFetches=%d, "
+            + "fullContentDeliveries=%d. Publisher totals count ALL server-link application frames "
+            + "(hints + TLS SYNC_REQUEST + TLS SYNC_RESULT; excludes TLS handshake/record framing).",
+        cfg.targetRatio(), inScopeCount, n, outOfScopeCount, n, hintTransport,
+        hintPacketsSent, hintBytesSent, syncReqs, syncReqBytes, syncResults, syncRespBytes,
+        outOfScopeIgnored.get(), outOfScopeTlsFetches.get(), totalDeliveries);
+
+    return new ModeResult(MODE_MCAST_PULL, totalPubPackets, totalPubBytes,
+        totalDeliveries, totalRecvBytes, stats[0], stats[1], stats[2], stats[3], wall, note);
+  }
+
+  private int estimateSyncResultLength(String alertId, long revision, String issuedAt) throws Exception {
+    ObjectNode alert = mapper.createObjectNode();
+    alert.put("alertId", alertId);
+    alert.put("revision", revision);
+    alert.put("title", "Bench alert " + revision);
+    alert.put("body", "");
+    alert.put("priority", "HIGH");
+    alert.put("issuedAt", issuedAt);
+    ObjectNode payload = mapper.createObjectNode();
+    payload.put("alertId", alertId);
+    payload.put("found", true);
+    payload.set("alert", alert);
+    Envelope env = new Envelope(Protocol.VERSION, MessageType.SYNC_RESULT.name(),
+        UUID.randomUUID().toString(), UUID.randomUUID().toString(), issuedAt, payload);
+    return codec.encode(env).length;
+  }
+
+  private static void deleteRecursive(Path dir) {
+    if (dir == null || !Files.exists(dir)) return;
+    try (Stream<Path> walk = Files.walk(dir)) {
+      walk.sorted(Comparator.reverseOrder()).forEach(p -> {
+        try { Files.deleteIfExists(p); } catch (IOException ignore) { }
+      });
+    } catch (IOException ignore) { }
   }
 
   // ---- helpers ----

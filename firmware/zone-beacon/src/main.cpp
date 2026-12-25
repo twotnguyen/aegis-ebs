@@ -24,7 +24,7 @@ static const uint32_t DISC_WAIT_MS = 1500;
 static const uint32_t NTP_WAIT_MS = 4500;  // quick NTP window before build-time UTC fallback for offline LAN
 static const uint32_t BACKOFF_MAX_MS = 15000;
 static const int DISC_FAILS_BEFORE_FALLBACK = 3;
-static const int TLS_FAILS_BEFORE_REDISCOVER = 3;
+static const int TLS_FAILS_BEFORE_REDISCOVER = 2;
 
 static NetState state = NetState::Booting;
 static uint32_t stateSince = 0;
@@ -237,7 +237,7 @@ void loop() {
         clockSeedFromBuild();
       }
       buzzerStop();  // V-P1-9: ensure PIN_BUZZER is LOW before blocking TLS handshake
-      switch (ebsp.connect(server.host, server.tlsPort)) {
+      switch (ebsp.connect(server.host, server.tlsPort, server.serverId, server.nonce)) {
         case LinkResult::Ok:
           backoffMs = 1000;
           tlsFails = 0;
@@ -248,7 +248,7 @@ void loop() {
           enter(NetState::AuthFailed);
           break;
         case LinkResult::BadCert:
-          Serial.println("[net] server certificate NOT trusted - refusing to connect (will re-check in 30 s)");
+          Serial.println("[net] server certificate/identity NOT trusted - refusing to connect (will re-check in 30 s)");
           enter(NetState::AuthFailed);  // never downgrade to an unverified connection
           break;
         case LinkResult::RateLimited:

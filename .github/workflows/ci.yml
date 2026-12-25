@@ -114,7 +114,7 @@ jobs:
         run: |
           bash scripts/gen-server-cert.sh
           cp firmware/zone-beacon/include/secrets.example.h firmware/zone-beacon/include/secrets.h
-          python firmware/zone-beacon/tools/gen_server_cert_h.py certs/aegis-server.crt
+          python firmware/zone-beacon/tools/gen_server_cert_h.py certs/aegis-ca.crt
 
       - name: Build zone-beacon firmware
         working-directory: firmware/zone-beacon

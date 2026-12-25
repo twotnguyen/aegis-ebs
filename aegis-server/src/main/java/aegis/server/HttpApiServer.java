@@ -4,6 +4,7 @@ import aegis.persistence.Alert;
 import aegis.persistence.AlertRepo;
 import aegis.persistence.AlertRevision;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.slf4j.Logger;
@@ -14,8 +15,15 @@ import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.security.Key;
+import java.security.KeyStore;
+import java.security.PrivateKey;
+import java.security.cert.Certificate;
+import java.security.cert.X509Certificate;
 import java.sql.SQLException;
 import java.time.Clock;
+import java.time.Instant;
+import java.util.Enumeration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -24,15 +32,16 @@ import java.util.Optional;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 /**
  * Read-only HTTP surface for the outside world, on the JDK's built-in server:
  * <ul>
  *   <li>{@code GET /cap/active} — Atom 1.0 index of active alerts (OASIS CAP feed model);</li>
- *   <li>{@code GET /cap/{alertId}.xml} — the CAP 1.2 document of an alert's current revision;</li>
+ *   <li>{@code GET /cap/{alertId}.xml} — CAP 1.2 document (XML-DSig RSA-SHA256 signed when RSA keystore present);</li>
  *   <li>{@code GET /metrics} — Prometheus text exposition format 0.0.4 (scrape target);</li>
- *   <li>{@code GET /healthz} — liveness + database reachability for orchestrators.</li>
+ *   <li>{@code GET /healthz} — liveness + HA role + database reachability for orchestrators.</li>
  * </ul>
  * No endpoint changes state or exposes credentials; alert content is what devices already get.
  */
@@ -42,17 +51,28 @@ final class HttpApiServer {
   private static final Pattern ALERT_PATH = Pattern.compile("/cap/([A-Za-z0-9-]{1,64})\\.xml");
 
   private final ServerConfig config;
-  private final AlertRepo alerts;
-  private final ServerStore store;
+  private volatile AlertRepo alerts;
+  private volatile ServerStore store;
   private final MetricsRegistry metrics;
   private final SessionRegistry sessions;
   private final LongSupplier hintsSent;
   private final Clock clock;
+  private final Supplier<HaRole> roleSupplier;
+  private final Supplier<Instant> lastSyncSupplier;
+  private final PrivateKey rsaSigningKey;
+  private final X509Certificate rsaSigningCert;
   private HttpServer http;
   private ExecutorService executor;
 
   HttpApiServer(ServerConfig config, AlertRepo alerts, ServerStore store, MetricsRegistry metrics,
                 SessionRegistry sessions, LongSupplier hintsSent, Clock clock) {
+    this(config, alerts, store, metrics, sessions, hintsSent, clock,
+        config::haRole, () -> null);
+  }
+
+  HttpApiServer(ServerConfig config, AlertRepo alerts, ServerStore store, MetricsRegistry metrics,
+                SessionRegistry sessions, LongSupplier hintsSent, Clock clock,
+                Supplier<HaRole> roleSupplier, Supplier<Instant> lastSyncSupplier) {
     this.config = config;
     this.alerts = alerts;
     this.store = store;
@@ -60,6 +80,38 @@ final class HttpApiServer {
     this.sessions = sessions;
     this.hintsSent = hintsSent;
     this.clock = clock;
+    this.roleSupplier = roleSupplier == null ? config::haRole : roleSupplier;
+    this.lastSyncSupplier = lastSyncSupplier == null ? () -> null : lastSyncSupplier;
+    RsaSigningMaterial mat = loadRsaSigningMaterial(config);
+    this.rsaSigningKey = mat == null ? null : mat.privateKey();
+    this.rsaSigningCert = mat == null ? null : mat.certificate();
+  }
+
+  void attachActiveState(AlertRepo alerts, ServerStore store) {
+    this.alerts = alerts;
+    this.store = store;
+  }
+
+  private record RsaSigningMaterial(PrivateKey privateKey, X509Certificate certificate) {}
+
+  private static RsaSigningMaterial loadRsaSigningMaterial(ServerConfig config) {
+    try {
+      KeyStore ks = TlsGateway.loadKeyStore(config.keystore(), config.keystorePassword());
+      char[] pass = config.keystorePassword().toCharArray();
+      Enumeration<String> aliases = ks.aliases();
+      while (aliases.hasMoreElements()) {
+        String alias = aliases.nextElement();
+        if (!ks.isKeyEntry(alias)) continue;
+        Key key = ks.getKey(alias, pass);
+        if (key instanceof PrivateKey pk && "RSA".equalsIgnoreCase(pk.getAlgorithm())) {
+          Certificate cert = ks.getCertificate(alias);
+          return new RsaSigningMaterial(pk, cert instanceof X509Certificate x ? x : null);
+        }
+      }
+    } catch (Exception e) {
+      LOG.debug("CAP XML-DSig RSA keypair not loaded from keystore: {}", e.toString());
+    }
+    return null;
   }
 
   int start(int port) throws IOException {
@@ -91,10 +143,23 @@ final class HttpApiServer {
       switch (path) {
         case "/healthz" -> health(ex);
         case "/metrics" -> send(ex, 200, "text/plain; version=0.0.4; charset=utf-8", prometheus());
-        case "/cap/active" -> send(ex, 200, "application/atom+xml; charset=utf-8", feed(ex));
+        case "/cap/active" -> {
+          if (store == null || alerts == null) {
+            send(ex, 503, "text/plain", "node is in STANDBY mode\n");
+          } else {
+            send(ex, 200, "application/atom+xml; charset=utf-8", feed(ex));
+          }
+        }
         default -> {
-          if (m.matches()) capAlert(ex, m.group(1));
-          else send(ex, 404, "text/plain", "not found\n");
+          if (m.matches()) {
+            if (store == null || alerts == null) {
+              send(ex, 503, "text/plain", "node is in STANDBY mode\n");
+            } else {
+              capAlert(ex, m.group(1));
+            }
+          } else {
+            send(ex, 404, "text/plain", "not found\n");
+          }
         }
       }
     } catch (SQLException | RuntimeException e) {
@@ -110,14 +175,29 @@ final class HttpApiServer {
   }
 
   private void health(HttpExchange ex) throws IOException {
+    HaRole role = roleSupplier.get();
+    if (role == HaRole.STANDBY) {
+      ObjectNode o = Json.obj()
+          .put("status", "STANDBY")
+          .put("role", HaRole.STANDBY.name())
+          .put("db", false);
+      Instant sync = lastSyncSupplier.get();
+      if (sync != null) o.put("lastSyncAt", Json.ts(sync));
+      send(ex, 200, "application/json", Json.write(o) + "\n");
+      return;
+    }
     boolean db;
+    ServerStore st = this.store;
     try {
-      db = store.buildingExists(config.buildingId());
+      db = st != null && st.buildingExists(config.buildingId());
     } catch (SQLException e) {
       db = false;
     }
-    send(ex, db ? 200 : 503, "application/json",
-        "{\"status\":\"" + (db ? "UP" : "DOWN") + "\",\"db\":" + db + "}\n");
+    ObjectNode o = Json.obj()
+        .put("status", db ? "UP" : "DOWN")
+        .put("role", role.name())
+        .put("db", db);
+    send(ex, db ? 200 : 503, "application/json", Json.write(o) + "\n");
   }
 
   private String feed(HttpExchange ex) throws SQLException {
@@ -149,8 +229,11 @@ final class HttpApiServer {
     }
     List<AlertRevision> previous = revisions.stream().filter(r -> r.revision() < a.currentRevision()).toList();
     JsonNode meta = Json.MAPPER.readTree(current.metadataJson() == null ? "{}" : current.metadataJson());
-    send(ex, 200, "application/cap+xml; charset=utf-8",
-        CapXml.alert(a, current, previous, meta, "aegis-ebs@" + config.buildingId()));
+    String xml = CapXml.alert(a, current, previous, meta, "aegis-ebs@" + config.buildingId());
+    if (rsaSigningKey != null) {
+      xml = CapXml.signAlert(xml, rsaSigningKey, rsaSigningCert);
+    }
+    send(ex, 200, "application/cap+xml; charset=utf-8", xml);
   }
 
   /** Prometheus text format: HELP/TYPE lines, counters end in _total, latency as a summary. */

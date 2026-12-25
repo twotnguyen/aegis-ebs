@@ -189,7 +189,7 @@ public final class DeliveryRepo {
     boolean inserted;
     try (Connection c = db.open()) {
       try (Statement s = c.createStatement()) {
-        s.execute("BEGIN IMMEDIATE");
+        db.beginWrite(c);
         try {
           // The ack may only target a delivery owned by this device/alert/revision;
           // reject mismatches before writing anything (cross-device ack guard).
@@ -273,6 +273,58 @@ public final class DeliveryRepo {
       ps.setString(4, id);
       return ps.executeUpdate() == 1;
     }
+  }
+
+  /**
+   * Atomically inserts a {@code SENT} row into {@code delivery_attempts} and
+   * advances {@code deliveries} to {@code SENT} (clearing {@code next_retry_at}
+   * and setting {@code attempt_count}) in a single write transaction.
+   *
+   * <p>The {@code deliveries} update is rank-guarded to pre-ack states
+   * ({@code PENDING}, {@code SENT}, {@code RETRY_SCHEDULED}) so a late
+   * dispatch commit can never regress a concurrent {@code RECEIVED},
+   * {@code ACKNOWLEDGED}, or terminal state.
+   *
+   * @return {@code true} if {@code deliveries} passed the pre-ack guard and was
+   *     updated to {@code SENT}; {@code false} if already acked or terminal.
+   */
+  public boolean recordAttemptAndMarkSent(String deliveryId, String messageId, int attemptCount)
+      throws SQLException {
+    Objects.requireNonNull(deliveryId, "deliveryId");
+    Objects.requireNonNull(messageId, "messageId");
+    Instant now = clock.instant();
+    boolean updated;
+    try (Connection c = db.open(); Statement s = c.createStatement()) {
+      db.beginWrite(c);
+      try {
+        try (PreparedStatement ps = c.prepareStatement(
+            "INSERT INTO delivery_attempts(id,delivery_id,message_id,attempted_at,outcome) "
+                + "VALUES(?,?,?,?,?)")) {
+          ps.setString(1, Sql.uuid());
+          ps.setString(2, deliveryId);
+          ps.setString(3, messageId);
+          ps.setString(4, Sql.ts(now));
+          ps.setString(5, "SENT");
+          ps.executeUpdate();
+        }
+        try (PreparedStatement ps = c.prepareStatement(
+            "UPDATE deliveries SET state='SENT', next_retry_at=NULL, attempt_count=? "
+                + "WHERE id=? AND state IN ('PENDING','SENT','RETRY_SCHEDULED')")) {
+          ps.setInt(1, attemptCount);
+          ps.setString(2, deliveryId);
+          updated = ps.executeUpdate() == 1;
+        }
+        s.execute("COMMIT");
+      } catch (SQLException | RuntimeException e) {
+        try {
+          s.execute("ROLLBACK");
+        } catch (SQLException rollback) {
+          e.addSuppressed(rollback);
+        }
+        throw e;
+      }
+    }
+    return updated;
   }
 
   private static int rank(DeliveryState state) {

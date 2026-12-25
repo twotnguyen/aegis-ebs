@@ -1,47 +1,293 @@
 #!/usr/bin/env bash
-# ./run               -> server (with built-in Java HTTP bridge) + dashboard (scripts/demo-web.sh)
-# ./run client ...    -> one JavaFX employee device client (scripts/demo-zone-client.sh)
-# ./run operator-ui . -> JavaFX desktop Operator & Admin Console (scripts/demo-operator-ui.sh), e.g. ./run operator-ui auto
-# ./run operator ...  -> Java command-line operator: publish / cancel / status (needs ./run running)
-# ./run demo ...      -> demo helpers: reset / revoke / audit (docs/guides/DEMO-CORE.md)
-# ./run rmi [...]     -> read-only RMI stats of the running server (Bài 9), needs ./run started once
+# Unified launcher for AEGIS-EBS (macOS / Linux / Windows Git Bash).
+# Keep this launcher executable in the repository.
+# Run `./run --help` for the full command list.
 set -euo pipefail
+
 DIR="$(cd "$(dirname "$0")" && pwd)"
-if [ "${1:-}" = "client" ]; then
-  shift
-  exec bash "$DIR/scripts/demo-zone-client.sh" "$@"
-fi
-if [ "${1:-}" = "operator-ui" ]; then
-  shift
-  exec bash "$DIR/scripts/demo-operator-ui.sh" "$@"
-fi
-if [ "${1:-}" = "operator" ]; then
-  shift
-  cd "$DIR"
-  case "$(uname -s)" in
-    MINGW*|MSYS*|CYGWIN*|Windows_NT) SEP=';'; R="$(cygpath -m "$DIR")" ;;
-    *) SEP=':'; R="$DIR" ;;
-  esac
-  if [ ! -f "$DIR/aegis-client/target/classes/aegis/client/OperatorCli.class" ] || [ ! -f "$DIR/aegis-client/cp.txt" ]; then
-    mvn -q -pl aegis-client -am -Dmaven.test.skip=true install
-    mvn -q -pl aegis-client dependency:build-classpath -Dmdep.outputFile=cp.txt -Dmdep.includeScope=runtime
+
+usage() {
+  cat <<'EOF'
+AEGIS-EBS Launcher (SIMULATION / TRAINING ONLY)
+
+Usage: ./run <command> [args...]   (Windows: run.cmd <command> [args...])
+
+Commands:
+  (no args) [flags...]         Start Edge server (SQLite WAL) + Web 3D Dashboard
+                               Flags: --build, --ws-tls, --require-mtls, --lan-status,
+                                      --unique-device-secrets, --db-type, --pg-*, --ha-*
+  client [args...]             JavaFX employee device client (scripts/demo-zone-client.sh)
+  operator-ui [args...]        JavaFX desktop Operator & Admin Console (e.g. ./run operator-ui auto)
+  operator <cmd> [args...]     Java CLI operator: publish | cancel | status
+  demo <cmd> [args...]         Demo helpers: reset | revoke | audit (scripts/demo_core.py)
+  rmi [args...]                Read-only RMI stats of running server (TLS truststore default)
+  verify-audit [args...]       Verify SHA-256 tamper-evident audit hash-chain (AuditVerifyMain)
+  archive [args...]            Fetch/inspect JEP 290 TLS serialized alert archive (AlertArchiveMain)
+  ha-primary [flags...]        Start Primary HA server + Dashboard (--ha-role primary, port 9448)
+  ha-standby <host[:9448]>     Start Standby HA server replicating from Primary (ServerMain)
+  postgres [flags...]          Start server + Dashboard backed by PostgreSQL (--db-type postgres)
+  -h, --help, help             Print this help and exit
+
+Environment:
+  AEGIS_HA_SECRET              Shared HA replication secret (default: aegis-ha-demo)
+  AEGIS_STANDBY_DB             Standby SQLite DB path (default: aegis-standby.db)
+  AEGIS_PG_URL / USER / PASS   PostgreSQL connection (default: jdbc:postgresql://127.0.0.1:5432/aegis)
+  AEGIS_CLIENT_KEYSTORE / PASS Optional client PKCS12 keystore for mTLS (client / operator-ui / rmi)
+  AEGIS_SERVER_EXTRA_ARGS      Extra CLI flags forwarded to ServerMain in demo-web.sh
+  AEGIS_FORCE_BUILD=1          Force Maven reactor rebuild before launch
+EOF
+}
+
+case "$(uname -s 2>/dev/null || echo unknown)" in
+  MINGW*|MSYS*|CYGWIN*|Windows_NT)
+    SEP=';'
+    R="$(cygpath -m "$DIR")"
+    IS_WINDOWS=1
+    ;;
+  *)
+    SEP=':'
+    R="$DIR"
+    IS_WINDOWS=0
+    ;;
+esac
+
+to_java_path() {
+  if [ "$IS_WINDOWS" = "1" ] && command -v cygpath >/dev/null 2>&1; then
+    cygpath -m "$1"
+  else
+    printf '%s' "$1"
   fi
-  CP="$R/aegis-client/target/classes"
-  for m in protocol core network-lab; do CP="$CP$SEP$R/aegis-$m/target/classes"; done
-  exec java -cp "$CP$SEP$(tr -d '\r\n' < "$DIR/aegis-client/cp.txt")" aegis.client.OperatorCli "$@"
-fi
-if [ "${1:-}" = "demo" ]; then
-  shift
-  exec python3 "$DIR/scripts/demo_core.py" "$@"
-fi
-if [ "${1:-}" = "rmi" ]; then
-  shift
-  case "$(uname -s)" in
-    MINGW*|MSYS*|CYGWIN*|Windows_NT) SEP=';'; R="$(cygpath -m "$DIR")" ;;
-    *) SEP=':'; R="$DIR" ;;
-  esac
-  CP="$R/aegis-server/target/classes"
-  for m in persistence core protocol; do CP="$CP$SEP$R/aegis-$m/target/classes"; done
-  exec java -cp "$CP$SEP$(tr -d '\r\n' < "$DIR/aegis-server/cp.txt")" aegis.server.RmiStatsMain "$@"
-fi
-exec bash "$DIR/scripts/demo-web.sh" "$@"
+}
+
+server_cp_valid() {
+  local cp_file="$DIR/aegis-server/cp.txt" raw first
+  [ -s "$cp_file" ] || return 1
+  raw="$(tr -d '\r\n' < "$cp_file")"
+  first="${raw%%"$SEP"*}"
+  [ -n "$first" ] || return 1
+  [ -f "$first" ] && return 0
+  command -v cygpath >/dev/null 2>&1 && [ -f "$(cygpath -u "$first" 2>/dev/null || true)" ]
+}
+
+ensure_server_cp() {
+  local target_rel="${1:-aegis/server/ServerMain.class}"
+  local cp_file="$DIR/aegis-server/cp.txt"
+  local need=0 m
+  if [ ! -f "$DIR/aegis-server/target/classes/$target_rel" ] || ! server_cp_valid; then
+    need=1
+  else
+    for m in protocol core persistence network-lab server; do
+      if [ ! -d "$DIR/aegis-$m/target/classes" ]; then
+        need=1
+        break
+      fi
+    done
+  fi
+  if [ "$need" = "1" ]; then
+    (
+      cd "$DIR"
+      mvn -q -pl aegis-server -am -Dmaven.test.skip=true install
+      rm -f "$cp_file"
+      mvn -q -pl aegis-server dependency:build-classpath -Dmdep.outputFile=cp.txt
+    )
+  fi
+  SERVER_CP="$R/aegis-server/target/classes"
+  for m in persistence core protocol network-lab; do
+    SERVER_CP="$SERVER_CP$SEP$R/aegis-$m/target/classes"
+  done
+  SERVER_CP="$SERVER_CP$SEP$(tr -d '\r\n' < "$cp_file")"
+}
+
+CMD="${1:-}"
+case "$CMD" in
+  -h|--help|help|'/?')
+    usage
+    exit 0
+    ;;
+  client)
+    shift
+    exec bash "$DIR/scripts/demo-zone-client.sh" "$@"
+    ;;
+  operator-ui)
+    shift
+    exec bash "$DIR/scripts/demo-operator-ui.sh" "$@"
+    ;;
+  operator)
+    shift
+    cd "$DIR"
+    if [ ! -f "$DIR/aegis-client/target/classes/aegis/client/OperatorCli.class" ] || [ ! -f "$DIR/aegis-client/cp.txt" ]; then
+      mvn -q -pl aegis-client -am -Dmaven.test.skip=true install
+      mvn -q -pl aegis-client dependency:build-classpath -Dmdep.outputFile=cp.txt -Dmdep.includeScope=runtime
+    fi
+    CP="$R/aegis-client/target/classes"
+    for m in protocol core network-lab; do CP="$CP$SEP$R/aegis-$m/target/classes"; done
+    exec java -cp "$CP$SEP$(tr -d '\r\n' < "$DIR/aegis-client/cp.txt")" aegis.client.OperatorCli "$@"
+    ;;
+  demo)
+    shift
+    exec python3 "$DIR/scripts/demo_core.py" "$@"
+    ;;
+  rmi)
+    shift
+    ensure_server_cp "aegis/server/RmiStatsMain.class"
+    HAS_TS=0
+    HAS_TP=0
+    HAS_CKS=0
+    HAS_CKP=0
+    for a in "$@"; do
+      case "$a" in
+        --truststore|--truststore=*) HAS_TS=1 ;;
+        --trustpass|--trustpass=*) HAS_TP=1 ;;
+        --client-keystore|--client-keystore=*) HAS_CKS=1 ;;
+        --client-keypass|--client-keypass=*) HAS_CKP=1 ;;
+      esac
+    done
+    RMI_DEFAULTS=()
+    DEFAULT_TS="$DIR/certs/aegis-truststore.p12"
+    if [ "$HAS_TS" = "0" ] && [ -f "$DEFAULT_TS" ]; then
+      RMI_DEFAULTS+=(--truststore "$(to_java_path "$DEFAULT_TS")")
+    fi
+    if [ "$HAS_TP" = "0" ] && [ -f "$DEFAULT_TS" ]; then
+      RMI_DEFAULTS+=(--trustpass "${AEGIS_TRUSTPASS:-aegis-demo}")
+    fi
+    if [ "$HAS_CKS" = "0" ] && [ -n "${AEGIS_CLIENT_KEYSTORE:-}" ]; then
+      CKS="$AEGIS_CLIENT_KEYSTORE"
+      case "$CKS" in
+        /*|[A-Za-z]:/*|[A-Za-z]:\\*) ;;
+        *) CKS="$DIR/$CKS" ;;
+      esac
+      if [ ! -f "$CKS" ]; then
+        echo "rmi: client keystore not found: $CKS" >&2
+        exit 1
+      fi
+      RMI_DEFAULTS+=(--client-keystore "$(to_java_path "$CKS")")
+      if [ "$HAS_CKP" = "0" ]; then
+        RMI_DEFAULTS+=(--client-keypass "${AEGIS_CLIENT_KEYPASS:-${AEGIS_TRUSTPASS:-aegis-demo}}")
+      fi
+    elif [ "$HAS_CKP" = "0" ] && [ "$HAS_CKS" = "1" ] && [ -n "${AEGIS_CLIENT_KEYPASS:-}" ]; then
+      RMI_DEFAULTS+=(--client-keypass "$AEGIS_CLIENT_KEYPASS")
+    fi
+    exec java -cp "$SERVER_CP" aegis.server.RmiStatsMain "${RMI_DEFAULTS[@]+"${RMI_DEFAULTS[@]}"}" "$@"
+    ;;
+  verify-audit)
+    shift
+    ensure_server_cp "aegis/server/AuditVerifyMain.class"
+    exec java -cp "$SERVER_CP" aegis.server.AuditVerifyMain "$@"
+    ;;
+  archive)
+    shift
+    ensure_server_cp "aegis/server/AlertArchiveMain.class"
+    HAS_TS=0
+    HAS_TP=0
+    for a in "$@"; do
+      case "$a" in
+        --truststore|--truststore=*) HAS_TS=1 ;;
+        --trustpass|--trustpass=*) HAS_TP=1 ;;
+      esac
+    done
+    ARC_DEFAULTS=()
+    DEFAULT_TS="$DIR/certs/aegis-truststore.p12"
+    if [ "$HAS_TS" = "0" ] && [ -f "$DEFAULT_TS" ]; then
+      ARC_DEFAULTS+=(--truststore "$(to_java_path "$DEFAULT_TS")")
+    fi
+    if [ "$HAS_TP" = "0" ] && [ -f "$DEFAULT_TS" ]; then
+      ARC_DEFAULTS+=(--trustpass "${AEGIS_TRUSTPASS:-aegis-demo}")
+    fi
+    exec java -cp "$SERVER_CP" aegis.server.AlertArchiveMain "${ARC_DEFAULTS[@]+"${ARC_DEFAULTS[@]}"}" "$@"
+    ;;
+  ha-primary)
+    shift
+    exec bash "$DIR/scripts/demo-web.sh" \
+      --ha-role primary \
+      --ha-port "${AEGIS_HA_PORT:-9448}" \
+      --ha-secret "${AEGIS_HA_SECRET:-aegis-ha-demo}" \
+      "$@"
+    ;;
+  ha-standby)
+    shift
+    if [ $# -lt 1 ] || [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
+      cat <<'EOF'
+Usage: ./run ha-standby <primary-host[:9448]> [ServerMain flags...]
+
+Starts aegis-server in Active-Standby HA mode replicating from <primary-host[:9448]>.
+Default DB: ${AEGIS_STANDBY_DB:-aegis-standby.db}
+Default keystore: certs/aegis-standby.p12 (falls back to certs/aegis-server.p12)
+
+Same-host example (avoid port collisions with Primary):
+  ./run ha-standby 127.0.0.1:9448 \
+    --tls-port 9543 --ws-port 9544 --bridge-port 9545 --rmi-port 9546 --http-port 9547 --archive-port 9549 \
+    --keystore certs/aegis-standby.p12
+EOF
+      [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ] && exit 0
+      exit 2
+    fi
+    PRIMARY="$1"
+    shift
+    case "$PRIMARY" in
+      *:*) ;;
+      *) PRIMARY="${PRIMARY}:9448" ;;
+    esac
+    ensure_server_cp "aegis/server/ServerMain.class"
+
+    STANDBY_DB="${AEGIS_STANDBY_DB:-aegis-standby.db}"
+    case "$STANDBY_DB" in
+      /*|[A-Za-z]:/*|[A-Za-z]:\\*) ;;
+      *) STANDBY_DB="$DIR/$STANDBY_DB" ;;
+    esac
+
+    HAS_KS=0
+    HAS_TS=0
+    HAS_TP=0
+    for a in "$@"; do
+      case "$a" in
+        --keystore|--keystore=*) HAS_KS=1 ;;
+        --truststore|--truststore=*) HAS_TS=1 ;;
+        --trustpass|--trustpass=*) HAS_TP=1 ;;
+      esac
+    done
+    KEYSTORE_PATH="$DIR/certs/aegis-standby.p12"
+    if [ ! -f "$KEYSTORE_PATH" ]; then
+      KEYSTORE_PATH="$DIR/certs/aegis-server.p12"
+    fi
+    if [ "$HAS_KS" = "0" ] && [ ! -f "$KEYSTORE_PATH" ]; then
+      echo "ha-standby: generating demo TLS certs..."
+      bash "$DIR/scripts/gen-server-cert.sh"
+      KEYSTORE_PATH="$DIR/certs/aegis-server.p12"
+    fi
+
+    STANDBY_ARGS=(
+      --db "$(to_java_path "$STANDBY_DB")"
+      --keystore "$(to_java_path "$KEYSTORE_PATH")"
+      --storepass "${AEGIS_STOREPASS:-aegis-demo}"
+      --tls-port "${AEGIS_TLS_PORT:-9443}"
+      --ws-port "${AEGIS_WS_PORT:-9444}"
+      --bridge-port "${WEB_BRIDGE_PORT:-9445}"
+      --rmi-port "${AEGIS_RMI_PORT:-9446}"
+      --http-port "${AEGIS_HTTP_PORT:-9447}"
+      --archive-port "${AEGIS_ARCHIVE_PORT:-9449}"
+      --ha-role standby
+      --ha-primary "$PRIMARY"
+      --ha-secret "${AEGIS_HA_SECRET:-aegis-ha-demo}"
+    )
+    DEFAULT_TS="$DIR/certs/aegis-truststore.p12"
+    if [ "$HAS_TS" = "0" ] && [ -f "$DEFAULT_TS" ]; then
+      STANDBY_ARGS+=(--truststore "$(to_java_path "$DEFAULT_TS")")
+    fi
+    if [ "$HAS_TP" = "0" ] && [ -f "$DEFAULT_TS" ]; then
+      STANDBY_ARGS+=(--trustpass "${AEGIS_TRUSTPASS:-aegis-demo}")
+    fi
+    exec java -cp "$SERVER_CP" aegis.server.ServerMain "${STANDBY_ARGS[@]}" "$@"
+    ;;
+  postgres)
+    shift
+    exec bash "$DIR/scripts/demo-web.sh" \
+      --db-type postgres \
+      --pg-url "${AEGIS_PG_URL:-jdbc:postgresql://127.0.0.1:5432/aegis}" \
+      --pg-user "${AEGIS_PG_USER:-aegis}" \
+      --pg-pass "${AEGIS_PG_PASS:-aegis}" \
+      "$@"
+    ;;
+  *)
+    exec bash "$DIR/scripts/demo-web.sh" "$@"
+    ;;
+esac

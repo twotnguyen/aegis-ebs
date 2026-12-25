@@ -67,27 +67,21 @@ final class LoopbackEbspClient implements AutoCloseable {
 
   /** Builds an SSLContext trusting ONLY the public certificate(s) inside the server keystore. */
   static SSLContext pinnedContext(Path keystorePath, String password) throws Exception {
-    KeyStore ks = KeyStore.getInstance("PKCS12");
-    char[] pass = password.toCharArray();
-    try (InputStream fis = Files.newInputStream(keystorePath)) {
-      ks.load(fis, pass);
+    return TlsGateway.clientContext(keystorePath, password, null, null);
+  }
+
+  /**
+   * Builds a loopback client SSLContext for the bridge/fleet: trusts the server keystore
+   * (or configured truststore) and presents the server keystore as client cert when mTLS is on.
+   */
+  static SSLContext pinnedContext(ServerConfig config) throws Exception {
+    Path trustPath = config.truststore() != null ? config.truststore() : config.keystore();
+    String trustPass = (config.truststore() != null && config.truststorePassword() != null)
+        ? config.truststorePassword() : config.keystorePassword();
+    if (config.requireMtls()) {
+      return TlsGateway.clientContext(trustPath, trustPass, config.keystore(), config.keystorePassword());
     }
-    KeyStore trust = KeyStore.getInstance("PKCS12");
-    trust.load(null, null);
-    Enumeration<String> aliases = ks.aliases();
-    int added = 0;
-    while (aliases.hasMoreElements()) {
-      String alias = aliases.nextElement();
-      Certificate cert = ks.getCertificate(alias);
-      if (cert != null) {
-        trust.setCertificateEntry("pinned-" + (++added), cert);
-      }
-    }
-    TrustManagerFactory tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
-    tmf.init(trust);
-    SSLContext ctx = SSLContext.getInstance("TLS");
-    ctx.init(null, tmf.getTrustManagers(), new SecureRandom());
-    return ctx;
+    return TlsGateway.clientContext(config.keystore(), config.keystorePassword(), null, null);
   }
 
   /** Connects over loopback TLS and authenticates an operator; throws AuthFailure if rejected. */

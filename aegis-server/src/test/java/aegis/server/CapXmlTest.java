@@ -12,6 +12,7 @@ import org.w3c.dom.Node;
 import javax.xml.parsers.DocumentBuilderFactory;
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -200,5 +201,48 @@ class CapXmlTest {
     assertEquals("Past", text(dClear, "urgency"));
     assertEquals("Minor", text(dClear, "severity"));
     assertEquals("AllClear", text(dClear, "responseType"));
+  }
+
+  @Test
+  void signedCapXmlValidatesAgainstCap12XsdAndDetectsOneCharTamper() throws Exception {
+    Path tmp = java.nio.file.Files.createTempDirectory("aegis-cap-dsig");
+    try {
+      Path ksPath = TestSupport.generateKeystore(tmp);
+      java.security.KeyStore ks = TlsGateway.loadKeyStore(ksPath, "changeit");
+      java.security.PrivateKey priv = (java.security.PrivateKey) ks.getKey("aegis", "changeit".toCharArray());
+      java.security.cert.X509Certificate cert = (java.security.cert.X509Certificate) ks.getCertificate("aegis");
+
+      String unsigned = CapXml.alert(alert(AlertState.ACTIVE, 1, "FIRE"),
+          rev(1, "Fire on Floor 5", "Evacuate via Stair B immediately."),
+          List.of(), Json.MAPPER.readTree("{\"simulation\":true,\"scope\":{\"floorNumber\":5,\"zoneCode\":\"F05-A\"}}"),
+          "aegis-ebs@BLD");
+
+      String signed = CapXml.signAlert(unsigned, priv, cert);
+      assertTrue(signed.contains("Signature"), "signed CAP XML must contain XML-DSig Signature element");
+      assertValidCap(signed);
+      assertTrue(CapXml.verifySignature(signed, cert.getPublicKey()),
+          "valid XML-DSig signature must verify with matching RSA public key");
+      assertFalse(CapXml.verifySignature(unsigned, cert.getPublicKey()),
+          "unsigned CAP XML must fail signature verification");
+
+      // 1-character tamper in headline/instruction MUST break verification
+      String tampered = signed.replace("Stair B", "Stair C");
+      assertFalse(signed.equals(tampered), "tamper replacement must change XML");
+      assertFalse(CapXml.verifySignature(tampered, cert.getPublicKey()),
+          "1-char tamper in signed CAP XML must fail verification");
+
+      // Wrong RSA public key MUST fail verification
+      java.security.KeyPairGenerator kpg = java.security.KeyPairGenerator.getInstance("RSA");
+      kpg.initialize(2048);
+      java.security.PublicKey wrongKey = kpg.generateKeyPair().getPublic();
+      assertFalse(CapXml.verifySignature(signed, wrongKey),
+          "signature verified with wrong RSA public key must return false");
+    } finally {
+      try (var walk = java.nio.file.Files.walk(tmp)) {
+        walk.sorted(java.util.Comparator.reverseOrder()).forEach(p -> {
+          try { java.nio.file.Files.deleteIfExists(p); } catch (Exception ignored) { }
+        });
+      }
+    }
   }
 }

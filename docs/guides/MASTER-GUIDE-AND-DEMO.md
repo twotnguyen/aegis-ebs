@@ -1,7 +1,7 @@
 # AEGIS-EBS — Cẩm nang Sử dụng Toàn diện & Kịch bản Demo Bảo vệ Chuẩn chỉnh (A–Z)
 
 > **Học phần:** CMP180 — Lập trình mạng máy tính (HUTECH) · **GVHD:** ThS. Nguyễn Văn Cẩn · **Nhóm:** AEGIS-EBS (SE 2023–2027, năm học 2025–2026)  
-> **Phiên bản đồng bộ mã nguồn:** nhánh `main` @ `f4d4011` · **Kiểm định gần nhất:** **579/579 test tự động PASS** (`verify-2026-12-24.log`)
+> **Phiên bản đồng bộ mã nguồn:** Tier-2 2A+Hybrid (`feat/tier2-hybrid-10`) · **Kiểm định gần nhất:** **656/656 test tự động PASS** (`580 Java / 83 XML + 51 Dashboard + 25 Python` + `ESP32-S3 pio run` 0 lỗi, `verify-2026-12-25.log`, peer-review `PASS` 0 lỗi mở)
 >
 > ⚠️ **SIMULATION / TRAINING ONLY.** AEGIS-EBS là nguyên mẫu học thuật phục vụ môn học và diễn tập (`Drill`), **không** thay thế hệ thống báo cháy, phát thanh sơ tán hay thiết bị cảnh báo an toàn sinh mạng đã được chứng nhận. Tuyệt đối không phát cảnh báo giả tới người không tham gia buổi demo.
 
@@ -20,7 +20,8 @@
     - [I.4.2. Desktop JavaFX `OperatorApp` (Trung tâm Chỉ huy)](#i-4-2-operator-app)
     - [I.4.3. Desktop JavaFX `ClientApp` (Workstation Client)](#i-4-3-client-app)
     - [I.4.4. Phần cứng ESP32-S3 Zone Beacon (`DEV-A-F05-A-02`)](#i-4-4-esp32)
-    - [I.4.5. Chuẩn mở CAP 1.2, Prometheus, Java Bridge `:9445`, RMI `:9446` & CLI / Kiểm thử](#i-4-5-chuan-mo-cli)
+    - [I.4.5. Chuẩn mở CAP 1.2 XML-DSig, Prometheus, Java Bridge `:9445`, TLS RMI `:9446`, TLS Archive `:9449` & CLI](#i-4-5-chuan-mo-cli)
+    - [I.4.6. Hướng dẫn vận hành Tier-2: Internal Root CA/mTLS, Active-Standby HA (`kill -9`), `verify-audit`, `--ws-tls`, PostgreSQL & Eco GPU 3D](#i-4-6-tier2-ops)
   - [I.5. Bảng xử lý sự cố thực chiến (Troubleshooting)](#i-5-troubleshooting)
 - [**PHẦN II — KỊCH BẢN THUYẾT TRÌNH & DEMO BẢO VỆ 12,0 PHÚT (2 MÁY + ESP32-S3)**](#phan-2)
   - [II.1. Bám sát 4 câu hỏi bắt buộc của giảng viên & Thang điểm 70% / 30%](#ii-1-rubric-4-cau-hoi)
@@ -83,18 +84,20 @@ flowchart LR
   WS -->|"Snapshot / Delta 500ms"| WEB
 ```
 
-### Bảng 7 cổng `aegis-server` + 1 cổng Web Dashboard Vite
+### Bảng 9 cổng `aegis-server` (Tier-2) + 1 cổng Web Dashboard Vite
 
 | Cổng | Cờ CLI / Biến môi trường | Bind mặc định | Giao thức | Thành phần & Chức năng chính |
 |---:|---|---|---|---|
-| **`9443`** | `--tls-port` / `AEGIS_TLS_PORT` | `*` (`0.0.0.0`, tùy chọn `tlsBindHost`) | TCP + TLS (EBSP/2.0, server-auth) | **`TlsGateway` → `MessageRouter`:** Kênh chân lý duy nhất (auth, publish/update/cancel/status, fanout, ACK 2 tầng, retry `3s/6s/12s` tối đa 3 lần, `SYNC`, heartbeat `10s`/3 misses, `DEVICE_SOS`, `TEMPLATE_LIST`, `STATUS_SUBSCRIBE`, `ADMIN_*`; cap `512` kết nối, pre-auth TTL `10s`, writer queue `256`, rate-limit `10 token / 3s` theo IP) |
-| **`9444`** | `--ws-port` / `AEGIS_WS_PORT` | `127.0.0.1` (`*` nếu `--lan-status`) | Plain WebSocket RFC 6455 (`ws://localhost:9444/`, `status/1`) | **`StatusFeedServer` → `StatusFeedService`:** Luồng chỉ đọc không cần đăng nhập cho Dashboard 3D; đẩy `STATUS_SNAPSHOT` ngay khi nối và `STATUS_DELTA` mỗi `500 ms` khi có thay đổi; nhận lệnh `"resync"`; cap `64` subscriber (`503`), header tối đa `64 dòng / 16 KiB` (`431`) |
-| **`9445`** | `--bridge-port` / `WEB_BRIDGE_PORT` (`--no-bridge`) | `127.0.0.1` (chỉ loopback) | HTTP/1.1 + JSON (CORS allowlist `:5173`, body `≤ 64 KiB`) | **`WebBridgeServer`:** Cầu nối HTTP **100% Java** cho Web Dashboard → chuyển tiếp mọi lệnh qua `LoopbackEbspClient` TLS ghim chứng chỉ vào `127.0.0.1:9443` + quản lý `JavaFleetManager` (không cần tiến trình Python khi chạy `./run`) |
-| **`9446`** | `--rmi-port` (`--no-rmi`) | `127.0.0.1` (chỉ loopback) | Java RMI (`rmi://127.0.0.1:9446/EbsStats`) | **`EbsStatsServer` (Bài 9):** Dịch vụ chỉ đọc (`overview`, `activeAlerts`, `recentAudit`) dùng chung 1 cổng registry+stub, gắn **JEP 290 `ObjectInputFilter` cả phía server lẫn client** |
-| **`9447`** | `--http-port` (`--no-http`) | `127.0.0.1` (`*` nếu `--lan-status`) | HTTP/1.1 (`GET`/`HEAD`) | **`HttpApiServer`:** Chuẩn mở OASIS CAP 1.2 (`/cap/active`, `/cap/{alertId}.xml`), giám sát Prometheus (`/metrics`), kiểm tra sống (`/healthz`) |
-| **`9998`** | `--multicast-group 239.10.10.10 --multicast-port 9998 --multicast-if` (`--no-multicast`) | Multicast `239.10.10.10:9998` (`TTL=1`, `loop=true`) | UDP JSON datagram `ALERT_HINT` (ký Ed25519) | **`MulticastHintPublisher` (Bài 8):** Phát **Advisory Hint** kèm phạm vi `floorNumber`/`zoneCode` ký Ed25519 đánh thức `Device` trong LAN gọi `SYNC_REQUEST` qua TLS |
-| **`9999`** | `--discovery-port` / `--advertise-host` (`--no-discovery`) | `*` (UDP `:9999`) | UDP JSON `DISCOVER_EBS` | **`DiscoveryServer` (Bài 7):** Quảng bá IPv4 LAN (`detectLanAddress()`, tự loại bỏ `loopback`/`utun`/Tailscale/`bridge`/`vmnet`/`docker`) + `tlsPort` cho chế độ `--host auto` |
-| **`5173`** | `AEGIS_DASH_PORT` (`demo-web.sh`) | `127.0.0.1` (`--strictPort`) | HTTP (Vite dev server) | **Web 3D Digital Twin & Command Center** (`http://localhost:5173`) |
+| **`9443`** | `--tls-port` / `AEGIS_TLS_PORT` | `*` (`0.0.0.0`, tùy chọn `tlsBindHost`) | TCP + TLS (EBSP/2.0, Internal Root CA, tùy chọn `--require-mtls`) | **`TlsGateway` → `MessageRouter`:** Kênh chân lý duy nhất (`HELLO`/`SERVER_HELLO` `nonce`+`serverId`, OWASP Argon2id 19 MiB, Operator absolute TTL 8h, Sharded `FanoutEngine` 4 workers, ACK 2 tầng, retry `3s/6s/12s`, `SYNC`, heartbeat `10s`/3 misses, `DEVICE_SOS`, `ADMIN_*`; cap `512` kết nối, writer queue `256`, rate-limit `10 token / 3s`) |
+| **`9444`** | `--ws-port` / `AEGIS_WS_PORT` (`--ws-tls`) | `127.0.0.1` (`*` nếu `--lan-status`) | WebSocket RFC 6455 (`ws://` hoặc `--ws-tls` `wss://`, `status/1`) | **`StatusFeedServer` → `StatusFeedService`:** Luồng chỉ đọc cho Dashboard 3D (**Eco GPU Mode**); `STATUS_SNAPSHOT` + `STATUS_DELTA` mỗi `500 ms`; kiểm `Origin` chặt (lowercase, `403` nếu `Origin:` rỗng, chỉ thêm dev origin khi chưa cấu hình `--bridge-origins`) |
+| **`9445`** | `--bridge-port` / `WEB_BRIDGE_PORT` (`--no-bridge`) | `127.0.0.1` (chỉ loopback) | HTTP/1.1 + JSON (CORS chặt, body `≤ 64 KiB`) | **`WebBridgeServer`:** Cầu nối HTTP **100% Java**: **Operator Bearer token lưu RAM** (`POST /api/operator/login`), Admin Bearer, `GET /api/admin/audit/verify`, `GET /api/health` (`haRole`, `dbDialect`, `wsTls`, `mtlsRequired`, `auditHeadHash`), chuyển lệnh qua `LoopbackEbspClient` TLS `:9443` (hỗ trợ mTLS) + `JavaFleetManager` |
+| **`9446`** | `--rmi-port` (`--no-rmi`, `--rmi-token`) | `127.0.0.1` (chỉ loopback) | **TLS Java RMI** (`rmi+tls://127.0.0.1:9446/EbsStats`) | **`EbsStatsServer` (Bài 9):** Dịch vụ chỉ đọc qua **TLS**, gắn **JEP 290 `ObjectInputFilter` cả server + registry + client**, hỗ trợ `--rmi-token` và `--require-mtls` (`--client-keystore`) |
+| **`9447`** | `--http-port` (`--no-http`) | `127.0.0.1` (`*` nếu `--lan-status`) | HTTP/1.1 (`GET`/`HEAD`) | **`HttpApiServer`:** OASIS CAP 1.2 (`/cap/active`, `/cap/{alertId}.xml` ký **W3C Enveloped XML-DSig RSA-SHA256**), Prometheus (`/metrics`), kiểm tra sống kèm HA role (`/healthz`) |
+| **`9448`** | `--ha-role primary` · `--ha-port` (`--ha-secret`, `--ha-failover-ms`) | `*` (khi `--ha-role primary`) | **TCP + TLS (HA Replication)** | **`HaReplicationServer` ↔ `HaStandbyAgent`:** Active-Standby HA 2 node (`HA_AUTH` + `AuthRateLimiter`, `MAX_HA_CONNECTIONS=8`, `VACUUM INTO` snapshot + heartbeat, tùy chọn `--require-mtls`, chặn split-brain); failover thực đo **1,99 s** (thường) / **2,39 s** (mTLS) |
+| **`9449`** | `--archive-port` (`--no-archive`) | `127.0.0.1` (`*` nếu `--lan-status`) | **TCP + TLS (`ObjectOutputStream`)** | **`AlertArchive` TLS (Bài 6):** Xuất lưu trữ `ArrayList<AlertContent>` qua TLS ghim CA + bounded virtual threads (`Semaphore(16)`, `10 s` timeout) + JEP 290 `ObjectInputFilter` (`./run archive`) |
+| **`9998`** | `--multicast-group 239.10.10.10 --multicast-port 9998` (`--no-multicast`) | Multicast `239.10.10.10:9998` (`TTL=1`) | UDP JSON `ALERT_HINT` (ký Ed25519) | **`MulticastHintPublisher` (Bài 8):** Phát **Advisory Hint** kèm phạm vi `floorNumber`/`zoneCode` ký Ed25519 (scoped 10% giảm **−68,8% frame / −80,1% byte**; full 100% tăng **+38,0% byte** do TLS pull) |
+| **`9999`** | `--discovery-port` / `--advertise-host` (`--no-discovery`) | `*` (UDP `:9999`) | UDP JSON `DISCOVER_EBS` | **`DiscoveryServer` (Bài 7):** Quảng bá IPv4 LAN + `tlsPort` cho `--host auto`; client kiểm lại qua `HTTPS` SAN + `CN==AEGIS-BLD-A` + `SERVER_HELLO` `nonce`/`serverId` |
+| **`5173`** | `AEGIS_DASH_PORT` (`demo-web.sh`) | `127.0.0.1` (`--strictPort`) | HTTP (Vite dev server) | **Web 3D Digital Twin & Command Center** (`http://localhost:5173`; thêm `?ws=wss://localhost:9444` khi bật `--ws-tls`) |
 
 ---
 
@@ -159,16 +162,21 @@ Mọi tác vụ vận hành đều đi qua **1 điểm vào duy nhất** ở th�
 - **Windows PowerShell:** `.\run.cmd ...` *(bắt buộc có `.\` phía trước trong PowerShell!)*
 - **Windows Command Prompt (CMD):** `run.cmd ...`
 
-### 6 subcommand chính thức
+### 11 subcommand chính thức (`./run --help`)
 
 | # | Mục đích | macOS / Linux | Windows PowerShell | Windows CMD | Ghi chú & Đối số mặc định |
 |---|---|---|---|---|---|
-| **1** | **Khởi động Server + Java Bridge `:9445` + 3D Twin `:5173`** | `./run [--build]` | `.\run.cmd [--build]` | `run.cmd [--build]` | Tự tạo `aegis.db`, `certs/`, chạy `ServerMain` + `npm run dev`. Log lưu tại `docs/evidence/demo-web/{server,dashboard}.log`. Nhấn `Ctrl+C` để dừng cả cụm. |
-| **2** | **Mở Workstation Client JavaFX (`ClientApp`)** | `./run client [--no-build\|--build] [DEV] [HOST\|auto] [PORT] [TS] [PASS] [INBOX]` | `.\run.cmd client DEV-A-F05-B-01 auto` | `run.cmd client DEV-A-F05-B-01 auto` | Mặc định: `DEV-A-F05-A-01`, `127.0.0.1`, `9443`, `certs/aegis-truststore.p12`, `aegis-demo`, `client-inbox-<DEV>.db`. |
-| **3** | **Mở Desktop Operator & Admin Console (`OperatorApp`)** | `./run operator-ui [--no-build\|--build] [HOST\|auto] [PORT] [TS] [PASS] [USER]` | `.\run.cmd operator-ui auto` | `run.cmd operator-ui auto` | Mặc định: `127.0.0.1`, `9443`, `certs/aegis-truststore.p12`, `aegis-demo`, `admin`. 100% Java qua TLS `:9443`. |
-| **4** | **Phát / Hủy / Tra cứu cảnh báo dòng lệnh (`OperatorCli`)** | `./run operator <publish\|cancel\|status> ...` | `.\run.cmd operator publish ...` | `run.cmd operator publish ...` | Bỏ `--zone` = toàn tầng; bỏ cả `--floor` = toàn tòa; có `--zone` bắt buộc kèm `--floor`. Hỗ trợ `--request-id` chống phát trùng. |
-| **5** | **Tiện ích kịch bản Demo (`reset` · `revoke` · `audit`)** | `./run demo <reset [DEV...]\|revoke\|audit ID>` | `.\run.cmd demo reset ...` | `run.cmd demo reset ...` | Gọi `python3 scripts/demo_core.py`: `reset` đòi cổng `9443` trống, sao lưu `aegis.db.bak-*`, seed mới và chỉ bật các thiết bị truyền vào (mặc định `F05-A-01`, `F05-A-02`, `F05-B-01`), đồng thời xóa `client-inbox-*.db*` ở gốc repo; `revoke` thử khóa `secops` giữa phiên; `audit <ALERT_ID>` in nhật ký liên quan. |
-| **6** | **Truy vấn thống kê Java RMI Bài 9 (`RmiStatsMain`)** | `./run rmi [--port 9446] [--audit 10]` | `.\run.cmd rmi` | `run.cmd rmi` | Yêu cầu `./run` đang chạy (đã sinh `aegis-server/cp.txt`). In `overview()`, `activeAlerts()`, `recentAudit()`. |
+| **1** | **Khởi động Edge Server (SQLite WAL) + Java Bridge `:9445` + 3D Twin `:5173`** | `./run [flags...]` | `.\run.cmd [flags...]` | `run.cmd [flags...]` | Cờ hỗ trợ: `--build`, `--ws-tls`, `--require-mtls`, `--lan-status`, `--unique-device-secrets`, `--db-type`, `--pg-*`, `--ha-*`. Nhấn `Ctrl+C` để dừng cả cụm. |
+| **2** | **Mở Workstation Client JavaFX (`ClientApp`)** | `./run client [--no-build\|--build] [DEV] [HOST\|auto] ...` | `.\run.cmd client DEV-A-F05-B-01 auto` | `run.cmd client DEV-A-F05-B-01 auto` | Hỗ trợ `AEGIS_CLIENT_KEYSTORE`/`PASS` cho `--require-mtls`; bật `HTTPS` SAN + khớp `SERVER_HELLO` `nonce`/`serverId`. |
+| **3** | **Mở Desktop Operator & Admin Console (`OperatorApp`)** | `./run operator-ui [--no-build\|--build] [HOST\|auto] ...` | `.\run.cmd operator-ui auto` | `run.cmd operator-ui auto` | 100% Java qua TLS `:9443`; hỗ trợ `AEGIS_CLIENT_KEYSTORE`/`PASS`. |
+| **4** | **Phát / Hủy / Tra cứu cảnh báo dòng lệnh (`OperatorCli`)** | `./run operator <publish\|cancel\|status> ...` | `.\run.cmd operator publish ...` | `run.cmd operator publish ...` | Bỏ `--zone` = toàn tầng; bỏ cả `--floor` = toàn tòa; hỗ trợ `--request-id`. |
+| **5** | **Tiện ích kịch bản Demo (`reset` · `revoke` · `audit`)** | `./run demo <reset [DEV...]\|revoke\|audit ID>` | `.\run.cmd demo reset ...` | `run.cmd demo reset ...` | Gọi `python3 scripts/demo_core.py` (ưu tiên `certs/aegis-ca.crt`). |
+| **6** | **Truy vấn thống kê TLS Java RMI Bài 9 (`RmiStatsMain`)** | `./run rmi [--port 9446] [--client-keystore ...]` | `.\run.cmd rmi` | `run.cmd rmi` | Kết nối `rmi+tls://127.0.0.1:9446/EbsStats`, JEP 290 server/registry/client, hỗ trợ `--token` & mTLS. |
+| **7** | **Kiểm định chuỗi băm kiểm toán SHA-256 (`AuditVerifyMain`)** | `./run verify-audit [--db aegis.db] [--json]` | `.\run.cmd verify-audit` | `run.cmd verify-audit` | Hỗ trợ cả SQLite (`--db`) lẫn PostgreSQL (`--pg-url/--pg-user/--pg-pass`); exit `0` = nguyên vẹn, `1` = phát hiện sửa đổi. |
+| **8** | **Tải/kiểm tra `AlertArchive` qua TLS (Bài 6, `AlertArchiveMain`)** | `./run archive [--port 9449] [--out archive.json]` | `.\run.cmd archive` | `run.cmd archive` | Kết nối TLS ghim CA + JEP 290 `ObjectInputFilter`. |
+| **9** | **Khởi chạy node Primary HA (`:9448`) + Dashboard** | `./run ha-primary [flags...]` | `.\run.cmd ha-primary` | `run.cmd ha-primary` | Bật `--ha-role primary --ha-port 9448 --ha-secret ${AEGIS_HA_SECRET:-aegis-ha-demo}`. |
+| **10** | **Khởi chạy node Standby HA nhân bản từ Primary** | `./run ha-standby <host[:9448]> [flags...]` | `.\run.cmd ha-standby <host>:9448` | `run.cmd ha-standby <host>:9448` | Tự đồng bộ `VACUUM INTO` vào `${AEGIS_STANDBY_DB:-aegis-standby.db}` và tự thăng cấp khi Primary chết (xem Mục I.4.6). |
+| **11** | **Khởi chạy Enterprise Hybrid với PostgreSQL + HikariCP** | `./run postgres [flags...]` | `.\run.cmd postgres` | `run.cmd postgres` | Kết nối `${AEGIS_PG_URL:-jdbc:postgresql://127.0.0.1:5432/aegis}`, tự chạy `db/pg/001..004` (đúng 26 bảng). |
 
 ### Cờ build, Biến môi trường & Cơ chế tự bỏ qua `mvn install`
 
@@ -194,7 +202,7 @@ Mọi tác vụ vận hành đều đi qua **1 điểm vào duy nhất** ở th�
 
 ### 1. Tài khoản demo, Thiết bị mặc định & Truststore (Tòa nhà `AEGIS-BLD-A` — `AEGIS Tower A`)
 
-Tất cả mật khẩu người dùng và thiết bị trong chế độ demo thật đều được băm bằng **Argon2id** (`iter=2, mem=16384 KiB, p=1`). Mật khẩu keystore `certs/aegis-server.p12` và truststore `certs/aegis-truststore.p12` dùng chung là **`aegis-demo`** (chỉ dùng trong lab).
+Tất cả mật khẩu người dùng và thiết bị trong chế độ demo thật đều được băm bằng **OWASP Argon2id 19 MiB** (`iter=2, mem=19456 KiB, p=1`, đạt RFC 9106; hỗ trợ cờ `--unique-device-secrets` tạo secret riêng `0600` cho từng thiết bị). Mật khẩu keystore Internal Root CA (`certs/aegis-ca.p12`), node (`aegis-server.p12`, `aegis-standby.p12`), client mTLS (`client-*.p12`) và truststore hợp nhất (`certs/aegis-truststore.p12`) mặc định là **`aegis-demo`** (chỉ dùng trong lab).
 
 | Tài khoản / Danh tính | Mật khẩu demo | `Role` (5 vai trò) | `Scoped Grant` mặc định | Quyền hạn được phép & Giới hạn bị chặn |
 |---|---|---|---|---|
@@ -433,9 +441,9 @@ Mọi chân dùng nằm trên **hàng 1** của board (tránh `GPIO 35–37` c�
    #define AEGIS_FALLBACK_PORT 9443
    ```
    *(Firmware dùng `AEGIS_FALLBACK_HOST` tự động sau 3 lần UDP discovery thất bại.)*
-2. **Nhúng chứng chỉ server** (bắt buộc chạy lại mỗi khi sinh chứng chỉ mới ở `certs/`):
+2. **Nhúng Internal Root CA cho ESP32-S3** (ưu tiên `certs/aegis-ca.crt` để ESP32 tin cậy cả Primary lẫn Standby HA; chạy lại mỗi khi tái tạo CA):
    ```bash
-   python tools/gen_server_cert_h.py ../../certs/aegis-server.crt
+   python tools/gen_server_cert_h.py ../../certs/aegis-ca.crt
    ```
 3. **Nạp firmware & xem Serial Monitor** (cắm cáp vào cổng USB có nhãn **COM** — chip CH343):
    ```bash
@@ -483,39 +491,124 @@ Mọi yêu cầu `POST` đều kiểm tra `Origin` theo allowlist `:5173`, giớ
 | **Công khai (loopback)** | Không | `GET /api/health` (`"mode": "java-ebsp-bridge"`), `GET /api/fleet/stats`, `GET /api/templates` (`buildingId, templates, floors, zones`) |
 | **Admin (`SYSTEM_ADMIN`)** | `POST /api/admin/login` trả **Bearer token** (24B Base64URL, TTL `30m`, cap `32` phiên, janitor `60s`) | `POST /api/admin/login`, `POST /api/admin/logout` (thiếu token → `401`, đóng ngay socket TLS), `GET /api/admin/overview`, `/api/admin/users`, `/api/admin/grants`, `/api/admin/devices?onlyEnabled=&limit=1..500`, `/api/admin/audit?limit=1..300&action=&outcome=`; `POST /api/admin/grants/approve`, `/grants/revoke`, `/devices/enroll`, `/devices/toggle`, `/users/toggle` |
 | **Fleet (`JavaFleetManager`)** | **Bắt buộc auth** (`Authorization: Bearer <admin-token>` HOẶC `{username, password}` role Operator; `EMPLOYEE`/`DEVICE` → `403`, thiếu auth → `401`) | `POST /api/fleet/start` (`{count: 1..200 (20), silentFloor: 0..10 (0)}`), `POST /api/fleet/stop` |
-| **Operator** | `{username, password, ...}` | `POST /api/publish` (hỗ trợ `silent: true` tự gọi `fleet.start(12, floor ?? 1)`), `POST /api/update`, `POST /api/cancel`, `POST /api/all-clear` (tự suy luận scope nếu thiếu `floor`/`zone`), `POST /api/alert-status` (**tái sử dụng phiên đọc** `operatorReadSessions`, cap `16`, TTL `5 phút`, khóa mật khẩu so khớp hằng thời gian `MessageDigest.isEqual` trên `HmacSHA256` để poll 5s không tốn Argon2id mỗi nhịp) |
+| **Operator** | **`POST /api/operator/login`** trả **Bearer token lưu RAM** (zero `localStorage`, TTL `30m`, cap `32`, `Authorization: Bearer` không phân biệt hoa/thường; `password` bị lược khỏi payload lệnh) | `POST /api/operator/login`, `POST /api/operator/logout`, `POST /api/publish` (`silent: true` tự gọi fleet), `POST /api/update`, `POST /api/cancel`, `POST /api/all-clear`, `POST /api/alert-status` |
+| **Audit Verify** | Bearer Admin token (`SYSTEM_ADMIN`) | `GET /api/admin/audit/verify` — gọi `AuditRepo.verifyChain()`, trả `{valid, totalRows, chainedRows, legacyUnchainedRows, headHash, firstBrokenSeq, firstBrokenId, reason}` hiển thị ngay trên tab Admin |
 
-#### 3. Java RMI Bài 9 (`EbsStatsServer` — `rmi://127.0.0.1:9446/EbsStats`)
+#### 3. TLS Java RMI Bài 9 (`:9446`) & TLS `AlertArchive` Bài 6 (`:9449`)
 
 ```bash
-./run rmi                   # mặc định --port 9446 --audit 10 (Windows PowerShell: .\run.cmd rmi)
+# Bài 9 — TLS RMI (rmi+tls://127.0.0.1:9446/EbsStats, JEP 290 server+registry+client)
+./run rmi                                                      # mặc định dùng certs/aegis-truststore.p12
+./run rmi --client-keystore certs/client-dev01.p12 --client-keypass aegis-demo   # khi server bật --require-mtls
+
+# Bài 6 — TLS AlertArchive (127.0.0.1:9449, bounded virtual threads + JEP 290)
+./run archive --port 9449 --out /tmp/aegis-archive.json
 ```
-Chỉ nghe loopback `127.0.0.1`, chỉ xuất 3 hàm đọc (`overview()`, `activeAlerts()`, `recentAudit(1..200)`), bảo vệ bằng **JEP 290 `ObjectInputFilter` allow-list ở cả phía server (`EbsStatsServer.SERVER_FILTER`) lẫn phía client (`RmiStatsMain.FILTER`)** chặn hoàn toàn gadget deserialization.
 
-#### 4. Công cụ CLI, Thí nghiệm `core_experiments.py`, Network Lab & Bộ 579 test tự động
+#### 4. Bộ 656/656 test tự động & Công cụ CLI
 
 ```bash
-# 1. OperatorCli (100% Java TLS :9443)
+# 1. OperatorCli (100% Java TLS :9443, HTTPS SAN + SERVER_HELLO nonce/serverId)
 export AEGIS_PASSWORD=admin-demo-secret
 ./run operator publish --user admin --floor 5 --zone A --title "Diễn tập cháy" --text "Mô phỏng" --priority CRITICAL --category FIRE_DRILL
 ./run operator status <ALERT_ID> --user admin
 ./run operator cancel <ALERT_ID> --user admin --reason "Ket thuc dien tap"
 
-# 2. Thí nghiệm định lượng cốt lõi E1 / E3 / E5 (cần cổng 9443/9444 rảnh, xuất JSON vào docs/evidence/core/)
-python3 scripts/core_experiments.py e1 e3 e5
+# 2. Kiểm định chuỗi băm SHA-256 kiểm toán (SQLite hoặc PostgreSQL)
+./run verify-audit --db aegis.db
 
-# 3. Network Lab (Bài 6 Serialization có ObjectInputFilter & Bài 8 Benchmark Multicast thật — chạy được trên cả zsh macOS & bash)
+# 3. Benchmark Multicast + TLS SYNC Pull (Scoped 10% vs Full 100%, 16 subs x 100 msgs)
 LAB=(mvn -q -pl aegis-network-lab compile exec:java -Dexec.mainClass=aegis.networklab.LabMain)
-"${LAB[@]}" -Dexec.args="probe"
-"${LAB[@]}" -Dexec.args="bench --subscribers 8 --messages 200 --payload-bytes 512"
-"${LAB[@]}" -Dexec.args="archive-serve --port 9997"                   # Cửa sổ 1 (Bài 6)
-"${LAB[@]}" -Dexec.args="archive-fetch --host 127.0.0.1 --port 9997"  # Cửa sổ 2 (Bài 6)
+"${LAB[@]}" -Dexec.args="bench --subscribers 16 --messages 100 --payload-bytes 512 --target-ratio 0.10"
+"${LAB[@]}" -Dexec.args="bench --subscribers 16 --messages 100 --payload-bytes 512 --target-ratio 1.00"
 
-# 4. Chạy lại toàn bộ 579/579 test tự động (511 Java / 76 XML + 43 Dashboard + 25 Python)
+# 4. Chạy lại toàn bộ 656/656 test tự động (580 Java / 83 XML + 51 Dashboard + 25 Python) + ESP32-S3
 mvn -B -ntp verify
 (cd aegis-dashboard && npm test && npm run build)
-python3 scripts/test-admin-bridge.py && python3 scripts/test-task2.py
+pytest -v scripts/test-task2.py scripts/test-admin-bridge.py
+(cd firmware/zone-beacon && pio run)
 ```
+
+---
+
+<a id="i-4-6-tier2-ops"></a>
+### I.4.6. Hướng dẫn vận hành Tier-2 (PKI/mTLS · Active-Standby HA · `verify-audit` · `--ws-tls` · PostgreSQL · Eco GPU)
+
+#### 1. Sinh Internal Root CA, Chứng chỉ Standby & Client mTLS
+```bash
+# Sinh CA gốc (aegis-ca.p12/.crt) + Primary (CN=AEGIS-BLD-A, eku=serverAuth,clientAuth) + aegis-truststore.p12
+bash scripts/gen-server-cert.sh certs aegis-demo --force
+# Sinh cert cho node HA Standby (eku=serverAuth,clientAuth)
+bash scripts/gen-server-cert.sh certs aegis-demo --node standby
+# Sinh cert client mTLS (chỉ eku=clientAuth — bị từ chối nếu dùng làm server)
+bash scripts/gen-server-cert.sh certs aegis-demo --client-cert dev01
+```
+*(Nếu chạy cụm Docker `docker-compose.yml --profile cluster`, thêm `--extra-san dns:node1` ở lệnh 1 và `--extra-san dns:node2` ở lệnh 2.)*
+
+#### 2. Kịch bản Demo sống Active-Standby HA 2 tiến trình (`kill -9` Failover trong ~2 giây)
+```bash
+# Cửa sổ 1 — Primary HA (:9448), tự tạo aegis.db & mở 3D Twin (:5173)
+./run ha-primary --ha-failover-ms 2000
+
+# Cửa sổ 2 — Standby HA cùng máy (đổi cổng +100 để tránh trùng), đồng bộ snapshot VACUUM INTO vào aegis-standby.db
+./run ha-standby 127.0.0.1:9448 \
+  --tls-port 9543 --ws-port 9544 --bridge-port 9545 --rmi-port 9546 --http-port 9547 --archive-port 9549 \
+  --ha-failover-ms 2000 --keystore certs/aegis-standby.p12
+
+# Kiểm tra Standby đang ở trạng thái STANDBY và đã sync snapshot:
+curl -s http://127.0.0.1:9547/healthz   # {"status":"STANDBY", ...}
+
+# Phát 1 cảnh báo trên Primary, sau đó mô phỏng sập nguồn đột ngột (kill -9):
+kill -9 $(lsof -tiTCP:9443 -sTCP:LISTEN)
+
+# Sau ~2 giây (đo thật: 1,99 s thường / 2,39 s dưới --require-mtls):
+curl -s http://127.0.0.1:9547/healthz   # {"status":"UP","haRole":"PROMOTED",...}
+./run verify-audit --db aegis-standby.db   # VALID (exit 0) — có HA_PROMOTED nối tiếp chuỗi băm!
+```
+
+#### 3. Demo phát hiện giả mạo chuỗi băm kiểm toán (`./run verify-audit`)
+```bash
+# Bước 1 — Kiểm tra DB hợp lệ (exit 0, hiển thị totalRows / chainedRows / headHash)
+./run verify-audit --db aegis.db
+
+# Bước 2 — Tạo bản sao bị giả mạo (gỡ trigger 003 và sửa 1 ký tự ở seq_no=2)
+cp aegis.db /tmp/aegis-tampered.db
+sqlite3 /tmp/aegis-tampered.db "DROP TRIGGER audit_events_no_update; UPDATE audit_events SET outcome='FAKE' WHERE seq_no=2;"
+
+# Bước 3 — Xác minh phát hiện chính xác dòng bị sửa (exit 1, báo first broken seq=2, entry_hash mismatch)
+./run verify-audit --db /tmp/aegis-tampered.db
+rm -f /tmp/aegis-tampered.db
+```
+*(Trên Web Dashboard, vào tab **Admin** → bấm nút **Verify Audit Chain** gọi `GET /api/admin/audit/verify` để kiểm định trực quan không cần terminal.)*
+
+#### 4. Bật `--ws-tls` (`wss://`), `--require-mtls` & Enterprise Hybrid PostgreSQL
+```bash
+# WebSocket mã hóa TLS (wss://localhost:9444):
+# Trước khi mở trình duyệt, tin cậy certs/aegis-ca.crt (macOS Keychain / Chrome Settings) rồi mở URL script in ra:
+./run --ws-tls
+# URL: http://localhost:5173/?ws=wss://localhost:9444
+
+# Bật Mutual TLS bắt buộc trên :9443, HA :9448 và RMI :9446:
+./run --require-mtls
+AEGIS_CLIENT_KEYSTORE=certs/client-dev01.p12 AEGIS_CLIENT_KEYPASS=aegis-demo ./run rmi
+AEGIS_CLIENT_KEYSTORE=certs/client-dev01.p12 AEGIS_CLIENT_KEYPASS=aegis-demo ./run client DEV-A-F05-B-01 127.0.0.1
+
+# Chế độ Enterprise Hybrid (PostgreSQL 17/18 + HikariCP, tự chạy db/pg/001..004 đúng 26 bảng):
+# Cách A (Native PostgreSQL trên host):
+AEGIS_PG_URL=jdbc:postgresql://127.0.0.1:5432/aegis AEGIS_PG_USER=aegis AEGIS_PG_PASS=aegis ./run postgres
+# Cách B (Docker Compose TÙY CHỌN — chỉ chạy Postgres hoặc cả cụm 2 node HA):
+docker compose up -d postgres && ./run postgres
+# Hoặc cả cụm 2 node (nhớ sinh cert kèm --extra-san dns:node1 và --extra-san dns:node2):
+docker compose --profile cluster up
+```
+
+#### 5. Công tắc **Eco GPU** trên Bản sao số 3D (Dashboard `:5173`)
+- Nút **`Eco GPU`** trên thanh HUD của 3D Digital Twin **mặc định BẬT** (lưu tùy chọn trong `localStorage`, giải quyết hoàn toàn hiện tượng nóng GPU/quạt lớn khi mở 3D lâu trên MacBook):
+  - **Tab bị ẩn:** `0 FPS` (dừng hẳn vòng vẽ, giữ `dt <= 0.1 s` khi quay lại tab để không giật khung).
+  - **Đang mở panel phụ (Timeline / Chaos / Operator / Admin):** `2 FPS`.
+  - **Đang xem 3D tĩnh (không alert active):** `10 FPS`, giới hạn `pixelRatio ≤ 1.5`.
+  - **Có alert active hoặc đang xoay/zoom/replay:** tự tăng mượt lên `30 FPS`.
+  - **Tắt Eco GPU:** chạy tối đa `60 FPS` (`pixelRatio ≤ 2.0`) khi cần trình diễn mượt tối đa trên màn chiếu.
 
 ---
 
@@ -526,7 +619,7 @@ python3 scripts/test-admin-bridge.py && python3 scripts/test-task2.py
 |---:|---|---|---|
 | 1 | PowerShell báo lỗi **`run.cmd is not recognized as the name of a cmdlet...`** | PowerShell không thực thi file trong thư mục hiện tại nếu thiếu tiền tố `.\`. | Gõ **`.\run.cmd ...`** (ví dụ `.\run.cmd operator-ui auto`), hoặc chuyển sang **CMD** gõ `run.cmd ...`. |
 | 2 | **Còi ESP32-S3 không kêu** khi có cảnh báo | (a) Cảnh báo đã được bấm `ACK_USER` (còi tự tắt sau ACK); (b) Đang ở `ALL_CLEAR` (chỉ kêu 2 bíp rất ngắn `70 ms`); (c) Đấu nhầm cực `+` còi vào chân **`5V`** (không ra điện qua cổng COM) hoặc lỏng `GPIO 15` / 1 kΩ / S8050. | Kiểm tra trạng thái trên TFT; kiểm tra cực `+` còi phải nối **`3V3`**, `GPIO 15` → `1 kΩ` → chân giữa **`B`** của S8050 (`E–B–C`), `E` xuống `GND`, `C` nối cực `−` còi. |
-| 3 | **GPU MacBook nóng, quạt kêu lớn** khi chiếu 3D lâu | Cảnh Three.js 3D Twin (241k tam giác + đèn strobe) dựng hình liên tục 60 FPS trên trình duyệt. | Trong 5,5 phút thuyết trình slide hãy giữ máy chiếu ở `SLIDES.pptx` (hoặc tab không vẽ 3D); **chỉ mở/đưa tab 3D Twin ra toàn màn hình ngay trước phút `05:30` khi bắt đầu Demo**. |
+| 3 | **GPU MacBook nóng, quạt kêu lớn** khi chiếu 3D lâu | Dựng hình Three.js 60 FPS liên tục khi tắt Eco GPU. | **Bật nút `Eco GPU` trên thanh HUD 3D** (mặc định BẬT: 0 FPS khi ẩn tab, 2 FPS khi mở panel, 10 FPS khi tĩnh, tự tăng 30 FPS khi có alert/tương tác, `pixelRatio ≤ 1.5`). |
 | 4 | ESP32 báo **`MAT WIFI` (`WIFI_FAILED`, status 6)** hoặc không tự tìm được server (`auto` treo) | (a) Mạng Wi-Fi 5 GHz (ESP32 chỉ dùng **2.4 GHz**) hoặc có captive portal trường học; (b) Wi-Fi chặn UDP broadcast `:9999` / multicast `:9998`; (c) Router bật **IGMP Snooping** chặn multicast. | Dùng **hotspot điện thoại 2.4 GHz** (iPhone bật *Tối đa hóa khả năng tương thích*). Nếu chặn broadcast: đặt `AEGIS_FALLBACK_HOST` trong `secrets.h` (ESP32) và thay `auto` bằng `<IP-Mac>` trên Windows. Nếu mất multicast: tắt IGMP Snooping (`Multicast Mode = Disable`) hoặc cứ demo bình thường vì TLS push vẫn giao đủ 100%. |
 | 5 | ESP32 hiện **`SAI THONG TIN` (`AuthFailed` / `BadCert`)** | (a) Board bật trước server hoặc vừa chạy `./run demo reset`; (b) Chứng chỉ `certs/aegis-server.crt` mới sinh lại nhưng chưa nhúng lại vào firmware. | Với (a): chờ board tự dò lại sau **30 giây** hoặc nhấn nút **RST** trên board sau khi Mac báo `READY`. Với (b): chạy lại `python tools/gen_server_cert_h.py ../../certs/aegis-server.crt` và nạp lại firmware. |
 | 6 | Windows `OperatorApp` / `ClientApp` không nối được MacBook dù cùng Wi-Fi | **Windows Defender Firewall** chặn `java.exe` hoặc thiếu tệp `certs/aegis-truststore.p12` đồng bộ từ MacBook. | Cho phép `java.exe` trên **Private networks**; chép đúng `certs/aegis-truststore.p12` từ Mac sang Windows; kiểm tra `ping <IP-Mac>`. |
@@ -830,14 +923,17 @@ python3 scripts/test-admin-bridge.py && python3 scripts/test-task2.py
 
 | Hạng mục | Con số đo thật | Nguồn bằng chứng (Commit / File) |
 |---|---|---|
-| **Tổng test tự động** | **579 / 579 PASS** (0 fail/err/skip): **511 Java / 76 XML** (`protocol` 57 · `core` 76 · `persistence` 59 · `network-lab` 52 · `server` 165 · `client` 82 · `simulator` 20) + **43 Dashboard** (`8 i18n + 35 logic`, Vite 8.3.8 OK) + **25 Python** (`11 + 14`) | `docs/evidence/verify/verify-2026-12-24.log` (24/12/2026) |
-| **Quy mô cấu trúc** | **37 `MessageType`** · **26 bảng SQLite + 2 trigger** · **40 phòng thật** (10×4) · **9 mẫu SOP** · **5 `Role`** · **480 thiết bị seed** | `aegis-protocol`, `001`–`003`, `ServerStore.java` |
+| **Tổng test tự động** | **656 / 656 PASS** (0 fail/err/skip): **580 Java / 83 XML** (`protocol` 57 · `core` 76 · `persistence` 81 gồm 5/5 PG 18.3 · `network-lab` 66 · `server` 184 gồm 1/1 PG 18.3 & 4/4 HA · `client` 96 · `simulator` 20) + **51 Dashboard** (Vite 8.3.8 OK) + **25 Python** (`14 + 11`) + **`ESP32-S3 pio run` 0 lỗi** | `docs/evidence/verify/verify-2026-12-25.log` & `docs/reviews/tier2-hybrid-review.md` (`PASS`, 0 lỗi mở) |
+| **500-client Sharded Fanout** | **500 thiết bị TLS** (`--fanout-workers 4`, Argon2id 19 MiB, SQLite WAL, seed 42): auth **10,85 s** · `POST /api/publish` **`32,79 ms`** · **500/500 ACK (100%)**, **0 retry** · DB **`p50=428,30 ms / p95=828,97 ms / p99=855,13 ms`** (max `859,94 ms`) · `verify-audit` **VALID (`1.003/1.003` dòng)** | `docs/evidence/benchmark/tier2-500client-bench.json` (`runId=9e81b02c9c68`, 25/12/2026) |
+| **Active-Standby HA (`kill -9`)** | Failover 2 tiến trình thật (`--ha-failover-ms 2000`): Standby thăng cấp `UP/PROMOTED` trong **`1,99 s`** (`1.992,88 ms`, chuẩn) và **`2,39 s`** (`2.390,52 ms`, bật `--require-mtls`), **0 cảnh báo mất**, chuỗi audit SHA-256 hợp lệ (`4/4` dòng, `HA_PROMOTED`) | `docs/evidence/verify/smoke-2026-12-25.log` & `smoke-mtls-2026-12-25.log` |
+| **Multicast + TLS SYNC Pull (16 sub × 100 tin)** | **Scoped 10%** (`targetRatio=0.10`, 2/16 đúng phạm vi, 0 TLS fetch ngoài phạm vi): **`500 frame / 163.901 B`** vs TCP `1.600 / 822.144 B` (**`−68,8%` frame / `−80,1%` byte**). **Full 100%** toàn tòa: **`3.300 frame / 1.134.241 B`** (**`+106,3%` frame / `+38,0%` byte** do 16/16 TLS pull) | `docs/evidence/benchmark/fanout-tier2-scoped10.json` & `fanout-tier2-full100.json` (25/12/2026) |
+| **Quy mô cấu trúc** | **37 `MessageType`** · **26 bảng (SQLite `001..004` = PG `db/pg/001..004`) + 2 trigger + SHA-256 hash-chain** · **40 phòng thật** (10×4) · **9 mẫu SOP** · **5 `Role`** · **480 thiết bị seed** | `aegis-protocol`, `001`–`004`, `ServerStore.java` |
 | **E1 — Ưu tiên chống nghẽn** | 100 client, 100 `INFO` (10.000 lượt) + 1 `CRITICAL`: trung vị `CRITICAL` **`176,5 ms`** (max `316,5 ms`) vs `INFO` **`10.939,5 ms`** (`9.932/10.000` `INFO` còn chờ khi 100% `CRITICAL` xong; 0 retry) | `docs/evidence/core/cdc4c40107b1.json` (`cefecfa`, 23/12/2026) |
 | **E2 — Tải 100 & 150 client** | **100 client** (3 run): p50 `180,0–198,9 ms`, **p95 `297–322 ms`** (`297,2–321,9 ms`), p99 `305,5–333,4 ms`. **150 client** (3 run): p50 `213,6–255,6 ms`, **p95 `432–505 ms`** (`431,8–504,6 ms`), p99 `442,5–520,7 ms`. Cả 6 run **100% `ACK_RECEIVED`**, 0 retry | `docs/evidence/benchmark/*/summary.json` (`cefecfa`, 23/12/2026) |
 | **E3 — Retry & Crash `kill -9`** | Không ACK → 4 lần thử → `FAILED`; offline → `FAILED` (4) → reconnect `SYNC` → `RECEIVED`; `kill -9` giữa retry (attempt 2 `RETRY_SCHEDULED`) → bật lại giao xong ở attempt 3 (`RECEIVED`) | `docs/evidence/core/cdc4c40107b1.json` (23/12/2026) |
 | **E5 — `SYNC` lịch sử** | 1.000 tin cũ đã hủy + 100 tin đang hiệu lực → `SYNC` xong trong **`0,27 s`** (100 active, 0 tombstone rò) | `docs/evidence/core/cdc4c40107b1.json` (23/12/2026) |
 | **Multicast thật trên `en0`** | 8 sub × 200 tin × 512 B: TCP `1.600 writes / 823.872 B` (36 ms) vs Multicast `200 writes / 17.892 B` (25 ms) → **`−87,5%` lượt gửi / `−97,8%` byte nguồn**, nhận đủ **1.600/1.600** *(lớp `ALERT_HINT`, chưa tính TLS fetch)* | `docs/evidence/benchmark/fanout-report.json` (23/12/2026, `en0`, TTL=1) |
-| **ESP32-S3 Zone Beacon** | **RAM `17,9%`** (`58.556 / 327.680 B`) · **Flash `20,7%`** (`1.358.187 / 6.553.600 B`) · **TLS handshake đo sống `325 ms`** + đồng bộ UTC từ `SERVER_HELLO.serverTime` · Thử thủ công đạt **`H01–H09, H11–H12`** (H12 `50/50` gói khi tắt IGMP snooping), **trừ `H10` chưa thử** | `verify-2026-12-24.log` (`49b3f44`) & `docs/evidence/hardware/2026-12-22-zone-beacon.md` |
+| **ESP32-S3 Zone Beacon** | **RAM `17,9%`** (`58.572 / 327.680 B`) · **Flash `20,7%`** (`1.358.819 / 6.553.600 B`) · `pio run` **0 lỗi** · **TLS handshake đo sống `325 ms`** + đồng bộ UTC từ `SERVER_HELLO.serverTime` + ghim `aegis-ca.crt` + HA rediscovery nhanh · Thử thủ công đạt **`H01–H09, H11–H12`**, **trừ `H10` chưa thử** | `verify-2026-12-25.log` & `docs/evidence/hardware/2026-12-22-zone-beacon.md` |
 | **Ngắt phiên & SOS bền vững** | `adminUserToggle(false)` ngắt socket TLS `floor7` trong **`3,5 ms`** · `DEVICE_SOS` lưu JSON vào `audit_events` và tự tái nạp trong cửa sổ **`30 phút`** qua server restart (giữ nguyên 26 bảng) | `verify-2026-12-24.log` (`49b3f44`, `Tier1PolishTest` 13/13) |
 
 ---
@@ -846,9 +942,9 @@ python3 scripts/test-admin-bridge.py && python3 scripts/test-task2.py
 # PHỤ LỤC — TỪ ĐIỂN THUẬT NGỮ, 37 `MessageType`, 26 BẢNG SQLITE & 4 CƠ CHẾ LÕI
 
 <a id="phu-luc-a-glossary"></a>
-## Phụ lục A. 26 thuật ngữ nghiệp vụ chuẩn (`GLOSSARY.md`)
+## Phụ lục A. 34 thuật ngữ nghiệp vụ chuẩn (`GLOSSARY.md`)
 
-Cả 4 thành viên dùng nhất quán 26 thuật ngữ này trong slide, thuyết trình và trả lời vấn đáp:
+Cả 4 thành viên dùng nhất quán 34 thuật ngữ này (26 nền tảng + 8 Tier-2) trong slide, thuyết trình và trả lời vấn đáp:
 
 | Nhóm | Thuật ngữ chuẩn (Nên dùng) | Từ cần tránh |
 |---|---|---|
@@ -856,6 +952,7 @@ Cả 4 thành viên dùng nhất quán 26 thuật ngữ này trong slide, thuy�
 | **Vòng đời Cảnh báo & Sự cố (7)** | `Incident` · `Alert` · `Priority Tier` · `SOP Template` · `Alert Revision` · `Cancellation` · `All-Clear` | *Event/ticket/case · Notification/broadcast/popup · Severity level/weight · Preset/macro/draft · Version/edit/patch · Delete/dismiss alert · Resolve/green mode* |
 | **Giao nhận, Điểm danh & Báo khẩn (6)** | `Delivery` · `Receipt Acknowledgement` · `Human Acknowledgement` · `Safety Roll-Call` · `SOS Report` · `Escalation` | *Push/attempt/transmission · Transport ACK/read receipt · Seen/click/auto-ACK · Checklist/attendance · Panic alert/reverse broadcast · Auto-forward/relay* |
 | **Quản trị, Tin cậy & Diễn tập (5)** | `Scoped Grant` · `Device Enrollment` · `Audit Trail` · `Advisory Hint` · `Drill` | *Role/permission flag/token · Auto-register/pairing · Debug log/console output · Fast broadcast/UDP alert · Fake alarm/mock alert* |
+| **Sẵn sàng cao, Lưu trữ Lai & Chuỗi tin cậy (8 — Tier-2)** | `Active-Standby HA` · `Hybrid Persistence` · `Internal Root CA` · `Mutual TLS` · `Audit Hash-Chain` · `CAP XML-DSig` · `Sharded FanoutEngine` · `Eco GPU Mode` | *Active-Active cluster/master-slave · Dual-write DB · Self-signed cert · One-way TLS · Blockchain · Encrypted XML · Broadcast loop · Low-quality mode* |
 
 ---
 
@@ -875,6 +972,7 @@ Cả 4 thành viên dùng nhất quán 26 thuật ngữ này trong slide, thuy�
 - **`001_base_schema.sql` (12 bảng lõi):** `buildings`, `floors`, `users`, `role_grants`, `devices`, `alerts`, `alert_targets`, `deliveries`, `delivery_attempts`, `device_acks`, `audit_events`, `alert_approvals`.
 - **`002_showcase_expansion.sql` (14 bảng mở rộng):** `zones`, `zone_devices`, `incidents`, `incident_events`, `incident_alerts`, `alert_revisions`, `alert_templates`, `alert_template_locales`, `alert_operations`, `operation_receipts`, `network_fault_runs`, `network_fault_events`, `metrics_samples`, `demo_scenarios`.
 - **`003_audit_append_only.sql` (2 trigger do `MigrationRunner.migrate()` áp dụng tự động):** `audit_events_no_update` và `audit_events_no_delete` — chặn tuyệt đối mọi thao tác `UPDATE`/`DELETE` trên bảng `audit_events`.
+- **`004_audit_hash_chain.sql` & `db/pg/001..004` (Tier-2, vẫn đúng 26 bảng):** bổ sung cột `seq_no` (`UNIQUE INDEX idx_audit_events_seq_no`), `prev_hash`, `entry_hash` (SHA-256 mã hóa độ dài `<len>:<val>;` / `null;`) trên `audit_events` cho cả SQLite WAL lẫn PostgreSQL 17/18.
 
 ---
 

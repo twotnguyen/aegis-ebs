@@ -20,9 +20,13 @@ public final class BenchmarkReport {
     Files.createDirectories(dir);
     Path json = dir.resolve("fanout-report.json");
     Path md = dir.resolve("fanout-report.md");
-    new ObjectMapper().writerWithDefaultPrettyPrinter().writeValue(json.toFile(), result);
+    Files.writeString(json, toJson(result), StandardCharsets.UTF_8);
     Files.writeString(md, toMarkdown(result), StandardCharsets.UTF_8);
     return new ReportPaths(json, md);
+  }
+
+  public static String toJson(FanoutBenchmark.Result result) throws IOException {
+    return new ObjectMapper().writerWithDefaultPrettyPrinter().writeValueAsString(result);
   }
 
   public static String toMarkdown(FanoutBenchmark.Result r) {
@@ -33,6 +37,7 @@ public final class BenchmarkReport {
     sb.append("- Config: subscribers=").append(r.config().subscribers())
         .append(", messages=").append(r.config().messages())
         .append(", TCP payload≈").append(r.config().payloadBytes()).append(" bytes")
+        .append(String.format(Locale.ROOT, ", targetRatio=%.2f", r.config().targetRatio()))
         .append(", group=").append(r.config().mcast().group())
         .append(":").append(r.config().mcast().port())
         .append(", ttl=").append(r.config().mcast().ttl())
@@ -71,6 +76,19 @@ public final class BenchmarkReport {
       sb.append(String.format(Locale.ROOT,
           "**Unicast UDP fallback vs TCP fanout:** same %d source-link copies, avg latency %.1f µs vs %.1f µs.%n",
           uc.publisherPackets(), uc.latencyAvgNanos() / 1000.0, tcp.latencyAvgNanos() / 1000.0));
+    FanoutBenchmark.ModeResult mp = find(r.modes(), FanoutBenchmark.MODE_MCAST_PULL);
+    if (tcp != null && mp != null && tcp.publisherPackets() > 0) {
+      double pktDelta = 100.0 * (mp.publisherPackets() - tcp.publisherPackets()) / tcp.publisherPackets();
+      double byteDelta = tcp.publisherBytes() == 0 ? 0
+          : 100.0 * (mp.publisherBytes() - tcp.publisherBytes()) / tcp.publisherBytes();
+      sb.append(String.format(Locale.ROOT,
+          "**End-to-end Scoped Multicast Hint + Pinned TLS Pull vs TCP fanout (targetRatio=%.2f):** "
+              + "total server-link frames %+.1f%% (%d → %d), total server-link bytes %+.1f%% (%d → %d), "
+              + "avg end-to-end latency %.1f µs vs TCP %.1f µs.%n",
+          r.config().targetRatio(), pktDelta, tcp.publisherPackets(), mp.publisherPackets(),
+          byteDelta, tcp.publisherBytes(), mp.publisherBytes(),
+          mp.latencyAvgNanos() / 1000.0, tcp.latencyAvgNanos() / 1000.0));
+    }
     sb.append("\n## Notes per mode\n\n");
     for (FanoutBenchmark.ModeResult m : r.modes())
       sb.append("- **").append(m.mode()).append("**: ").append(m.note()).append('\n');
@@ -81,14 +99,16 @@ public final class BenchmarkReport {
         - Đo trên MỘT host (loopback): phần "nhân bản" của multicast do kernel thực hiện cho các
           socket đã joinGroup; trên mạng thật, việc nhân bản xảy ra tại switch/router theo cây
           multicast (Bài 8, Hình 8.1) — số gói trên link nguồn vẫn là 1.
-        - Multicast/unicast ở đây chở ALERT_HINT advisory (datagram nhỏ); TCP fanout chở toàn bộ
-          nội dung (EBSP ALERT_PUSH). Kiến trúc thật: hint chỉ kích hoạt fetch nội dung qua TLS
-          đã xác thực — chi phí fetch đó KHÔNG tính trong benchmark transport này.
-        - Latency = nanoTime điểm gửi → điểm nhận trong cùng JVM (đồng hồ so sánh được), chưa gồm
-          hàng đợi ứng dụng phía subscriber.
+        - `MULTICAST` / `UNICAST_UDP_FALLBACK` cô lập chi phí transport cho ALERT_HINT advisory
+          (chưa gồm TLS fetch). Ngược lại, `MULTICAST_HINT_PLUS_TLS_SYNC` đo ĐẦY ĐỦ đầu-cuối:
+          Ed25519-signed scoped ALERT_HINT + TLS `SYNC_REQUEST`/`SYNC_RESULT` thật cho các subscriber
+          nằm trong phạm vi `targetRatio` (subscriber ngoài phạm vi bỏ qua hint với 0 lưu lượng TLS).
+        - Latency = nanoTime điểm gửi → điểm nhận trong cùng JVM (đồng hồ so sánh được); ở mode
+          `MULTICAST_HINT_PLUS_TLS_SYNC` là độ trễ đầu-cuối từ lúc gửi hint đến khi nhận xong nội dung
+          đầy đủ qua TLS.
         - TCP bench không bật TLS để cô lập chi phí fanout transport; kênh production là TLS
-          (them handshake + record overhead mỗi connection).
-        - UDP không đảm bảo giao hàng (Bài 7.1.3): receivedCopies < N×M phản ánh mất gói thực tế.
+          (thêm handshake + record overhead mỗi connection).
+        - UDP không đảm bảo giao hàng (Bài 7.1.3): receivedCopies < expected phản ánh mất gói thực tế.
         """);
     return sb.toString();
   }

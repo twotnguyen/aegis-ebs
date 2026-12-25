@@ -10,7 +10,7 @@ Language: English | Vietnamese original: docs/design/ARCHITECTURE.md
 
 - `docs/plan/AEGIS_MASTER_BLUEPRINT.md` — §5 (state machines and invariants), §6 (physical / logical / deployment architecture), §7 (EBSP/2.0 protocol), §8 (data architecture).
 - Source code of the modules: `aegis-protocol`, `aegis-core`, `aegis-persistence`, `aegis-server`, `aegis-client`, `aegis-network-lab`, `aegis-simulator`, `aegis-dashboard`.
-- Actual SQLite schema: `aegis-persistence/src/main/resources/db/001_base_schema.sql` (12 tables) and `002_showcase_expansion.sql` (14 tables) — **26 tables** in total, specified in detail in [`docs/design/ERD.md`](ERD.md).
+- Unified 26-table schema across two dialects: SQLite WAL (`aegis-persistence/src/main/resources/db/001..004`, including `004_audit_hash_chain.sql`) and PostgreSQL (`aegis-persistence/src/main/resources/db/pg/001..004`) — **exact 26 tables preserved**, specified in [`docs/design/ERD.md`](../design/ERD.md) and [`docs/adr/0003-tier2-ha-hybrid-trust-audit.md`](../adr/0003-tier2-ha-hybrid-trust-audit.md).
 - Related documents: [`docs/design/PROTOCOL.md`](PROTOCOL.md) (EBSP/2.0 wire contract), `aegis-dashboard/docs/status-contract.md` (status feed contract `status/1`).
 
 ---
@@ -22,9 +22,9 @@ AEGIS-EBS is a platform combining **incident command + reliable alert distributi
 Cross-cutting architectural principles:
 
 1. **Separation of four planes:** command, delivery, persistence–observability, discovery–experiment (§2). Each plane has its own responsibility, trust boundary and protection mechanisms.
-2. **A single server node in the LAN.** The single point of failure is acknowledged explicitly; crash recovery on the node is not equivalent to high availability. Cluster / floor relays are optional research only (P3).
-3. **Durable-first (transactional outbox):** every alert / target / delivery state must be committed to SQLite **before** being enqueued for network dispatch; the durable dispatch queue is the `deliveries` table (§6).
-4. **TCP/TLS is the only authenticated channel.** UDP discovery and multicast hints are **untrusted** sources, advisory only; the client displays an alert only after verification over an authenticated TLS session.
+2. **Tier-2 2A + Hybrid architecture (Edge default + optional Enterprise HA):** runs out-of-the-box with zero Docker on **SQLite WAL**, supports **2-node Active-Standby HA** over a custom Java TLS Socket replication protocol on `:9448` (`HaReplicationServer` / `HaStandbyAgent`, atomic `VACUUM INTO` snapshots, live `kill -9` failover measured at **1.99 s** standard / **2.39 s** under `--require-mtls`, with split-brain guards), and optionally switches to **PostgreSQL 17/18 + HikariCP** (`--db-type postgres`, same 26 tables, optional `docker-compose.yml`).
+3. **Durable-first (transactional outbox) & SHA-256 Audit Hash-Chain:** every alert / target / delivery state must be committed (`SQLite WAL` or `PostgreSQL`) **before** network dispatch; `deliveries` is the durable outbox (§6). Every `audit_events` row is linked in a tamper-evident **SHA-256 hash-chain** (`004_audit_hash_chain.sql`, length-prefixed encoding `<len>:<val>;` / `null;`, `UNIQUE idx_audit_events_seq_no`) verifiable via `./run verify-audit`.
+4. **TCP/TLS anchored by an Internal Root CA is the only authenticated channel.** `scripts/gen-server-cert.sh` issues an **Internal Root CA** (`aegis-ca.p12`/`.crt`) signing Primary/Standby certs (`eku=serverAuth,clientAuth`, `CN=AEGIS-BLD-A`) and mTLS client certs (`eku=clientAuth`); Java clients use `TlsSupport.createVerifiedSocket` (`HTTPS` SAN + `SERVER_HELLO` `nonce`/`serverId`). Supports optional `--ws-tls` (`wss://`) and `--require-mtls`. UDP discovery and multicast hints remain **untrusted** advisories.
 5. **Bounded resources at every layer:** 64 KiB max frame, 256-element writer queue per session, bounded thread pools, short DB transactions, limited retention — no unbounded memory allocation from malformed data.
 6. **Immutable shared contracts:** `aegis-protocol` (EBSP/2.0) and the 26-table schema are common ground for every module; changing the wire contract requires a version bump, changing the schema requires an additive migration.
 
@@ -36,12 +36,12 @@ Blueprint §6.3 proposes a reference package tree; the repository merges several
 |---|---|---|
 | `aegis-protocol` | Java, Jackson | EBSP/2.0 wire contract: `FrameCodec`, `Envelope`, `MessageType`, `Priority`, `Role`; length-prefix framing, validation. |
 | `aegis-core` | Java (pure, no I/O) | Logic shared by server/client: `ScopedRBAC`, `TargetResolver`, `PriorityScheduler`, `RetryPolicy`, `DedupIndex`, `AckLedger`, `Grants`. |
-| `aegis-persistence` | Java, sqlite-jdbc | `Db` (WAL + pragmas), `MigrationRunner` (001 + 002), repositories, `TransactionalPublisher`, `RecoveryScanner`, `DeliveryEnqueuer`. |
-| `aegis-server` | Java, SLF4J/Logback, Argon2-jvm | TLS gateway, `ClientSession`, `SessionRegistry`, `BoundedWriterQueue`, `FanoutEngine`, `AuthService`/`RbacService`, `AlertService`, `IncidentService`, `SyncService`, `AuditService`, `MetricsRegistry`, `StatusNotifier`, `ServerStore`; `AdminService` (grant approve/revoke commands), `AuthRateLimiter`, `HttpApiServer` + `CapXml` (CAP 1.2, Prometheus), `EbsStatsServer` (read-only RMI). |
-| `aegis-client` | Java, JavaFX, sqlite-jdbc | Device client / operator UI: `AlertClientEngine` (headless engine), `InboxStore` (durable inbox), `ClientApp` (JavaFX), `TlsSupport`, reconnect + ACK; `MulticastWakeup` (signed hint → SYNC), server auto-discovery via `--host auto`. |
-| `aegis-simulator` | Java | Large numbers of headless device agents (mandatory target 100 clients, 200–500 extended) + fault injection, running in explicit simulation mode. |
-| `aegis-network-lab` | Java | UDP discovery (`DiscoveryServer`/`DiscoveryClient`), multicast/unicast hints (`MulticastHintPublisher`/`Subscriber`, `UnicastHintPublisher`/`Subscriber`), TLS lab (`LabTlsServer`/`LabTlsClient`), benchmark (`FanoutBenchmark`), `HintSigner` (Ed25519), `AlertArchive` (Lesson 6, filtered `ObjectOutputStream`). Server and client reuse these classes on the main path. |
-| `aegis-dashboard` | Node, Vite, Three.js | 2D/3D web digital twin; reference client of the `status/1` feed (`src/data.js`, `src/ws.js`); not a second backend. |
+| `aegis-persistence` | Java, sqlite-jdbc, PostgreSQL JDBC, HikariCP | `Db` (Hybrid: SQLite WAL default + optional PostgreSQL HikariCP), `MigrationRunner` (`001..004` + `db/pg/001..004`, exact 26 tables), `AuditRepo` (length-prefixed SHA-256 hash-chain + `verifyChain()`), atomic `DeliveryRepo.recordAttemptAndMarkSent`, `TransactionalPublisher`, `RecoveryScanner`, `DeliveryEnqueuer`. |
+| `aegis-server` | Java, SLF4J/Logback, Argon2-jvm (19 MiB) | TLS gateway (optional `--require-mtls`), `ClientSession` (8h operator absolute TTL), `SessionRegistry` (`closeDevice`/`closeUser`), `BoundedWriterQueue`, **Sharded `FanoutEngine`** (4 workers keyed by `deviceId`), `HaReplicationServer` (`:9448`) & `HaStandbyAgent` (split-brain-safe Active-Standby HA), `AuthService`/`RbacService`, `AlertService`, `IncidentService`, `SyncService`, `AuditService` + `AuditVerifyMain`, `MetricsRegistry`, `StatusFeedServer` (`ws://` / `--ws-tls` `wss://`, strict Origin), `WebBridgeServer` (`:9445`, in-memory Operator/Admin Bearer tokens, `/api/admin/audit/verify`, `/api/health`), `JavaFleetManager`, `HttpApiServer` + `CapXml` (W3C Enveloped CAP 1.2 XML-DSig, Prometheus), `EbsStatsServer` (TLS RMI `:9446` + JEP 290 server/registry/client + `--rmi-token`/mTLS), `AlertArchiveMain` (TLS `:9449`). |
+| `aegis-client` | Java, JavaFX, sqlite-jdbc | `AlertClientEngine` (headless engine + SOS + HA failover reconnect), `InboxStore`, `ClientApp`, `OperatorSession` & `OperatorApp`, `OperatorCli`, `TlsSupport` (`createVerifiedSocket` enforcing `HTTPS` SAN + optional mTLS keystore + mandatory `SERVER_HELLO` `nonce`/`serverId`), `MulticastWakeup`. |
+| `aegis-simulator` | Java | Large headless device fleet (measured **500-client** benchmark: 500/500 ACK, 0 retries; accepts 1–1000) + fault injection, running in explicit simulation mode. |
+| `aegis-network-lab` | Java | UDP discovery (`DiscoveryServer`/`DiscoveryClient.discoverTrusted()`), scoped multicast/unicast hints + `MULTICAST_HINT_PLUS_TLS_SYNC` benchmark (scoped 10% vs full 100%), TLS lab, `HintSigner` (scoped Ed25519), `AlertArchive` (Lesson 6, TLS `:9449`, bounded virtual threads + JEP 290). |
+| `aegis-dashboard` | Node, Vite, Three.js | 3D web digital twin (**Eco GPU Mode** adaptive 0/2/10/30/60 FPS & `pixelRatio ≤ 1.5`, active-alert flash + beacons, 40-room tooltips, click-to-target) & Command Center v2 (in-memory Operator Bearer token, Audit Hash-Chain verify UI, HA/DB/mTLS badges), 100% VI/EN; not a second backend. |
 
 Maven dependency relations: `protocol ← core ← {persistence, server, client, simulator}`; `server ← {protocol, core, persistence}`; `network-lab ← protocol`; `{server, client} ← network-lab` (discovery, multicast, hint signatures). The dashboard is independent (Node), communicating only via WebSocket `status/1`.
 
@@ -154,24 +154,26 @@ flowchart LR
 
 | Port | Transport | Purpose | Trust level |
 |---|---|---|---|
-| 9443 | TCP + TLS | EBSP/2.0: handshake, operator commands, ALERT_PUSH/CANCEL_PUSH, ACK, SYNC, HEARTBEAT, STATUS_SUBSCRIBE | Mutual verification via truststore + credential; the only primary channel |
-| 9444 | TCP + WebSocket | `status/1` feed for the dashboard: `STATUS_SNAPSHOT` / `STATUS_DELTA` | Read-only; bridge from the server's EBSP state |
-| 9999 | UDP | `DISCOVER_EBS` / discovery response (serverId, host, tlsPort, nonce echo) | Untrusted; only a hint for finding the server |
-| 9998 | UDP multicast, group `239.10.10.10` (TTL 1) | `ALERT_HINT {alertId, revision, serverId, issuedAt, sig, floorNumber?, zoneCode?}` | Untrusted; Ed25519 signature covers scope (`floorNumber`/`zoneCode`), checked with the key received over TLS; out-of-scope hints dropped before SYNC |
-| 9445 | TCP + HTTP (loopback) | Built-in Java `WebBridgeServer` (`aegis-server`) for dashboard Operator/Admin tabs; Origin allowlist, background admin heartbeat keepalive, auth on `/api/fleet/*`, forwards over pinned loopback TLS `:9443` | Loopback `127.0.0.1` only; auth/RBAC enforced on TLS `:9443` |
-| 9446 | TCP, Java RMI (loopback) | Read-only `EbsStatsService` / `EbsStatsServer` (overview, active alerts, recent audit) — Lesson 9 | `127.0.0.1` only; JEP 290 `ObjectInputFilter` on both server (`SERVER_FILTER`) and client |
-| 9447 | TCP + HTTP | `/cap/active` (Atom), `/cap/{id}.xml` (CAP 1.2), `/metrics` (Prometheus), `/healthz` | Read-only; GET/HEAD |
-| 5173 | TCP + HTTP | dashboard's Vite dev server (development environment only) | Not a business channel |
+| 9443 | TCP + TLS 1.3/1.2 | EBSP/2.0: handshake (`HELLO`/`SERVER_HELLO` `nonce`+`serverId`), operator/admin commands, `ALERT_PUSH`/`CANCEL_PUSH`, ACK, SYNC, HEARTBEAT, `DEVICE_SOS` | **Internal Root CA** (`aegis-truststore.p12`, `HTTPS` SAN) + OWASP Argon2id 19 MiB; optional `--require-mtls`; sole primary channel |
+| 9444 | TCP + WebSocket (`ws://` or `--ws-tls` `wss://`) | `status/1` feed for dashboard: `STATUS_SNAPSHOT` / `STATUS_DELTA` | Read-only, loopback default (`--lan-status` for LAN); strict lowercase `Origin` check (`403` on blank `Origin:`, dev defaults only when `--bridge-origins` unset) |
+| 9445 | TCP + HTTP (loopback) | Built-in Java **`WebBridgeServer`** (`aegis-server`): in-memory **Operator Bearer** (`POST /api/operator/login`), Admin Bearer, `/api/admin/audit/verify`, `/api/health` (`haRole`, `dbDialect`, `wsTls`, `mtlsRequired`, `auditHeadHash`), forwards over pinned loopback TLS `:9443` (mTLS-ready) | Loopback `127.0.0.1` only; strict `Origin`; auth/RBAC enforced on TLS `:9443` |
+| 9446 | TCP + **TLS**, Java RMI (loopback) | Read-only `EbsStatsService` / `EbsStatsServer` (`rmi+tls://127.0.0.1:9446/EbsStats`) — Lesson 9 | `127.0.0.1` only; **TLS required**, JEP 290 `ObjectInputFilter` on **server + registry + client**, optional `--rmi-token` and `--require-mtls` (`--client-keystore`) |
+| 9447 | TCP + HTTP | `/cap/active` (Atom), `/cap/{id}.xml` (CAP 1.2 signed with **W3C Enveloped XML-DSig RSA-SHA256**), `/metrics` (Prometheus), `/healthz` (HA role + DB check) | Read-only, loopback default (`--lan-status` for LAN); GET/HEAD |
+| **9448** | **TCP + TLS** | **Active-Standby HA replication** (`HaReplicationServer` ↔ `HaStandbyAgent`): `HA_AUTH` + `VACUUM INTO` snapshots + heartbeats | Internal Root CA + `HA_AUTH` secret + `AuthRateLimiter` + `MAX_HA_CONNECTIONS=8` + optional `--require-mtls`; enabled when `--ha-role primary` |
+| **9449** | **TCP + TLS** | **TLS `AlertArchive`** (Lesson 6, `ObjectOutputStream`/`ObjectInputStream`, fetched via `./run archive`) | Loopback default (`--lan-status` for LAN); pinned TLS + bounded virtual threads (`Semaphore(16)`, 10 s timeout) + JEP 290 `ObjectInputFilter` |
+| 9999 | UDP | `DISCOVER_EBS` / discovery response (`serverId`, `host`, `tlsPort`, `nonce` echo) | Untrusted; client verifies over TLS (`HTTPS` SAN + `CN==serverId` + `SERVER_HELLO` `nonce`) |
+| 9998 | UDP multicast, group `239.10.10.10` (TTL 1) | `ALERT_HINT {alertId, revision, serverId, issuedAt, sig, floorNumber?, zoneCode?}` | Untrusted; scoped Ed25519 signature; out-of-scope dropped before SYNC (**scoped 10% saves −68.8% frames / −80.1% bytes; building-wide 100% adds +38.0% bytes due to TLS pull**) |
+| 5173 | TCP + HTTP | Dashboard Vite dev server (development only) | Not a business channel |
 
-Default server configuration (`ServerConfig`): `tlsPort=9443`, `wsPort=9444`, `buildingId="AEGIS-BLD-A"`, at most 512 connections, unauthenticated sessions closed after 10 s, heartbeat 10 s / suspect after 3 misses, base retry 3 s with at most 3 retries, writer queue 256, status batching 500 ms, Argon2id (iterations=2, memory=16 MiB, parallelism=1). Ports can be set to 0 (ephemeral) in tests. Multicast, discovery, RMI and HTTP are off in the builder (for isolated tests) but on by default in `ServerMain`: `--multicast-group/--multicast-port/--multicast-if`, `--discovery-port`, `--rmi-port` (9446), `--http-port` (9447), plus matching `--no-*` flags.
+Default server configuration (`ServerConfig`): `tlsPort=9443`, `wsPort=9444`, `bridgePort=9445`, `rmiPort=9446`, `httpPort=9447`, `haPort=9448` (`--ha-role primary`), `archivePort=9449` (`ServerMain`), `buildingId="AEGIS-BLD-A"`, max 512 TLS connections, 10 s pre-auth timeout, 10 s heartbeat / 3 misses suspect, **8h Operator absolute session TTL** (`--operator-ttl-ms 28800000`), 3 s base retry / max 3 retries, 256 writer queue, **Sharded `FanoutEngine` 4 workers** (`--fanout-workers 4`), 500 ms status batching, **OWASP Argon2id 19 MiB** (`iterations=2, memory=19456 KiB, parallelism=1`), `haFailoverMs=4000`, `dbDialect=SQLITE` (optional `--db-type postgres --pg-url ... --pg-pool-size 10`).
 
 ### 3.3 Deployment notes
 
-- **One server, one DB file.** All durable state lives in `aegis.db` (SQLite WAL) on the same host as the server; there is no second backend for the dashboard.
-- **The simulator must run in explicit simulation mode**, with non-production credentials and test-only identities; UI and content always show the SIMULATION / TRAINING marker. The `simulation` flag in the payload is **not a security boundary** — the server's demo mode and a separate device allowlist are the actual controls.
-- **Multicast needs a real LAN that supports multicast** (TTL 1, interface via `--multicast-if`; disable with `--no-multicast` outside the controlled lab; when multicast does not arrive, TLS push + ACK/retry still delivers); multicast over a Tailscale-like tunnel usually fails. On a single macOS host, use the unicast fallback (`UnicastHintPublisher` / `UnicastHintSubscriber`) to demo the hint bus.
-- **Dashboard** is a web application (Vite + Three.js) rendering the digital twin from the `status/1` feed; it opens no private backend. The dashboard client has reconnect backoff 1 s → 15 s + jitter and a MOCK mode after 3 connection failures (`MOCK FEED` badge), automatically returning to LIVE when the server is reachable.
-- No real physical devices are controlled (sirens, elevators, doors, locks); scenarios only affect authorized demo clients.
+- **Dual storage modes & Active-Standby HA (2A + Hybrid):** Edge default (`./run`) runs zero-Docker on SQLite WAL (`aegis.db`) with optional 2-node Active-Standby HA (`./run ha-primary` + `./run ha-standby`, live `kill -9` failover **1.99 s** standard / **2.39 s** under `--require-mtls`, 0 lost alerts, valid hash-chain continuity). Enterprise Hybrid (`./run postgres` or optional `docker-compose.yml` `--profile cluster`) backs both nodes with shared PostgreSQL 17/18 + HikariCP.
+- **Measured 500-client benchmark (`tier2-500client-bench.json`):** 500 TLS devices on SQLite WAL + 4 fanout shards + OWASP Argon2id 19 MiB achieved **500/500 ACK (100%)**, 0 retries, `POST /api/publish` **32.79 ms**, DB latency **`p50=428.30 ms / p95=828.97 ms / p99=855.13 ms`**, and **1,003/1,003** valid audit hash-chain rows.
+- **Honest `MULTICAST_HINT_PLUS_TLS_SYNC` trade-off (16 subs × 100 msgs × 512 B, `239.10.10.10`):** scoped 10% (`fanout-tier2-scoped10.json`, 2/16 in-scope, 0 out-of-scope TLS fetches) reduces total server-link traffic by **−68.8% frames / −80.1% bytes** vs `TCP_FANOUT` (`500 / 163,901 B` vs `1,600 / 822,144 B`), whereas building-wide 100% (`fanout-tier2-full100.json`, 16/16 in-scope) increases traffic by **+106.3% frames / +38.0% bytes** (`3,300 / 1,134,241 B`) because every in-scope device fetches over TLS after the hint. Multicast+TLS pull therefore shines for scoped floor/zone alerts while direct TLS push remains more bandwidth-efficient for 100% building-wide broadcasts.
+- **3D Dashboard & Eco GPU Mode:** Vite + Three.js renders from `status/1` (`ws://` or `?ws=wss://localhost:9444`); **Eco GPU** (ON by default) adapts FPS (`0` hidden, `2` panel open, `10` idle, `30` interacting/replaying/active alerts, `60` Eco off) and caps `pixelRatio ≤ 1.5`.
+- No real building electrical/life-safety actuators are controlled; the sole physical prototype is the **ESP32-S3 Zone Beacon** (`firmware/zone-beacon`, pinned to `certs/aegis-ca.crt`, verifying `SERVER_HELLO` `nonce`/`serverId`, offline UTC sync, fast HA re-discovery after 2 TLS failures).
 
 ---
 
@@ -239,21 +241,19 @@ flowchart LR
 
 Priority order is **application-level** (`Priority` enum), not Java thread priority. The blueprint reserves a few slots for cancel/critical control messages; under saturation, critical jobs are never silently dropped — mark `QUEUE_BLOCKED` and escalate to monitoring/retry; INFO may only be deferred/coalesced under an explicitly documented policy.
 
-### 5.3 Global priority scheduling with fairness
+### 5.3 Global priority scheduling with fairness & Sharded `FanoutEngine`
 
-`PriorityScheduler` (core) dispatches in order `CRITICAL > EMERGENCY > WARNING > INFO`, FIFO within a tier. Fairness rule: at most `MAX_BURST = 8` consecutive dispatches from the highest non-empty tier, then one from a lower tier, rotating through lower tiers in descending order — lower tiers do not starve. `FanoutEngine` applies this global scheduler **before** placing frames into each session's writer queue.
+`PriorityScheduler` (core) dispatches in order `CRITICAL > EMERGENCY > WARNING > INFO`, FIFO within a tier (max burst 8 before servicing a lower tier). In Tier-2, `FanoutEngine` shards delivery work across **`--fanout-workers 4` worker threads** keyed deterministically by `Math.floorMod(deviceId.hashCode(), shards.length)`, preserving strict per-device ordering while parallelizing fanout. Atomic `DeliveryRepo.recordAttemptAndMarkSent` merges attempt logging and rank-guarded `SENT` update into a single transaction.
 
 ### 5.4 Client-side concurrency
 
-The client uses a headless engine (`AlertClientEngine`) with the same separated reader/writer model; the local SQLite WAL inbox (`synchronous=FULL`) commits **before** sending `ACK_RECEIVED` (durable-first). Reconnect uses exponential backoff + jitter (`RetryPolicy`, target NFR-007: ≤ 15 s after network recovery), then `SYNC_REQUEST` to obtain authoritative state. The JavaFX UI updates via `Platform.runLater`, separated from I/O threads.
+The client uses a headless engine (`AlertClientEngine`) with separated reader/writer loops and durable SQLite WAL inbox (`synchronous=FULL`) committed **before** `ACK_RECEIVED`. Reconnect uses exponential backoff + jitter (`RetryPolicy`) and supports automatic HA failover reconnection to a promoted Standby before issuing `SYNC_REQUEST`.
 
-### 5.5 SQLite WAL concurrency
+### 5.5 Hybrid persistence concurrency (SQLite WAL & PostgreSQL HikariCP)
 
-SQLite WAL allows reads in parallel with writes, but **only one writer commits at a time** — an acknowledged bottleneck (blueprint §8.1). Discipline implemented in `Db`:
-
-- Every opened connection applies `PRAGMA foreign_keys=ON` (setting it inside a transaction is ineffective), `journal_mode=WAL` (verified, throws if refused), `busy_timeout=5000`.
-- Short-lived connections with try-with-resources; write transactions use manual `BEGIN IMMEDIATE` / `COMMIT` / `ROLLBACK` (autoCommit=true) to acquire the write lock early and avoid mid-transaction escalation.
-- Short transactions with no network I/O inside; bounded worker pool; each repo has `static insertOn(Connection, row)` so composite writes share one transaction.
+`Db` runs identical 26-table semantics across `db/001..004` (SQLite) and `db/pg/001..004` (PostgreSQL):
+- **Edge (SQLite WAL default):** `PRAGMA foreign_keys=ON`, `journal_mode=WAL`, `busy_timeout=5000`, short `BEGIN IMMEDIATE` write transactions, atomic `recordAttemptAndMarkSent`.
+- **Enterprise Hybrid (`--db-type postgres`):** PostgreSQL 17/18 via **HikariCP** (`--pg-pool-size 10`), `pg_advisory_xact_lock` in `MigrationRunner`, and serialized `seq_no` hash-chain inserts in `AuditRepo.insertOn` — removing the single-writer limit for multi-node HA clusters.
 
 ### 5.6 Heartbeat and presence
 
@@ -363,14 +363,14 @@ sequenceDiagram
 
 ## 8. Security boundaries (summary)
 
-1. **TLS truststore** verifies server identity (never trust-all in the default production/demo setup); never send passwords / device secrets to an unverified server; authenticate the session after TLS.
-2. **Argon2id** for operator passwords and device credentials (`Argon2idHasher`); disabled devices cannot authenticate; rotate/revoke as required.
-3. **Scoped RBAC** (`role_grants`): SYSTEM_ADMIN everywhere; SECURITY_OPERATOR in the granted building; FLOOR_MANAGER only on the granted floor; scope derived from the DB, not from client payload.
-4. **Untrusted UDP/multicast**: a discovery response is not trusted merely because it came from the LAN; a hint must carry a valid Ed25519 signature (key received over TLS, 30 s window) and still only triggers sync over verified TLS.
-5. **Simulation marking** is mandatory in UI/content; the `simulation` flag is not a security boundary — demo mode + device allowlist are the controls.
-6. No secrets in logs; control-plane errors use typed error codes + correlationId + sanitized details (NFR-016/017).
-7. **Password-guessing throttle**: `AuthRateLimiter` (per-IP token bucket, failures only) answers `RATE_LIMITED` before Argon2id runs.
-8. **Read-only observation surfaces**: HTTP 9447 has no write operations; RMI 9446 listens on loopback only and exposes read methods only.
+1. **Internal Root CA & strict TLS verification:** `aegis-ca.p12`/`.crt` + unified `aegis-truststore.p12`; `TlsSupport.createVerifiedSocket` enforces `HTTPS` SAN + `CN==AEGIS-BLD-A` + mandatory `SERVER_HELLO` `nonce`/`serverId`; optional `--require-mtls` and `--ws-tls` (`wss://`).
+2. **OWASP Argon2id 19 MiB** (`19456 KiB, t=2, p=1`) default; optional `--unique-device-secrets` (`0600` atomic file); immediate lockout via `closeDevice()`/`closeUser()` (3.5 ms).
+3. **Scoped RBAC** (`role_grants`) + **8h Operator absolute session TTL** (`--operator-ttl-ms`) + in-memory **WebBridge Operator Bearer** token (no `localStorage`).
+4. **SHA-256 Audit Hash-Chain & CAP 1.2 XML-DSig:** `004_audit_hash_chain.sql` (`UNIQUE seq_no`, length-prefixed encoding, `./run verify-audit`, `/api/admin/audit/verify`) + W3C Enveloped RSA-SHA256 XML-DSig (`[Transform.ENVELOPED]`) on `/cap/{id}.xml`.
+5. **Untrusted UDP/multicast:** discovery verified via `discoverTrusted()`; scoped Ed25519 hints only trigger TLS `SYNC_REQUEST`.
+6. **Brute-force & HA protection:** `AuthRateLimiter` on both `:9443` and `:9448` (`MAX_HA_CONNECTIONS=8`); `HaStandbyAgent` refuses split-brain promotion before `everAuthenticated` or on `SSLException`.
+7. **Hardened auxiliary surfaces:** **TLS RMI (`:9446`)** and **TLS `AlertArchive` (`:9449`)** enforce TLS + JEP 290 `ObjectInputFilter` (loopback default); WS `:9444` enforces strict lowercase `Origin`.
+8. **Simulation marking** mandatory; zero secrets in logs; sanitized control-plane errors with `correlationId`.
 
 ---
 

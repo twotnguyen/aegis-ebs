@@ -113,3 +113,37 @@ _Avoid_: Fast broadcast, UDP alert, push notification
 **Drill** (Diễn tập):
 Đợt vận hành mô phỏng được gắn nhãn tường minh là diễn tập trên mọi giao diện và dữ liệu xuất ra, nhằm kiểm tra phản ứng của người dùng và **Device** mà không gây nhầm lẫn với sự cố thật.
 _Avoid_: Fake alarm, test fire, mock alert
+
+## Sẵn sàng cao, Lưu trữ Lai & Chuỗi tin cậy
+
+**Active-Standby HA** (Dự phòng Chủ–Phụ):
+Mô hình vận hành gồm một nút chính (Primary) phục vụ **Alert** và một nút dự phòng (Standby) đồng bộ dữ liệu liên tục để tự động tiếp quản khi nút chính gặp sự cố, có chặn thăng cấp sai (split-brain).
+_Avoid_: Active-Active cluster, load balancer, master-slave
+
+**Hybrid Persistence** (Lưu trữ Lai Edge–Enterprise):
+Khả năng dùng cùng một mô hình dữ liệu chuẩn trên hai động cơ lưu trữ: chế độ Edge nhẹ mặc định tại chỗ hoặc cơ sở dữ liệu doanh nghiệp dùng chung cho cụm nhiều nút.
+_Avoid_: Dual-write DB, polyglot storage, cache sync
+
+**Internal Root CA** (Tổ chức Chứng thực Gốc Nội bộ):
+Thực thể chứng thực riêng của **Building** dùng để ký danh tính tin cậy cho máy chủ chính, máy chủ dự phòng và **Device**, thay cho chứng chỉ tự ký rời rạc.
+_Avoid_: Public CA, self-signed cert, wildcard cert
+
+**Mutual TLS** (mTLS / Xác thực TLS hai chiều):
+Cơ chế bắt buộc cả máy chủ lẫn **Device** hoặc ứng dụng quản trị đều xuất trình chứng chỉ do **Internal Root CA** cấp trước khi trao đổi lệnh.
+_Avoid_: One-way TLS, passwordless login, SSL pin
+
+**Audit Hash-Chain** (Chuỗi băm kiểm toán):
+Cơ chế gắn kết từng bản ghi trong **Audit Trail** với mã băm của bản ghi liền trước để phát hiện ngay mọi hành vi sửa đổi hoặc xóa trái phép dữ liệu lịch sử.
+_Avoid_: Blockchain, log rotation, checksum file
+
+**CAP XML-DSig** (Chữ ký số CAP XML-DSig):
+Chữ ký mật mã gắn trực tiếp bên trong tài liệu **Alert** chuẩn OASIS CAP 1.2 để bên tiếp nhận xác minh nguồn gốc và tính toàn vẹn của bản tin.
+_Avoid_: Encrypted XML, PDF signature, checksum header
+
+**Sharded FanoutEngine** (Bộ phát phân mảnh):
+Thành phần phân phối **Delivery** chia tải song song theo từng **Device** mục tiêu để tăng thông lượng gửi cảnh báo mà vẫn bảo toàn thứ tự từng bản tin trên mỗi thiết bị.
+_Avoid_: Broadcast loop, thread-per-alert, message broker
+
+**Eco GPU Mode** (Chế độ Tiết kiệm GPU):
+Cơ chế tự điều chỉnh tốc độ khung hình hiển thị của bản sao số tòa nhà theo mức độ tương tác và trạng thái **Alert** nhằm giảm tiêu thụ đồ họa khi màn hình đang tĩnh.
+_Avoid_: Low-quality mode, static view, power-saving sleep

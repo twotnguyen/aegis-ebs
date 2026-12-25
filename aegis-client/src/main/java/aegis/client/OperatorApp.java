@@ -112,10 +112,17 @@ public class OperatorApp extends Application {
   private volatile OperatorSession session;
   private Timeline poller;
 
+  record LaunchArgs(
+      String host, int port, Path truststore, String truststorePassword,
+      Path clientKeystore, String clientKeystorePassword,
+      String user, String password) {}
+
   private String initialHost = "127.0.0.1";
   private int initialPort = 9443;
   private Path truststore = Path.of("certs/aegis-truststore.p12");
   private String truststorePassword = "aegis-demo";
+  private Path clientKeystore;
+  private String clientKeystorePassword;
   private String initialUser = "admin";
   private String initialPass = "";
 
@@ -201,18 +208,52 @@ public class OperatorApp extends Application {
     if (!initialPass.isBlank()) connectNow();
   }
 
-  private void parseArgs(List<String> args) {
-    for (int i = 0; i < args.size() - 1; i++) {
-      switch (args.get(i)) {
-        case "--host" -> initialHost = args.get(++i);
-        case "--port" -> initialPort = Integer.parseInt(args.get(++i));
-        case "--truststore" -> truststore = Path.of(args.get(++i));
-        case "--truststore-password" -> truststorePassword = args.get(++i);
-        case "--user" -> initialUser = args.get(++i);
-        case "--password" -> initialPass = args.get(++i);
-        default -> {}
+  static LaunchArgs parseLaunchArgs(List<String> args, Map<String, String> env) {
+    String host = "127.0.0.1";
+    int port = 9443;
+    Path ts = Path.of("certs/aegis-truststore.p12");
+    String tsPass = "aegis-demo";
+    Path ck = null;
+    String ckPass = null;
+    if (env != null) {
+      String envKs = env.get(ClientConfig.ENV_CLIENT_KEYSTORE);
+      if (envKs != null && !envKs.isBlank()) ck = Path.of(envKs.trim());
+      String envKp = env.get(ClientConfig.ENV_CLIENT_KEYPASS);
+      if (envKp != null && !envKp.isBlank()) ckPass = envKp;
+    }
+    String user = "admin";
+    String pass = "";
+    if (args != null) {
+      for (int i = 0; i < args.size() - 1; i++) {
+        switch (args.get(i)) {
+          case "--host" -> host = args.get(++i);
+          case "--port" -> port = Integer.parseInt(args.get(++i));
+          case "--truststore" -> ts = Path.of(args.get(++i));
+          case "--truststore-password" -> tsPass = args.get(++i);
+          case "--client-keystore" -> {
+            String v = args.get(++i);
+            ck = v.isBlank() ? null : Path.of(v);
+          }
+          case "--client-keypass", "--client-keystore-password" -> ckPass = args.get(++i);
+          case "--user" -> user = args.get(++i);
+          case "--password" -> pass = args.get(++i);
+          default -> {}
+        }
       }
     }
+    return new LaunchArgs(host, port, ts, tsPass, ck, ckPass, user, pass);
+  }
+
+  private void parseArgs(List<String> args) {
+    LaunchArgs parsed = parseLaunchArgs(args, System.getenv());
+    initialHost = parsed.host();
+    initialPort = parsed.port();
+    truststore = parsed.truststore();
+    truststorePassword = parsed.truststorePassword();
+    clientKeystore = parsed.clientKeystore();
+    clientKeystorePassword = parsed.clientKeystorePassword();
+    initialUser = parsed.user();
+    initialPass = parsed.password();
   }
 
   private HBox buildConnBar() {
@@ -557,7 +598,8 @@ public class OperatorApp extends Application {
     connBadge.setText("ĐANG KẾT NỐI...");
     bg.execute(() -> {
       try {
-        OperatorSession s = OperatorSession.connect(h, p, truststore, truststorePassword, u, pw);
+        OperatorSession s = OperatorSession.connect(
+            h, p, truststore, truststorePassword, clientKeystore, clientKeystorePassword, u, pw);
         OperatorSession old = session;
         session = s;
         s.setDisconnectListener((reason, cause) ->

@@ -9,7 +9,8 @@ enum class LinkResult { Ok, NetError, BadCert, AuthRejected, RateLimited };
 
 class EbspClient {
  public:
-  LinkResult connect(const String& host, uint16_t port);
+  LinkResult connect(const String& host, uint16_t port, const String& expectedServerId = "",
+                     const String& discoveryNonce = "");
   void close();
   bool online() const { return online_; }
   // Call from loop(): reads frames, answers server HEARTBEAT, sends ours, detects silence.

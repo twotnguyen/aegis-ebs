@@ -1,14 +1,17 @@
 package aegis.server;
 
+import aegis.persistence.DbDialect;
+
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
 
 /**
  * CLI entry point.
  *
  * <pre>
- * scripts/gen-server-cert.sh                       # once: self-signed identity
+ * scripts/gen-server-cert.sh                       # once: Internal Root CA + server cert
  * mvn -q -DskipTests package
  * java -cp aegis-server/target/classes:$(cat cp.txt) aegis.server.ServerMain \
  *     --db aegis.db --keystore certs/aegis-server.p12 --storepass aegis-demo
@@ -18,15 +21,91 @@ import java.util.concurrent.CountDownLatch;
  *          --devices-per-zone --no-seed --heartbeat-ms --retry-base-ms
  *          --multicast-group --multicast-port --multicast-if --no-multicast
  *          --discovery-port --no-discovery --advertise-host --rmi-port --no-rmi
- *          --http-port --no-http --lan-status (status feed + HTTP API reachable from the LAN)
+ *          --rmi-token --http-port --no-http --bridge-port --no-bridge
+ *          --bridge-origins --lan-status --archive-port --no-archive
+ *          --db-type --pg-url --pg-user --pg-pass --pg-pool-size
+ *          --ha-role --ha-port --ha-primary --ha-secret --ha-failover-ms
+ *          --ws-tls --require-mtls --truststore --trustpass
+ *          --fanout-workers --operator-ttl-ms --unique-device-secrets
  */
 public final class ServerMain {
 
   public static void main(String[] args) throws Exception {
+    ServerConfig config;
+    try {
+      config = parseArgs(args);
+    } catch (IllegalArgumentException e) {
+      System.err.println(e.getMessage());
+      System.exit(2);
+      return;
+    }
+    if (!Files.exists(config.keystore())) {
+      System.err.println("keystore not found: " + config.keystore());
+      System.err.println("generate it first: scripts/gen-server-cert.sh");
+      System.exit(1);
+    }
+
+    AegisServer server = new AegisServer(config);
+    CountDownLatch stop = new CountDownLatch(1);
+    Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+      server.close();
+      stop.countDown();
+    }, "aegis-shutdown"));
+    server.start();
+
+    System.out.println("AEGIS EBS server ready (" + server.haRole() + ")");
+    if (server.haRole() == HaRole.STANDBY) {
+      System.out.println("  HA standby   : replicating from "
+          + config.haPrimaryHost() + ":" + config.haPrimaryPort()
+          + " (failover=" + config.haFailoverMs() + "ms)");
+      System.out.println("  database     : " + (config.dbDialect() == DbDialect.POSTGRESQL
+          ? "PostgreSQL (" + config.pgUrl() + ", pool=" + config.pgPoolSize() + ")"
+          : config.dbFile().toAbsolutePath()));
+      if (server.httpPort() >= 0) {
+        System.out.println("  http health  : http://localhost:" + server.httpPort() + "/healthz");
+      }
+    } else {
+      System.out.println("  EBSP/2.0 TLS : localhost:" + server.tlsPort()
+          + (config.requireMtls() ? " (mTLS REQUIRED)" : ""));
+      System.out.println("  status feed  : " + (config.wsTls() ? "wss" : "ws")
+          + "://localhost:" + server.wsPort() + "/ (status/1)");
+      System.out.println("  database     : " + (config.dbDialect() == DbDialect.POSTGRESQL
+          ? "PostgreSQL (" + config.pgUrl() + ", pool=" + config.pgPoolSize() + ")"
+          : config.dbFile().toAbsolutePath()));
+      System.out.println("  fanout       : " + config.fanoutWorkers() + " sharded worker(s)");
+      System.out.println("  multicast    : " + (config.multicastGroup() == null ? "off"
+          : config.multicastGroup() + ":" + config.multicastPort() + " (ALERT_HINT, ttl=1)"));
+      System.out.println("  discovery    : " + (server.discoveryPort() < 0 ? "off"
+          : "udp :" + server.discoveryPort()));
+      System.out.println("  http api     : " + (server.httpPort() < 0 ? "off"
+          : "http://localhost:" + server.httpPort() + "/cap/active · /metrics · /healthz"));
+      System.out.println("  web bridge   : " + (server.bridgePort() < 0 ? "off"
+          : "http://127.0.0.1:" + server.bridgePort() + " (Java -> loopback TLS :" + server.tlsPort() + ")"));
+      System.out.println("  rmi stats    : " + (server.rmiPort() < 0 ? "off"
+          : "rmi+tls://127.0.0.1:" + server.rmiPort() + "/" + EbsStatsService.NAME + " (read-only)"));
+      System.out.println("  alert archive: " + (server.archivePort() < 0 ? "off"
+          : "tls://127.0.0.1:" + server.archivePort() + " (Bài 6)"));
+      if (server.haPort() >= 0) {
+        System.out.println("  HA primary   : tls :" + server.haPort() + " (Active-Standby replication)");
+      }
+      if (config.seedDemo()) {
+        System.out.println("  demo operators: admin/admin-demo-secret (SYSTEM_ADMIN),");
+        System.out.println("    secops/secops-demo-secret (building), floor7/floor7-demo-secret (floor 7)");
+        if (config.uniqueDeviceSecrets()) {
+          System.out.println("  demo devices: unique per-device secrets written to "
+              + AegisServer.deviceSecretsOutputPath(config));
+        } else {
+          System.out.println("  demo devices: DEV-A-F01-A-01.. (credential device-demo-secret)");
+        }
+      }
+    }
+    stop.await();
+  }
+
+  static ServerConfig parseArgs(String[] args) {
     Path db = Path.of("aegis.db");
     Path keystore = Path.of("certs/aegis-server.p12");
     String storepass = "aegis-demo";
-    ServerConfig.Builder builder = null;
     int tlsPort = 9443;
     int wsPort = 9444;
     String building = "AEGIS-BLD-A";
@@ -40,91 +119,150 @@ public final class ServerMain {
     int discoveryPort = 9999;
     String advertiseHost = null;
     int rmiPort = 9446;
+    String rmiToken = System.getenv("AEGIS_RMI_TOKEN");
     int httpPort = 9447;
     int bridgePort = 9445;
     String bridgeOrigins = System.getenv("WEB_BRIDGE_ORIGINS");
     boolean lanStatus = false;
+    int archivePort = 9449;
+    DbDialect dbDialect = DbDialect.SQLITE;
+    String pgUrl = System.getenv("AEGIS_PG_URL");
+    String pgUser = System.getenv("AEGIS_PG_USER");
+    String pgPass = System.getenv("AEGIS_PG_PASS");
+    int pgPoolSize = 16;
+    HaRole haRole = HaRole.STANDALONE;
+    Integer explicitHaPort = null;
+    String haPrimaryHost = null;
+    int haPrimaryPort = 9448;
+    String haSecret = System.getenv("AEGIS_HA_SECRET");
+    long haFailoverMs = 4000L;
+    boolean wsTls = false;
+    boolean requireMtls = false;
+    Path truststore = null;
+    String trustpass = null;
+    int fanoutWorkers = 4;
+    long operatorTtlMs = 28_800_000L;
+    boolean uniqueDeviceSecrets = false;
 
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
-        case "--db" -> db = Path.of(args[++i]);
-        case "--keystore" -> keystore = Path.of(args[++i]);
-        case "--storepass" -> storepass = args[++i];
-        case "--tls-port" -> tlsPort = Integer.parseInt(args[++i]);
-        case "--ws-port" -> wsPort = Integer.parseInt(args[++i]);
-        case "--building" -> building = args[++i];
-        case "--devices-per-zone" -> devicesPerZone = Integer.parseInt(args[++i]);
+        case "--db" -> db = Path.of(requireArg(args, ++i, "--db"));
+        case "--keystore" -> keystore = Path.of(requireArg(args, ++i, "--keystore"));
+        case "--storepass" -> storepass = requireArg(args, ++i, "--storepass");
+        case "--tls-port" -> tlsPort = Integer.parseInt(requireArg(args, ++i, "--tls-port"));
+        case "--ws-port" -> wsPort = Integer.parseInt(requireArg(args, ++i, "--ws-port"));
+        case "--building" -> building = requireArg(args, ++i, "--building");
+        case "--devices-per-zone" -> devicesPerZone = Integer.parseInt(requireArg(args, ++i, "--devices-per-zone"));
         case "--no-seed" -> seed = false;
-        case "--heartbeat-ms" -> heartbeatMs = Long.parseLong(args[++i]);
-        case "--retry-base-ms" -> retryBaseMs = Long.parseLong(args[++i]);
-        case "--multicast-group" -> mcastGroup = args[++i];
-        case "--multicast-port" -> mcastPort = Integer.parseInt(args[++i]);
-        case "--multicast-if" -> mcastIf = args[++i];
+        case "--heartbeat-ms" -> heartbeatMs = Long.parseLong(requireArg(args, ++i, "--heartbeat-ms"));
+        case "--retry-base-ms" -> retryBaseMs = Long.parseLong(requireArg(args, ++i, "--retry-base-ms"));
+        case "--multicast-group" -> mcastGroup = requireArg(args, ++i, "--multicast-group");
+        case "--multicast-port" -> mcastPort = Integer.parseInt(requireArg(args, ++i, "--multicast-port"));
+        case "--multicast-if" -> mcastIf = requireArg(args, ++i, "--multicast-if");
         case "--no-multicast" -> mcastGroup = null;
-        case "--discovery-port" -> discoveryPort = Integer.parseInt(args[++i]);
+        case "--discovery-port" -> discoveryPort = Integer.parseInt(requireArg(args, ++i, "--discovery-port"));
         case "--no-discovery" -> discoveryPort = -1;
-        case "--advertise-host" -> advertiseHost = args[++i];
-        case "--rmi-port" -> rmiPort = Integer.parseInt(args[++i]);
+        case "--advertise-host" -> advertiseHost = requireArg(args, ++i, "--advertise-host");
+        case "--rmi-port" -> rmiPort = Integer.parseInt(requireArg(args, ++i, "--rmi-port"));
         case "--no-rmi" -> rmiPort = -1;
-        case "--http-port" -> httpPort = Integer.parseInt(args[++i]);
+        case "--rmi-token" -> rmiToken = requireArg(args, ++i, "--rmi-token");
+        case "--http-port" -> httpPort = Integer.parseInt(requireArg(args, ++i, "--http-port"));
         case "--no-http" -> httpPort = -1;
-        case "--bridge-port" -> bridgePort = Integer.parseInt(args[++i]);
+        case "--bridge-port" -> bridgePort = Integer.parseInt(requireArg(args, ++i, "--bridge-port"));
         case "--no-bridge" -> bridgePort = -1;
-        case "--bridge-origins" -> bridgeOrigins = args[++i];
+        case "--bridge-origins" -> bridgeOrigins = requireArg(args, ++i, "--bridge-origins");
         case "--lan-status" -> lanStatus = true;
-        default -> {
-          System.err.println("unknown option: " + args[i]);
-          System.exit(2);
+        case "--archive-port" -> archivePort = Integer.parseInt(requireArg(args, ++i, "--archive-port"));
+        case "--no-archive" -> archivePort = -1;
+        case "--db-type" -> {
+          String raw = requireArg(args, ++i, "--db-type").trim().toLowerCase(Locale.ROOT);
+          dbDialect = switch (raw) {
+            case "sqlite" -> DbDialect.SQLITE;
+            case "postgres", "postgresql", "pg" -> DbDialect.POSTGRESQL;
+            default -> throw new IllegalArgumentException("unknown --db-type: " + raw);
+          };
         }
+        case "--pg-url" -> pgUrl = requireArg(args, ++i, "--pg-url");
+        case "--pg-user" -> pgUser = requireArg(args, ++i, "--pg-user");
+        case "--pg-pass" -> pgPass = requireArg(args, ++i, "--pg-pass");
+        case "--pg-pool-size" -> pgPoolSize = Integer.parseInt(requireArg(args, ++i, "--pg-pool-size"));
+        case "--ha-role" -> {
+          String raw = requireArg(args, ++i, "--ha-role").trim().toUpperCase(Locale.ROOT);
+          haRole = switch (raw) {
+            case "STANDALONE" -> HaRole.STANDALONE;
+            case "PRIMARY" -> HaRole.PRIMARY;
+            case "STANDBY" -> HaRole.STANDBY;
+            default -> throw new IllegalArgumentException("unknown --ha-role: " + raw);
+          };
+        }
+        case "--ha-port" -> explicitHaPort = Integer.parseInt(requireArg(args, ++i, "--ha-port"));
+        case "--ha-primary" -> {
+          String raw = requireArg(args, ++i, "--ha-primary").trim();
+          int colon = raw.lastIndexOf(':');
+          if (colon > 0 && raw.indexOf(']') < colon) {
+            haPrimaryHost = raw.substring(0, colon);
+            if (haPrimaryHost.startsWith("[") && haPrimaryHost.endsWith("]")) {
+              haPrimaryHost = haPrimaryHost.substring(1, haPrimaryHost.length() - 1);
+            }
+            haPrimaryPort = Integer.parseInt(raw.substring(colon + 1));
+          } else {
+            haPrimaryHost = raw;
+          }
+        }
+        case "--ha-secret" -> haSecret = requireArg(args, ++i, "--ha-secret");
+        case "--ha-failover-ms" -> haFailoverMs = Long.parseLong(requireArg(args, ++i, "--ha-failover-ms"));
+        case "--ws-tls" -> wsTls = true;
+        case "--require-mtls" -> requireMtls = true;
+        case "--truststore" -> truststore = Path.of(requireArg(args, ++i, "--truststore"));
+        case "--trustpass" -> trustpass = requireArg(args, ++i, "--trustpass");
+        case "--fanout-workers" -> fanoutWorkers = Integer.parseInt(requireArg(args, ++i, "--fanout-workers"));
+        case "--operator-ttl-ms" -> operatorTtlMs = Long.parseLong(requireArg(args, ++i, "--operator-ttl-ms"));
+        case "--unique-device-secrets" -> uniqueDeviceSecrets = true;
+        default -> throw new IllegalArgumentException("unknown option: " + args[i]);
       }
     }
-    if (!Files.exists(keystore)) {
-      System.err.println("keystore not found: " + keystore);
-      System.err.println("generate it first: scripts/gen-server-cert.sh");
-      System.exit(1);
+
+    int haPort = explicitHaPort != null ? explicitHaPort : (haRole == HaRole.PRIMARY ? 9448 : -1);
+    if (truststore != null && trustpass == null) {
+      trustpass = storepass;
     }
 
-    ServerConfig config = ServerConfig.builder(db, keystore, storepass)
+    ServerConfig.Builder builder = ServerConfig.builder(db, keystore, storepass)
         .tlsPort(tlsPort).wsPort(wsPort).buildingId(building)
         .devicesPerZone(devicesPerZone).seedDemo(seed)
         .heartbeat(heartbeatMs, 3).retry(retryBaseMs, 3)
         .multicast(mcastGroup, mcastPort, mcastIf)
         .discovery(discoveryPort, advertiseHost)
         .rmi(rmiPort)
+        .rmiToken(rmiToken)
         .http(httpPort)
         .bridge(bridgePort)
         .bridgeOrigins(bridgeOrigins)
         .lanStatus(lanStatus)
-        .build();
+        .archive(archivePort)
+        .dbDialect(dbDialect)
+        .pgUrl(pgUrl)
+        .pgUser(pgUser)
+        .pgPassword(pgPass)
+        .pgPoolSize(pgPoolSize)
+        .haRole(haRole)
+        .haPort(haPort)
+        .haPrimary(haPrimaryHost, haPrimaryPort)
+        .haSecret(haSecret)
+        .haFailoverMs(haFailoverMs)
+        .wsTls(wsTls)
+        .requireMtls(requireMtls)
+        .truststore(truststore, trustpass)
+        .fanoutWorkers(fanoutWorkers)
+        .operatorSessionTtlMs(operatorTtlMs)
+        .uniqueDeviceSecrets(uniqueDeviceSecrets);
 
-    AegisServer server = new AegisServer(config);
-    CountDownLatch stop = new CountDownLatch(1);
-    Runtime.getRuntime().addShutdownHook(new Thread(() -> {
-      server.close();
-      stop.countDown();
-    }, "aegis-shutdown"));
-    server.start();
+    return builder.build();
+  }
 
-    System.out.println("AEGIS EBS server ready");
-    System.out.println("  EBSP/2.0 TLS : localhost:" + server.tlsPort());
-    System.out.println("  status feed  : ws://localhost:" + server.wsPort() + "/ (status/1)");
-    System.out.println("  database     : " + db.toAbsolutePath());
-    System.out.println("  multicast    : " + (mcastGroup == null ? "off"
-        : mcastGroup + ":" + mcastPort + " (ALERT_HINT, ttl=1)"));
-    System.out.println("  discovery    : " + (server.discoveryPort() < 0 ? "off"
-        : "udp :" + server.discoveryPort()));
-    System.out.println("  http api     : " + (server.httpPort() < 0 ? "off"
-        : "http://localhost:" + server.httpPort() + "/cap/active · /metrics · /healthz"));
-    System.out.println("  web bridge   : " + (server.bridgePort() < 0 ? "off"
-        : "http://127.0.0.1:" + server.bridgePort() + " (Java -> loopback TLS :" + server.tlsPort() + ")"));
-    System.out.println("  rmi stats    : " + (server.rmiPort() < 0 ? "off"
-        : "rmi://127.0.0.1:" + server.rmiPort() + "/" + EbsStatsService.NAME + " (read-only)"));
-    if (seed) {
-      System.out.println("  demo operators: admin/admin-demo-secret (SYSTEM_ADMIN),");
-      System.out.println("    secops/secops-demo-secret (building), floor7/floor7-demo-secret (floor 7)");
-      System.out.println("  demo devices: DEV-A-F01-A-01.. (credential device-demo-secret)");
-    }
-    stop.await();
+  private static String requireArg(String[] args, int idx, String flag) {
+    if (idx >= args.length) throw new IllegalArgumentException("missing value for " + flag);
+    return args[idx];
   }
 
   private ServerMain() {}

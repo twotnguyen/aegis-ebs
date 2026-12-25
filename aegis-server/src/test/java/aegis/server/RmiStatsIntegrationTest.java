@@ -6,26 +6,34 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import javax.net.ssl.SSLContext;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.rmi.RemoteException;
 import java.rmi.registry.LocateRegistry;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** Bài 9: the read-only stats object is reachable through a real RMI registry lookup. */
+/** Bài 9: hardened loopback TLS RMI stats, JEP 290 registry + server filters, and optional token. */
 class RmiStatsIntegrationTest {
 
+  private static Path tmp;
+  private static Path keystore;
   private static AegisServer server;
+  private static SSLContext trustedClientSsl;
 
   @BeforeAll
   static void start() throws Exception {
-    Path tmp = Files.createTempDirectory("aegis-rmi");
-    server = new AegisServer(ServerConfig.builder(tmp.resolve("aegis.db"),
-            TestSupport.generateKeystore(tmp), "changeit")
+    tmp = Files.createTempDirectory("aegis-rmi");
+    keystore = TestSupport.generateKeystore(tmp);
+    server = new AegisServer(ServerConfig.builder(tmp.resolve("aegis.db"), keystore, "changeit")
         .tlsPort(0).wsPort(0).devicesPerZone(1).argon2(1, 4096, 1).rmi(0).build());
     server.start();
+    trustedClientSsl = TlsGateway.clientContext(keystore, "changeit", null, null);
   }
 
   @AfterAll
@@ -34,7 +42,7 @@ class RmiStatsIntegrationTest {
   }
 
   @Test
-  void remoteStatsReflectAPublishedAlertAndAudit() throws Exception {
+  void remoteStatsReflectAPublishedAlertAndAuditOverTls() throws Exception {
     String alertId;
     try (TestTlsClient op = new TestTlsClient(server.tlsPort(), true, true)) {
       op.request("HELLO", Json.obj().put("clientType", "OPERATOR"), 5000);
@@ -52,8 +60,12 @@ class RmiStatsIntegrationTest {
       alertId = r.payload().get("alertId").asText();
     }
 
-    EbsStatsService stats = (EbsStatsService) LocateRegistry.getRegistry("127.0.0.1", server.rmiPort())
-        .lookup(EbsStatsService.NAME);
+    // Strict JEP 290 registryFilter must be installed on the RMI Registry itself
+    String regFilter = System.getProperty("sun.rmi.registry.registryFilter");
+    assertNotNull(regFilter, "sun.rmi.registry.registryFilter must be installed");
+    assertTrue(regFilter.contains("!*") && regFilter.contains("TlsRmiClientSocketFactory"), regFilter);
+
+    EbsStatsService stats = EbsStatsServer.connect("127.0.0.1", server.rmiPort(), trustedClientSsl);
 
     EbsStatsService.Overview o = stats.overview();
     assertEquals(server.config().buildingId(), o.buildingId());
@@ -71,11 +83,73 @@ class RmiStatsIntegrationTest {
   }
 
   @Test
+  void plainTcpAndUntrustedTlsRmiClientsAreRejected() throws Exception {
+    // 1. Plain non-TLS RMI lookup must fail against the TLS-hardened registry
+    assertThrows(RemoteException.class, () ->
+        LocateRegistry.getRegistry("127.0.0.1", server.rmiPort()).lookup(EbsStatsService.NAME));
+
+    // 2. TLS RMI client pinning a different untrusted keystore must fail handshake
+    Path otherDir = Files.createTempDirectory("aegis-rmi-untrusted");
+    Path otherKs = TestSupport.generateKeystore(otherDir);
+    SSLContext untrustedSsl = TlsGateway.clientContext(otherKs, "changeit", null, null);
+    TlsRmiClientSocketFactory.setThreadClientContext(untrustedSsl);
+    try {
+      assertThrows(RemoteException.class, () ->
+          LocateRegistry.getRegistry("127.0.0.1", server.rmiPort(), new TlsRmiClientSocketFactory())
+              .lookup(EbsStatsService.NAME));
+    } finally {
+      TlsRmiClientSocketFactory.setThreadClientContext(null);
+    }
+  }
+
+  @Test
+  void rmiTokenEnforcesAuthenticationAndCliWorksWithToken() throws Exception {
+    Path tokDir = Files.createTempDirectory("aegis-rmi-token");
+    Path tokKs = TestSupport.generateKeystore(tokDir);
+    String secretToken = "rmi-super-secret-token-2026";
+    try (AegisServer tokenServer = new AegisServer(ServerConfig.builder(
+            tokDir.resolve("aegis.db"), tokKs, "changeit")
+        .tlsPort(0).wsPort(0).devicesPerZone(1).argon2(1, 4096, 1)
+        .rmi(0).rmiToken(secretToken).build())) {
+      tokenServer.start();
+      SSLContext tokClientSsl = TlsGateway.clientContext(tokKs, "changeit", null, null);
+      TlsRmiClientSocketFactory.setThreadClientContext(tokClientSsl);
+      try {
+        EbsStatsService stats = (EbsStatsService) LocateRegistry
+            .getRegistry("127.0.0.1", tokenServer.rmiPort(), new TlsRmiClientSocketFactory())
+            .lookup(EbsStatsService.NAME);
+        assertThrows(RemoteException.class, stats::overview, "missing token must be rejected");
+        assertThrows(RemoteException.class, () -> stats.overview("wrong-token"), "wrong token must be rejected");
+        assertEquals(tokenServer.config().buildingId(), stats.overview(secretToken).buildingId());
+        assertTrue(stats.recentAudit(5, secretToken).size() <= 5);
+      } finally {
+        TlsRmiClientSocketFactory.setThreadClientContext(null);
+      }
+
+      // Separate JVM CLI with --truststore --trustpass --token succeeds
+      Process p = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+          "-cp", System.getProperty("java.class.path"), "aegis.server.RmiStatsMain",
+          "--port", Integer.toString(tokenServer.rmiPort()),
+          "--audit", "3",
+          "--truststore", tokKs.toString(),
+          "--trustpass", "changeit",
+          "--token", secretToken)
+          .redirectErrorStream(true).start();
+      String out = new String(p.getInputStream().readAllBytes());
+      assertEquals(0, p.waitFor(), out);
+      assertTrue(out.contains("building " + tokenServer.config().buildingId()), out);
+    }
+  }
+
+  @Test
   void cliWithItsDeserializationFilterPrintsStats() throws Exception {
-    // separate JVM: the CLI installs a JVM-wide serial filter that must still accept the stub
+    // separate JVM: the CLI installs a JVM-wide serial filter that must still accept the TLS stub
     Process p = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
         "-cp", System.getProperty("java.class.path"), "aegis.server.RmiStatsMain",
-        "--port", Integer.toString(server.rmiPort()), "--audit", "3")
+        "--port", Integer.toString(server.rmiPort()),
+        "--audit", "3",
+        "--truststore", keystore.toString(),
+        "--trustpass", "changeit")
         .redirectErrorStream(true).start();
     String out = new String(p.getInputStream().readAllBytes());
     assertEquals(0, p.waitFor(), out);
@@ -112,7 +186,7 @@ class RmiStatsIntegrationTest {
     try (java.io.ObjectInputStream ois = new java.io.ObjectInputStream(
         new java.io.ByteArrayInputStream(badBuf.toByteArray()))) {
       ois.setObjectInputFilter(EbsStatsServer.SERVER_FILTER);
-      org.junit.jupiter.api.Assertions.assertThrows(java.io.InvalidClassException.class, ois::readObject);
+      assertThrows(java.io.InvalidClassException.class, ois::readObject);
     }
 
     // 2. Live RMI export using EbsStatsServer.SERVER_FILTER rejects foreign Serializable payload on the wire
@@ -121,17 +195,15 @@ class RmiStatsIntegrationTest {
         impl, 0, null, null, EbsStatsServer.SERVER_FILTER);
     try {
       assertEquals("hello", stub.ping("hello"));
-      java.rmi.RemoteException ex = org.junit.jupiter.api.Assertions.assertThrows(
-          java.rmi.RemoteException.class, () -> stub.ping(new ForeignGadget()));
+      RemoteException ex = assertThrows(RemoteException.class, () -> stub.ping(new ForeignGadget()));
       assertTrue(ex.toString().contains("InvalidClassException") || ex.toString().contains("REJECTED"),
           "RMI server filter must reject foreign class, got: " + ex);
     } finally {
       java.rmi.server.UnicastRemoteObject.unexportObject(impl, true);
     }
 
-    // 3. Real EbsStatsService calls on the filtered server still work end-to-end
-    EbsStatsService stats = (EbsStatsService) LocateRegistry.getRegistry("127.0.0.1", server.rmiPort())
-        .lookup(EbsStatsService.NAME);
+    // 3. Real EbsStatsService calls on the filtered TLS server still work end-to-end
+    EbsStatsService stats = EbsStatsServer.connect("127.0.0.1", server.rmiPort(), trustedClientSsl);
     assertEquals(server.config().buildingId(), stats.overview().buildingId());
     assertTrue(stats.recentAudit(5).size() <= 5);
   }

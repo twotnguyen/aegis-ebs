@@ -1,0 +1,159 @@
+=== mTLS STEP 1: Generate CA + Primary + Standby + Client certs ===
+$ bash scripts/gen-server-cert.sh /tmp/aegis-t2-mtls-smoke/certs aegis-demo --extra-san ip:127.0.0.1
+CREATED /tmp/aegis-t2-mtls-smoke/certs/aegis-ca.p12
+EXPORTED /tmp/aegis-t2-mtls-smoke/certs/aegis-ca.crt
+CREATED /tmp/aegis-t2-mtls-smoke/certs/aegis-server.p12 (SAN=dns:AEGIS-BLD-A,dns:localhost,ip:127.0.0.1,ip:192.168.1.9)
+EXPORTED /tmp/aegis-t2-mtls-smoke/certs/aegis-server.crt
+TRUSTSTORE /tmp/aegis-t2-mtls-smoke/certs/aegis-truststore.p12 (alias aegis-ca)
+Run server: ./run
+  or direct: mvn -q -pl aegis-server exec:java -Dexec.mainClass=aegis.server.ServerMain \
+    -Dexec.args="--keystore /tmp/aegis-t2-mtls-smoke/certs/aegis-server.p12 --storepass aegis-demo"
+[stderr] Generating 2048-bit RSA key pair and self-signed certificate (SHA384withRSA) with a validity of 1,825 days
+	for: CN=AEGIS-EBS Internal Root CA, OU=AEGIS-EBS, O=CMP180, L=HoChiMinh, C=VN
+Certificate stored in file </tmp/aegis-t2-mtls-smoke/certs/aegis-ca.crt>
+Generating 2048-bit RSA key pair and self-signed certificate (SHA384withRSA) with a validity of 825 days
+	for: CN=AEGIS-BLD-A, OU=AEGIS-EBS, O=CMP180, L=HoChiMinh, C=VN
+Certificate was added to keystore
+Certificate reply was installed in keystore
+Certificate stored in file </tmp/aegis-t2-mtls-smoke/certs/aegis-server.crt>
+Certificate was added to keystore
+-> exit=0
+$ bash scripts/gen-server-cert.sh /tmp/aegis-t2-mtls-smoke/certs aegis-demo --node standby
+EXISTS  /tmp/aegis-t2-mtls-smoke/certs/aegis-ca.p12 (reusing Internal Root CA)
+CREATED /tmp/aegis-t2-mtls-smoke/certs/aegis-standby.p12 (SAN=dns:AEGIS-BLD-A,dns:localhost,ip:127.0.0.1,dns:aegis-standby,ip:192.168.1.9)
+EXPORTED /tmp/aegis-t2-mtls-smoke/certs/aegis-standby.crt
+EXISTS  /tmp/aegis-t2-mtls-smoke/certs/aegis-truststore.p12 (trusts Internal Root CA)
+[stderr] Generating 2048-bit RSA key pair and self-signed certificate (SHA384withRSA) with a validity of 825 days
+	for: CN=AEGIS-BLD-A, OU=AEGIS-EBS, O=CMP180, L=HoChiMinh, C=VN
+Certificate was added to keystore
+Certificate reply was installed in keystore
+Certificate stored in file </tmp/aegis-t2-mtls-smoke/certs/aegis-standby.crt>
+-> exit=0
+$ bash scripts/gen-server-cert.sh /tmp/aegis-t2-mtls-smoke/certs aegis-demo --client-cert dev01
+EXISTS  /tmp/aegis-t2-mtls-smoke/certs/aegis-ca.p12 (reusing Internal Root CA)
+CREATED /tmp/aegis-t2-mtls-smoke/certs/client-dev01.p12 (mTLS CN=dev01, eku=clientAuth)
+EXPORTED /tmp/aegis-t2-mtls-smoke/certs/client-dev01.crt
+EXISTS  /tmp/aegis-t2-mtls-smoke/certs/aegis-truststore.p12 (trusts Internal Root CA)
+[stderr] Generating 2048-bit RSA key pair and self-signed certificate (SHA384withRSA) with a validity of 825 days
+	for: CN=dev01, OU=AEGIS-EBS-Client, O=CMP180, L=HoChiMinh, C=VN
+Certificate was added to keystore
+Certificate reply was installed in keystore
+Certificate stored in file </tmp/aegis-t2-mtls-smoke/certs/client-dev01.crt>
+-> exit=0
+
+=== mTLS STEP 2: Start Primary ServerMain with --require-mtls ===
+Primary PID=14061
+Primary /api/health: {"ok": true, "mode": "java-ebsp-bridge", "tlsPort": 19443, "tlsOpen": true, "bridgePort": 19445, "fleetCount": 0, "haRole": "PRIMARY", "dbDialect": "SQLITE", "wsTls": false, "mtlsRequired": true, "auditHeadHash": "0000000000000000000000000000000000000000000000000000000000000000"}
+
+=== mTLS STEP 3: POST /api/operator/login -> POST /api/publish (loopback mTLS!) ===
+login HTTP 200: {"ok":true,"token":"ySlZoedZ-jbrS6hMFAiPVr84-6jmjv10","username":"admin","role":"SYSTEM_ADMIN"}
+publish HTTP 200: {"alertId":"2f8d91b8-41b4-45b4-a749-329315f8bfe9","revision":1,"deliveryCount":12,"duplicate":false,"ok":true}
+
+=== mTLS STEP 4: ./run rmi without client cert (expect fail) vs with client-dev01.p12 (expect exit 0) ===
+$ ./run rmi --port 19446 --truststore /tmp/aegis-t2-mtls-smoke/certs/aegis-truststore.p12 --trustpass aegis-demo
+[stderr] Exception in thread "main" java.rmi.ConnectIOException: error during JRMP connection establishment; nested exception is: 
+	javax.net.ssl.SSLHandshakeException: (certificate_required) Received fatal alert: certificate_required
+	at java.rmi/sun.rmi.transport.tcp.TCPChannel.createConnection(TCPChannel.java:241)
+	at java.rmi/sun.rmi.transport.tcp.TCPChannel.newConnection(TCPChannel.java:137)
+	at java.rmi/sun.rmi.server.UnicastRef.newCall(UnicastRef.java:341)
+	at java.rmi/sun.rmi.registry.RegistryImpl_Stub.lookup(RegistryImpl_Stub.java:116)
+	at aegis.server.RmiStatsMain.run(RmiStatsMain.java:85)
+	at aegis.server.RmiStatsMain.main(RmiStatsMain.java:31)
+Caused by: javax.net.ssl.SSLHandshakeException: (certificate_required) Received fatal alert: certificate_required
+	at java.base/sun.security.ssl.Alert.createSSLException(Alert.java:130)
+	at java.base/sun.security.ssl.Alert.createSSLException(Alert.java:117)
+	at java.base/sun.security.ssl.TransportContext.fatal(TransportContext.java:363)
+	at java.base/sun.security.ssl.Alert$AlertConsumer.consume(Alert.java:299)
+	at java.base/sun.security.ssl.TransportContext.dispatch(TransportContext.java:202)
+	at java.base/sun.security.ssl.SSLTransport.decode(SSLTransport.java:172)
+	at java.base/sun.security.ssl.SSLSocketImpl.decode(SSLSocketImpl.java:1509)
+	at java.base/sun.security.ssl.SSLSocketImpl.readApplicationRecord(SSLSocketImpl.java:1480)
+	at java.base/sun.security.ssl.SSLSocketImpl$AppInputStream.read(SSLSocketImpl.java:1068)
+	at java.base/java.io.BufferedInputStream.fill(BufferedInputStream.java:289)
+	at java.base/java.io.BufferedInputStream.read(BufferedInputStream.java:308)
+	at java.base/java.io.DataInputStream.readUnsignedByte(DataInputStream.java:300)
+	at java.base/java.io.DataInputStream.readByte(DataInputStream.java:280)
+	at java.rmi/sun.rmi.transport.tcp.TCPChannel.createConnection(TCPChannel.java:180)
+	... 5 more
+-> exit=1
+$ ./run rmi --port 19446 --truststore /tmp/aegis-t2-mtls-smoke/certs/aegis-truststore.p12 --trustpass aegis-demo --client-keystore /tmp/aegis-t2-mtls-smoke/certs/client-dev01.p12 --client-keypass aegis-demo
+AEGIS EBS — TLS RMI stats (rmi+tls://127.0.0.1:19446/EbsStats)
+  building AEGIS-BLD-A | devices online 0 | sessions 1 | active alerts 1 | multicast hints 0
+
+Active alerts:
+  2f8d91b8-41b4-45b4-a749-329315f8bfe9 CRITICAL   FIRE_DRILL   {RETRY_SCHEDULED=12}
+
+Recent audit:
+  2026-12-25T01:20:22.913713Z    PUBLISH                    OK       8c41d93e-4f52-4b7e-8a58-7e89b4c377f2
+  2026-12-25T01:20:22.900902Z    AUTH_OPERATOR_SUCCESS      OK       8c41d93e-4f52-4b7e-8a58-7e89b4c377f2
+-> exit=0
+
+=== mTLS STEP 5: HaStandbyAgent connects & syncs under --require-mtls + failover ===
+Standby PID=14085
+Standby synced under --require-mtls /healthz: {"status": "STANDBY", "role": "STANDBY", "db": false, "lastSyncAt": "2026-12-25T01:20:23.815041000Z"}
+Standby synced DB alert row: ('2f8d91b8-41b4-45b4-a749-329315f8bfe9', 'FIRE_DRILL', 'CRITICAL')
+Standby PROMOTED under --require-mtls in 2390.52 ms: {"status": "UP", "role": "PROMOTED", "db": true}
+$ ./run rmi --port 29446 --truststore /tmp/aegis-t2-mtls-smoke/certs/aegis-truststore.p12 --trustpass aegis-demo --client-keystore /tmp/aegis-t2-mtls-smoke/certs/client-dev01.p12 --client-keypass aegis-demo
+AEGIS EBS — TLS RMI stats (rmi+tls://127.0.0.1:29446/EbsStats)
+  building AEGIS-BLD-A | devices online 0 | sessions 0 | active alerts 1 | multicast hints 0
+
+Active alerts:
+  2f8d91b8-41b4-45b4-a749-329315f8bfe9 CRITICAL   FIRE_DRILL   {RETRY_SCHEDULED=12}
+
+Recent audit:
+  2026-12-25T01:20:26.228370Z    HA_PROMOTED                OK       null
+  2026-12-25T01:20:26.226577Z    RECOVERY                   OK       null
+  2026-12-25T01:20:22.913713Z    PUBLISH                    OK       8c41d93e-4f52-4b7e-8a58-7e89b4c377f2
+  2026-12-25T01:20:22.900902Z    AUTH_OPERATOR_SUCCESS      OK       8c41d93e-4f52-4b7e-8a58-7e89b4c377f2
+-> exit=0
+$ ./run verify-audit --db /tmp/aegis-t2-mtls-smoke/standby.db
+AEGIS EBS — Audit SHA-256 Hash-Chain Verification
+  source       : /tmp/aegis-t2-mtls-smoke/standby.db
+  status       : VALID (intact)
+  total rows   : 4 (chained=4, legacy=0)
+  head hash    : fe9cd7de6460b19ef4d3df061307a6d057ed59e2801022d1b0af9ef5932e472d
+[stderr] WARNING: A restricted method in java.lang.System has been called
+WARNING: java.lang.System::load has been called by org.sqlite.SQLiteJDBCLoader in an unnamed module (file:/Users/twot/.m2/repository/org/xerial/sqlite-jdbc/3.46.1.0/sqlite-jdbc-3.46.1.0.jar)
+WARNING: Use --enable-native-access=ALL-UNNAMED to avoid a warning for callers in this module
+WARNING: Restricted methods will be blocked in a future release unless native access is enabled
+-> exit=0
+
+=== ALL mTLS SMOKE TESTS PASSED ===
+MTLS_SUMMARY:{
+  "health": {
+    "ok": true,
+    "mode": "java-ebsp-bridge",
+    "tlsPort": 19443,
+    "tlsOpen": true,
+    "bridgePort": 19445,
+    "fleetCount": 0,
+    "haRole": "PRIMARY",
+    "dbDialect": "SQLITE",
+    "wsTls": false,
+    "mtlsRequired": true,
+    "auditHeadHash": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "publish": {
+    "alertId": "2f8d91b8-41b4-45b4-a749-329315f8bfe9",
+    "revision": 1,
+    "deliveryCount": 12,
+    "duplicate": false,
+    "ok": true
+  },
+  "rmiNoClientCertExit": 1,
+  "rmiWithClientCertExit": 0,
+  "standbyPreFailover": {
+    "status": "STANDBY",
+    "role": "STANDBY",
+    "db": false,
+    "lastSyncAt": "2026-12-25T01:20:23.815041000Z"
+  },
+  "standbyPromoted": {
+    "status": "UP",
+    "role": "PROMOTED",
+    "db": true
+  },
+  "mtlsFailoverWallMs": 2390.52,
+  "standbyRmiExit": 0,
+  "standbyVerifyAuditExit": 0
+}

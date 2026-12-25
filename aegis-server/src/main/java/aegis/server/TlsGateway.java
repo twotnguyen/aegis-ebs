@@ -9,17 +9,24 @@ import aegis.protocol.Protocol;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import javax.net.ssl.KeyManager;
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLServerSocket;
 import javax.net.ssl.SSLServerSocketFactory;
 import javax.net.ssl.SSLSocket;
+import javax.net.ssl.TrustManager;
+import javax.net.ssl.TrustManagerFactory;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.InetAddress;
+import java.nio.file.Path;
 import java.security.KeyStore;
+import java.security.SecureRandom;
+import java.security.cert.Certificate;
 import java.time.Clock;
+import java.util.Enumeration;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
@@ -58,17 +65,83 @@ public final class TlsGateway {
     this.status = status;
   }
 
-  /** Builds an SSLContext from the configured PKCS12/JKS keystore. */
+  /** Builds an SSLContext from the configured PKCS12/JKS keystore and optional truststore (for mTLS). */
   public static SSLContext sslContext(ServerConfig config) throws Exception {
-    KeyStore ks = KeyStore.getInstance(config.keystore().toString().endsWith(".p12") ? "PKCS12" : "JKS");
-    try (InputStream in = new FileInputStream(config.keystore().toFile())) {
-      ks.load(in, config.keystorePassword().toCharArray());
-    }
+    KeyStore ks = loadKeyStore(config.keystore(), config.keystorePassword());
     KeyManagerFactory kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
     kmf.init(ks, config.keystorePassword().toCharArray());
+    TrustManager[] tms = null;
+    if (config.requireMtls() || config.truststore() != null) {
+      Path tsPath = config.truststore() != null ? config.truststore() : config.keystore();
+      String tsPass = (config.truststore() != null && config.truststorePassword() != null)
+          ? config.truststorePassword() : config.keystorePassword();
+      tms = buildTrustManagers(tsPath, tsPass);
+    }
     SSLContext ctx = SSLContext.getInstance("TLS");
-    ctx.init(kmf.getKeyManagers(), null, null);
+    ctx.init(kmf.getKeyManagers(), tms, new SecureRandom());
     return ctx;
+  }
+
+  /**
+   * Builds a pinned client SSLContext trusting certificates from {@code truststore}
+   * (supporting both TrustedCertificateEntry truststores and server PKCS12 keystores)
+   * and optionally presenting a client keystore for mTLS.
+   */
+  public static SSLContext clientContext(Path truststore, String trustPass,
+                                         Path clientKeystore, String clientKeyPass) throws Exception {
+    KeyManager[] kms = null;
+    if (clientKeystore != null) {
+      KeyStore ks = loadKeyStore(clientKeystore, clientKeyPass);
+      KeyManagerFactory kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
+      kmf.init(ks, clientKeyPass.toCharArray());
+      kms = kmf.getKeyManagers();
+    }
+    TrustManager[] tms = buildTrustManagers(truststore, trustPass);
+    SSLContext ctx = SSLContext.getInstance("TLS");
+    ctx.init(kms, tms, new SecureRandom());
+    return ctx;
+  }
+
+  static KeyStore loadKeyStore(Path path, String password) throws Exception {
+    String lower = path.toString().toLowerCase();
+    String type = (lower.endsWith(".p12") || lower.endsWith(".pfx")) ? "PKCS12" : "JKS";
+    KeyStore ks = KeyStore.getInstance(type);
+    try (InputStream in = new FileInputStream(path.toFile())) {
+      ks.load(in, password == null ? null : password.toCharArray());
+    }
+    return ks;
+  }
+
+  /**
+   * Loads a TrustManagerFactory from either a dedicated truststore (TrustedCertificateEntry)
+   * or a fallback PKCS12/JKS keystore (extracting its leaf + chain certs as trusted entries).
+   */
+  static TrustManager[] buildTrustManagers(Path storePath, String password) throws Exception {
+    KeyStore raw = loadKeyStore(storePath, password);
+    KeyStore trust = KeyStore.getInstance("PKCS12");
+    trust.load(null, null);
+    int idx = 0;
+    Enumeration<String> aliases = raw.aliases();
+    while (aliases.hasMoreElements()) {
+      String alias = aliases.nextElement();
+      if (raw.isCertificateEntry(alias)) {
+        Certificate cert = raw.getCertificate(alias);
+        if (cert != null) trust.setCertificateEntry("ca-" + (++idx), cert);
+      } else if (raw.isKeyEntry(alias)) {
+        Certificate[] chain = raw.getCertificateChain(alias);
+        if (chain != null && chain.length > 0) {
+          for (Certificate cert : chain) {
+            if (cert != null) trust.setCertificateEntry("keycert-" + (++idx), cert);
+          }
+        } else {
+          Certificate cert = raw.getCertificate(alias);
+          if (cert != null) trust.setCertificateEntry("keycert-" + (++idx), cert);
+        }
+      }
+    }
+    TrustManagerFactory tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+    tmf.init(trust);
+    return tmf.getTrustManagers();
   }
 
   public void start() throws Exception {
@@ -77,7 +150,7 @@ public final class TlsGateway {
     InetAddress bindAddr = (config.tlsBindHost() == null || config.tlsBindHost().isBlank())
         ? null : InetAddress.getByName(config.tlsBindHost());
     serverSocket = (SSLServerSocket) factory.createServerSocket(config.tlsPort(), 128, bindAddr);
-    serverSocket.setNeedClientAuth(false); // server-auth TLS; clients verify via truststore
+    serverSocket.setNeedClientAuth(config.requireMtls());
     running = true;
     CountDownLatch ready = new CountDownLatch(1);
     executor.execute(() -> acceptLoop(ready));
@@ -86,8 +159,9 @@ public final class TlsGateway {
     } catch (InterruptedException ie) {
       Thread.currentThread().interrupt();
     }
-    LOG.info("EBSP/2.0 TLS gateway listening on {}:{}",
-        bindAddr == null ? "*" : bindAddr.getHostAddress(), serverSocket.getLocalPort());
+    LOG.info("EBSP/2.0 TLS gateway listening on {}:{} (mTLS={})",
+        bindAddr == null ? "*" : bindAddr.getHostAddress(), serverSocket.getLocalPort(),
+        config.requireMtls());
   }
 
   public int port() {

@@ -34,7 +34,17 @@ import { createFunnelTracker } from './funnel.js';
 import { createMetricsHistory } from './reports.js';
 import { createPanels } from './panels.js';
 import { t, applyStatic, getLang, setLang, subscribe } from './i18n.js';
-import { resolveZoneVisualState, zoneLabelFor, alertScopeLabel, alertVisualKind } from './logic.js';
+import {
+  resolveZoneVisualState,
+  zoneLabelFor,
+  alertScopeLabel,
+  alertVisualKind,
+  computeTargetFps,
+  computePixelRatio,
+  readEcoGpuPref,
+  writeEcoGpuPref,
+  extractHealthBadges,
+} from './logic.js';
 
 // --- 3D modules (foundation + 9 base modules + extras) -----------------------
 import * as config from './three/config.js';
@@ -68,6 +78,8 @@ const tooltipEl = $('tooltip');
 const feedModeEl = $('feed-mode');
 const lastUpdateEl = $('last-update');
 const replayBadgeEl = $('replay-badge');
+const healthPillsEl = $('health-pills');
+let lastHealth = null;
 
 // --- i18n: apply stored language before the first render --------------------
 setLang(getLang()); // sync <html lang> and storage with the resolved default
@@ -123,12 +135,30 @@ if (document.fonts?.ready) document.fonts.ready.then(syncChromeMetrics).catch(()
 
 const ZONE_CODE_RE = /^F(\d{1,2})-([A-D])$/;
 const SEVERITY_RANK = { online: 0, offline: 1, info: 1.5, warning: 2, critical: 3 };
+const OVERLAY_TABS = new Set(['incidents', 'chaos', 'reports', 'funnel', 'operator', 'admin']);
 
 function initTwin() {
+  let ecoGpu = readEcoGpuPref();
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  const applyPixelRatio = () => renderer.setPixelRatio(computePixelRatio(window.devicePixelRatio, ecoGpu));
+  applyPixelRatio();
   renderer.setSize(window.innerWidth, window.innerHeight);
   applyLightingRenderer(renderer); // PCFSoft shadows + ACESFilmic tone mapping
+
+  let interactingUntil = performance.now() + 1800;
+  let dirtyFrame = true;
+  let lastRenderMs = 0;
+
+  function isPanelOpen() {
+    const tab = panels?.activeTab ?? document.body?.dataset?.tab ?? 'twin';
+    return OVERLAY_TABS.has(tab);
+  }
+
+  function wakeTwin(durationMs = 1500, { forceDirty = true } = {}) {
+    if (forceDirty) dirtyFrame = true;
+    const until = performance.now() + durationMs;
+    if (until > interactingUntil) interactingUntil = until;
+  }
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(SKY.day.background);
@@ -148,18 +178,35 @@ function initTwin() {
   const api = {};            // module name -> build() result
   const moduleErrors = [];   // [{ module, message }] — reported, never fatal
 
+  function setEcoMode(next) {
+    ecoGpu = writeEcoGpuPref(Boolean(next));
+    applyPixelRatio();
+    api.ui?.setEcoMode?.(ecoGpu, false);
+    wakeTwin(1200);
+    return ecoGpu;
+  }
+
   const helpers = {
+    ecoGpu,
     // ui.js view toggles: 'night'/'day' is owned by lighting.js, 'overview' returns
     // to day; cutaway/explode are camera modes and leave the lighting alone.
     onViewChange: (view) => {
+      wakeTwin(1800);
       if (view === 'night') api.lighting?.setMode?.('night');
       else if (view === 'day' || view === 'overview') api.lighting?.setMode?.('day');
+    },
+    onFloorChange: () => {
+      wakeTwin(1800);
+    },
+    onEcoChange: (enabled) => {
+      setEcoMode(enabled);
     },
     onTargetZone: (detail) => {
       if (detail?.zoneCode) highlight(detail.zoneCode);
       panels?.targetZone?.(detail);
     },
     onZoneSelect: (zone) => {
+      wakeTwin(1000);
       if (!zone && !replayActive()) highlight(null);
     },
   };
@@ -300,6 +347,9 @@ function initTwin() {
     const beaconColor = SEVERITY_COLORS[worst] ?? SEVERITY_COLORS.offline;
     beaconMat.color.setHex(beaconColor);
     beaconMat.emissive.setHex(beaconColor);
+    // Immediate repaint; only bump 30 FPS interaction window when 3D scene is uncovered.
+    if (isPanelOpen()) dirtyFrame = true;
+    else wakeTwin(1500);
   }
 
   function highlight(zoneCode) {
@@ -326,6 +376,7 @@ function initTwin() {
   let downPx = null;
 
   canvas.addEventListener('pointerdown', (ev) => {
+    wakeTwin(1800);
     if (ev.button === 0) downPx = { x: ev.clientX, y: ev.clientY };
   });
   canvas.addEventListener('pointerup', (ev) => {
@@ -352,10 +403,21 @@ function initTwin() {
   });
 
   canvas.addEventListener('pointermove', (ev) => {
+    wakeTwin(1200, { forceDirty: false });
     pointer.x = (ev.clientX / window.innerWidth) * 2 - 1;
     pointer.y = -(ev.clientY / window.innerHeight) * 2 + 1;
     pointerPx = { x: ev.clientX, y: ev.clientY };
     pointerDirty = true;
+  });
+  canvas.addEventListener('wheel', () => wakeTwin(1500), { passive: true });
+  canvas.addEventListener('touchstart', () => wakeTwin(1800), { passive: true });
+  canvas.addEventListener('touchmove', () => wakeTwin(1200, { forceDirty: false }), { passive: true });
+  controls.addEventListener('change', () => wakeTwin(1200));
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) {
+      lastRenderMs = 0;
+      wakeTwin(1200);
+    }
   });
   canvas.addEventListener('pointerleave', () => {
     tooltipEl.hidden = true;
@@ -420,17 +482,41 @@ function initTwin() {
   window.addEventListener('resize', () => {
     const w = window.innerWidth;
     const h = window.innerHeight;
+    applyPixelRatio();
     renderer.setSize(w, h);
     if (cameraApi?.resize) cameraApi.resize(w, h);
     else {
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
     }
+    wakeTwin(1000);
   });
 
-  // --- render loop ----------------------------------------------------------------
+  // --- adaptive frame-paced render loop -----------------------------------------
+  function currentTargetFps(now = performance.now()) {
+    return computeTargetFps({
+      eco: ecoGpu,
+      hidden: Boolean(document.hidden),
+      panelOpen: isPanelOpen(),
+      activeAlerts: paintedState?.activeAlerts ?? [],
+      interacting: now < interactingUntil,
+      replaying: Boolean(replay.playing),
+    });
+  }
+
   const clock = new THREE.Clock();
-  renderer.setAnimationLoop(() => {
+  renderer.setAnimationLoop((nowRaw) => {
+    const now = Number.isFinite(nowRaw) ? nowRaw : performance.now();
+    const targetFps = currentTargetFps(now);
+    if (targetFps <= 0) return; // document.hidden -> pause completely (0 FPS)
+
+    if (!dirtyFrame && targetFps < 60 && lastRenderMs > 0) {
+      const minInterval = (1000 / targetFps) - 2; // 2 ms tolerance avoids 60 Hz double-skip
+      if ((now - lastRenderMs) < minInterval) return;
+    }
+    dirtyFrame = false;
+    lastRenderMs = now;
+
     const dt = Math.min(clock.getDelta(), 0.1);
     const t = clock.elapsedTime;
     const s = paintedState;
@@ -456,12 +542,15 @@ function initTwin() {
   });
 
   // Debug/verification handle (used by smoke tests; harmless in production).
-  window.__AEGIS_DEBUG__ = { renderer, scene, camera, root, controls, api, moduleErrors, zoneMeshes, paint, highlight };
+  window.__AEGIS_DEBUG__ = {
+    renderer, scene, camera, root, controls, api, moduleErrors, zoneMeshes,
+    paint, highlight, wake: wakeTwin, getEcoMode: () => ecoGpu, setEcoMode, getTargetFps: () => currentTargetFps(),
+  };
 
   if (moduleErrors.length) {
     console.warn('[twin] modules failed:', moduleErrors.map((e) => `${e.module}: ${e.message}`).join(' | '));
   }
-  return { paint, highlight, moduleErrors };
+  return { paint, highlight, wake: wakeTwin, getEcoMode: () => ecoGpu, setEcoMode, getTargetFps: () => currentTargetFps(), moduleErrors };
 }
 
 let twin = null;
@@ -597,6 +686,27 @@ replay.onPaint = (replayState, event) => {
   }
 };
 
+function renderTopHealthPills(health = lastHealth) {
+  lastHealth = health ?? null;
+  if (!healthPillsEl) return;
+  const items = extractHealthBadges(lastHealth).filter((b) => b.topBar);
+  if (!items.length) {
+    healthPillsEl.hidden = true;
+    healthPillsEl.replaceChildren();
+    return;
+  }
+  healthPillsEl.replaceChildren(
+    ...items.map((b) => {
+      const span = document.createElement('span');
+      span.className = `health-pill hp-${b.tone}`;
+      span.textContent = t(b.shortKey, b.vars);
+      span.title = b.fullTitle || t(b.labelKey, b.vars);
+      return span;
+    }),
+  );
+  healthPillsEl.hidden = false;
+}
+
 // --- panels ------------------------------------------------------------------------
 
 panels = createPanels({
@@ -609,6 +719,10 @@ panels = createPanels({
   getState: () => state,
   buildingId: BUILDING_ID,
   appendDemo,
+  onHealthUpdate: renderTopHealthPills,
+  onTabChange: (tab) => {
+    if (tab === 'twin') twin?.wake?.(1200);
+  },
 });
 replay.onCursor = (cursor) => panels.updateCursor(cursor);
 store.subscribe(() => panels.refreshIfActive('incidents'));
@@ -651,6 +765,7 @@ subscribe(() => {
   applyStatic(document);   // static nodes first
   syncLangToggle();
   setMode(lastMode);       // restore dynamic top-bar text
+  renderTopHealthPills();  // restore top-bar HA/DB/TLS pills
   renderHud();             // alerts + footer
   panels?.refreshIfActive(panels.activeTab); // dynamic panel text
 });

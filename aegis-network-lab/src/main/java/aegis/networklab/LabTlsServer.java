@@ -14,13 +14,15 @@ import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLServerSocket;
 import javax.net.ssl.SSLSocket;
 import java.io.EOFException;
+import java.io.FilterInputStream;
 import java.io.IOException;
-import java.net.InetSocketAddress;
+import java.io.InputStream;
 import java.net.Socket;
 import java.time.Instant;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Minimal lab TLS endpoint speaking EBSP/2.0 (reuses aegis-protocol FrameCodecImpl + Envelope):
@@ -37,6 +39,10 @@ public final class LabTlsServer implements AutoCloseable {
   private final ObjectMapper mapper = new ObjectMapper();
   private final FrameCodec codec = new FrameCodecImpl(mapper);
   private final Set<Socket> connections = ConcurrentHashMap.newKeySet();
+  private final AtomicLong syncRequests = new AtomicLong();
+  private final AtomicLong syncResults = new AtomicLong();
+  private final AtomicLong syncRequestBytes = new AtomicLong();
+  private final AtomicLong syncResultBytes = new AtomicLong();
   private SSLServerSocket serverSocket;
   private Thread acceptor;
   private volatile boolean running;
@@ -58,6 +64,10 @@ public final class LabTlsServer implements AutoCloseable {
   }
 
   public int port() { return serverSocket == null ? -1 : serverSocket.getLocalPort(); }
+  public long syncRequests() { return syncRequests.get(); }
+  public long syncResults() { return syncResults.get(); }
+  public long syncRequestBytes() { return syncRequestBytes.get(); }
+  public long syncResultBytes() { return syncResultBytes.get(); }
 
   private void acceptLoop() {
     while (running) {
@@ -78,7 +88,8 @@ public final class LabTlsServer implements AutoCloseable {
       // Lab endpoint: subscribers keep idle TLS connections between hints — no idle timeout.
       // (Production EBSP uses HEARTBEAT/HEARTBEAT_ACK every 10s instead of relying on this.)
       s.setSoTimeout(0);
-      Envelope hello = codec.readFrame(s.getInputStream());
+      CountingInputStream cin = new CountingInputStream(s.getInputStream());
+      Envelope hello = codec.readFrame(cin);
       if (!MessageType.HELLO.name().equals(hello.type())) {
         codec.writeFrame(s.getOutputStream(), error(hello, "EXPECTED_HELLO"));
         return;
@@ -95,13 +106,17 @@ public final class LabTlsServer implements AutoCloseable {
       codec.writeFrame(s.getOutputStream(),
           envelope(MessageType.SERVER_HELLO, helloPayload, hello.messageId()));
       while (running) {
+        long beforeReq = cin.count;
         Envelope req;
         try {
-          req = codec.readFrame(s.getInputStream());
+          req = codec.readFrame(cin);
         } catch (EOFException eof) {
           return; // client closed
         }
+        long reqBytes = cin.count - beforeReq;
         if (MessageType.SYNC_REQUEST.name().equals(req.type())) {
+          syncRequests.incrementAndGet();
+          syncRequestBytes.addAndGet(reqBytes);
           JsonNode idNode = req.payload().get("alertId");
           String alertId = idNode != null && idNode.isTextual() ? idNode.asText() : null;
           ObjectNode payload = mapper.createObjectNode();
@@ -109,7 +124,11 @@ public final class LabTlsServer implements AutoCloseable {
           var found = alertId == null ? java.util.Optional.<AlertContent>empty() : directory.find(alertId);
           payload.put("found", found.isPresent());
           found.ifPresent(c -> payload.set("alert", alertNode(c)));
-          codec.writeFrame(s.getOutputStream(), envelope(MessageType.SYNC_RESULT, payload, req.messageId()));
+          byte[] respFrame = codec.encode(envelope(MessageType.SYNC_RESULT, payload, req.messageId()));
+          s.getOutputStream().write(respFrame);
+          s.getOutputStream().flush();
+          syncResults.incrementAndGet();
+          syncResultBytes.addAndGet(respFrame.length);
         } else {
           codec.writeFrame(s.getOutputStream(), error(req, "UNSUPPORTED_TYPE"));
         }
@@ -118,6 +137,21 @@ public final class LabTlsServer implements AutoCloseable {
       // connection ended or malformed frame — drop it
     } finally {
       connections.remove(s);
+    }
+  }
+
+  private static final class CountingInputStream extends FilterInputStream {
+    long count;
+    CountingInputStream(InputStream in) { super(in); }
+    @Override public int read() throws IOException {
+      int r = super.read();
+      if (r >= 0) count++;
+      return r;
+    }
+    @Override public int read(byte[] b, int off, int len) throws IOException {
+      int r = super.read(b, off, len);
+      if (r > 0) count += r;
+      return r;
     }
   }
 

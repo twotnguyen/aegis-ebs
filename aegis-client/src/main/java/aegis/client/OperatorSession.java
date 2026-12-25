@@ -1,6 +1,7 @@
 package aegis.client;
 
 import aegis.networklab.DiscoveryClient;
+import aegis.networklab.DiscoveryRejectedException;
 import aegis.protocol.Envelope;
 import aegis.protocol.FrameCodec;
 import aegis.protocol.FrameCodecImpl;
@@ -10,6 +11,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
+import javax.net.ssl.SSLContext;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -89,29 +91,83 @@ public final class OperatorSession implements AutoCloseable {
   public static OperatorSession connect(String hostOrAuto, int port, Path truststore,
                                         String truststorePassword, String username, String password)
       throws IOException, FrameException {
+    String envKs = System.getenv(ClientConfig.ENV_CLIENT_KEYSTORE);
+    Path clientKs = (envKs != null && !envKs.isBlank()) ? Path.of(envKs.trim()) : null;
+    String envKp = System.getenv(ClientConfig.ENV_CLIENT_KEYPASS);
+    String clientKp = (envKp != null && !envKp.isBlank()) ? envKp : null;
+    return connect(hostOrAuto, port, truststore, truststorePassword, clientKs, clientKp, username, password);
+  }
+
+  public static OperatorSession connect(String hostOrAuto, int port, Path truststore,
+                                        String truststorePassword,
+                                        Path clientKeystore, String clientKeystorePassword,
+                                        String username, String password)
+      throws IOException, FrameException {
+    return connect(hostOrAuto, port, truststore, truststorePassword, clientKeystore, clientKeystorePassword,
+        username, password,
+        TrustedDiscovery.broadcast(TrustedDiscovery.DEFAULT_DISCOVERY_PORT, TrustedDiscovery.DEFAULT_TIMEOUT_MS));
+  }
+
+  public static OperatorSession connect(String hostOrAuto, int port, Path truststore,
+                                        String truststorePassword,
+                                        Path clientKeystore, String clientKeystorePassword,
+                                        String username, String password,
+                                        TrustedDiscovery.EndpointResolver resolver)
+      throws IOException, FrameException {
+    String effectiveClientPass = (clientKeystore != null && clientKeystorePassword == null)
+        ? truststorePassword : clientKeystorePassword;
+    SSLContext sslCtx = TlsSupport.clientContext(
+        truststore, truststorePassword, clientKeystore, effectiveClientPass);
     String targetHost = hostOrAuto;
     int targetPort = port;
     String note = "";
+    String discoveryNonce = null;
+    String discoveryServerId = null;
     if ("auto".equalsIgnoreCase(hostOrAuto)) {
+      TrustedDiscovery.EndpointResolver activeResolver = resolver != null
+          ? resolver
+          : TrustedDiscovery.broadcast(TrustedDiscovery.DEFAULT_DISCOVERY_PORT, TrustedDiscovery.DEFAULT_TIMEOUT_MS);
       try {
-        DiscoveryClient.UntrustedEndpoint ep = new DiscoveryClient(
-            new DiscoveryClient.Config("255.255.255.255", 9999, 2500, null)).discoverUntrusted();
-        targetHost = ep.serverHost();
-        targetPort = ep.tlsPort();
-        note = "UDP discovery: " + ep.serverId();
-      } catch (Exception e) {
-        targetHost = "127.0.0.1";
-        note = "UDP discovery fallback -> 127.0.0.1 (" + e.getMessage() + ")";
+        DiscoveryClient.TrustedServer ts = activeResolver.resolve(sslCtx);
+        targetHost = ts.serverHost();
+        targetPort = ts.tlsPort();
+        discoveryNonce = ts.nonce();
+        discoveryServerId = ts.serverId();
+        note = "Trusted TLS discovery: " + ts.serverId();
+      } catch (DiscoveryRejectedException dre) {
+        if (TrustedDiscovery.isTimeoutWithoutReply(dre)) {
+          targetHost = "127.0.0.1";
+          note = "UDP discovery timeout -> fallback 127.0.0.1 (" + dre.getMessage() + ")";
+        } else {
+          String reason = "Trusted discovery rejected: " + dre.getMessage();
+          System.err.println("[operator] " + reason);
+          throw new IOException(reason, dre);
+        }
       }
     }
-    Socket sock = TlsSupport.clientContext(truststore, truststorePassword)
-        .getSocketFactory().createSocket(targetHost, targetPort);
+    Socket sock = TlsSupport.createVerifiedSocket(sslCtx, targetHost, targetPort, 15_000);
     sock.setTcpNoDelay(true);
     sock.setSoTimeout(15_000);
     FrameCodec codec = new FrameCodecImpl();
     try {
-      Envelope sh = handshakeRequest(sock, codec, "HELLO",
-          MAPPER.createObjectNode().put("clientType", "OPERATOR"));
+      ObjectNode helloPayload = MAPPER.createObjectNode().put("clientType", "OPERATOR");
+      if (discoveryNonce != null && !discoveryNonce.isBlank()) {
+        helloPayload.put("nonce", discoveryNonce);
+      }
+      Envelope sh = handshakeRequest(sock, codec, "HELLO", helloPayload);
+      if (discoveryNonce != null && !discoveryNonce.isBlank()) {
+        JsonNode echoedNode = sh.payload().get("nonce");
+        if (echoedNode == null || !echoedNode.isTextual() || !discoveryNonce.equals(echoedNode.asText())) {
+          throw new IOException("SERVER_HELLO missing or mismatched nonce after trusted discovery");
+        }
+      }
+      if (discoveryServerId != null && !discoveryServerId.isBlank()) {
+        JsonNode claimedNode = sh.payload().get("serverId");
+        if (claimedNode == null || !claimedNode.isTextual() || !discoveryServerId.equals(claimedNode.asText())) {
+          throw new IOException("SERVER_HELLO missing or mismatched serverId after trusted discovery: "
+              + (claimedNode == null ? "<missing>" : claimedNode.asText()));
+        }
+      }
       long hb = sh.payload().path("heartbeatIntervalMs").asLong(10_000L);
       Envelope auth = handshakeRequest(sock, codec, "AUTH_OPERATOR",
           MAPPER.createObjectNode().put("username", username).put("password", password));

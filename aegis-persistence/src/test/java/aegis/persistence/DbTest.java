@@ -73,4 +73,23 @@ class DbTest {
       }
     }
   }
+
+  @Test
+  void sqliteDialectAccessorsBeginWriteAndCloseNoOp() throws Exception {
+    Db db = TestDb.fresh(dir);
+    assertEquals(DbDialect.SQLITE, db.dialect());
+    assertTrue(db.isSqlite());
+    org.junit.jupiter.api.Assertions.assertFalse(db.isPostgres());
+    try (Connection c = db.open(); Statement s = c.createStatement()) {
+      db.beginWrite(c);
+      s.executeUpdate("INSERT INTO buildings(id,code,name) VALUES('b-bw','BW','BeginWrite')");
+      s.execute("COMMIT");
+    }
+    db.close(); // no-op on SQLite; subsequent open still works
+    try (Connection c = db.open(); Statement s = c.createStatement();
+         ResultSet rs = s.executeQuery("SELECT count(*) FROM buildings WHERE id='b-bw'")) {
+      assertTrue(rs.next());
+      assertEquals(1, rs.getInt(1));
+    }
+  }
 }

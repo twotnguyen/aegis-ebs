@@ -1,12 +1,15 @@
 package aegis.server;
 
+import aegis.persistence.DbDialect;
+
 import java.nio.file.Path;
 import java.util.Objects;
 
 /**
  * Immutable server configuration. Defaults follow docs/design/PROTOCOL.md and the
  * dashboard status contract: TLS 9443, WS 9444, heartbeat 10s / suspect after
- * 3 missed, retries 3s/6s/12s max 3, bounded writer queue 256.
+ * 3 missed, retries 3s/6s/12s max 3, bounded writer queue 256, OWASP Argon2id
+ * 19 MiB (19456 KiB), sharded fanout (4 workers), 8h operator absolute TTL.
  *
  * <p>Ports may be 0 (ephemeral) for tests; the actual bound ports are exposed
  * by {@link AegisServer#tlsPort()} / {@link AegisServer#wsPort()}.
@@ -41,9 +44,29 @@ public record ServerConfig(
     boolean lanStatus,
     int bridgePort,
     String bridgeOrigins,
-    String tlsBindHost) {
+    String tlsBindHost,
+    DbDialect dbDialect,
+    String pgUrl,
+    String pgUser,
+    String pgPassword,
+    int pgPoolSize,
+    HaRole haRole,
+    int haPort,
+    String haPrimaryHost,
+    int haPrimaryPort,
+    String haSecret,
+    long haFailoverMs,
+    boolean wsTls,
+    boolean requireMtls,
+    Path truststore,
+    String truststorePassword,
+    int archivePort,
+    String rmiToken,
+    int fanoutWorkers,
+    long operatorSessionTtlMs,
+    boolean uniqueDeviceSecrets) {
 
-  /** Backward-compatible 29-arg constructor (wildcard TLS bind). */
+  /** Backward-compatible 29-arg constructor (wildcard TLS bind, SQLite standalone defaults). */
   public ServerConfig(
       int tlsPort, int wsPort, Path dbFile, Path keystore, String keystorePassword,
       String buildingId, long heartbeatIntervalMs, int heartbeatMaxMissed, long retryBaseDelayMs,
@@ -59,8 +82,34 @@ public record ServerConfig(
         discoveryPort, advertiseHost, rmiPort, httpPort, lanStatus, bridgePort, bridgeOrigins, null);
   }
 
+  /** Backward-compatible 30-arg constructor (SQLite standalone defaults). */
+  public ServerConfig(
+      int tlsPort, int wsPort, Path dbFile, Path keystore, String keystorePassword,
+      String buildingId, long heartbeatIntervalMs, int heartbeatMaxMissed, long retryBaseDelayMs,
+      int maxRetries, int writerQueueCapacity, long statusBatchMs, boolean seedDemo,
+      int devicesPerZone, int argon2Iterations, int argon2MemoryKib, int argon2Parallelism,
+      long preAuthTimeoutMs, int maxConnections, String multicastGroup, int multicastPort,
+      String multicastInterface, int discoveryPort, String advertiseHost, int rmiPort,
+      int httpPort, boolean lanStatus, int bridgePort, String bridgeOrigins, String tlsBindHost) {
+    this(tlsPort, wsPort, dbFile, keystore, keystorePassword, buildingId, heartbeatIntervalMs,
+        heartbeatMaxMissed, retryBaseDelayMs, maxRetries, writerQueueCapacity, statusBatchMs,
+        seedDemo, devicesPerZone, argon2Iterations, argon2MemoryKib, argon2Parallelism,
+        preAuthTimeoutMs, maxConnections, multicastGroup, multicastPort, multicastInterface,
+        discoveryPort, advertiseHost, rmiPort, httpPort, lanStatus, bridgePort, bridgeOrigins,
+        tlsBindHost, DbDialect.SQLITE, null, null, null, 16, HaRole.STANDALONE, -1, null, 9448,
+        null, 4000L, false, false, null, null, -1, null, 4, 28_800_000L, false);
+  }
+
   public ServerConfig {
-    Objects.requireNonNull(dbFile, "dbFile");
+    dbDialect = dbDialect == null ? DbDialect.SQLITE : dbDialect;
+    haRole = haRole == null ? HaRole.STANDALONE : haRole;
+    if (dbDialect == DbDialect.SQLITE) {
+      Objects.requireNonNull(dbFile, "dbFile");
+    } else {
+      if (pgUrl == null || pgUrl.isBlank()) {
+        throw new IllegalArgumentException("pgUrl required when dbDialect == POSTGRESQL");
+      }
+    }
     Objects.requireNonNull(keystore, "keystore");
     Objects.requireNonNull(keystorePassword, "keystorePassword");
     Objects.requireNonNull(buildingId, "buildingId");
@@ -78,6 +127,13 @@ public record ServerConfig(
     if (rmiPort < -1 || rmiPort > 65535) throw new IllegalArgumentException("rmiPort -1..65535");
     if (httpPort < -1 || httpPort > 65535) throw new IllegalArgumentException("httpPort -1..65535");
     if (bridgePort < -1 || bridgePort > 65535) throw new IllegalArgumentException("bridgePort -1..65535");
+    if (pgPoolSize < 1) throw new IllegalArgumentException("pgPoolSize >= 1");
+    if (haPort < -1 || haPort > 65535) throw new IllegalArgumentException("haPort -1..65535");
+    if (haPrimaryPort < 1 || haPrimaryPort > 65535) throw new IllegalArgumentException("haPrimaryPort 1..65535");
+    if (haFailoverMs < 100) throw new IllegalArgumentException("haFailoverMs >= 100");
+    if (archivePort < -1 || archivePort > 65535) throw new IllegalArgumentException("archivePort -1..65535");
+    if (fanoutWorkers < 1) throw new IllegalArgumentException("fanoutWorkers >= 1");
+    if (operatorSessionTtlMs <= 0) throw new IllegalArgumentException("operatorSessionTtlMs > 0");
   }
 
   /** Multicast ALERT_HINT wake-up channel (Bài 8); null group = disabled. */
@@ -86,7 +142,7 @@ public record ServerConfig(
   /** UDP discovery responder (Bài 7); -1 = disabled. */
   public boolean discoveryEnabled() { return discoveryPort >= 0; }
 
-  /** Read-only RMI stats service (Bài 9), loopback only; -1 = disabled. */
+  /** Read-only RMI stats service (Bài 9), loopback TLS; -1 = disabled. */
   public boolean rmiEnabled() { return rmiPort >= 0; }
 
   /** Read-only HTTP API (CAP 1.2 feed, Prometheus /metrics, /healthz); -1 = disabled. */
@@ -94,6 +150,12 @@ public record ServerConfig(
 
   /** Built-in Java HTTP bridge for the web dashboard (loopback only, forwards via TLS); -1 = disabled. */
   public boolean bridgeEnabled() { return bridgePort >= 0; }
+
+  /** Integrated TLS AlertArchive service (Bài 6); -1 = disabled. */
+  public boolean archiveEnabled() { return archivePort >= 0; }
+
+  /** Active-Standby HA primary replication listener enabled. */
+  public boolean haReplicationEnabled() { return haRole == HaRole.PRIMARY && haPort >= 0; }
 
   public static Builder builder(Path dbFile, Path keystore, String keystorePassword) {
     return new Builder(dbFile, keystore, keystorePassword);
@@ -115,7 +177,7 @@ public record ServerConfig(
     private boolean seedDemo = true;
     private int devicesPerZone = 12;
     private int argon2Iterations = 2;
-    private int argon2MemoryKib = 16_384;
+    private int argon2MemoryKib = 19_456;
     private int argon2Parallelism = 1;
     private long preAuthTimeoutMs = 10_000;
     private int maxConnections = 512;
@@ -131,6 +193,26 @@ public record ServerConfig(
     private int bridgePort = -1;
     private String bridgeOrigins = "http://localhost:5173,http://127.0.0.1:5173";
     private String tlsBindHost = null;
+    private DbDialect dbDialect = DbDialect.SQLITE;
+    private String pgUrl = null;
+    private String pgUser = null;
+    private String pgPassword = null;
+    private int pgPoolSize = 16;
+    private HaRole haRole = HaRole.STANDALONE;
+    private int haPort = -1;
+    private String haPrimaryHost = null;
+    private int haPrimaryPort = 9448;
+    private String haSecret = null;
+    private long haFailoverMs = 4000L;
+    private boolean wsTls = false;
+    private boolean requireMtls = false;
+    private Path truststore = null;
+    private String truststorePassword = null;
+    private int archivePort = -1;
+    private String rmiToken = null;
+    private int fanoutWorkers = 4;
+    private long operatorSessionTtlMs = 28_800_000L;
+    private boolean uniqueDeviceSecrets = false;
 
     private Builder(Path dbFile, Path keystore, String keystorePassword) {
       this.dbFile = dbFile;
@@ -164,7 +246,6 @@ public record ServerConfig(
       this.multicastGroup = group; this.multicastPort = port; this.multicastInterface = interfaceName;
       return this;
     }
-    /** Enable UDP discovery on this port (0 = ephemeral); advertiseHost null = auto-detect LAN IPv4. */
     /** Enable the RMI stats registry on this loopback port (0 = ephemeral, -1 = off). */
     public Builder rmi(int port) { this.rmiPort = port; return this; }
     /** Enable the read-only HTTP API on this port (0 = ephemeral, -1 = off). */
@@ -173,13 +254,53 @@ public record ServerConfig(
     public Builder lanStatus(boolean v) { this.lanStatus = v; return this; }
     /** Enable the built-in Java HTTP command bridge on loopback (0 = ephemeral, -1 = off). */
     public Builder bridge(int port) { this.bridgePort = port; return this; }
-    /** Comma-separated CORS/Origin allowlist for the web bridge. */
+    /** Comma-separated CORS/Origin allowlist for the web bridge and WebSocket feed. */
     public Builder bridgeOrigins(String origins) { this.bridgeOrigins = origins; return this; }
     /** Bind the TLS gateway to a specific host/IP (e.g. "127.0.0.1"); null = wildcard (LAN). */
     public Builder tlsBindHost(String host) { this.tlsBindHost = host; return this; }
+    /** Enable UDP discovery on this port (0 = ephemeral); advertiseHost null = auto-detect LAN IPv4. */
     public Builder discovery(int port, String advertiseHost) {
       this.discoveryPort = port; this.advertiseHost = advertiseHost; return this;
     }
+    public Builder dbDialect(DbDialect v) { this.dbDialect = v; return this; }
+    public Builder pgUrl(String v) { this.pgUrl = v; return this; }
+    public Builder pgUser(String v) { this.pgUser = v; return this; }
+    public Builder pgPassword(String v) { this.pgPassword = v; return this; }
+    public Builder pgPoolSize(int v) { this.pgPoolSize = v; return this; }
+    public Builder postgres(String url, String user, String password, int poolSize) {
+      this.dbDialect = DbDialect.POSTGRESQL;
+      this.pgUrl = url;
+      this.pgUser = user;
+      this.pgPassword = password;
+      this.pgPoolSize = poolSize;
+      return this;
+    }
+    public Builder haRole(HaRole v) { this.haRole = v; return this; }
+    public Builder haPort(int v) { this.haPort = v; return this; }
+    public Builder haPrimaryHost(String v) { this.haPrimaryHost = v; return this; }
+    public Builder haPrimaryPort(int v) { this.haPrimaryPort = v; return this; }
+    public Builder haPrimary(String host, int port) {
+      this.haPrimaryHost = host;
+      this.haPrimaryPort = port;
+      return this;
+    }
+    public Builder haSecret(String v) { this.haSecret = v; return this; }
+    public Builder haFailoverMs(long v) { this.haFailoverMs = v; return this; }
+    public Builder wsTls(boolean v) { this.wsTls = v; return this; }
+    public Builder requireMtls(boolean v) { this.requireMtls = v; return this; }
+    public Builder truststore(Path path) { this.truststore = path; return this; }
+    public Builder truststorePassword(String pass) { this.truststorePassword = pass; return this; }
+    public Builder truststore(Path path, String pass) {
+      this.truststore = path;
+      this.truststorePassword = pass;
+      return this;
+    }
+    public Builder archive(int port) { this.archivePort = port; return this; }
+    public Builder archivePort(int port) { this.archivePort = port; return this; }
+    public Builder rmiToken(String token) { this.rmiToken = token; return this; }
+    public Builder fanoutWorkers(int workers) { this.fanoutWorkers = workers; return this; }
+    public Builder operatorSessionTtlMs(long ms) { this.operatorSessionTtlMs = ms; return this; }
+    public Builder uniqueDeviceSecrets(boolean v) { this.uniqueDeviceSecrets = v; return this; }
 
     public ServerConfig build() {
       return new ServerConfig(tlsPort, wsPort, dbFile, keystore, keystorePassword, buildingId,
@@ -187,7 +308,11 @@ public record ServerConfig(
           writerQueueCapacity, statusBatchMs, seedDemo, devicesPerZone,
           argon2Iterations, argon2MemoryKib, argon2Parallelism, preAuthTimeoutMs, maxConnections,
           multicastGroup, multicastPort, multicastInterface, discoveryPort, advertiseHost, rmiPort, httpPort,
-          lanStatus, bridgePort, bridgeOrigins, tlsBindHost);
+          lanStatus, bridgePort, bridgeOrigins, tlsBindHost,
+          dbDialect, pgUrl, pgUser, pgPassword, pgPoolSize,
+          haRole, haPort, haPrimaryHost, haPrimaryPort, haSecret, haFailoverMs,
+          wsTls, requireMtls, truststore, truststorePassword, archivePort, rmiToken,
+          fanoutWorkers, operatorSessionTtlMs, uniqueDeviceSecrets);
     }
   }
 }

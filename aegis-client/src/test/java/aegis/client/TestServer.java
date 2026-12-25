@@ -38,24 +38,40 @@ final class TestServer implements AutoCloseable {
   final AtomicInteger connections = new AtomicInteger();
   volatile Consumer<Envelope> onFrame = e -> {};
   volatile boolean sawTlsSocket;
+  volatile String serverId = "LOOPBACK-TEST";
+  volatile boolean omitServerId;
+  volatile boolean omitNonce;
+  volatile String overrideNonceEcho; // if non-null, echoes this wrong nonce instead of HELLO.nonce
   volatile String authDeviceId; // when set, AUTH_RESULT advertises a canonical UUID
   volatile String hintPublicKey; // when set, AUTH_RESULT carries the multicast hint key
+  final List<Envelope> helloFrames = new CopyOnWriteArrayList<>();
 
   private final ServerSocket serverSocket;
+  private final java.util.Set<Socket> activeSockets = java.util.concurrent.ConcurrentHashMap.newKeySet();
   private final ExecutorService exec = Executors.newVirtualThreadPerTaskExecutor();
   private final Script script;
 
-  TestServer(Script script) throws IOException { this(script, null); }
+  TestServer(Script script) throws IOException { this(script, null, false); }
 
   TestServer(Script script, SSLContext serverTls) throws IOException {
+    this(script, serverTls, false);
+  }
+
+  TestServer(Script script, SSLContext serverTls, boolean needClientAuth) throws IOException {
     this.script = script;
-    this.serverSocket = serverTls == null
-        ? new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
-        : serverTls.getServerSocketFactory().createServerSocket(0, 50, InetAddress.getByName("127.0.0.1"));
+    if (serverTls == null) {
+      this.serverSocket = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"));
+    } else {
+      javax.net.ssl.SSLServerSocket ss = (javax.net.ssl.SSLServerSocket)
+          serverTls.getServerSocketFactory().createServerSocket(0, 50, InetAddress.getByName("127.0.0.1"));
+      ss.setNeedClientAuth(needClientAuth);
+      this.serverSocket = ss;
+    }
     exec.submit(() -> {
       while (!serverSocket.isClosed()) {
         try {
           Socket s = serverSocket.accept();
+          activeSockets.add(s);
           int idx = connections.getAndIncrement();
           exec.submit(() -> {
             Session session = new Session(s);
@@ -66,6 +82,7 @@ final class TestServer implements AutoCloseable {
             } catch (Exception ex) {
               // script failure surfaces through missing frames / test timeouts
             } finally {
+              activeSockets.remove(s);
               session.close();
             }
           });
@@ -82,8 +99,16 @@ final class TestServer implements AutoCloseable {
     return frames.stream().filter(e -> e.type().equals(type)).toList();
   }
 
+  void closeAllConnections() {
+    for (Socket s : activeSockets) {
+      try { s.close(); } catch (IOException ignored) { }
+    }
+    activeSockets.clear();
+  }
+
   @Override public void close() {
     try { serverSocket.close(); } catch (IOException ignored) { }
+    closeAllConnections();
     exec.shutdownNow();
   }
 
@@ -110,10 +135,19 @@ final class TestServer implements AutoCloseable {
       if (socket instanceof javax.net.ssl.SSLSocket) sawTlsSocket = true;
       Envelope hello = read();
       if (!"HELLO".equals(hello.type())) throw new IOException("expected HELLO, got " + hello.type());
+      helloFrames.add(hello);
       deviceId = hello.payload().path("deviceId").asText();
       ObjectNode sh = MAPPER.createObjectNode();
-      sh.put("serverId", "LOOPBACK-TEST");
+      sh.put("version", Protocol.VERSION);
+      if (!omitServerId && serverId != null) sh.put("serverId", serverId);
       sh.putArray("supportedVersions").add(Protocol.VERSION);
+      if (!omitNonce) {
+        if (overrideNonceEcho != null) {
+          sh.put("nonce", overrideNonceEcho);
+        } else if (hello.payload().hasNonNull("nonce") && !hello.payload().get("nonce").asText().isBlank()) {
+          sh.put("nonce", hello.payload().get("nonce").asText());
+        }
+      }
       if (heartbeatIntervalMs >= 100) sh.put("heartbeatIntervalMs", heartbeatIntervalMs);
       write("SERVER_HELLO", hello.messageId(), sh);
       Envelope auth = read();

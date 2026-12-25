@@ -89,7 +89,7 @@ public final class TransactionalPublisher {
     }
 
     try (Connection c = db.open(); Statement s = c.createStatement()) {
-      s.execute("BEGIN IMMEDIATE");
+      db.beginWrite(c);
       try {
         AlertRepo.insertOn(c, alert);
         AlertRepo.insertRevisionOn(c, revision);

@@ -24,6 +24,7 @@
           <button class="tab" data-tab="admin" title="Admin: overview, grants, audit (key 7)" data-i18n="tab.admin" data-i18n-title="tab.admin.title">Admin</button>
         </nav>
         <div class="top-badges">
+          <div id="health-pills" class="health-pills" hidden></div>
           <button id="lang-toggle" type="button" aria-label="Switch interface language" data-i18n-aria-label="lang.toggleAria" title="VI / EN">
             <span id="lang-vi">VI</span><span class="lang-sep">|</span><span id="lang-en">EN</span>
           </button>
@@ -179,7 +180,7 @@
         <!-- Operator bridge: REAL commands (EBSP/TLS), not the mock feed -->
         <section id="view-operator" class="view" hidden>
           <div class="panel">
-            <h2><span data-i18n="operator.title">Operator bridge</span> <span id="op-bridge" class="pill">bridge: –</span> <span id="op-fleet-stats" class="pill">fleet: –</span> <span id="op-status" class="pill">idle</span></h2>
+            <h2><span data-i18n="operator.title">Operator bridge</span> <span id="op-bridge" class="pill">bridge: –</span> <span id="op-session" class="pill" data-i18n="operator.sessionSignedOut">session: signed out</span> <span id="op-fleet-stats" class="pill">fleet: –</span> <span id="op-status" class="pill">idle</span></h2>
             <p class="hint op-note" data-i18n="operator.note">Lệnh thật qua EBSP/TLS — KHÔNG phải mock; tab Chaos vẫn là mock.</p>
             <div class="op-grid">
               <label class="op-wide"><span data-i18n="operator.template">Mẫu kịch bản SOP</span>
@@ -226,6 +227,8 @@
               <label class="op-wide"><span data-i18n="operator.alertId">Alert ID (publish gần nhất / để trống để cancel)</span> <input id="op-alert-id" type="text" placeholder="tự động điền sau publish" data-i18n-placeholder="operator.alertIdPlaceholder" autocomplete="off" /></label>
             </div>
             <div class="row">
+              <button id="op-login" type="button" data-i18n="operator.login">Sign in</button>
+              <button id="op-logout" type="button" disabled data-i18n="operator.logout">Sign out</button>
               <button id="op-ping" data-i18n="operator.ping">Ping health + stats</button>
               <button id="op-fleet-start" data-i18n="operator.fleetStart">Fleet start</button>
               <button id="op-fleet-stop" data-i18n="operator.fleetStop">Fleet stop</button>
@@ -261,6 +264,7 @@
             <div class="row">
               <button id="admin-overview-refresh" data-i18n="admin.refresh">Refresh</button>
             </div>
+            <div id="admin-health-pills" class="admin-health-pills" hidden></div>
             <div class="admin-counts">
               <div class="admin-count"><span class="admin-count-label" data-i18n="admin.overview.users">Users</span><span id="admin-count-users" class="admin-count-value">–</span></div>
               <div class="admin-count"><span class="admin-count-label" data-i18n="admin.overview.grants">Grants</span><span id="admin-count-grants" class="admin-count-value">–</span></div>
@@ -409,7 +413,9 @@
               </label>
               <label><span data-i18n="admin.audit.limit">Limit</span><input id="admin-audit-limit" type="number" min="1" max="500" step="1" value="50" /></label>
               <button id="admin-audit-refresh" data-i18n="admin.refresh">Refresh</button>
+              <button id="admin-audit-verify" type="button" data-i18n="admin.audit.verify">Verify Audit Chain (SHA-256)</button>
             </div>
+            <div id="admin-audit-verify-result" class="audit-verify-banner" hidden></div>
             <div class="admin-table-wrap">
               <table class="tbl" id="admin-audit-table">
                 <thead><tr><th data-i18n="admin.audit.col.time">occurred_at</th><th data-i18n="admin.audit.col.actor">actor</th><th data-i18n="admin.audit.col.action">action</th><th data-i18n="admin.audit.col.scope">scope</th><th data-i18n="admin.audit.col.outcome">outcome</th></tr></thead>

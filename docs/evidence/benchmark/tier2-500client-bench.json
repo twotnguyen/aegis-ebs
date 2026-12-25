@@ -1,0 +1,135 @@
+{
+  "meta": {
+    "runId": "9e81b02c9c68",
+    "commit": "d7d5210c824d7188cbc299eedfa22e39d74c1681",
+    "machine": "macOS-15.7.3-arm64-arm-64bit-Mach-O",
+    "collectedAt": "2026-12-25T01:04:27.411Z"
+  },
+  "config": {
+    "fleet": 500,
+    "scenario": "clean",
+    "seed": 42,
+    "durationSeconds": 45,
+    "staggerMs": 15,
+    "fanoutWorkers": 4,
+    "tlsPort": 19543,
+    "wsPort": 19544,
+    "bridgePort": 19545,
+    "httpPort": 19547,
+    "dbDialect": "SQLITE",
+    "argon2": "OWASP default (iterations=2, memory=19456KiB, parallelism=1)",
+    "retryPolicy": "maxRetries=3 base=3000ms (3s/6s/12s)"
+  },
+  "publish": {
+    "at": "2026-12-25T01:04:40.838Z",
+    "apiRoundTripMs": 32.79,
+    "payload": {
+      "alertId": "c968c58e-03e9-4b67-80e2-5d840f6cda20",
+      "revision": 1,
+      "deliveryCount": 500,
+      "duplicate": false,
+      "ok": true
+    },
+    "fleetAuthWaitSeconds": 10.85,
+    "onlineAtPublish": 500
+  },
+  "simExitCode": 0,
+  "simSummary": {
+    "agentsStarted": 500,
+    "connectSuccess": 500,
+    "alertsReceived": 500,
+    "duplicatePushes": 0,
+    "cancelsReceived": 0,
+    "acksSent": 500,
+    "acksDropped": 0,
+    "acksDelayed": 0,
+    "duplicateAcks": 0,
+    "disconnects": 0,
+    "syncRequests": 0,
+    "heartbeats": 1954,
+    "reconnects": 0,
+    "connectionErrors": 0,
+    "authRejections": 0,
+    "agentsFinished": 500,
+    "connectFailures": 0
+  },
+  "settledStates": {
+    "RECEIVED": 500
+  },
+  "dbStats": {
+    "deliveriesByState": {
+      "RECEIVED": 500
+    },
+    "deliveriesTotal": 500,
+    "ackReceivedCount": 500,
+    "ackReceivedRate": 1.0,
+    "latencyMsFromDb": {
+      "count": 500,
+      "p50": 428.3,
+      "p95": 828.97,
+      "p99": 855.13,
+      "max": 859.94
+    },
+    "latencySampleCount": 500,
+    "attemptsTotal": 500,
+    "retriesFromAttempts": 0,
+    "auditCounts": {
+      "ACK_RECEIVED/OK": 500,
+      "ALERT_FULLY_ACKED/OK": 1,
+      "AUTH_DEVICE_SUCCESS/OK": 500,
+      "AUTH_OPERATOR_SUCCESS/OK": 1,
+      "PUBLISH/OK": 1
+    }
+  },
+  "prometheusMetrics": {
+    "aegis_alerts_published_total": 1.0,
+    "aegis_ack_received_total": 500.0,
+    "aegis_ack_user_total": 0.0,
+    "aegis_delivery_retries_total": 0.0,
+    "aegis_deliveries_failed_total": 0.0,
+    "aegis_slow_client_drops_total": 0.0,
+    "aegis_slow_client_disconnects_total": 0.0,
+    "aegis_multicast_hints_sent_total": 0.0,
+    "aegis_devices_online": 0.0,
+    "aegis_sessions_open": 1.0,
+    "aegis_delivery_latency_ms{quantile=\"0.50\"}": 436.0,
+    "aegis_delivery_latency_ms{quantile=\"0.95\"}": 836.0,
+    "aegis_delivery_latency_ms{quantile=\"0.99\"}": 877.0
+  },
+  "attemptHistogram": {
+    "1": 500
+  },
+  "auditChainVerification": {
+    "valid": true,
+    "totalRows": 1003,
+    "chainedRows": 1003,
+    "legacyUnchainedRows": 0,
+    "headHash": "b32394c6cdb2bf2fcb5da5c34e604a8c662a27131aa0bd8669f72c5296e793da",
+    "firstBrokenId": null,
+    "firstBrokenSeq": 0,
+    "reason": null
+  },
+  "headline": {
+    "fleet": 500,
+    "fanoutWorkers": 4,
+    "latencyMs": {
+      "count": 500,
+      "p50": 428.3,
+      "p95": 828.97,
+      "p99": 855.13,
+      "max": 859.94
+    },
+    "prometheusLatencyMs": {
+      "p50": 436.0,
+      "p95": 836.0,
+      "p99": 877.0
+    },
+    "ackReceivedCount": 500,
+    "deliveriesTotal": 500,
+    "ackReceivedRate": 1.0,
+    "ackReceivedRatePct": 100.0,
+    "retriesFromAttempts": 0,
+    "reconnects": 0,
+    "auditChainValid": true
+  }
+}

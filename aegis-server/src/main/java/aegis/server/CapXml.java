@@ -9,6 +9,22 @@ import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 
 import javax.xml.XMLConstants;
+import javax.xml.crypto.KeySelector;
+import javax.xml.crypto.dsig.CanonicalizationMethod;
+import javax.xml.crypto.dsig.DigestMethod;
+import javax.xml.crypto.dsig.Reference;
+import javax.xml.crypto.dsig.SignatureMethod;
+import javax.xml.crypto.dsig.SignedInfo;
+import javax.xml.crypto.dsig.Transform;
+import javax.xml.crypto.dsig.XMLSignature;
+import javax.xml.crypto.dsig.XMLSignatureFactory;
+import javax.xml.crypto.dsig.dom.DOMSignContext;
+import javax.xml.crypto.dsig.dom.DOMValidateContext;
+import javax.xml.crypto.dsig.keyinfo.KeyInfo;
+import javax.xml.crypto.dsig.keyinfo.KeyInfoFactory;
+import javax.xml.crypto.dsig.keyinfo.X509Data;
+import javax.xml.crypto.dsig.spec.C14NMethodParameterSpec;
+import javax.xml.crypto.dsig.spec.TransformParameterSpec;
 import javax.xml.parsers.DocumentBuilderFactory;
 import javax.xml.parsers.ParserConfigurationException;
 import javax.xml.transform.OutputKeys;
@@ -17,14 +33,22 @@ import javax.xml.transform.TransformerException;
 import javax.xml.transform.TransformerFactory;
 import javax.xml.transform.dom.DOMSource;
 import javax.xml.transform.stream.StreamResult;
+import java.io.ByteArrayInputStream;
 import java.io.StringWriter;
+import java.nio.charset.StandardCharsets;
+import java.security.PrivateKey;
+import java.security.PublicKey;
+import java.security.cert.X509Certificate;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import org.w3c.dom.NodeList;
 
 /**
  * OASIS Common Alerting Protocol v1.2 export — the interchange format real alerting networks
@@ -163,7 +187,77 @@ public final class CapXml {
     if (scope.hasNonNull("floorNumber")) desc.append(", floor ").append(scope.get("floorNumber").asInt());
     if (scope.hasNonNull("zoneCode")) desc.append(", zone ").append(scope.get("zoneCode").asText());
     text(d, area, "areaDesc", desc.toString());
-    return serialize(d);
+    return serialize(d, true);
+  }
+
+  /**
+   * Signs a CAP 1.2 XML alert document with a W3C Enveloped XML-DSig RSA-SHA256 signature
+   * ({@code <Signature xmlns="http://www.w3.org/2000/09/xmldsig#">}) appended as the last
+   * child of {@code <alert>}, matching the CAP 1.2 XSD {@code <any namespace="...xmldsig#"/>} slot.
+   */
+  public static String signAlert(String xml, PrivateKey privateKey, X509Certificate cert) {
+    Objects.requireNonNull(xml, "xml");
+    Objects.requireNonNull(privateKey, "privateKey");
+    try {
+      Document doc = parseXml(xml);
+      XMLSignatureFactory fac = XMLSignatureFactory.getInstance("DOM");
+      Reference ref = fac.newReference(
+          "",
+          fac.newDigestMethod(DigestMethod.SHA256, null),
+          Collections.singletonList(fac.newTransform(Transform.ENVELOPED, (TransformParameterSpec) null)),
+          null,
+          null);
+      SignedInfo si = fac.newSignedInfo(
+          fac.newCanonicalizationMethod(CanonicalizationMethod.INCLUSIVE, (C14NMethodParameterSpec) null),
+          fac.newSignatureMethod(SignatureMethod.RSA_SHA256, null),
+          Collections.singletonList(ref));
+      KeyInfo ki = null;
+      if (cert != null) {
+        KeyInfoFactory kif = fac.getKeyInfoFactory();
+        X509Data x509 = kif.newX509Data(Collections.singletonList(cert));
+        ki = kif.newKeyInfo(Collections.singletonList(x509));
+      }
+      DOMSignContext dsc = new DOMSignContext(privateKey, doc.getDocumentElement());
+      XMLSignature signature = fac.newXMLSignature(si, ki);
+      signature.sign(dsc);
+      // Preserve exact whitespace after signing (indent=no) so canonical digest remains intact
+      return serialize(doc, false);
+    } catch (Exception e) {
+      throw new IllegalStateException("failed to sign CAP XML alert", e);
+    }
+  }
+
+  /**
+   * Verifies a W3C Enveloped XML-DSig signature on a CAP 1.2 XML alert using the trusted
+   * {@code publicKey}. Rejects unsigned XML, multi-signature wrapping, detached/partial references,
+   * wrong keys, or any 1-character document tamper.
+   */
+  public static boolean verifySignature(String signedXml, PublicKey publicKey) {
+    if (signedXml == null || signedXml.isBlank() || publicKey == null) return false;
+    try {
+      Document doc = parseXml(signedXml);
+      NodeList nl = doc.getElementsByTagNameNS(XMLSignature.XMLNS, "Signature");
+      if (nl.getLength() != 1) return false;
+      org.w3c.dom.Node sigNode = nl.item(0);
+      if (sigNode.getParentNode() != doc.getDocumentElement()) return false;
+      XMLSignatureFactory fac = XMLSignatureFactory.getInstance("DOM");
+      DOMValidateContext valContext = new DOMValidateContext(
+          KeySelector.singletonKeySelector(publicKey), sigNode);
+      valContext.setProperty("org.jcp.xml.dsig.secureValidation", Boolean.TRUE);
+      XMLSignature signature = fac.unmarshalXMLSignature(valContext);
+      List<?> refs = signature.getSignedInfo().getReferences();
+      if (refs.size() != 1) return false;
+      Reference ref = (Reference) refs.get(0);
+      if (!"".equals(ref.getURI())) return false;
+      List<?> transforms = ref.getTransforms();
+      if (transforms == null || transforms.size() != 1
+          || !Transform.ENVELOPED.equals(((Transform) transforms.get(0)).getAlgorithm())) {
+        return false;
+      }
+      return signature.validate(valContext);
+    } catch (Exception e) {
+      return false;
+    }
   }
 
   /** Atom 1.0 index of active alerts, each entry linking to its CAP document. */
@@ -187,7 +281,7 @@ public final class CapXml {
       link.setAttribute("type", "application/cap+xml");
       link.setAttribute("href", baseUrl + "/cap/" + a.id() + ".xml");
     }
-    return serialize(d);
+    return serialize(d, true);
   }
 
   // ---- DOM helpers -----------------------------------------------------------
@@ -219,14 +313,23 @@ public final class CapXml {
     }
   }
 
-  private static String serialize(Document d) {
+  private static Document parseXml(String xml) throws Exception {
+    DocumentBuilderFactory f = DocumentBuilderFactory.newInstance();
+    f.setNamespaceAware(true);
+    f.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+    f.setFeature("http://xml.org/sax/features/external-general-entities", false);
+    f.setFeature("http://xml.org/sax/features/external-parameter-entities", false);
+    return f.newDocumentBuilder().parse(new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)));
+  }
+
+  private static String serialize(Document d, boolean indent) {
     try {
       TransformerFactory tf = TransformerFactory.newInstance();
       tf.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "");
       tf.setAttribute(XMLConstants.ACCESS_EXTERNAL_STYLESHEET, "");
       Transformer t = tf.newTransformer();
       t.setOutputProperty(OutputKeys.ENCODING, "UTF-8");
-      t.setOutputProperty(OutputKeys.INDENT, "yes");
+      t.setOutputProperty(OutputKeys.INDENT, indent ? "yes" : "no");
       StringWriter w = new StringWriter();
       t.transform(new DOMSource(d), new StreamResult(w));
       return w.toString();

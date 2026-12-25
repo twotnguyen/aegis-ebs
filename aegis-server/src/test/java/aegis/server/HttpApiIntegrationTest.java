@@ -80,6 +80,10 @@ class HttpApiIntegrationTest {
       assertEquals(200, cap.statusCode());
       assertTrue(cap.headers().firstValue("Content-Type").orElse("").startsWith("application/cap+xml"));
       CapXmlTest.assertValidCap(cap.body());
+      java.security.KeyStore serverKs = TlsGateway.loadKeyStore(server.config().keystore(), "changeit");
+      java.security.PublicKey serverPub = serverKs.getCertificate("aegis").getPublicKey();
+      assertTrue(CapXml.verifySignature(cap.body(), serverPub),
+          "HTTP /cap/{alertId}.xml must carry valid RSA-SHA256 XML-DSig signature");
       Document d = CapXmlTest.parse(cap.body());
       assertEquals("Exercise", CapXmlTest.text(d, "status"));
       assertEquals("Alert", CapXmlTest.text(d, "msgType"));

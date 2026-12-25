@@ -25,6 +25,10 @@ Cờ tùy chọn:
   --no-build    Bỏ qua bước biên dịch Maven (dùng thẳng classes + cp.txt đã có)
   --build       Ép biên dịch lại bằng mvn install trước khi chạy
   -h, --help    Hiển thị hướng dẫn này
+
+Biến môi trường tùy chọn (mTLS):
+  AEGIS_CLIENT_KEYSTORE  PKCS12 client keystore cho chế độ mTLS (vd: certs/client-admin.p12)
+  AEGIS_CLIENT_KEYPASS   Mật khẩu client keystore (mặc định bằng TRUSTSTORE_PASSWORD)
 EOF
 }
 
@@ -45,6 +49,8 @@ TLS_PORT="${POSITIONAL[1]:-9443}"
 TRUSTSTORE="${POSITIONAL[2]:-certs/aegis-truststore.p12}"
 TS_PASSWORD="${POSITIONAL[3]:-aegis-demo}"
 USERNAME="${POSITIONAL[4]:-admin}"
+CLIENT_KEYSTORE="${AEGIS_CLIENT_KEYSTORE:-}"
+CLIENT_KEYPASS="${AEGIS_CLIENT_KEYPASS:-}"
 
 case "$TRUSTSTORE" in
   /*|[A-Za-z]:/*|[A-Za-z]:\\*) ;;
@@ -57,16 +63,34 @@ if [ ! -f "$TRUSTSTORE" ]; then
   exit 1
 fi
 
+if [ -n "$CLIENT_KEYSTORE" ]; then
+  case "$CLIENT_KEYSTORE" in
+    /*|[A-Za-z]:/*|[A-Za-z]:\\*) ;;
+    *) CLIENT_KEYSTORE="$REPO/$CLIENT_KEYSTORE" ;;
+  esac
+  if [ ! -f "$CLIENT_KEYSTORE" ]; then
+    echo "demo-operator-ui: không thấy client keystore (mTLS): $CLIENT_KEYSTORE" >&2
+    echo "demo-operator-ui: sinh cert client bằng: bash scripts/gen-server-cert.sh certs aegis-demo --client-cert <name>" >&2
+    exit 1
+  fi
+  if [ -z "$CLIENT_KEYPASS" ]; then
+    CLIENT_KEYPASS="$TS_PASSWORD"
+  fi
+fi
+
+CLIENT_KEYSTORE_JAVA=""
 case "$(uname -s)" in
   MINGW*|MSYS*|CYGWIN*|Windows_NT)
     CP_SEP=';'
     JREPO="$(cygpath -m "$REPO")"
     TRUSTSTORE_JAVA="$(cygpath -m "$TRUSTSTORE")"
+    [ -n "$CLIENT_KEYSTORE" ] && CLIENT_KEYSTORE_JAVA="$(cygpath -m "$CLIENT_KEYSTORE")"
     ;;
   *)
     CP_SEP=':'
     JREPO="$REPO"
     TRUSTSTORE_JAVA="$TRUSTSTORE"
+    CLIENT_KEYSTORE_JAVA="$CLIENT_KEYSTORE"
     ;;
 esac
 
@@ -166,13 +190,31 @@ for entry in "${_cp_entries[@]+"${_cp_entries[@]}"}"; do
 done
 
 echo "demo-operator-ui: launching JavaFX OperatorApp -> tls://$SERVER_HOST:$TLS_PORT (user=$USERNAME)"
-if [ -n "$FX_MP" ]; then
-  exec java --module-path "$FX_MP" --add-modules javafx.controls,javafx.graphics \
-    -cp "$APP_CP" aegis.client.OperatorApp \
-    --host "$SERVER_HOST" --port "$TLS_PORT" \
-    --truststore "$TRUSTSTORE_JAVA" --truststore-password "$TS_PASSWORD" \
-    --user "$USERNAME"
+if [ -n "$CLIENT_KEYSTORE_JAVA" ]; then
+  echo "demo-operator-ui: mTLS client keystore=$CLIENT_KEYSTORE_JAVA"
+  export AEGIS_CLIENT_KEYSTORE="$CLIENT_KEYSTORE_JAVA"
+  export AEGIS_CLIENT_KEYPASS="$CLIENT_KEYPASS"
 fi
 
+ARGS=(
+  --host "$SERVER_HOST"
+  --port "$TLS_PORT"
+  --truststore "$TRUSTSTORE_JAVA"
+  --truststore-password "$TS_PASSWORD"
+  --user "$USERNAME"
+)
+if [ -n "$CLIENT_KEYSTORE_JAVA" ]; then
+  ARGS+=(--client-keystore "$CLIENT_KEYSTORE_JAVA" --client-keypass "$CLIENT_KEYPASS")
+fi
+
+if [ -n "$FX_MP" ]; then
+  exec java --module-path "$FX_MP" --add-modules javafx.controls,javafx.graphics \
+    -cp "$APP_CP" aegis.client.OperatorApp "${ARGS[@]}"
+fi
+
+MTLS_ARG=""
+if [ -n "$CLIENT_KEYSTORE_JAVA" ]; then
+  MTLS_ARG="--client-keystore $CLIENT_KEYSTORE_JAVA --client-keypass $CLIENT_KEYPASS"
+fi
 exec mvn -pl aegis-client javafx:run -Daegis.fx.main=aegis.client.OperatorApp \
-  "-Djavafx.args=--host $SERVER_HOST --port $TLS_PORT --truststore $TRUSTSTORE_JAVA --truststore-password $TS_PASSWORD --user $USERNAME"
+  "-Djavafx.args=--host $SERVER_HOST --port $TLS_PORT --truststore $TRUSTSTORE_JAVA --truststore-password $TS_PASSWORD --user $USERNAME $MTLS_ARG"

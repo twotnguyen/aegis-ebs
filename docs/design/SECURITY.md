@@ -18,7 +18,13 @@
 | 🟡 **Một phần / demo** | Đã có mã nhưng tham số hoặc phạm vi còn ở mức demo, cần hiệu chỉnh khi triển khai thật. |
 | 🔧 **Cần hardening** | Đã có mã ở mức demo nhưng cần cấu hình/kiểm thử thêm cho production (quota frame/giây, TTL tuyệt đối, masking log tập trung, dual approval…). Không còn mang nghĩa "chưa có gateway". |
 
-**Ghi chú hiện trạng (cập nhật 24/12/2026):** `aegis-server` hiện có `TlsGateway` (đóng sạch `SSLSocket` khi handshake lỗi) + `MessageRouter` (`AUTH_RESULT` gửi trước `operatorOnline`/`deviceOnline`, guard `isClosed()`) + `ServerMain` + `WebBridgeServer` (`:9445` tích hợp sẵn, giới hạn `adminSessions <= 32`, `POST /api/admin/logout`, tái dùng phiên đọc Roll-Call qua kiểm mật khẩu HMAC hằng thời gian) + `StatusFeedServer`/`WsConnection` (giới hạn HTTP upgrade header 64 dòng / 16 KiB & khung điều khiển RFC 6455 `<= 125 B`) + `EbsStatsServer` (RMI có JEP 290 `SERVER_FILTER`): auth gate trước mọi lệnh ứng dụng, `RbacService` nạp lại từ DB mỗi lệnh có quyền và **tách bạch hoàn toàn quyền toàn tòa nhà (`floorId == null`) với quyền xem/phát theo tầng**, `applyUpdate`/`applyCancel` có guard `AND state='ACTIVE'`, khóa tài khoản hoặc thiết bị (`ADMIN_USER_TOGGLE` / `ADMIN_DEVICE_TOGGLE`) gọi `SessionRegistry.closeUser()` / `closeDevice()` **đóng socket TLS đang mở ngay lập tức** (đo sống **3,5 ms**), báo cáo **`DEVICE_SOS` nay bền vững qua server restart** (lưu JSON có cấu trúc trong `audit_events` và `StatusFeedService.init()` tự tái nạp trong cửa sổ 30 phút sau restart, giữ nguyên schema 26 bảng SQLite), và `ACK_USER` thuộc về danh tính **thiết bị đã xác thực** (trường `userId` trong payload được `MessageRouter` bỏ qua vì thiết bị mẫu dùng chung credential; tiến độ xác nhận con người vẫn được tách riêng lên status feed qua `userAcknowledged` và bảng `ALERT_STATUS`). Toàn hệ thống đạt **579/579 test tự động** (`511 Java / 76 XML + 43 Dashboard + 25 Python`, `docs/evidence/verify/verify-2026-12-24.log`). Các mục 🔧 bên dưới là **khoảng cách cần hardening cho production**, không phải tuyên bố chưa hiện thực.
+**Ghi chú hiện trạng (cập nhật 25/12/2026 — Tier-2 2A + Hybrid):** Toàn hệ thống đạt **656/656 test tự động PASS** (`580 Java` trên 83 surefire XML gồm 6/6 integration test PostgreSQL 18.3 thật & 4/4 HA failover + `51 Dashboard` + `25 Python`, cộng biên dịch sạch ESP32-S3; log `docs/evidence/verify/verify-2026-12-25.log`, peer-review PASS 0 lỗi mở tại `docs/reviews/tier2-hybrid-review.md`). Các lớp bảo mật Tier-2 đã được hiện thực và kiểm chứng end-to-end:
+- **Internal Root CA (`aegis-ca.p12`/`.crt`) + `HTTPS` SAN + tùy chọn `--require-mtls`:** `scripts/gen-server-cert.sh` ký chứng chỉ node (`eku=serverAuth,clientAuth`, `CN=AEGIS-BLD-A`, hỗ trợ `--extra-san`) và chứng chỉ client mTLS (`--client-cert`, chỉ `eku=clientAuth`); `TlsSupport.createVerifiedSocket` bật `HTTPS` endpoint identification và bắt buộc khớp `SERVER_HELLO` `nonce`/`serverId` trên mọi client Java (`ClientApp`, `OperatorSession`, `OperatorCli`).
+- **OWASP Argon2id 19 MiB mặc định (`19456 KiB, t=2, p=1`)** + tùy chọn `--unique-device-secrets` (băm ngoài khóa ghi DB, ghi tệp `demo-device-secrets.json` quyền `0600` nguyên tử).
+- **Operator Bearer token & Absolute Session TTL:** `WebBridgeServer` (`:9445`) dùng Operator Bearer token lưu RAM (không `localStorage`, TTL 30 phút, tách `operatorRequest` khỏi lỗi HTTP write), còn `ClientSession` TLS áp **TTL tuyệt đối 8 giờ** (`--operator-ttl-ms`).
+- **Chuỗi băm SHA-256 kiểm toán (`004_audit_hash_chain.sql` & `db/pg/004`) + W3C Enveloped CAP 1.2 XML-DSig:** `AuditRepo` liên kết `seq_no` (`UNIQUE`), `prev_hash`, `entry_hash` với mã hóa độ dài tường minh (`null;` / `<len>:<val>;`), kiểm định bằng `./run verify-audit` và `/api/admin/audit/verify`; `/cap/{id}.xml` ký RSA-SHA256 chỉ chấp nhận `[Transform.ENVELOPED]`.
+- **Cứng hóa mọi cổng phụ:** `--ws-tls` (`wss://:9444`) + kiểm `Origin` chặt (lowercase, chặn `Origin:` rỗng bằng `403`, không chèn dev origin khi đã cấu hình `--bridge-origins`); **TLS RMI (`:9446`)** kèm JEP 290 server/registry/client filter + `--rmi-token` + mTLS; **TLS `AlertArchive` (`:9449`)** chạy virtual thread có chặn (`Semaphore(16)`) + JEP 290; **HA TLS (`:9448`)** bảo vệ bằng `AuthRateLimiter`, giới hạn 8 kết nối và chặn split-brain trên `SSLException`.
+- Các mục 🔧 còn lại là **khoảng cách production ở tầng vận hành** (quota frame/giây, log masking filter tập trung, neo `headHash` ngoài DB, HSM/KMS, dual-approval).
 
 ---
 
@@ -30,9 +36,10 @@
 |---|---|---|---|
 | Command plane | EBSP/2.0 qua **TCP/TLS** cổng 9443 | **Tin cậy** sau xác thực | Dashboard/operator đăng nhập, kiểm tra scope, tạo/sửa/hủy incident & alert. |
 | Delivery plane | EBSP/2.0 qua **TCP/TLS** 9443 | **Tin cậy** sau xác thực | Phiên thiết bị đã xác thực, hàng đợi bounded, retry, ACK. |
-| Persistence/observability | SQLite WAL (cục bộ) | Tin cậy nội bộ | Single-writer; audit append-only; metrics; replay chỉ đọc. |
-| Discovery/experiment | **UDP 9999** + **Multicast 239.10.10.10:9998** | **KHÔNG tin cậy** | Chỉ là *hint/advisory*; không bao giờ kích hoạt hiển thị cảnh báo chính thức. Hint multicast mang chữ ký Ed25519, client bỏ hint không hợp lệ trước khi SYNC. |
-| Quan sát chỉ đọc | **HTTP 9447** (`/cap/*`, `/metrics`, `/healthz`) + **RMI 9446** (chỉ loopback) | Chỉ đọc, không xác thực | Không endpoint nào đổi trạng thái hay lộ credential; nội dung CAP là nội dung thiết bị đã nhận. RMI chỉ nghe `127.0.0.1`. |
+| Persistence/observability | SQLite WAL (mặc định) hoặc PostgreSQL 17/18 + HikariCP (`--db-type postgres`) | Tin cậy nội bộ | Cùng đúng 26 bảng (`001..004`); audit append-only + **chuỗi băm SHA-256** (`UNIQUE seq_no`); metrics; replay chỉ đọc. |
+| Active-Standby HA | **TCP/TLS cổng 9448** (`HaReplicationServer` ↔ `HaStandbyAgent`) | **Tin cậy nội bộ** | Internal Root CA + `HA_AUTH` (`AuthRateLimiter`) + `MAX_HA_CONNECTIONS=8` + tùy chọn `--require-mtls`; chặn split-brain (`everAuthenticated`, từ chối thăng cấp khi gặp `SSLException`). |
+| Discovery/experiment | **UDP 9999** + **Multicast 239.10.10.10:9998** | **KHÔNG tin cậy** | Chỉ là *hint/advisory*; không bao giờ kích hoạt hiển thị cảnh báo chính thức. Hint multicast mang chữ ký Ed25519 kèm phạm vi, client bỏ hint không hợp lệ/ngoài phạm vi trước khi SYNC. |
+| Quan sát & lưu trữ chỉ đọc | **HTTP 9447** (`/cap/*` ký XML-DSig, `/metrics`, `/healthz`) · **TLS RMI 9446** · **TLS AlertArchive 9449** · **WS/WSS 9444** | Chỉ đọc, loopback mặc định | Không endpoint nào đổi trạng thái hay lộ credential; RMI dùng TLS + JEP 290 server/registry/client + tùy chọn `--rmi-token`/mTLS; AlertArchive dùng TLS + JEP 290 + bounded virtual threads; WS hỗ trợ `--ws-tls` và kiểm `Origin` chặt. |
 
 **Nguyên tắc ranh giới tin cậy (blueprint §0.2, §7.7; PROTOCOL.md):**
 
@@ -45,10 +52,10 @@
 
 ### 1.2. Giả định cứng
 
-- Một node server duy nhất → **single point of failure**; crash recovery (`RecoveryScanner` cho alerts/deliveries cộng thêm tái nạp **`DEVICE_SOS` bền vững từ `audit_events` trong cửa sổ 30 phút** khi server khởi động lại) ≠ high availability (không tuyên bố HA).
-- TLS dùng chứng chỉ **self-signed** cho demo (xem §6); không phải CA công cộng.
-- Thiết bị demo dùng credential dùng chung (`device-demo-secret`) — **chỉ cho lab** (xem §6.5).
-- Không điều khiển còi, thang máy, cửa, khóa thật; kịch bản chỉ tác động client demo được cấp quyền.
+- **Chế độ Edge đơn nút** có thể nâng thành **Active-Standby HA 2 node** (`:9448`, failover thực đo **1,99 s** thường / **2,39 s** mTLS) hoặc **cụm 2 node dùng chung PostgreSQL** (`--db-type postgres`); trên SQLite WAL có cửa sổ RPO ngắn giữa hai snapshot `VACUUM INTO`, còn chế độ Hybrid PostgreSQL dùng chung DB loại bỏ cửa sổ này.
+- TLS dùng **Internal Root CA tự quản lý** (`certs/aegis-ca.p12`/`.crt`) cho lab/LAN nội bộ (xem §6); không phải CA công cộng (không OCSP/CRL).
+- Mặc định lab dùng credential thiết bị dùng chung (`device-demo-secret`) để chạy nhanh, nhưng hỗ trợ cờ **`--unique-device-secrets`** sinh mật khẩu Argon2id riêng cho từng thiết bị (file `0600` nguyên tử) và **`--require-mtls`** cấp chứng chỉ riêng từng thiết bị (`--client-cert`).
+- Không điều khiển còi, thang máy, cửa, khóa thật; kịch bản chỉ tác động client demo và nguyên mẫu ESP32-S3 được cấp quyền.
 
 ---
 
@@ -73,19 +80,15 @@ Phương pháp: liệt kê tác nhân/vector → tài sản bị đe dọa → t
 
 ## 3. Biện pháp kiểm soát (Controls)
 
-### 3.1. Xác thực server bằng TLS truststore (chống T1, T2, T3)
+### 3.1. Xác thực server bằng Internal Root CA, `HTTPS` SAN & mTLS (chống T1, T2, T3)
 
-- **Client xác thực server bằng ghim leaf certificate (pinned truststore), không trust-all.** `aegis.client.TlsSupport.clientContext(truststore, password)` nạp `KeyStore` → `TrustManagerFactory` → `SSLContext("TLS")`, **chỉ tin đúng chứng chỉ lá (leaf certificate) trong truststore** (pinned). Không có `X509TrustManager` rỗng / trust-all trong bất kỳ cấu hình demo hay production nào (NFR-009). Trên phần cứng **ESP32-S3** (`firmware/zone-beacon/src/ebsp_client.cpp`), chứng chỉ server được nhúng làm trust anchor duy nhất (không bao giờ gọi `setInsecure()`); khi mạng LAN không có Internet NTP, firmware dùng mốc thời gian biên dịch để kiểm hạn cert ban đầu rồi đồng bộ giờ UTC chính xác từ `SERVER_HELLO.serverTime` ngay sau bắt tay TLS.
-- **Phân biệt trung thực giữa client production (LAN) và mẫu kiểm định phòng lab:**
-  - **Client production (`ClientApp`, `OperatorApp`, `OperatorCli`, `AlertClientEngine` với `--host auto`):** gọi `DiscoveryClient.discoverUntrusted()` để nhận gợi ý IP LAN/cổng TLS của server, sau đó mở `SSLSocket` bảo vệ bằng **ghim duy nhất 1 leaf certificate tự ký trong truststore** (`TlsSupport.clientContext`): máy chủ giả mạo trên LAN không có cặp khóa riêng tương ứng sẽ bị từ chối ngay tại bắt tay TLS (`PKIX path building failed`). Cơ chế kiểm hostname/SAN (`SSLParameters.setEndpointIdentificationAlgorithm("HTTPS")`) cố ý **chưa bật** trên raw `SSLSocket` LAN để client nối được tới IP động của điểm phát Wi-Fi/LAN mà không cần sinh lại chứng chỉ (`SAN=dns:localhost,ip:127.0.0.1`) theo từng subnet. Trong môi trường production, cần thay chứng chỉ tự ký bằng PKI nội bộ/mTLS có đúng SAN/DNS nội bộ và bật hostname verification tường minh (xem §6.4–§6.5).
-  - **Mẫu kiểm định phòng lab (`aegis-network-lab`, ✅):** `DiscoveryClient.discoverTrusted()` là bản tham chiếu chặt hơn, chỉ trả `TrustedServer` khi thỏa cả 4 điều kiện:
-    1. nonce trong phản hồi discovery khớp nonce đã gửi;
-    2. handshake TLS với truststore pinned thành công + hostname/SAN verification;
-    3. `CN` của chứng chỉ == `serverId` được quảng cáo;
-    4. `SERVER_HELLO` echo đúng nonce discovery **qua chính phiên TLS đó**.
-- **Nội dung authoritative chỉ qua TLS**: `VerifiedAlertSubscriber` nhận hint → fetch qua TLS → sink chỉ thấy revision thật từ server, **bỏ qua revision trong hint**.
-- **Server keystore**: `TlsSupport.serverContext(keystore, password)` (PKCS12/JKS theo đuôi file) dùng cho gateway và test fixture.
-- 🔧 Gateway phải bật `SSLServerSocket` với `setNeedClientAuth(false)` (xác thực ứng dụng qua `AUTH_DEVICE`/`AUTH_OPERATOR` sau TLS) và **từ chối mọi message ứng dụng trước khi xác thực** (FR-001).
+- **Chuỗi tin cậy Internal Root CA & xác thực nghiêm ngặt (không trust-all):** `scripts/gen-server-cert.sh` tạo **Internal Root CA** (`certs/aegis-ca.p12`/`.crt`, RSA 2048, 1825 ngày, `CA:true`), ký chứng chỉ node Primary (`aegis-server.p12`, `CN=AEGIS-BLD-A`, `eku=serverAuth,clientAuth`, SAN gồm `dns:AEGIS-BLD-A,dns:localhost,ip:127.0.0.1,ip:<lan-ip>` cộng `--extra-san`), chứng chỉ node Standby (`--node standby`, `eku=serverAuth,clientAuth`), và chứng chỉ client mTLS (`--client-cert <name>`, **chỉ `eku=clientAuth`**). Mọi client dùng chung `certs/aegis-truststore.p12` (chứa alias `aegis-ca`) hoặc `certs/aegis-ca.crt` (Python `scripts/ebsp.py` và ESP32-S3 `gen_server_cert_h.py`). Không có `X509TrustManager` rỗng hay `setInsecure()` ở bất kỳ cấu hình nào (NFR-009).
+- **`HTTPS` endpoint identification & bắt buộc khớp `SERVER_HELLO` `nonce`/`serverId` trên mọi client Java (✅):**
+  - `DiscoveryClient.discoverTrusted()` kiểm đủ 4 điều kiện: (1) nonce discovery khớp, (2) TLS handshake + `HTTPS` SAN thành công, (3) `CN == serverId` (`AEGIS-BLD-A`), (4) `SERVER_HELLO` echo đúng `nonce` + `serverId` trên phiên TLS.
+  - `TlsSupport.createVerifiedSocket(...)` là hàm tạo socket TLS **duy nhất** trong toàn `aegis-client/src/main` (`ClientApp`, `OperatorSession`, `OperatorCli`), luôn bật `SSLParameters.setEndpointIdentificationAlgorithm("HTTPS")` (tránh MitM bằng cert khác cùng CA). Với kết nối từ discovery, client **bắt buộc** `SERVER_HELLO` phải chứa `nonce` và `serverId` không rỗng khớp với discovery (không bỏ qua khi thiếu).
+  - Trên **ESP32-S3** (`firmware/zone-beacon`), `ebsp_client.cpp` ghim `certs/aegis-ca.crt`, xác minh `CN=AEGIS-BLD-A` và khớp `SERVER_HELLO` `nonce`/`serverId` trước khi đồng bộ UTC và gửi `AUTH_DEVICE`.
+- **Mutual TLS (`--require-mtls`, ✅):** khi bật trên server, `TlsGateway` (`:9443`), `HaReplicationServer` (`:9448`) và `EbsStatsServer` (`:9446`) bật `setNeedClientAuth(true)`. Client không có cert do `aegis-ca` ký bị từ chối ngay tại TLS handshake (`certificate_required`). `WebBridgeServer` (`LoopbackEbspClient`) và `HaStandbyAgent` xuất trình cert node (`serverAuth,clientAuth`), còn `client` / `operator-ui` / `./run rmi` nhận `--client-keystore` / `AEGIS_CLIENT_KEYSTORE`.
+- **Nội dung authoritative chỉ qua TLS:** `VerifiedAlertSubscriber` nhận hint → fetch qua TLS → bỏ qua revision trong hint. `TlsGateway` từ chối mọi message ứng dụng trước khi xác thực (FR-001).
 
 ### 3.2. RBAC + scope tại MỖI lệnh (chống T4, T5)
 
@@ -103,8 +106,8 @@ Phương pháp: liệt kê tác nhân/vector → tài sản bị đe dọa → t
 ### 3.3. Lưu trữ mật khẩu Argon2id (chống T2, T10)
 
 - **Thuật toán**: `aegis.server.Argon2idHasher` ✅ dùng `de.mkammerer:argon2-jvm:2.11`, `Argon2Factory.Argon2Types.ARGON2id` (native libs bundled linux/win/darwin kể cả aarch64).
-- **Tham số injectable** (`ServerConfig.Builder`): mặc định demo `iterations=2`, `memoryKib=16384` (16 MiB), `parallelism=1`.
-  - 🟡 **Lưu ý OWASP**: Password Storage Cheat Sheet khuyến nghị Argon2id **tối thiểu m=19 MiB (19456 KiB), t=2, p=1** (RFC 9106). Mặc định demo 16 MiB **thấp hơn** ngưỡng khuyến nghị; khi triển khai thật phải nâng `memoryKib ≥ 19456` (hoặc bộ tham số tương đương OWASP). Tham số injectable nên việc hiệu chỉnh không cần sửa mã.
+- **Tham số đạt chuẩn OWASP mặc định (✅):** `ServerConfig` đặt mặc định **`iterations=2`, `memoryKib=19456` (19 MiB), `parallelism=1`** — đáp ứng ngưỡng tối thiểu của OWASP Password Storage Cheat Sheet (RFC 9106) ngay khi khởi chạy mà không cần chỉnh cờ, đồng thời vẫn injectable cho kiểm thử tốc độ cao (`Tier2SecurityAndFeaturesTest`).
+- **Tùy chọn mật khẩu riêng từng thiết bị (`--unique-device-secrets`, ✅):** ngoài chế độ lab nhanh dùng chung `device-demo-secret`, `ServerStore.seedWorld` hỗ trợ `--unique-device-secrets` băm Argon2id trước ngoài khóa ghi DB rồi xuất tệp `demo-device-secrets.json` với quyền `rw-------` (`0600`) nguyên tử qua `PosixFilePermissions`.
 - **Salt duy nhất mỗi mật khẩu**: Argon2id tự sinh salt ngẫu nhiên nhúng trong chuỗi mã hóa `$argon2id$...` → chống rainbow table.
 - **Không plaintext, không hash nhanh**: SHA-256 chỉ dùng cho `payload_hash` idempotency (không phải mật khẩu). Mật khẩu/credential luôn qua Argon2id.
 - **Wipe bộ nhớ**: `hash()`/`verify()` dùng `char[]` và `argon2.wipeArray(chars)` trong `finally` → giảm vết credential trong RAM.
@@ -148,8 +151,9 @@ Phương pháp: liệt kê tác nhân/vector → tài sản bị đe dọa → t
 - **Đóng phiên cũ khi reconnect** ✅: `deviceOnline(session)` thay phiên cũ của cùng `deviceId` và `close()` phiên trước → chống phiên stale song song.
 - **sessionId ngẫu nhiên mạnh**: `Json.uuid()` = `UUID.randomUUID()` (UUIDv4, **122-bit entropy từ CSPRNG `SecureRandom`**) → đạt OWASP Session Management (entropy ≥ 64 bit, chiều dài ≥ 128 bit, nội dung vô nghĩa). `messageId`/`correlationId` cũng UUIDv4.
 - **sessionId không là bằng chứng phân quyền ngoài kết nối xác thực** (PROTOCOL §7.4): mọi lệnh vẫn phải qua kiểm tra role/scope trên phiên đã xác thực.
-- 🔧 **Hết hạn idle + absolute** (OWASP Session Management; FR-004 "session expiry", "session revoke works"): gateway cần bổ sung TTL idle và TTL tuyệt đối cho phiên operator, thu hồi phiên khi logout/đổi quyền, và renew sessionId khi privilege thay đổi (chống session fixation). Hiện `ClientSession` mới có heartbeat/suspect, **chưa** có trường expiry tuyệt đối.
-- **LOGOUT** hủy phiên; reconnect tạo phiên xác thực mới + `SYNC_REQUEST`/`SYNC_RESULT` (UC-03).
+- **Hết hạn phiên tuyệt đối (Absolute Session TTL, ✅):** phiên Operator trên TLS `ClientSession` áp dụng **absolute TTL mặc định 8 giờ** (`--operator-ttl-ms`, `28_800_000 ms`, có thể thu gọn trong kiểm thử); hết hạn thì server từ chối lệnh và ngắt phiên buộc đăng nhập lại.
+- **Operator Bearer token trên `WebBridgeServer` (✅):** trình duyệt đăng nhập qua `POST /api/operator/login` nhận Bearer token chỉ lưu trong RAM trình duyệt (tuyệt đối không ghi `localStorage`, lược bỏ `password` khỏi payload lệnh), TTL 30 phút, tối đa 32 phiên, phân tích `Authorization: Bearer` không phân biệt hoa/thường và chỉ evict phiên khi lỗi socket EBSP (`operatorRequest`), không evict nhầm khi trình duyệt đóng HTTP.
+- **Thu hồi & LOGOUT:** `LOGOUT`, `POST /api/operator/logout`, `POST /api/admin/logout` và khóa user/device (`SessionRegistry.closeUser()` / `closeDevice()`, đo sống 3,5 ms) thu hồi phiên tức thời. 🔧 Còn thiếu: tự renew `sessionId` khi đổi quyền tại chỗ (hiện đổi quyền áp dụng ngay ở lệnh kế tiếp nhờ đọc DB mỗi lệnh, hoặc reconnect tạo phiên mới).
 
 ### 3.8. Che secret trong log (chống T8, T10)
 
@@ -170,13 +174,11 @@ Phương pháp: liệt kê tác nhân/vector → tài sản bị đe dọa → t
 
 - **Audit append-only** ✅ (`AuditService` + `audit_events`): mọi thao tác rủi ro cao (PUBLISH, UPDATE, CANCEL, DENIED, RETRY, DELIVERY_FAILED, SUPERSEDED, DEDUP_SUPPRESS, ALERT_FULLY_ACKED) ghi actor/scope/outcome/correlationId. Best-effort: lỗi ghi audit được log nhưng **không phá đường lệnh** (cần cân nhắc đánh đổi này khi triển khai thật — xem §7).
 - **Dual operator approval** (blueprint §9, 🔧 tùy chọn): cho workflow training không khẩn cấp; demo có thể yêu cầu 2 phê duyệt trước khi publish kịch bản mô phỏng tới tập target rộng. **Không** phải quy tắc cho cảnh báo khẩn cấp thật nếu chưa có quy trình an toàn được phê duyệt.
-- **Tamper-evidence hash chain** (blueprint §9, stretch 🔧): thêm `previous_hash` + `event_hash` vào incident event log; phát hiện sửa đổi trái phép khi **chain head được neo ngoài DB**. **Giới hạn**: hash chain *đơn lẻ* không phải immutable, không chống được administrator viết lại toàn bộ DB.
-- **Giới hạn kết nối & khung WebSocket** ✅: `TlsGateway` từ chối kết nối vượt `maxConnections` (mặc định 512), đóng sạch `SSLSocket` khi handshake lỗi và đóng phiên chưa xác thực sau `preAuthTimeoutMs` (10 s). `StatusFeedServer`/`WsConnection` giới hạn header HTTP upgrade ở **64 dòng / 16 KiB** và kiểm soát chặt khung điều khiển RFC 6455 `<= 125 B` (đóng mã 1002 khi gặp độ dài 64-bit âm).
-- **Chống dò mật khẩu** ✅ (`AuthRateLimiter`): token bucket theo IP nguồn chỉ trừ cho đăng nhập **sai** (`AUTH_OPERATOR`/`AUTH_DEVICE`), sức chứa 10, hồi 1 token/3 s; kiểm tra trước Argon2id nên không đốt được CPU server; vượt ngưỡng trả `RATE_LIMITED` + `retryAfterSeconds` và ghi audit. Thiết bị sau cùng NAT đăng nhập đúng không bị ảnh hưởng. Test: `AuthRateLimiterTest`, `AuthRateLimitIntegrationTest`.
-- **Quota frame/giây** (blueprint §9, 🔧): chưa có; hiện mới chặn kích thước frame, hàng đợi writer bounded và giới hạn kết nối.
-- **Lệnh quản trị phía server & Ngắt phiên tức thời** ✅: `ADMIN_GRANT_APPROVE`/`ADMIN_GRANT_REVOKE`, `ADMIN_QUERY` (lọc sạch hash tại `ServerStore`), `ADMIN_DEVICE_ENROLL` (sinh secret Argon2id ngẫu nhiên trả về **1 lần**), `ADMIN_DEVICE_TOGGLE` và `ADMIN_USER_TOGGLE` chỉ cho `SYSTEM_ADMIN`, ghi cùng audit trong một transaction `BEGIN IMMEDIATE`. Vô hiệu hóa thiết bị hoặc người dùng gọi ngay `SessionRegistry.closeDevice()` / `SessionRegistry.closeUser()` cắt socket TLS đang mở (đo sống **3,5 ms**). Cầu nối Java `WebBridgeServer` (`127.0.0.1:9445`) kiểm Origin allowlist, giới hạn `adminSessions <= 32`, hỗ trợ `POST /api/admin/logout`, yêu cầu xác thực cho `/api/fleet/*`, tái dùng phiên đọc Roll-Call qua kiểm mật khẩu HMAC hằng thời gian, che bí mật/Argon2id hash khi scrub lỗi và chuyển tiếp mọi lệnh qua `LoopbackEbspClient` TLS `:9443`. Test: `AdminCommandsIntegrationTest`, `CommandCenterProtocolTest`, `WebBridgeServerTest`, `Tier1PolishTest`.
-- **Báo cáo `DEVICE_SOS` bền vững qua server restart** ✅: mọi `DEVICE_SOS` hợp lệ được lưu dạng JSON có cấu trúc vào `audit_events` (giữ nguyên schema 26 bảng SQLite); khi server khởi động lại, `StatusFeedService.init()` tự động tái nạp các báo cáo SOS trong cửa sổ **30 phút** (`SOS_TTL`), vẫn giữ nguyên bộ lọc theo tầng cho `FLOOR_MANAGER` (`Tier1PolishTest`).
-- **Tuần tự hóa Java có filter (JEP 290)** ✅: `AlertArchive` (Bài 6) và **cả server (`EbsStatsServer.SERVER_FILTER` trong `UnicastRemoteObject.exportObject`) lẫn client (`RmiStatsMain`)** của RMI (Bài 9) đều bật `ObjectInputFilter` allow-list, giới hạn độ sâu/số byte; mọi class lạ bị từ chối ở cả hai đầu (`AlertArchiveTest`, `RmiStatsIntegrationTest`). Kênh chính không deserialize object Java.
+- **Chuỗi băm kiểm toán phát hiện giả mạo (Tamper-Evident SHA-256 Audit Hash-Chain, ✅):** migration additive `004_audit_hash_chain.sql` (SQLite) & `db/pg/004_audit_hash_chain.sql` (PostgreSQL) giữ nguyên đúng **26 bảng**, thêm các cột `seq_no` (`UNIQUE INDEX idx_audit_events_seq_no`), `prev_hash`, `entry_hash` trên `audit_events`. `AuditRepo.computeEntryHash(...)` băm SHA-256 trên chuỗi mã hóa độ dài tường minh (`null;` vs `<charLength>:<value>;`, `<seqNo>;`) ngăn tuyệt đối va chạm dấu phân cách; `AuditRepo.insertOn` đảm bảo tính nguyên tử trên cả SQLite (`BEGIN IMMEDIATE`) và PostgreSQL (`LOCK TABLE`). Công cụ `./run verify-audit` (`AuditVerifyMain`) và API `GET /api/admin/audit/verify` (nút trong tab Admin) kiểm tra toàn chuỗi — sửa dù 1 byte kể cả khi đã drop trigger `003` vẫn bị bắt chính xác tại `seq_no` đầu tiên (exit code `1`). **Giới hạn trung thực:** chuỗi băm đơn lẻ cần neo `headHash` (xuất tại `/api/health`) ra ngoài DB để chống administrator viết lại toàn bộ lịch sử DB.
+- **Chữ ký số W3C Enveloped CAP 1.2 XML-DSig (✅):** `CapXml` ký bản tin `/cap/{id}.xml` bằng RSA-SHA256 từ khóa server (`<Signature xmlns="http://www.w3.org/2000/09/xmldsig#">`), tương thích XSD `CAP-v1.2.xsd`; `CapXml.verifySignature` tắt XXE/DTD, bật `secureValidation=true`, ghim `PublicKey` và kiểm chặt `<Reference>` chỉ chứa `[Transform.ENVELOPED]`.
+- **Giới hạn kết nối, WS `Origin` & `--ws-tls` (`wss://`, ✅):** `TlsGateway` từ chối kết nối vượt `maxConnections` (512), đóng sạch `SSLSocket` lỗi và cắt phiên pre-auth sau 10 s. `StatusFeedServer` (`:9444`) hỗ trợ `--ws-tls` (`wss://`), giới hạn HTTP upgrade 64 dòng / 16 KiB, kiểm khung điều khiển RFC 6455 `<= 125 B`, chuẩn hóa `Origin` chữ thường (bỏ `/` cuối), **chỉ thêm dev origin khi chưa đặt `--bridge-origins`** và từ chối header `Origin:` rỗng bằng `403 Forbidden`.
+- **Chống dò mật khẩu & bảo vệ HA (`AuthRateLimiter`, ✅):** bảo vệ cả `AUTH_OPERATOR`/`AUTH_DEVICE` (`:9443`) lẫn `HA_AUTH` (`:9448`, giới hạn `MAX_HA_CONNECTIONS = 8`); kiểm tra trước Argon2id 19 MiB; `HaStandbyAgent` chống split-brain (chỉ thăng cấp khi đã `everAuthenticated`, từ chối thăng cấp khi gặp `SSLException`).
+- **Tuần tự hóa Java qua TLS + JEP 290 (✅):** `AlertArchive` (Bài 6, `:9449`) chạy trên **TLS** với bounded virtual threads (`Semaphore(16)`, `10 s` `soTimeout`) và JEP 290 `ObjectInputFilter` (`./run archive`); **RMI (Bài 9, `:9446`)** chạy trên **TLS (`rmi+tls://`)** với JEP 290 `ObjectInputFilter` cả **server (`SERVER_FILTER`) + registry + client (`RmiStatsMain` siết chặt không còn wildcard `java.util.*`)**, tùy chọn `--rmi-token` và `--require-mtls`.
 - **Scoped Multicast Ed25519** ✅: `ALERT_HINT` mang phạm vi `floorNumber`/`zoneCode` được ký chung trong chữ ký Ed25519 (`HintSigner` & `hint_listener.cpp`); client bỏ hint giả, hết hạn >30 s hoặc ngoài tầng/zone trước khi gửi `SYNC_REQUEST`.
 - **PII minimization** (blueprint §9): chỉ thu thập dữ liệu cá nhân tối thiểu cần cho quy trách nhiệm ACK_USER; retention bounded (NFR-012).
 - **Credential rotation/revocation** (FR-003): thiết bị/user có thể rotate credential và disable; `enabled=0` chặn xác thực ngay.
@@ -258,103 +260,72 @@ Quy ước ô: **✓** = được phép; **✗** = từ chối (deny-by-default)
 
 ---
 
-## 6. Hướng dẫn tạo truststore self-signed bằng `keytool` (demo)
+## 6. Hướng dẫn Internal Root CA, Truststore & mTLS (`scripts/gen-server-cert.sh`)
 
-> Mục đích: tạo danh tính TLS self-signed cho gateway EBSP (cổng 9443) và truststore để client xác thực server. **Chỉ dùng cho demo/lab.** Script tương đương đã có: `scripts/gen-server-cert.sh`.
+> Mục đích: tạo **Internal Root CA** (`aegis-ca.p12`/`.crt`), chứng chỉ Primary/Standby (`eku=serverAuth,clientAuth`, `CN=AEGIS-BLD-A`), chứng chỉ client mTLS (`eku=clientAuth`) và truststore hợp nhất `aegis-truststore.p12`. **Chỉ dùng cho lab / LAN nội bộ.** Script chuẩn: `scripts/gen-server-cert.sh`.
 
-### 6.1. Cách nhanh (script có sẵn)
+### 6.1. Cách nhanh (Internal Root CA + Standby + Client mTLS)
 
 ```bash
 cd <repo-root>   # thư mục gốc repo aegis-ebs
-# tham số: [output-dir=certs] [store-password=aegis-demo]
+# 1) Sinh Internal Root CA + chứng chỉ Primary (CN=AEGIS-BLD-A, tự phát hiện IP LAN) + truststore
 bash scripts/gen-server-cert.sh certs aegis-demo
+# 2) Sinh thêm chứng chỉ cho node HA Standby (và/hoặc --extra-san dns:node1 cho Docker)
+bash scripts/gen-server-cert.sh certs aegis-demo --node standby
+# 3) Sinh thêm chứng chỉ client mTLS riêng cho thiết bị/RMI (chỉ eku=clientAuth)
+bash scripts/gen-server-cert.sh certs aegis-demo --client-cert dev01
 ```
 
 Sinh ra:
-- `certs/aegis-server.p12` — PKCS12 **keystore** (private key + cert server, `SAN=localhost,127.0.0.1`);
-- `certs/aegis-server.crt` — chứng chỉ **PEM** (để client import);
-- `certs/aegis-truststore.p12` — PKCS12 **truststore** chỉ chứa cert server.
+- `certs/aegis-ca.p12` & `certs/aegis-ca.crt` — **Internal Root CA** (RSA 2048, 1825 ngày, `CA:true`; Python `scripts/ebsp.py`, trình duyệt `--ws-tls`, và ESP32-S3 `gen_server_cert_h.py` ưu tiên dùng `aegis-ca.crt`);
+- `certs/aegis-server.p12` / `.crt` — PKCS12 keystore Primary (`CN=AEGIS-BLD-A`, `eku=serverAuth,clientAuth`, SAN gồm `dns:AEGIS-BLD-A,dns:localhost,ip:127.0.0.1,ip:<lan-ip>` + chuỗi đầy đủ);
+- `certs/aegis-standby.p12` / `.crt` — keystore node Standby (`eku=serverAuth,clientAuth`, cho Active-Standby HA `:9448` kể cả dưới `--require-mtls`);
+- `certs/client-dev01.p12` / `.crt` — keystore client mTLS (`eku=clientAuth` thuần, bị JSSE từ chối nếu giả mạo làm server);
+- `certs/aegis-truststore.p12` — PKCS12 truststore hợp nhất (alias `aegis-ca`, tin cậy đồng thời Primary, Standby và mọi chứng chỉ do Internal Root CA ký).
 
-Script bỏ qua bước tạo key nếu `aegis-server.p12` đã tồn tại (muốn tạo lại thì xóa file).
+Thêm `--force` khi cần tái tạo lại toàn bộ keystore/CA; thêm `--extra-san dns:node1` hoặc `--extra-san ip:192.168.1.7` khi chạy cụm Docker hoặc đa subnet.
 
-### 6.2. Thủ công bằng `keytool` (3 bước, đúng tham số script)
-
-**Bước 1 — Sinh cặp khóa + chứng chỉ self-signed (keystore server):**
-
-```bash
-keytool -genkeypair \
-  -alias aegis-server \
-  -keyalg RSA -keysize 2048 -validity 365 \
-  -dname "CN=localhost, OU=AEGIS-EBS, O=CMP180, L=HoChiMinh, C=VN" \
-  -ext "SAN=dns:localhost,ip:127.0.0.1" \
-  -keystore certs/aegis-server.p12 -storetype PKCS12 \
-  -storepass aegis-demo -keypass aegis-demo
-```
-
-**Bước 2 — Xuất chứng chỉ ra PEM (để phân phối cho client):**
-
-```bash
-keytool -exportcert -alias aegis-server \
-  -keystore certs/aegis-server.p12 -storetype PKCS12 -storepass aegis-demo \
-  -rfc -file certs/aegis-server.crt
-```
-
-**Bước 3 — Import cert vào truststore phía client (chỉ tin cert này):**
-
-```bash
-keytool -importcert -noprompt -alias aegis-server \
-  -file certs/aegis-server.crt \
-  -keystore certs/aegis-truststore.p12 -storetype PKCS12 -storepass aegis-demo
-```
-
-**Kiểm tra truststore:**
+### 6.2. Kiểm tra truststore & EKU bằng `keytool`
 
 ```bash
 keytool -list -v -keystore certs/aegis-truststore.p12 -storetype PKCS12 -storepass aegis-demo
-# Kỳ vọng: 1 entry, alias aegis-server, Owner CN=localhost, SAN dns:localhost + ip:127.0.0.1
+# Kỳ vọng: alias aegis-ca (CN=AEGIS-EBS Internal Root CA, BasicConstraints CA:true)
+keytool -list -v -keystore certs/aegis-server.p12 -storetype PKCS12 -storepass aegis-demo | grep -E "Owner|DNSName|IPAddress|ExtendedKeyUsages"
+# Kỳ vọng: CN=AEGIS-BLD-A, ExtendedKeyUsages [serverAuth, clientAuth], SAN gồm AEGIS-BLD-A, localhost, 127.0.0.1, IP LAN
 ```
 
-### 6.3. Cấu hình client dùng truststore
+### 6.3. Cấu hình client & mTLS dùng truststore
 
-`aegis.client.ClientConfig` ✅ nhận cờ:
+`aegis.client.ClientConfig` ✅ hỗ trợ cả truststore lẫn client keystore (khi server bật `--require-mtls`):
 
 ```bash
 java ... aegis.client.ClientApp \
   --host localhost --port 9443 \
   --device-id DEV-A-F07-C-01 --device-secret <credential> \
   --truststore certs/aegis-truststore.p12 --truststore-password aegis-demo \
+  --client-keystore certs/client-dev01.p12 --client-keypass aegis-demo \
   --inbox aegis-client-inbox.db
 ```
 
-> ⚠️ **Mật khẩu phải khớp.** Mặc định `ClientConfig.defaults()` là `truststore.p12` / `"changeit"`, trong khi script sinh cert dùng `"aegis-demo"`. Phải truyền `--truststore` và `--truststore-password` đúng file/mật khẩu đã tạo, nếu không handshake sẽ fail. `TlsSupport.storeType` chọn `JKS` nếu đuôi `.jks`/`.keystore`, ngược lại `PKCS12`.
+Hoặc đặt biến môi trường `AEGIS_CLIENT_KEYSTORE=certs/client-dev01.p12` và `AEGIS_CLIENT_KEYPASS=aegis-demo` khi chạy `./run client`, `./run operator-ui`, hay `./run rmi`.
 
-### 6.4. Demo 2 máy LAN thật (Leaf-cert pin & khuyến nghị SAN cho production)
+> ⚠️ **Mật khẩu phải khớp.** Mặc định `ClientConfig.defaults()` là `truststore.p12` / `"changeit"`, trong khi script sinh cert dùng `"aegis-demo"`. `TlsSupport.createVerifiedSocket(...)` luôn bật kiểm tra `HTTPS` SAN.
 
-Chứng chỉ mặc định sinh bởi `scripts/gen-server-cert.sh` có `SAN=dns:localhost,ip:127.0.0.1`. Trong mô hình demo 2 máy LAN (`DEMO-DEFENSE-2MACHINES.md`), client máy 2 (`run.cmd operator-ui auto`, `run.cmd client ... auto`) gọi `DiscoveryClient.discoverUntrusted()` để lấy IP LAN của server rồi dùng **ghim đúng 1 leaf-cert tự ký (leaf-cert pinning)** với tệp công khai `certs/aegis-truststore.p12` (tương tự ESP32-S3, không trust-all) nên kết nối an toàn tới IP LAN của MacBook ngay cả khi đổi điểm phát Wi-Fi.
+### 6.4. Demo 2 máy LAN & cụm Docker (`--extra-san`)
 
-Khi triển khai có bật kiểm tra hostname/SAN chặt (`setEndpointIdentificationAlgorithm("HTTPS")`) hoặc cố định IP/DNS nội bộ, sinh lại cert với SAN chứa hostname/IP thật của server:
-
+- **2 máy LAN thật:** `scripts/gen-server-cert.sh` tự động phát hiện IP LAN hiện tại đưa vào SAN; chỉ cần chép `certs/aegis-truststore.p12` (chỉ chứa cert công khai của CA, không chứa private key) sang máy thứ 2. Nếu đổi mạng/subnet mới, chạy lại `bash scripts/gen-server-cert.sh certs aegis-demo --force --extra-san ip:<IP-mới>` hoặc thêm `--node standby`.
+- **Cụm Docker (`docker-compose.yml`):** sinh cert kèm tên service Docker để khớp `HTTPS` SAN khi `node2` nối `node1:9448`:
 ```bash
-keytool -genkeypair -alias aegis-server \
-  -keyalg RSA -keysize 2048 -validity 365 \
-  -dname "CN=aegis-server.local, OU=AEGIS-EBS, O=CMP180, L=HoChiMinh, C=VN" \
-  -ext "SAN=dns:aegis-server.local,ip:192.168.1.10" \
-  -keystore certs/aegis-server.p12 -storetype PKCS12 \
-  -storepass <mật-khẩu-mạnh> -keypass <mật-khẩu-mạnh>
-# rồi exportcert + importcert như §6.2, phân phối aegis-server.crt cho client máy 2
+bash scripts/gen-server-cert.sh certs aegis-demo --force --extra-san dns:node1
+bash scripts/gen-server-cert.sh certs aegis-demo --node standby --extra-san dns:node2
 ```
 
-Client máy 2: `--host 192.168.1.10 --truststore <file đã import> --truststore-password <mật-khẩu>`. Trong lab, `DiscoveryClient.discoverTrusted()` còn kiểm tra `CN == serverId` và nonce echo (§3.1).
+### 6.5. Giới hạn của Internal Root CA nội bộ (BẮT BUỘC nêu khi bảo vệ)
 
-### 6.5. Giới hạn của truststore self-signed (BẮT BUỘC nêu khi bảo vệ)
-
-1. **Không phải CA công cộng.** Chứng chỉ self-signed không được browser/OS tin mặc định; chỉ hoạt động vì client **chủ động pin** cert vào truststore riêng. Không có chuỗi tin cậy tới root CA công cộng.
-2. **Không thu hồi công khai.** Không OCSP/CRL; thu hồi = xóa cert khỏi truststore + sinh lại. Không có cơ chế revocation phân tán.
-3. **Mật khẩu demo công khai.** `aegis-demo` (script) và các secret demo (`*-demo-secret`, `device-demo-secret` dùng chung fleet) nằm trong mã nguồn → **chỉ cho lab**, tuyệt đối không dùng production. Production phải dùng mật khẩu mạnh, secret riêng từng thiết bị, quản lý khóa tập trung (KMS/HSM).
-4. **CN/SAN demo hẹp.** Mặc định `CN=localhost`, SAN loopback → không dùng được cho LAN thật nếu không sinh lại (§6.4).
-5. **Validity ngắn hạn demo** (365 ngày) và RSA 2048 là mức tối thiểu chấp nhận được cho lab; production nên xem xét khóa mạnh hơn/ECDSA và quy trình rotate.
-6. **Không thay thế hạ tầng PKI thật.** Đây là mô phỏng cơ chế *xác thực server bằng truststore* để minh họa NFR-009 và chống T1; không tuyên bố hệ thống đạt chuẩn an toàn công nghiệp.
-7. **Shared device secret là đánh đổi demo.** `ServerStore.seedWorld` hash một credential dùng chung cho toàn fleet để tiện lab; điều này **phá vỡ** tính danh tính riêng từng thiết bị (T2) — production phải cấp credential riêng + rotate/revoke từng thiết bị (FR-003).
+1. **Không phải CA công cộng.** `aegis-ca.crt` không có sẵn trong trust store hệ điều hành/trình duyệt; hoạt động vì client chủ động nạp `aegis-truststore.p12` / `aegis-ca.crt` (khi bật `--ws-tls`, trình duyệt cũng cần tin cậy `aegis-ca.crt`).
+2. **Không OCSP/CRL phân tán.** Thu hồi chứng chỉ thực hiện bằng xoay khóa/tái sinh CA hoặc vô hiệu hóa định danh (`ADMIN_DEVICE_TOGGLE`/`ADMIN_USER_TOGGLE`).
+3. **Mật khẩu demo công khai ở chế độ mặc định.** `aegis-demo` và các secret seed mặc định chỉ dành cho lab; dùng `--unique-device-secrets` + `--require-mtls` + đổi mật khẩu keystore và chuyển sang KMS/HSM khi triển khai thật.
+4. **Không thay thế hạ tầng PKI doanh nghiệp chuẩn hóa.** Đây là mô phỏng hoàn chỉnh chuỗi tin cậy Internal Root CA + mTLS + SAN verification để minh họa NFR-009 và chống T1/T2.
 
 ---
 
@@ -383,9 +354,9 @@ Trạng thái: **Đạt** ✅ · **Một phần/demo** 🟡 · **Thiết kế (c
 | S1 | Session ID entropy ≥ 64 bit, CSPRNG | UUIDv4 = 122-bit entropy (`SecureRandom`) | ✅ | `Json.uuid()` |
 | S2 | Session ID length ≥ 128 bit, nội dung vô nghĩa | UUID 128-bit, không chứa PII | ✅ | `Json.uuid()` |
 | S3 | Session ID không là bằng chứng phân quyền ngoài kết nối xác thực | Kiểm role/scope mỗi lệnh trên phiên | ✅ | PROTOCOL §7.4; router |
-| S4 | Hết hạn idle + absolute | Heartbeat suspect (10s/3 miss) ✅; TTL tuyệt đối chưa có | 🟡 🔧 | `SessionRegistry.sweep`; FR-004 |
-| S5 | Renew session ID khi đổi quyền / chống fixation | Reconnect tạo phiên mới; renew khi privilege change chưa rõ | 🔧 | UC-03; gateway |
-| S6 | Thu hồi phiên (logout/revoke) | `LOGOUT`, `closeAll`, `deviceOnline` đóng phiên cũ | ✅ 🔧 | `SessionRegistry`; FR-004 |
+| S4 | Hết hạn idle + absolute | Heartbeat suspect (10s/3 miss) ✅ + **Operator absolute TTL 8h** (`--operator-ttl-ms`) ✅ + WebBridge Bearer 30m ✅ | ✅ | `ClientSession`, `SessionRegistry.sweep`, `WebBridgeServer` |
+| S5 | Renew session ID khi đổi quyền / chống fixation | Reconnect tạo phiên mới; đổi quyền đọc DB mỗi lệnh; renew tại chỗ chưa có | 🟡 🔧 | UC-03; `MessageRouter` |
+| S6 | Thu hồi phiên (logout/revoke) | `LOGOUT`, `/api/operator/logout`, `/api/admin/logout`, `closeUser`/`closeDevice` (3,5 ms) | ✅ | `SessionRegistry`, `WebBridgeServer` |
 | S7 | Bảo vệ session store khỏi lộ | Phiên trong RAM server; không persist raw token | ✅ | `SessionRegistry` (ConcurrentHashMap) |
 | S8 | Không lộ session ID qua URL/log | sessionId không log; kênh TLS | 🟡 🔧 | masking filter §3.8 |
 | S9 | TLS bảo vệ kênh trao đổi session | TLS 9443, truststore verify | ✅ | `TlsSupport`; NFR-009 |
@@ -396,7 +367,7 @@ Trạng thái: **Đạt** ✅ · **Một phần/demo** 🟡 · **Thiết kế (c
 |---|---|---|---|---|
 | P1 | Không lưu plaintext | Chỉ lưu Argon2id hash | ✅ | `users.password_hash`, `devices.credential_hash` |
 | P2 | Dùng Argon2id (memory-hard) | `Argon2Factory.Argon2Types.ARGON2id` | ✅ | `Argon2idHasher` |
-| P3 | Tham số tối thiểu m=19 MiB, t=2, p=1 | Demo m=16 MiB, t=2, p=1 → **dưới ngưỡng** | 🟡 | `ServerConfig` (nâng ≥19456 KiB khi production) |
+| P3 | Tham số tối thiểu m=19 MiB, t=2, p=1 | **Mặc định m=19 MiB (`19456 KiB`), t=2, p=1** (đạt chuẩn OWASP RFC 9106) | ✅ | `ServerConfig`, `Tier2SecurityAndFeaturesTest` |
 | P4 | Salt duy nhất mỗi mật khẩu | Argon2id tự sinh salt nhúng `$argon2id$` | ✅ | `Argon2idHasher.hash` |
 | P5 | Không dùng hash nhanh (SHA-256) cho mật khẩu | SHA-256 chỉ cho payload_hash idempotency | ✅ | `AlertService.sha256` (không phải password) |
 | P6 | Wipe secret khỏi bộ nhớ | `wipeArray(char[])` trong finally | ✅ | `Argon2idHasher` |
@@ -409,18 +380,14 @@ Trạng thái: **Đạt** ✅ · **Một phần/demo** 🟡 · **Thiết kế (c
 
 ## 8. Hạn chế bảo mật & việc chưa hoàn thiện (trung thực)
 
-1. 🔧 **Quota frame/giây ở tầng wire chưa có.** Đã có: auth gate, pre-auth TTL, `maxConnections`, và `RATE_LIMITED` cho đăng nhập sai theo IP (`AuthRateLimiter`). Rate limiter chỉ lưu IP có lần đăng nhập sai gần đây, quên IP đã hồi đủ token và tự dọn khi bảng chạm 10.000 mục.
-2. 🔧 **Hết hạn phiên tuyệt đối (absolute TTL)** và renew sessionId khi đổi quyền chưa hiện thực (mới có heartbeat/suspect).
-3. 🟡 **Tham số Argon2id demo (16 MiB) dưới khuyến nghị OWASP (19 MiB).** Phải nâng khi production.
-4. ✅ **`StreamReadConstraints` đã cấu hình tường minh** trong `FrameCodecImpl` (độ sâu 32, chuỗi tối đa 64 KiB) cộng hard cap frame 64 KiB.
-5. ✅ **Lỗi `INTERNAL` đã sanitize** tại `MessageRouter`: chi tiết chỉ vào log server, wire nhận thông điệp chung + correlation id.
-6. 🟡 **Chưa có masking filter log tập trung**; việc không lộ secret dựa vào kỷ luật call-site + T-28 scan.
-7. ✅ **CONFLICT khi requestId trùng nhưng payload khác** đã trả về: `AlertService` so sánh `payload_hash` canonical trên cả đường lookup và unique-race.
-8. 🟡 **Credential demo công khai + device secret dùng chung** → chỉ lab, không production.
-9. 🔧 **Dual-approval, hash-chain tamper-evidence, pepper** là thiết kế/stretch, chưa hiện thực. Khóa ký hint Ed25519 sinh mới mỗi lần khởi động server (không lưu, không xoay vòng theo lịch).
-10. **Self-signed TLS** không phải CA công cộng, không OCSP/CRL (§6.5).
-11. **Single-node** → không HA (dù cả alerts/deliveries qua `RecoveryScanner` lẫn báo cáo `DEVICE_SOS` trong cửa sổ 30 phút qua `audit_events` đều sống sót qua server restart); audit best-effort có thể mất sự kiện nếu ghi audit lỗi (đánh đổi cần xem lại).
-12. **Không phải hệ thống an toàn sinh mạng được chứng nhận**; mọi kịch bản là SIMULATION/TRAINING.
+1. 🔧 **Quota frame/giây ở tầng wire chưa có.** Đã có: auth gate, pre-auth TTL, `maxConnections` (512 TLS / 8 HA), `RATE_LIMITED` cho đăng nhập sai theo IP (`AuthRateLimiter` trên cả `:9443` và `:9448`), giới hạn header WS và kích thước frame 64 KiB.
+2. ✅ **Hết hạn phiên tuyệt đối (Operator absolute TTL 8 giờ)**, **Operator Bearer token lưu RAM**, **OWASP Argon2id 19 MiB mặc định**, **Chuỗi băm SHA-256 kiểm toán (`004` + `./run verify-audit`)**, **CAP 1.2 XML-DSig**, **Internal Root CA + `HTTPS` SAN + `--require-mtls` + `--ws-tls`**, **TLS RMI (`:9446`) + TLS AlertArchive (`:9449`)** đều đã hiện thực và kiểm chứng (`656/656` test PASS, peer-review PASS 0 lỗi mở).
+3. 🟡 **Chưa có masking filter log tập trung**; việc không lộ secret dựa vào kỷ luật call-site + scrub lỗi trong `WebBridgeServer` + T-28 scan.
+4. 🟡 **Mật khẩu demo công khai ở chế độ chạy nhanh** (dù đã có `--unique-device-secrets` tạo secret riêng `0600` và `--require-mtls`) → production cần KMS/HSM và đổi toàn bộ mật khẩu mặc định.
+5. 🔧 **Dual-approval, pepper ngoài DB, xoay vòng tự động khóa ký Ed25519 và neo `headHash` audit ra kho bất biến ngoài hệ thống** chưa hiện thực.
+6. **Internal Root CA tự quản lý** không phải CA công cộng, không có OCSP/CRL phân tán (thu hồi bằng cập nhật truststore/keystore); với `--ws-tls`, trình duyệt cần tin cậy `certs/aegis-ca.crt`.
+7. **RPO ở chế độ SQLite HA:** Active-Standby HA trên SQLite WAL sao chép snapshot `VACUUM INTO` định kỳ/theo sự kiện (chế độ Hybrid `--db-type postgres` dùng chung DB loại bỏ cửa sổ RPO này).
+8. **Không phải hệ thống an toàn sinh mạng được chứng nhận**; mọi kịch bản là SIMULATION/TRAINING.
 
 ---
 
