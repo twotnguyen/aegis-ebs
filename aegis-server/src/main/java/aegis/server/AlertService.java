@@ -77,6 +77,8 @@ public final class AlertService {
   private final Clock clock;
   /** Wake-up hook fired after a committed publish/update; never fails a command. */
   private volatile HintSink hintSink = (alertId, revision, floorNumber, zoneCode) -> { };
+  /** HA replication state-change hook fired after committed publish/update/cancel. */
+  private volatile Runnable stateChangeHook = () -> { };
 
   public AlertService(AlertRepo alerts, DeliveryRepo deliveries, ServerStore store,
                       TransactionalPublisher publisher, FanoutEngine engine, TargetResolver targets,
@@ -100,6 +102,18 @@ public final class AlertService {
 
   public void setScopedHintSink(HintSink sink) {
     this.hintSink = Objects.requireNonNull(sink);
+  }
+
+  public void setStateChangeHook(Runnable hook) {
+    this.stateChangeHook = hook == null ? () -> { } : hook;
+  }
+
+  private void notifyStateChanged() {
+    try {
+      stateChangeHook.run();
+    } catch (RuntimeException e) {
+      LOG.debug("alert state change hook error: {}", e.toString());
+    }
   }
 
   /** Rebuilds the in-memory target index from enabled devices in SQLite (live enroll/toggle). */
@@ -254,6 +268,7 @@ public final class AlertService {
       }
       metrics.incPublished();
       status.alertsChanged();
+      notifyStateChanged();
       fireHint(result.alert().id(), 1, scope.floorNumber(), scope.zoneCode());
       return CommandOutcome.ok(result.alert().id(), 1, result.deliveries().size(), false);
     } catch (SQLException e) {
@@ -303,6 +318,7 @@ public final class AlertService {
       audit.append(userId, "UPDATE", alert.buildingId(), "OK", correlationId,
           Json.obj().put("requestId", requestId).put("alertId", alertId).put("revision", newRevision));
       status.alertsChanged();
+      notifyStateChanged();
       Integer hintFloor = null;
       String hintZone = null;
       try {
@@ -374,6 +390,7 @@ public final class AlertService {
       audit.append(userId, "CANCEL", alert.buildingId(), "OK", correlationId,
           Json.obj().put("requestId", requestId).put("alertId", alertId).put("reason", reason));
       status.alertsChanged();
+      notifyStateChanged();
       return CommandOutcome.ok(alertId, alert.currentRevision(), result.deviceIds().size(), false);
     } catch (ServerStore.ConflictException e) {
       Optional<ServerStore.OperationRow> winner = operationWinner(requestId, e);

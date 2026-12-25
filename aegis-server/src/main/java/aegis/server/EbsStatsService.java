@@ -32,4 +32,11 @@ public interface EbsStatsService extends Remote {
 
   /** Newest first; limit is clamped to 1..200. */
   List<AuditRow> recentAudit(int limit) throws RemoteException;
+
+  /** Token-authenticated variants (required when server is started with {@code --rmi-token}). */
+  Overview overview(String token) throws RemoteException;
+
+  List<AlertRow> activeAlerts(String token) throws RemoteException;
+
+  List<AuditRow> recentAudit(int limit, String token) throws RemoteException;
 }

@@ -24,6 +24,9 @@ import {
   pickTemplateTexts,
   buildSosEscalation,
   formatRoomColumn,
+  createOperatorSessionClient,
+  extractHealthBadges,
+  formatAuditChainStatus,
 } from './logic.js';
 
 const $ = (id) => document.getElementById(id);
@@ -68,6 +71,7 @@ export function createPanels(deps) {
     }
     $('panel-host').hidden = name === 'twin';
     $('hud-side').classList.toggle('dimmed', name !== 'twin');
+    deps.onTabChange?.(name);
     refresh(name, { tabEnter: true });
   }
 
@@ -575,7 +579,7 @@ export function createPanels(deps) {
   const OP_DEFAULT_HOST = (globalThis.location?.hostname === '127.0.0.1')
     ? '127.0.0.1' : 'localhost';
   const OP_DEFAULT_BRIDGE = `http://${OP_DEFAULT_HOST}:9445`;
-  const OP_BUTTONS = ['op-ping', 'op-fleet-start', 'op-fleet-stop', 'op-publish', 'op-update', 'op-all-clear', 'op-retry-demo', 'op-cancel', 'op-rollcall-btn'];
+  const OP_BUTTONS = ['op-login', 'op-logout', 'op-ping', 'op-fleet-start', 'op-fleet-stop', 'op-publish', 'op-update', 'op-all-clear', 'op-retry-demo', 'op-cancel', 'op-rollcall-btn'];
   const BRIDGE_BASE = (() => {
     let override = '';
     try {
@@ -584,7 +588,7 @@ export function createPanels(deps) {
     return (override || OP_DEFAULT_BRIDGE).replace(/\/+$/, '');
   })();
   const opState = {
-    busy: false, lastAlertId: null, stats: null, templates: [], zones: [], floors: [],
+    busy: false, lastAlertId: null, stats: null, health: null, templates: [], zones: [], floors: [],
     templatesLoaded: false, templatesInFlight: null,
     statusKey: 'operator.idle', statusKind: '',
     rcAlertId: null, rcAlertState: null, rcIsAllClear: false, rcLastStatus: null,
@@ -662,6 +666,7 @@ export function createPanels(deps) {
         err.status = res.status;
         err.code = data?.code ?? null;
         err.detail = detail;
+        err.data = data;
         if (typeof data?.retryAfterSeconds === 'number') err.retryAfterSeconds = data.retryAfterSeconds;
         throw err;
       }
@@ -683,9 +688,81 @@ export function createPanels(deps) {
     return { username: $('op-user').value.trim(), password: $('op-pass').value };
   }
 
+  function renderOperatorSession() {
+    const pill = $('op-session');
+    const logoutBtn = $('op-logout');
+    const sess = operatorClient.getSession();
+    const hasToken = Boolean(operatorClient.getToken());
+    if (pill) {
+      if (hasToken && sess) {
+        const rolePart = sess.role ? ` (${sess.role})` : '';
+        pill.textContent = t('operator.sessionActive', { user: sess.username, role: rolePart });
+        pill.className = 'pill op-session-ok';
+      } else {
+        pill.textContent = t('operator.sessionSignedOut');
+        pill.className = 'pill';
+      }
+    }
+    if (logoutBtn && !opState.busy) {
+      logoutBtn.disabled = !hasToken;
+    }
+  }
+
+  const operatorClient = createOperatorSessionClient({
+    fetchFn: opFetch,
+    getCredentials: opAuth,
+    onSessionChange: () => renderOperatorSession(),
+  });
+
+  async function opRequest(path, body = {}, opts = {}) {
+    try {
+      return await operatorClient.request(path, body, opts);
+    } catch (err) {
+      if (err?.status === 401) {
+        renderOperatorSession();
+        if (!opts.silent) {
+          opLogLine(t('operator.reauthRequired'), 'warn');
+        }
+      }
+      throw err;
+    }
+  }
+
+  function renderHealthPills() {
+    deps.onHealthUpdate?.(opState.health);
+    const box = $('admin-health-pills');
+    if (!box) return;
+    const badges = extractHealthBadges(opState.health);
+    if (!badges.length) {
+      box.hidden = true;
+      box.replaceChildren();
+      return;
+    }
+    box.replaceChildren(
+      ...badges.map((b) => {
+        const span = document.createElement('span');
+        span.className = `health-pill hp-${b.tone}`;
+        span.textContent = t(b.labelKey, b.vars);
+        if (b.fullTitle) span.title = b.fullTitle;
+        return span;
+      }),
+    );
+    box.hidden = false;
+  }
+
+  async function refreshHealth() {
+    try {
+      const data = await opFetch('/api/health');
+      opState.health = data;
+      renderHealthPills();
+      return data;
+    } catch {
+      return null;
+    }
+  }
+
   function opPublishBody(overrides = {}) {
     return {
-      ...opAuth(),
       floor: $('op-floor').value,
       zone: $('op-zone').value,
       category: $('op-category').value,
@@ -857,13 +934,17 @@ export function createPanels(deps) {
     const gen = rcPollGen;
     rcInFlight = true;
     try {
-      const st = await opFetch('/api/alert-status', { ...opAuth(), alertId: id });
+      const st = await opRequest('/api/alert-status', { alertId: id }, { retry: false, silent: true });
       if (gen !== rcPollGen || activeTab !== 'operator') return;
       renderRollCall(st);
     } catch (err) {
       // Stop polling immediately on auth/not-found/rate-limit (401/403/404/429) to avoid storms.
       if (isRollCallTerminalError(err)) {
         stopRollCallPolling();
+        if (err?.status === 401) {
+          opLogLine(t('operator.reauthRequired'), 'warn');
+          renderOperatorSession();
+        }
       }
     } finally {
       rcInFlight = false;
@@ -981,7 +1062,7 @@ export function createPanels(deps) {
   async function opRefreshRollCall(alertId) {
     if (!alertId) return;
     try {
-      const st = await opFetch('/api/alert-status', { ...opAuth(), alertId });
+      const st = await opRequest('/api/alert-status', { alertId }, { silent: true });
       renderRollCall(st);
     } catch { /* ignore if non-scoped or bridge offline */ }
   }
@@ -1004,6 +1085,7 @@ export function createPanels(deps) {
       }
     }
     if (opState.statusKey) opSetStatus(opState.statusKey, opState.statusKind ?? '');
+    renderOperatorSession();
     if (opState.rcLastStatus) renderRollCall(opState.rcLastStatus);
   }
 
@@ -1028,19 +1110,42 @@ export function createPanels(deps) {
         const btn = $(id);
         if (btn) btn.disabled = false;
       }
+      renderOperatorSession();
     }
   }
 
+  $('op-login')?.addEventListener('click', () => opWithBusy(t('operator.login'), async () => {
+    const creds = opAuth();
+    if (!creds.username || !creds.password) throw new Error(t('operator.missingCreds'));
+    await operatorClient.logout();
+    const tok = await operatorClient.login();
+    if (tok) {
+      const sess = operatorClient.getSession();
+      const rolePart = sess?.role ? ` (${sess.role})` : '';
+      opLogLine(t('operator.logLoginOk', { user: sess?.username || creds.username, role: rolePart }), 'ok');
+    }
+    renderOperatorSession();
+  }));
+
+  $('op-logout')?.addEventListener('click', () => opWithBusy(t('operator.logout'), async () => {
+    stopRollCallPolling();
+    await operatorClient.logout();
+    opLogLine(t('operator.logLogoutOk'), 'info');
+    renderOperatorSession();
+  }));
+
   $('op-ping').addEventListener('click', () => opWithBusy(t('operator.ping'), async () => {
     const data = await opFetch('/api/health');
+    opState.health = data;
+    renderHealthPills();
     opLogLine(t('operator.logHealthOk', { data: JSON.stringify(data) }), 'ok');
     await opShowStats();
   }));
 
   $('op-fleet-start').addEventListener('click', () => opWithBusy(t('operator.fleetStart'), async () => {
     const count = Math.max(1, Math.min(500, Number($('op-count').value) || 20));
-    const body = { ...opAuth(), count, silentFloor: 1 };
-    const data = await opFetch('/api/fleet/start', body);
+    const body = { count, silentFloor: 1 };
+    const data = await opRequest('/api/fleet/start', body);
     opLogLine(t('operator.logFleetStartOk', {
       count,
       data: data ? ` · ${JSON.stringify(data)}` : '',
@@ -1049,14 +1154,14 @@ export function createPanels(deps) {
   }));
 
   $('op-fleet-stop').addEventListener('click', () => opWithBusy(t('operator.fleetStop'), async () => {
-    const data = await opFetch('/api/fleet/stop', { ...opAuth() });
+    const data = await opRequest('/api/fleet/stop', {});
     opLogLine(t('operator.logFleetStopOk', { data: data ? ` · ${JSON.stringify(data)}` : '' }), 'ok');
     await opShowStats();
   }));
 
   $('op-publish').addEventListener('click', () => opWithBusy(t('operator.publish'), async () => {
     const body = opPublishBody();
-    const res = await opFetch('/api/publish', body);
+    const res = await opRequest('/api/publish', body);
     opRemember(res, body);
     const id = res?.alertId ?? opState.lastAlertId;
     if (body.category === 'ALL_CLEAR') {
@@ -1083,8 +1188,8 @@ export function createPanels(deps) {
   $('op-update')?.addEventListener('click', () => opWithBusy(t('operator.update'), async () => {
     const alertId = $('op-alert-id').value.trim() || opState.lastAlertId;
     if (!alertId) throw new Error(t('operator.noAlertId'));
-    const body = { ...opAuth(), alertId, title: $('op-title').value.trim(), instruction: $('op-instruction').value.trim() };
-    const res = await opFetch('/api/update', body);
+    const body = { alertId, title: $('op-title').value.trim(), instruction: $('op-instruction').value.trim() };
+    const res = await opRequest('/api/update', body);
     opRemember(res, body);
     opState.rcAlertId = alertId;
     opState.rcAlertState = 'ACTIVE';
@@ -1096,14 +1201,13 @@ export function createPanels(deps) {
   $('op-all-clear')?.addEventListener('click', () => opWithBusy(t('operator.allClear'), async () => {
     const alertId = $('op-alert-id').value.trim() || opState.lastAlertId || '';
     const body = {
-      ...opAuth(),
       alertId,
       sendNotice: true,
       // When cancelling a specific alertId, omit floor/zone so WebBridgeServer infers
       // the cancelled alert's exact scope instead of risking a mismatched dropdown value.
       ...(alertId ? {} : { floor: $('op-floor').value, zone: $('op-zone').value }),
     };
-    const res = await opFetch('/api/all-clear', body);
+    const res = await opRequest('/api/all-clear', body);
     opRemember(res, body);
     opState.rcAlertId = null;
     opState.rcAlertState = 'ALL_CLEAR';
@@ -1123,7 +1227,7 @@ export function createPanels(deps) {
     if (!alertId) throw new Error(t('operator.noAlertId'));
     opState.rcAlertId = alertId;
     opState.rcIsAllClear = false;
-    const st = await opFetch('/api/alert-status', { ...opAuth(), alertId });
+    const st = await opRequest('/api/alert-status', { alertId });
     opState.rcAlertState = String(st?.state ?? 'ACTIVE').toUpperCase();
     syncRollCallPolling();
     renderRollCall(st);
@@ -1143,7 +1247,7 @@ export function createPanels(deps) {
       instruction: t('operator.retryDemoInstruction'),
     });
     opLogLine(t('operator.logRetryHint'), 'warn');
-    const res = await opFetch('/api/publish', body);
+    const res = await opRequest('/api/publish', body);
     opRemember(res, body);
     const id = res?.alertId ?? opState.lastAlertId;
     opState.rcAlertId = id;
@@ -1157,8 +1261,8 @@ export function createPanels(deps) {
     const alertId = $('op-alert-id').value.trim() || opState.lastAlertId;
     if (!alertId) throw new Error(t('operator.noAlertId'));
     stopRollCallPolling();
-    const body = { ...opAuth(), alertId, reason: 'Operator cancel via dashboard' };
-    opRemember(await opFetch('/api/cancel', body), body);
+    const body = { alertId, reason: 'Operator cancel via dashboard' };
+    opRemember(await opRequest('/api/cancel', body), body);
     opState.rcAlertId = alertId;
     opState.rcAlertState = 'CANCELLED';
     await opRefreshRollCall(alertId);
@@ -1204,12 +1308,14 @@ export function createPanels(deps) {
 
   const ADMIN_ENDPOINTS = {
     login: '/api/admin/login',
+    logout: '/api/admin/logout',
     overview: '/api/admin/overview',
     users: '/api/admin/users',
     grants: '/api/admin/grants',
     devices: '/api/admin/devices',
     fleet: '/api/fleet/stats',
     audit: '/api/admin/audit',
+    auditVerify: '/api/admin/audit/verify',
     approve: '/api/admin/grants/approve',
     revoke: '/api/admin/grants/revoke',
     enroll: '/api/admin/devices/enroll',
@@ -1220,6 +1326,7 @@ export function createPanels(deps) {
   const adminState = {
     loaded: false, busy: false, token: null, formSeeded: false,
     overview: null, fleet: null, users: [], grants: [], devices: [], audit: [],
+    auditVerify: null,
     status: { key: 'admin.idle', kind: '', vars: undefined },
   };
 
@@ -1232,7 +1339,7 @@ export function createPanels(deps) {
   }
 
   function adminButtonsDisabled(disabled) {
-    for (const id of ['admin-overview-refresh', 'admin-grants-refresh', 'admin-devices-refresh', 'admin-audit-refresh', 'admin-grant-submit', 'admin-enroll-submit']) {
+    for (const id of ['admin-overview-refresh', 'admin-grants-refresh', 'admin-devices-refresh', 'admin-audit-refresh', 'admin-audit-verify', 'admin-grant-submit', 'admin-enroll-submit']) {
       const el = $(id);
       if (el) el.disabled = disabled;
     }
@@ -1509,10 +1616,28 @@ export function createPanels(deps) {
     $('admin-audit-count').textContent = t('admin.audit.count', { count: rows.length });
   }
 
+  function adminRenderAuditVerify() {
+    const box = $('admin-audit-verify-result');
+    if (!box) return;
+    const fmt = formatAuditChainStatus(adminState.auditVerify, t);
+    if (fmt.status === 'unknown') {
+      box.hidden = true;
+      box.textContent = '';
+      box.title = '';
+      box.className = 'audit-verify-banner';
+      return;
+    }
+    box.className = `audit-verify-banner ${fmt.kind === 'ok' ? 'audit-verify-ok' : 'audit-verify-bad'}`;
+    box.textContent = fmt.text;
+    box.title = fmt.fullHead || '';
+    box.hidden = false;
+  }
+
   function renderAdmin() {
     const bridge = $('admin-bridge');
     if (bridge) bridge.textContent = t('admin.bridge', { bridge: BRIDGE_BASE });
     adminSetStatus(adminState.status.key, adminState.status.kind, adminState.status.vars);
+    renderHealthPills();
     const ov = adminOverview(adminState.overview);
     $('admin-count-users').textContent = ov.users;
     $('admin-count-grants').textContent = ov.grants;
@@ -1526,6 +1651,7 @@ export function createPanels(deps) {
     adminRenderGrants();
     adminRenderDevices();
     adminRenderAudit();
+    adminRenderAuditVerify();
   }
 
   // Shared single-flight admin login + max-1 retry on HTTP 401 (V-P1-7).
@@ -1533,19 +1659,24 @@ export function createPanels(deps) {
     fetchFn: opFetch,
     getCredentials: opAuth,
     loginPath: ADMIN_ENDPOINTS.login,
+    logoutPath: ADMIN_ENDPOINTS.logout,
   });
 
-  // A changed operator account must not keep using the previous admin token.
+  // A changed operator account must revoke the previous operator/admin sessions cleanly.
   for (const id of ['op-user', 'op-pass']) {
     const el = $(id);
     if (el) el.addEventListener('input', () => {
-      adminClient.invalidateToken();
+      stopRollCallPolling();
+      operatorClient.logout();
+      renderOperatorSession();
+      adminClient.logout();
       resetAdminStateForAccountChange(adminState);
       const secret = $('admin-enroll-secret');
       if (secret) {
         secret.textContent = '';
         secret.hidden = true;
       }
+      adminRenderAuditVerify();
     });
   }
 
@@ -1587,12 +1718,14 @@ export function createPanels(deps) {
         const wrapped = new Error(t('admin.httpError', { status: cls.status, path, message: msg }));
         wrapped.i18nKey = 'admin.httpError';
         wrapped.i18nVars = { status: cls.status, path, message: msg };
+        if (err?.data !== undefined) wrapped.data = err.data;
         throw wrapped;
       }
       const message = cls.message || String(err);
       const wrapped = new Error(t('admin.errorCall', { path, message }));
       wrapped.i18nKey = 'admin.errorCall';
       wrapped.i18nVars = { path, message };
+      if (err?.data !== undefined) wrapped.data = err.data;
       throw wrapped;
     }
   }
@@ -1603,12 +1736,14 @@ export function createPanels(deps) {
   }
 
   async function adminLoadOverview() {
-    const [overview, fleet] = await Promise.all([
+    const [overview, fleet, health] = await Promise.all([
       adminFetch(ADMIN_ENDPOINTS.overview),
       adminFetch(ADMIN_ENDPOINTS.fleet).catch(() => null), // fleet stats are optional
+      opFetch('/api/health').catch(() => null),            // optional HA/DB/TLS pills
     ]);
     adminState.overview = overview;
     adminState.fleet = fleet;
+    if (health) opState.health = health;
     renderAdmin();
   }
 
@@ -1630,6 +1765,28 @@ export function createPanels(deps) {
     const data = await adminFetch(`${ADMIN_ENDPOINTS.audit}?${params.toString()}`);
     adminState.audit = adminRows(data, ['audit', 'auditEvents', 'events', 'rows']);
     renderAdmin();
+  }
+
+  async function adminVerifyAuditChain() {
+    // Clear any prior integrity banner first so a failed verify never leaves stale green status visible.
+    adminState.auditVerify = null;
+    adminRenderAuditVerify();
+    let data;
+    try {
+      data = await adminFetch(ADMIN_ENDPOINTS.auditVerify);
+    } catch (err) {
+      if (err?.data && typeof err.data.valid === 'boolean') {
+        data = err.data;
+      } else {
+        throw err;
+      }
+    }
+    adminState.auditVerify = data;
+    if (data?.headHash) {
+      opState.health = { ...(opState.health ?? {}), auditHeadHash: data.headHash };
+      renderHealthPills();
+    }
+    adminRenderAuditVerify();
   }
 
   async function adminLoadDevices() {
@@ -1729,6 +1886,7 @@ export function createPanels(deps) {
   $('admin-devices-refresh')?.addEventListener('click', () => adminSingle(adminLoadDevices, 'devices'));
   $('admin-devices-only-enabled')?.addEventListener('change', () => adminSingle(adminLoadDevices, 'devices'));
   $('admin-audit-refresh').addEventListener('click', () => adminLoadAll());
+  $('admin-audit-verify')?.addEventListener('click', () => adminSingle(adminVerifyAuditChain, 'audit/verify'));
 
   $('admin-users-table').querySelector('tbody').addEventListener('click', async (ev) => {
     const btn = ev.target.closest?.('button[data-user-toggle]');
@@ -1815,11 +1973,20 @@ export function createPanels(deps) {
   // --- init ------------------------------------------------------------------------
 
   opSetStatus('operator.idle');
+  renderOperatorSession();
   opRenderTemplateOptions();
   opSyncLocalizedDefaults();
   adminRenderFloorOptions();
+  refreshHealth();
+  if (typeof setInterval === 'function') {
+    setInterval(() => {
+      if (typeof document === 'undefined' || !document.hidden) refreshHealth();
+    }, 30000);
+  }
   subscribe(() => {
     if (opState.statusKey) opSetStatus(opState.statusKey, opState.statusKind ?? '');
+    renderOperatorSession();
+    renderHealthPills();
     opRenderTemplateOptions();
     opSyncLocalizedDefaults();
     opUpdateZoneOptionLabels();
@@ -1827,6 +1994,7 @@ export function createPanels(deps) {
       adminSetStatus(adminState.status.key, adminState.status.kind, adminState.status.vars);
     }
     adminRenderFloorOptions();
+    adminRenderAuditVerify();
   });
 
   setTab('twin');
@@ -1838,6 +2006,7 @@ export function createPanels(deps) {
     targetZone,
     refresh,
     refreshIfActive,
+    refreshHealth,
     updateCursor,
     get activeTab() {
       return activeTab;

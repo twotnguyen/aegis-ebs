@@ -81,7 +81,7 @@ public final class AdminService {
     if (scope == null) scope = SCOPE_PUBLISH;
     if (!SCOPE_PUBLISH.equals(scope)) return Outcome.bad("unsupported grant scope");
     try (Connection c = db.open()) {
-      exec(c, "BEGIN IMMEDIATE"); // same pattern as ServerStore: take the write lock up front
+      db.beginWrite(c); // same pattern as ServerStore: take the write lock up front
       try {
         String[] user = userByName(c, username);
         if (user == null) return rollback(c, Outcome.bad("unknown username"));
@@ -120,7 +120,7 @@ public final class AdminService {
 
   public Outcome revoke(String actorId, String grantId) throws SQLException {
     try (Connection c = db.open()) {
-      exec(c, "BEGIN IMMEDIATE"); // same pattern as ServerStore: take the write lock up front
+      db.beginWrite(c); // same pattern as ServerStore: take the write lock up front
       try {
         ObjectNode grant = grantById(c, grantId);
         if (grant == null) return rollback(c, Outcome.bad("unknown grantId"));
@@ -161,7 +161,7 @@ public final class AdminService {
     String credentialHash = hasher.hash(secret);
 
     try (Connection c = db.open()) {
-      exec(c, "BEGIN IMMEDIATE");
+      db.beginWrite(c);
       try {
         if (scalar(c, "SELECT 1 FROM devices WHERE device_code=?", deviceCode) != null) {
           exec(c, "ROLLBACK");
@@ -243,7 +243,7 @@ public final class AdminService {
       return ToggleOutcome.err("BAD_REQUEST", "deviceId or deviceCode required");
     }
     try (Connection c = db.open()) {
-      exec(c, "BEGIN IMMEDIATE");
+      db.beginWrite(c);
       try {
         String id = null;
         String code = null;
@@ -284,7 +284,7 @@ public final class AdminService {
       return ToggleOutcome.err("BAD_REQUEST", "userId or username required");
     }
     try (Connection c = db.open()) {
-      exec(c, "BEGIN IMMEDIATE");
+      db.beginWrite(c);
       try {
         String id = null;
         String username = null;
@@ -360,8 +360,19 @@ public final class AdminService {
 
   private static String existingGrant(Connection c, String userId, String buildingId, String floorId, String scope)
       throws SQLException {
+    if (floorId == null) {
+      try (PreparedStatement ps = c.prepareStatement(
+          "SELECT id FROM role_grants WHERE user_id=? AND building_id=? AND floor_id IS NULL AND scope=?")) {
+        ps.setString(1, userId);
+        ps.setString(2, buildingId);
+        ps.setString(3, scope);
+        try (ResultSet rs = ps.executeQuery()) {
+          return rs.next() ? rs.getString(1) : null;
+        }
+      }
+    }
     try (PreparedStatement ps = c.prepareStatement(
-        "SELECT id FROM role_grants WHERE user_id=? AND building_id=? AND floor_id IS ? AND scope=?")) {
+        "SELECT id FROM role_grants WHERE user_id=? AND building_id=? AND floor_id=? AND scope=?")) {
       ps.setString(1, userId);
       ps.setString(2, buildingId);
       ps.setString(3, floorId);

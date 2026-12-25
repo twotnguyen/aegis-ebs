@@ -15,7 +15,21 @@ import aegis.persistence.UserRepo;
 import aegis.persistence.DeviceRepo;
 import aegis.protocol.Priority;
 import aegis.protocol.Role;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.channels.SeekableByteChannel;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.OpenOption;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.FileAttribute;
+import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.security.SecureRandom;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -24,6 +38,8 @@ import java.sql.Statement;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Base64;
+import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -41,6 +57,8 @@ import java.util.UUID;
  * ids, UTC ISO-8601 timestamps, manual BEGIN IMMEDIATE for composite writes.
  */
 public final class ServerStore {
+  private static final Logger LOG = LoggerFactory.getLogger(ServerStore.class);
+  private static final SecureRandom RANDOM = new SecureRandom();
 
   public record DeviceInfo(String deviceId, String buildingId, String floorId,
                            int floorNumber, String zoneCode) {}
@@ -183,7 +201,7 @@ public final class ServerStore {
                  + "JOIN floors f ON f.id=z.floor_id "
                  + "LEFT JOIN zone_devices zd ON zd.zone_id=z.id "
                  + "LEFT JOIN devices d ON d.id=zd.device_id AND d.enabled=1 "
-                 + "WHERE f.building_id=? GROUP BY z.id ORDER BY f.floor_number, z.zone_code")) {
+                 + "WHERE f.building_id=? GROUP BY z.id, z.zone_code, f.floor_number ORDER BY f.floor_number, z.zone_code")) {
       ps.setString(1, buildingId);
       try (ResultSet rs = ps.executeQuery()) {
         while (rs.next()) out.put(rs.getString(1), rs.getInt(2));
@@ -313,7 +331,7 @@ public final class ServerStore {
   public void linkIncidentAlert(String incidentId, String alertId) throws SQLException {
     try (Connection c = db.open();
          PreparedStatement ps = c.prepareStatement(
-             "INSERT OR IGNORE INTO incident_alerts(incident_id,alert_id) VALUES(?,?)")) {
+             "INSERT INTO incident_alerts(incident_id,alert_id) VALUES(?,?) ON CONFLICT DO NOTHING")) {
       ps.setString(1, incidentId);
       ps.setString(2, alertId);
       ps.executeUpdate();
@@ -384,7 +402,7 @@ public final class ServerStore {
                                     String payloadHash) throws SQLException {
     List<Delivery> fresh = new ArrayList<>();
     try (Connection c = db.open(); Statement s = c.createStatement()) {
-      s.execute("BEGIN IMMEDIATE");
+      db.beginWrite(c);
       try {
         try (PreparedStatement ps = c.prepareStatement(
             "UPDATE alerts SET current_revision=? WHERE id=? AND state='ACTIVE' AND current_revision=?")) {
@@ -398,18 +416,39 @@ public final class ServerStore {
         AlertRevision revision = new AlertRevision(alertId, newRevision, title, body,
             metadataJson, clock.instant(), userId);
         AlertRepo.insertRevisionOn(c, revision);
-        for (AlertTarget t : alerts.targets(alertId, newRevision - 1)) {
+        List<String> prevDeviceIds = new ArrayList<>();
+        try (PreparedStatement ps = c.prepareStatement(
+            "SELECT device_id FROM alert_targets WHERE alert_id=? AND revision=? ORDER BY id")) {
+          ps.setString(1, alertId);
+          ps.setInt(2, newRevision - 1);
+          try (ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) prevDeviceIds.add(rs.getString(1));
+          }
+        }
+        for (String deviceId : prevDeviceIds) {
           AlertRepo.insertTargetOn(c, new AlertTarget(UUID.randomUUID().toString(),
-              alertId, newRevision, t.deviceId()));
+              alertId, newRevision, deviceId));
           Delivery d = new Delivery(UUID.randomUUID().toString(), alertId, newRevision,
-              t.deviceId(), DeliveryState.PENDING, null, 0, clock.instant());
+              deviceId, DeliveryState.PENDING, null, 0, clock.instant());
           DeliveryRepo.insertOn(c, d);
           fresh.add(d);
         }
-        for (Delivery d : deliveries.findByAlert(alertId)) {
-          if (d.revision() < newRevision && d.state().isActive()) {
-            cancelDeliveryOn(c, d.id());
+        List<String> staleDeliveryIds = new ArrayList<>();
+        try (PreparedStatement ps = c.prepareStatement(
+            "SELECT id, revision, state FROM deliveries WHERE alert_id=?")) {
+          ps.setString(1, alertId);
+          try (ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) {
+              int rev = rs.getInt(2);
+              DeliveryState st = DeliveryState.valueOf(rs.getString(3));
+              if (rev < newRevision && st.isActive()) {
+                staleDeliveryIds.add(rs.getString(1));
+              }
+            }
           }
+        }
+        for (String staleId : staleDeliveryIds) {
+          cancelDeliveryOn(c, staleId);
         }
         insertOperationOn(c, alertId, newRevision, "UPDATE", userId, requestId, payloadHash);
         s.execute("COMMIT");
@@ -431,7 +470,7 @@ public final class ServerStore {
     Set<String> deviceIds = new LinkedHashSet<>(); // one CANCEL_PUSH per device, however many revisions
     OperationRow op;
     try (Connection c = db.open(); Statement s = c.createStatement()) {
-      s.execute("BEGIN IMMEDIATE");
+      db.beginWrite(c);
       try {
         try (PreparedStatement ps = c.prepareStatement(
             "UPDATE alerts SET state='CANCELLED' WHERE id=? AND state='ACTIVE'")) {
@@ -440,12 +479,23 @@ public final class ServerStore {
             throw new ConflictException("alert is no longer ACTIVE");
           }
         }
-        for (Delivery d : deliveries.findByAlert(alertId)) {
-          deviceIds.add(d.deviceId());
-          if (d.state().isActive() || d.state() == DeliveryState.RECEIVED
-              || d.state() == DeliveryState.ACKNOWLEDGED) {
-            cancelDeliveryOn(c, d.id());
+        List<String> toCancel = new ArrayList<>();
+        try (PreparedStatement ps = c.prepareStatement(
+            "SELECT id, device_id, state FROM deliveries WHERE alert_id=? ORDER BY created_at, id")) {
+          ps.setString(1, alertId);
+          try (ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) {
+              String did = rs.getString(1);
+              deviceIds.add(rs.getString(2));
+              DeliveryState st = DeliveryState.valueOf(rs.getString(3));
+              if (st.isActive() || st == DeliveryState.RECEIVED || st == DeliveryState.ACKNOWLEDGED) {
+                toCancel.add(did);
+              }
+            }
           }
+        }
+        for (String did : toCancel) {
+          cancelDeliveryOn(c, did);
         }
         op = insertOperationOn(c, alertId, currentRevision, "CANCEL", userId, requestId, payloadHash);
         s.execute("COMMIT");
@@ -475,7 +525,7 @@ public final class ServerStore {
     String id = UUID.randomUUID().toString();
     Instant now = clock.instant();
     try (Connection c = db.open(); Statement s = c.createStatement()) {
-      s.execute("BEGIN IMMEDIATE");
+      db.beginWrite(c);
       try {
         try (PreparedStatement ps = c.prepareStatement(
             "INSERT INTO incidents(id,building_id,opened_by,kind,summary,simulation,state,opened_at) "
@@ -505,7 +555,7 @@ public final class ServerStore {
                                           String eventKind, String actorId, String correlationId,
                                           String eventPayloadJson) throws SQLException {
     try (Connection c = db.open(); Statement s = c.createStatement()) {
-      s.execute("BEGIN IMMEDIATE");
+      db.beginWrite(c);
       try {
         try (PreparedStatement ps = c.prepareStatement(
             "UPDATE incidents SET state=?, closed_at=? WHERE id=?")) {
@@ -562,7 +612,7 @@ public final class ServerStore {
     if (candidates.isEmpty()) return List.of();
     List<String> expired = new ArrayList<>();
     try (Connection c = db.open(); Statement s = c.createStatement()) {
-      s.execute("BEGIN IMMEDIATE");
+      db.beginWrite(c);
       try {
         try (PreparedStatement upAlert = c.prepareStatement(
                  "UPDATE alerts SET state='EXPIRED' WHERE id=? AND state='ACTIVE' "
@@ -762,16 +812,55 @@ public final class ServerStore {
   /**
    * Idempotent demo seed: building AEGIS-BLD-A, floors 1..10, zones A..D per
    * floor, {@code devicesPerZone} devices per zone, demo operators with grants.
-   * All credentials are Argon2id hashes (device credential hashed once, shared
-   * by the demo fleet — lab use only).
+   * All credentials are Argon2id hashes (shared lab credential by default, or
+   * unique per-device secrets when {@code uniqueDeviceSecrets == true}).
    */
   public void seedWorld(String buildingId, int devicesPerZone, PasswordHasher hasher)
       throws SQLException {
-    if (buildingExists(buildingId)) return;
-    String deviceHash = hasher.hash("device-demo-secret");
+    seedWorld(buildingId, devicesPerZone, hasher, false, null);
+  }
+
+  /**
+   * Idempotent demo seed with optional per-device unique secrets. When
+   * {@code uniqueDeviceSecrets} is true, each device receives an independent
+   * 144-bit URL-safe random secret (Argon2id-hashed individually) and the map
+   * is written to {@code secretsOutputPath} if non-null.
+   */
+  public Map<String, String> seedWorld(String buildingId, int devicesPerZone, PasswordHasher hasher,
+                                       boolean uniqueDeviceSecrets, Path secretsOutputPath)
+      throws SQLException {
+    if (buildingExists(buildingId)) return Map.of();
+    String[] letters = {"A", "B", "C", "D"};
+    String sharedDeviceHash = null;
+    Map<String, String> generatedSecrets = new LinkedHashMap<>();
+    Map<String, String> precomputedDeviceHashes = new LinkedHashMap<>();
+    if (!uniqueDeviceSecrets) {
+      sharedDeviceHash = hasher.hash("device-demo-secret");
+      LOG.info("seeding demo devices with shared lab credential (pass --unique-device-secrets for per-device credentials)");
+    } else {
+      // Pre-generate and Argon2id-hash per-device secrets BEFORE acquiring the DB write lock (P3-2).
+      for (int f = 1; f <= 10; f++) {
+        for (String letter : letters) {
+          for (int d = 1; d <= devicesPerZone; d++) {
+            String code = String.format("DEV-A-F%02d-%s-%02d", f, letter, d);
+            byte[] raw = new byte[18];
+            RANDOM.nextBytes(raw);
+            String secret = Base64.getUrlEncoder().withoutPadding().encodeToString(raw);
+            generatedSecrets.put(code, secret);
+            precomputedDeviceHashes.put(code, hasher.hash(secret));
+          }
+        }
+      }
+    }
+    // Pre-hash demo operator passwords outside the DB write lock too.
+    String adminHash = hasher.hash("admin-demo-secret");
+    String secopsHash = hasher.hash("secops-demo-secret");
+    String floor7Hash = hasher.hash("floor7-demo-secret");
+    String employeeHash = hasher.hash("employee-demo-secret");
+
     Instant now = clock.instant();
     try (Connection c = db.open(); Statement s = c.createStatement()) {
-      s.execute("BEGIN IMMEDIATE");
+      db.beginWrite(c);
       try {
         try (PreparedStatement ps = c.prepareStatement(
             "INSERT INTO buildings(id,code,name) VALUES(?,?,?)")) {
@@ -780,7 +869,6 @@ public final class ServerStore {
           ps.setString(3, "AEGIS Tower A");
           ps.executeUpdate();
         }
-        String[] letters = {"A", "B", "C", "D"};
         String floor7Id = null;
         for (int f = 1; f <= 10; f++) {
           String floorId = UUID.randomUUID().toString();
@@ -807,13 +895,14 @@ public final class ServerStore {
             for (int d = 1; d <= devicesPerZone; d++) {
               String deviceId = UUID.randomUUID().toString();
               String code = String.format("DEV-A-F%02d-%s-%02d", f, letter, d);
+              String credHash = uniqueDeviceSecrets ? precomputedDeviceHashes.get(code) : sharedDeviceHash;
               try (PreparedStatement ps = c.prepareStatement(
                   "INSERT INTO devices(id,floor_id,device_code,credential_hash,enabled,enrolled_at) "
                       + "VALUES(?,?,?,?,1,?)")) {
                 ps.setString(1, deviceId);
                 ps.setString(2, floorId);
                 ps.setString(3, code);
-                ps.setString(4, deviceHash);
+                ps.setString(4, credHash);
                 ps.setString(5, Json.ts(now));
                 ps.executeUpdate();
               }
@@ -828,10 +917,10 @@ public final class ServerStore {
           }
         }
         // Demo operators (Argon2id hashes).
-        String adminId = seedUser(c, "admin", hasher.hash("admin-demo-secret"), Role.SYSTEM_ADMIN, now);
-        String secopsId = seedUser(c, "secops", hasher.hash("secops-demo-secret"), Role.SECURITY_OPERATOR, now);
-        String floor7UserId = seedUser(c, "floor7", hasher.hash("floor7-demo-secret"), Role.FLOOR_MANAGER, now);
-        seedUser(c, "employee", hasher.hash("employee-demo-secret"), Role.EMPLOYEE, now);
+        String adminId = seedUser(c, "admin", adminHash, Role.SYSTEM_ADMIN, now);
+        String secopsId = seedUser(c, "secops", secopsHash, Role.SECURITY_OPERATOR, now);
+        String floor7UserId = seedUser(c, "floor7", floor7Hash, Role.FLOOR_MANAGER, now);
+        seedUser(c, "employee", employeeHash, Role.EMPLOYEE, now);
         seedGrant(c, secopsId, buildingId, null, now);
         seedGrant(c, floor7UserId, buildingId, floor7Id, now);
         seedTemplatesOn(c);
@@ -841,6 +930,65 @@ public final class ServerStore {
         throw e;
       }
     }
+    if (uniqueDeviceSecrets && secretsOutputPath != null && !generatedSecrets.isEmpty()) {
+      writeDeviceSecretsFile(secretsOutputPath, buildingId, now, generatedSecrets);
+    }
+    return generatedSecrets;
+  }
+
+  private static void writeDeviceSecretsFile(Path path, String buildingId, Instant now,
+                                             Map<String, String> secrets) {
+    try {
+      Path abs = path.toAbsolutePath();
+      if (abs.getParent() != null) Files.createDirectories(abs.getParent());
+      var root = Json.obj();
+      root.put("buildingId", buildingId);
+      root.put("generatedAt", Json.ts(now));
+      var devNode = root.putObject("devices");
+      secrets.forEach(devNode::put);
+      byte[] bytes = (Json.MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(root) + "\n")
+          .getBytes(StandardCharsets.UTF_8);
+      Set<OpenOption> opts = Set.of(
+          StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
+      try {
+        // Create atomically with 0600 POSIX permissions so secrets are never world-readable (P3-2).
+        FileAttribute<Set<PosixFilePermission>> attrs =
+            PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------"));
+        try (SeekableByteChannel ch = Files.newByteChannel(abs, opts, attrs)) {
+          ByteBuffer buf = ByteBuffer.wrap(bytes);
+          while (buf.hasRemaining()) ch.write(buf);
+        }
+        Files.setPosixFilePermissions(abs, PosixFilePermissions.fromString("rw-------"));
+      } catch (UnsupportedOperationException nonPosix) {
+        Files.write(abs, bytes);
+      }
+      LOG.info("wrote {} unique device secrets to {}", secrets.size(), abs);
+    } catch (IOException e) {
+      LOG.warn("failed writing unique device secrets file {}: {}", path, e.toString());
+    }
+  }
+
+  /** Recent alerts (current revision) formatted for Bài 6 TLS AlertArchive snapshot. */
+  public List<aegis.networklab.AlertContent> recentArchiveAlerts(String buildingId, int limit)
+      throws SQLException {
+    List<aegis.networklab.AlertContent> out = new ArrayList<>();
+    try (Connection c = db.open();
+         PreparedStatement ps = c.prepareStatement(
+             "SELECT a.id, a.current_revision, r.title, r.body, a.priority, r.created_at "
+                 + "FROM alerts a JOIN alert_revisions r "
+                 + "ON r.alert_id=a.id AND r.revision=a.current_revision "
+                 + "WHERE a.building_id=? ORDER BY a.created_at DESC, a.id DESC LIMIT ?")) {
+      ps.setString(1, buildingId);
+      ps.setInt(2, Math.max(1, Math.min(limit, 500)));
+      try (ResultSet rs = ps.executeQuery()) {
+        while (rs.next()) {
+          out.add(new aegis.networklab.AlertContent(
+              rs.getString(1), rs.getInt(2), rs.getString(3), rs.getString(4),
+              rs.getString(5), rs.getString(6)));
+        }
+      }
+    }
+    return out;
   }
 
   /**
@@ -850,7 +998,7 @@ public final class ServerStore {
   public void ensureRealWorldMetadata(String buildingId) throws SQLException {
     if (!buildingExists(buildingId)) return;
     try (Connection c = db.open(); Statement s = c.createStatement()) {
-      s.execute("BEGIN IMMEDIATE");
+      db.beginWrite(c);
       try {
         try (PreparedStatement ps = c.prepareStatement(
             "SELECT z.id, f.floor_number, z.zone_code, z.label FROM zones z "
@@ -1008,7 +1156,7 @@ public final class ServerStore {
     for (SopSeed seed : SOP_SEEDS) {
       String id = UUID.nameUUIDFromBytes(("aegis-tpl:" + seed.code()).getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString();
       try (PreparedStatement ps = c.prepareStatement(
-          "INSERT OR IGNORE INTO alert_templates(id,code,category,priority,enabled) VALUES(?,?,?,?,1)")) {
+          "INSERT INTO alert_templates(id,code,category,priority,enabled) VALUES(?,?,?,?,1) ON CONFLICT DO NOTHING")) {
         ps.setString(1, id);
         ps.setString(2, seed.code());
         ps.setString(3, seed.category());
@@ -1040,7 +1188,7 @@ public final class ServerStore {
   private static void insertLocale(Connection c, String templateId, String locale, String title, String body)
       throws SQLException {
     try (PreparedStatement ps = c.prepareStatement(
-        "INSERT OR IGNORE INTO alert_template_locales(template_id,locale,title,body) VALUES(?,?,?,?)")) {
+        "INSERT INTO alert_template_locales(template_id,locale,title,body) VALUES(?,?,?,?) ON CONFLICT DO NOTHING")) {
       ps.setString(1, templateId);
       ps.setString(2, locale);
       ps.setString(3, title);
@@ -1061,7 +1209,7 @@ public final class ServerStore {
                  + "MAX(CASE WHEN l.locale='en' THEN l.title END), "
                  + "MAX(CASE WHEN l.locale='en' THEN l.body END) "
                  + "FROM alert_templates t LEFT JOIN alert_template_locales l ON l.template_id=t.id "
-                 + "WHERE t.enabled=1 GROUP BY t.id ORDER BY "
+                 + "WHERE t.enabled=1 GROUP BY t.id, t.code, t.category, t.priority ORDER BY "
                  + "CASE t.priority WHEN 'CRITICAL' THEN 1 WHEN 'EMERGENCY' THEN 2 WHEN 'WARNING' THEN 3 ELSE 4 END, t.code");
          ResultSet rs = ps.executeQuery()) {
       while (rs.next()) {
@@ -1235,7 +1383,7 @@ public final class ServerStore {
       sql.append(" AND a.outcome=?");
       params.add(outcome.trim());
     }
-    sql.append(" ORDER BY a.occurred_at DESC, a.rowid DESC LIMIT ?");
+    sql.append(" ORDER BY a.occurred_at DESC, COALESCE(a.seq_no, 0) DESC, a.id DESC LIMIT ?");
     params.add(Math.max(1, Math.min(limit, 300)));
     try (Connection c = db.open(); PreparedStatement ps = c.prepareStatement(sql.toString())) {
       for (int i = 0; i < params.size(); i++) ps.setObject(i + 1, params.get(i));
@@ -1269,7 +1417,7 @@ public final class ServerStore {
          PreparedStatement ps = c.prepareStatement(
              "SELECT id, occurred_at, actor_id, scope, payload_json FROM audit_events "
                  + "WHERE action = 'DEVICE_SOS' AND outcome = 'OK' AND occurred_at >= ? "
-                 + "ORDER BY occurred_at DESC, rowid DESC LIMIT ?")) {
+                 + "ORDER BY occurred_at DESC, COALESCE(seq_no, 0) DESC, id DESC LIMIT ?")) {
       ps.setString(1, sinceTs);
       ps.setInt(2, capped);
       try (ResultSet rs = ps.executeQuery()) {

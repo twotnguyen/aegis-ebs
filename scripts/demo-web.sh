@@ -2,7 +2,7 @@
 # One-command, web-only AEGIS-EBS demo launcher (SIMULATION/TRAINING ONLY).
 # Keep this launcher executable in the repository.
 #
-#   bash scripts/demo-web.sh [--build]
+#   bash scripts/demo-web.sh [--build] [ServerMain flags...]
 #
 # Builds only if needed (missing/stale classes or cp.txt; --build or
 # AEGIS_FORCE_BUILD=1 forces a rebuild), initialises aegis.db / TLS certs if missing, starts the real
@@ -10,8 +10,15 @@
 # then prints the dashboard URL. Nothing is committed; Ctrl-C stops all
 # three processes and leaves the logs under docs/evidence/demo-web/.
 #
+# Supported forwarded ServerMain flags (also via AEGIS_SERVER_EXTRA_ARGS):
+#   --ws-tls, --require-mtls, --unique-device-secrets, --lan-status,
+#   --db-type <sqlite|postgres>, --pg-url <url>, --pg-user <u>, --pg-pass <p>,
+#   --ha-role <primary|standby>, --ha-port <port>, --ha-primary <host:port>,
+#   --ha-secret <secret>, --ha-failover-ms <ms>,
+#   --tls-port <p>, --ws-port <p>, --bridge-port <p>, --keystore <p>, --storepass <p>, etc.
+#
 # Env: AEGIS_TLS_PORT (9443), AEGIS_WS_PORT (9444), WEB_BRIDGE_PORT (9445),
-#      AEGIS_DASH_PORT (5173).
+#      AEGIS_DASH_PORT (5173), AEGIS_SERVER_EXTRA_ARGS, AEGIS_FORCE_BUILD.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -19,14 +26,213 @@ REPO="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$REPO"
 export AEGIS_REPO="$REPO"
 
+usage() {
+  cat <<'EOF'
+Usage: bash scripts/demo-web.sh [--build] [ServerMain flags...]
+
+Options:
+  --build                    Force Maven reactor rebuild before launching
+  --ws-tls                   Enable WSS (TLS) on status WebSocket feed
+  --require-mtls             Require client certificates (mTLS) on EBSP TLS gateway
+  --unique-device-secrets    Generate unique per-device secrets when seeding demo DB
+  --db-type <sqlite|postgres> Database backend (default: sqlite)
+  --pg-url / --pg-user / --pg-pass  PostgreSQL connection settings
+  --ha-role <primary|standby> High-Availability cluster role
+  --ha-port / --ha-primary / --ha-secret / --ha-failover-ms  HA settings
+  -h, --help                 Show this help and exit
+
+Any additional --* flags (and AEGIS_SERVER_EXTRA_ARGS) are forwarded to ServerMain.
+EOF
+}
+
 export AEGIS_TLS_PORT="${AEGIS_TLS_PORT:-9443}"
 export AEGIS_WS_PORT="${AEGIS_WS_PORT:-9444}"
 export WEB_BRIDGE_PORT="${WEB_BRIDGE_PORT:-9445}"
+export AEGIS_HTTP_PORT="${AEGIS_HTTP_PORT:-9447}"
 export AEGIS_DASH_PORT="${AEGIS_DASH_PORT:-5173}"
 TLS_PORT="$AEGIS_TLS_PORT"
 WS_PORT="$AEGIS_WS_PORT"
 BRIDGE_PORT="$WEB_BRIDGE_PORT"
+HTTP_PORT="$AEGIS_HTTP_PORT"
 DASH_PORT="$AEGIS_DASH_PORT"
+
+FORCE_BUILD="${AEGIS_FORCE_BUILD:-0}"
+DB_TYPE="sqlite"
+WS_TLS=0
+REQUIRE_MTLS=0
+NO_BRIDGE=0
+NO_HTTP=0
+HA_ROLE=""
+HAS_DB_FLAG=0
+HAS_KEYSTORE_FLAG=0
+HAS_STOREPASS_FLAG=0
+HAS_TRUSTSTORE_FLAG=0
+HAS_TRUSTPASS_FLAG=0
+EXTRA_SERVER_ARGS=()
+
+# Incorporate optional AEGIS_SERVER_EXTRA_ARGS first so CLI flags can override them.
+if [ -n "${AEGIS_SERVER_EXTRA_ARGS:-}" ]; then
+  # Intentional word-splitting for space-separated extra CLI flags.
+  read -r -a _env_extra <<< "$AEGIS_SERVER_EXTRA_ARGS"
+  for _ea in "${_env_extra[@]+"${_env_extra[@]}"}"; do
+    EXTRA_SERVER_ARGS+=("$_ea")
+  done
+fi
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    --build)
+      FORCE_BUILD=1
+      shift
+      ;;
+    --tls-port)
+      TLS_PORT="${2:?--tls-port requires a value}"
+      EXTRA_SERVER_ARGS+=("$1" "$2")
+      shift 2
+      ;;
+    --ws-port)
+      WS_PORT="${2:?--ws-port requires a value}"
+      EXTRA_SERVER_ARGS+=("$1" "$2")
+      shift 2
+      ;;
+    --bridge-port)
+      BRIDGE_PORT="${2:?--bridge-port requires a value}"
+      [ "$BRIDGE_PORT" = "-1" ] && NO_BRIDGE=1
+      EXTRA_SERVER_ARGS+=("$1" "$2")
+      shift 2
+      ;;
+    --http-port)
+      HTTP_PORT="${2:?--http-port requires a value}"
+      [ "$HTTP_PORT" = "-1" ] && NO_HTTP=1
+      EXTRA_SERVER_ARGS+=("$1" "$2")
+      shift 2
+      ;;
+    --no-bridge)
+      NO_BRIDGE=1
+      EXTRA_SERVER_ARGS+=("$1")
+      shift
+      ;;
+    --no-http)
+      NO_HTTP=1
+      EXTRA_SERVER_ARGS+=("$1")
+      shift
+      ;;
+    --db)
+      HAS_DB_FLAG=1
+      EXTRA_SERVER_ARGS+=("$1" "${2:?--db requires a value}")
+      shift 2
+      ;;
+    --keystore)
+      HAS_KEYSTORE_FLAG=1
+      EXTRA_SERVER_ARGS+=("$1" "${2:?--keystore requires a value}")
+      shift 2
+      ;;
+    --storepass)
+      HAS_STOREPASS_FLAG=1
+      EXTRA_SERVER_ARGS+=("$1" "${2:?--storepass requires a value}")
+      shift 2
+      ;;
+    --db-type)
+      DB_TYPE="${2:?--db-type requires a value}"
+      EXTRA_SERVER_ARGS+=("$1" "$2")
+      shift 2
+      ;;
+    --ws-tls)
+      WS_TLS=1
+      EXTRA_SERVER_ARGS+=("$1")
+      shift
+      ;;
+    --ha-role)
+      HA_ROLE="${2:?--ha-role requires a value}"
+      EXTRA_SERVER_ARGS+=("$1" "$2")
+      shift 2
+      ;;
+    --require-mtls)
+      REQUIRE_MTLS=1
+      EXTRA_SERVER_ARGS+=("$1")
+      shift
+      ;;
+    --unique-device-secrets|--lan-status|--no-seed|--no-multicast|--no-discovery|--no-rmi|--no-archive)
+      EXTRA_SERVER_ARGS+=("$1")
+      shift
+      ;;
+    --truststore)
+      HAS_TRUSTSTORE_FLAG=1
+      EXTRA_SERVER_ARGS+=("$1" "${2:?--truststore requires a value}")
+      shift 2
+      ;;
+    --trustpass)
+      HAS_TRUSTPASS_FLAG=1
+      EXTRA_SERVER_ARGS+=("$1" "${2:?--trustpass requires a value}")
+      shift 2
+      ;;
+    --pg-url|--pg-user|--pg-pass|--pg-pool-size|--ha-port|--ha-primary|--ha-secret|--ha-failover-ms|--archive-port|--rmi-token|--fanout-workers|--operator-ttl-ms)
+      EXTRA_SERVER_ARGS+=("$1" "${2:?$1 requires a value}")
+      shift 2
+      ;;
+    *)
+      EXTRA_SERVER_ARGS+=("$1")
+      shift
+      ;;
+  esac
+done
+
+# Inspect EXTRA_SERVER_ARGS for env-provided --db-type / ports / ws-tls / ha-role as well
+_i=0
+while [ "$_i" -lt "${#EXTRA_SERVER_ARGS[@]}" ]; do
+  _cur="${EXTRA_SERVER_ARGS[$_i]}"
+  _nxt=""
+  if [ $((_i + 1)) -lt "${#EXTRA_SERVER_ARGS[@]}" ]; then
+    _nxt="${EXTRA_SERVER_ARGS[$((_i + 1))]}"
+  fi
+  case "$_cur" in
+    --db-type) [ -n "$_nxt" ] && DB_TYPE="$_nxt" ;;
+    --tls-port) [ -n "$_nxt" ] && TLS_PORT="$_nxt" ;;
+    --ws-port) [ -n "$_nxt" ] && WS_PORT="$_nxt" ;;
+    --bridge-port)
+      if [ -n "$_nxt" ]; then
+        BRIDGE_PORT="$_nxt"
+        [ "$BRIDGE_PORT" = "-1" ] && NO_BRIDGE=1
+      fi
+      ;;
+    --http-port)
+      if [ -n "$_nxt" ]; then
+        HTTP_PORT="$_nxt"
+        [ "$HTTP_PORT" = "-1" ] && NO_HTTP=1
+      fi
+      ;;
+    --no-bridge) NO_BRIDGE=1 ;;
+    --no-http) NO_HTTP=1 ;;
+    --ws-tls) WS_TLS=1 ;;
+    --require-mtls) REQUIRE_MTLS=1 ;;
+    --ha-role) [ -n "$_nxt" ] && HA_ROLE="$_nxt" ;;
+    --db) HAS_DB_FLAG=1 ;;
+    --keystore) HAS_KEYSTORE_FLAG=1 ;;
+    --storepass) HAS_STOREPASS_FLAG=1 ;;
+    --truststore) HAS_TRUSTSTORE_FLAG=1 ;;
+    --trustpass) HAS_TRUSTPASS_FLAG=1 ;;
+  esac
+  _i=$((_i + 1))
+done
+
+export AEGIS_TLS_PORT="$TLS_PORT"
+export AEGIS_WS_PORT="$WS_PORT"
+export WEB_BRIDGE_PORT="$BRIDGE_PORT"
+export AEGIS_HTTP_PORT="$HTTP_PORT"
+
+DB_TYPE_LC="$(printf '%s' "$DB_TYPE" | tr '[:upper:]' '[:lower:]')"
+HA_ROLE_LC="$(printf '%s' "$HA_ROLE" | tr '[:upper:]' '[:lower:]')"
+
+is_postgres_db() {
+  case "$DB_TYPE_LC" in
+    postgres|postgresql|pg) return 0 ;;
+    *) return 1 ;;
+  esac
+}
 
 EVIDENCE="$REPO/docs/evidence/demo-web"
 mkdir -p "$EVIDENCE"
@@ -107,12 +313,7 @@ case "$(uname -s)" in
   MINGW*|MSYS*|CYGWIN*|Windows_NT) CP_SEP=';'; JREPO="$(cygpath -m "$REPO")" ;;
   *) CP_SEP=':'; JREPO="$REPO" ;;
 esac
-FORCE_BUILD="${AEGIS_FORCE_BUILD:-0}"
-for arg in "$@"; do
-  case "$arg" in
-    --build) FORCE_BUILD=1 ;;
-  esac
-done
+
 SERVER_CLASS="$REPO/aegis-server/target/classes/aegis/server/ServerMain.class"
 # Written after every successful build: resources-only changes do not rewrite
 # ServerMain.class, so comparing against it alone would rebuild on every run.
@@ -190,36 +391,76 @@ done
 CP="$CP$CP_SEP$(tr -d '\r\n' < "$REPO/aegis-server/cp.txt")"
 
 # ---- 2. database + TLS identity --------------------------------------------
-if [ ! -f aegis.db ]; then
+if ! is_postgres_db && [ "$HAS_DB_FLAG" = "0" ] && [ ! -f aegis.db ]; then
   echo "demo-web: initialising aegis.db..."
   bash scripts/initdb.sh aegis.db
 fi
-if [ ! -f certs/aegis-server.p12 ] || [ ! -f certs/aegis-server.crt ] || \
-   [ ! -f certs/aegis-truststore.p12 ]; then
-  echo "demo-web: generating demo TLS certs..."
-  bash scripts/gen-server-cert.sh
+if [ "$HAS_KEYSTORE_FLAG" = "0" ]; then
+  if [ ! -f certs/aegis-server.p12 ] || [ ! -f certs/aegis-server.crt ] || \
+     [ ! -f certs/aegis-truststore.p12 ]; then
+    echo "demo-web: generating demo TLS certs..."
+    bash scripts/gen-server-cert.sh
+  fi
 fi
 
 # ---- 3. real Java server (TLS :9443 + WS :9444 + built-in Java bridge :9445)
 if [ -z "${WEB_BRIDGE_ORIGINS:-}" ]; then
   export WEB_BRIDGE_ORIGINS="http://localhost:$DASH_PORT,http://127.0.0.1:$DASH_PORT"
 fi
+
+SERVER_ARGS=()
+if [ "$HAS_DB_FLAG" = "0" ]; then
+  SERVER_ARGS+=(--db "$JREPO/aegis.db")
+fi
+if [ "$HAS_KEYSTORE_FLAG" = "0" ]; then
+  SERVER_ARGS+=(--keystore "$JREPO/certs/aegis-server.p12")
+fi
+if [ "$HAS_STOREPASS_FLAG" = "0" ]; then
+  SERVER_ARGS+=(--storepass "${AEGIS_STOREPASS:-aegis-demo}")
+fi
+SERVER_ARGS+=(
+  --tls-port "$TLS_PORT"
+  --ws-port "$WS_PORT"
+  --bridge-port "$BRIDGE_PORT"
+  --bridge-origins "$WEB_BRIDGE_ORIGINS"
+)
+if { [ "$REQUIRE_MTLS" = "1" ] || [ "$HA_ROLE_LC" = "standby" ]; } && [ -f "$REPO/certs/aegis-truststore.p12" ]; then
+  if [ "$HAS_TRUSTSTORE_FLAG" = "0" ]; then
+    SERVER_ARGS+=(--truststore "$JREPO/certs/aegis-truststore.p12")
+  fi
+  if [ "$HAS_TRUSTPASS_FLAG" = "0" ]; then
+    SERVER_ARGS+=(--trustpass "${AEGIS_TRUSTPASS:-aegis-demo}")
+  fi
+fi
+
 java -cp "$CP" aegis.server.ServerMain \
-  --db "$JREPO/aegis.db" \
-  --keystore "$JREPO/certs/aegis-server.p12" --storepass aegis-demo \
-  --tls-port "$TLS_PORT" --ws-port "$WS_PORT" \
-  --bridge-port "$BRIDGE_PORT" --bridge-origins "$WEB_BRIDGE_ORIGINS" \
+  "${SERVER_ARGS[@]}" \
+  "${EXTRA_SERVER_ARGS[@]+"${EXTRA_SERVER_ARGS[@]}"}" \
   > "$EVIDENCE/server.log" 2>&1 &
 SERVER_PID=$!
-if ! wait_port "$TLS_PORT" "server" 90 "$SERVER_PID"; then
-  echo "demo-web: server failed to start (see $EVIDENCE/server.log)"
-  exit 1
+if [ "$HA_ROLE_LC" = "standby" ]; then
+  if [ "$NO_HTTP" = "0" ]; then
+    if ! wait_port "$HTTP_PORT" "standby-healthz" 90 "$SERVER_PID"; then
+      echo "demo-web: standby server failed to start (see $EVIDENCE/server.log)"
+      exit 1
+    fi
+  fi
+  echo "demo-web: standby server up (pid $SERVER_PID, HTTP /healthz $HTTP_PORT — TLS/Bridge inactive until HA promotion)"
+else
+  if ! wait_port "$TLS_PORT" "server" 90 "$SERVER_PID"; then
+    echo "demo-web: server failed to start (see $EVIDENCE/server.log)"
+    exit 1
+  fi
+  if [ "$NO_BRIDGE" = "0" ]; then
+    if ! wait_port "$BRIDGE_PORT" "java-bridge" 20 "$SERVER_PID"; then
+      echo "demo-web: built-in Java bridge failed to start (see $EVIDENCE/server.log)"
+      exit 1
+    fi
+    echo "demo-web: server + Java HTTP bridge up (pid $SERVER_PID, TLS $TLS_PORT, WS $WS_PORT, Bridge $BRIDGE_PORT)"
+  else
+    echo "demo-web: server up (pid $SERVER_PID, TLS $TLS_PORT, WS $WS_PORT, Bridge disabled)"
+  fi
 fi
-if ! wait_port "$BRIDGE_PORT" "java-bridge" 20 "$SERVER_PID"; then
-  echo "demo-web: built-in Java bridge failed to start (see $EVIDENCE/server.log)"
-  exit 1
-fi
-echo "demo-web: server + Java HTTP bridge up (pid $SERVER_PID, TLS $TLS_PORT, WS $WS_PORT, Bridge $BRIDGE_PORT)"
 
 # ---- 5. dashboard ----------------------------------------------------------
 if [ ! -d aegis-dashboard/node_modules ]; then
@@ -234,13 +475,31 @@ if ! wait_port "$DASH_PORT" "dashboard" 90 "$DASH_PID"; then
   exit 1
 fi
 
+WS_SCHEME="ws"
+DASH_URL="http://localhost:$DASH_PORT"
+if [ "$WS_TLS" = "1" ]; then
+  WS_SCHEME="wss"
+  DASH_URL="http://localhost:$DASH_PORT/?ws=wss://localhost:$WS_PORT"
+fi
+
 echo ""
 echo "AEGIS EBS READY (100% Java backend — no Python runtime required)"
-echo "  Dashboard   : http://localhost:$DASH_PORT   (Twin 3D · Operator · Admin)"
-echo "  Java Bridge : http://127.0.0.1:$BRIDGE_PORT/api/health  (-> loopback TLS :$TLS_PORT)"
-echo "  CAP 1.2     : http://localhost:9447/cap/active   (Atom + CAP XML, status=Exercise)"
-echo "  Metrics     : http://localhost:9447/metrics       (Prometheus)  ·  /healthz"
+echo "  Dashboard   : $DASH_URL   (Twin 3D · Operator · Admin)"
+if [ "$WS_TLS" = "1" ]; then
+  echo "  WSS CA Note : --ws-tls enabled — import certs/aegis-ca.crt into browser/OS truststore"
+  echo "                (or open https://localhost:$WS_PORT once to accept) so WSS connects."
+fi
+echo "  Status Feed : ${WS_SCHEME}://localhost:$WS_PORT/   (status/1)"
+if [ "$NO_BRIDGE" = "0" ]; then
+  echo "  Java Bridge : http://127.0.0.1:$BRIDGE_PORT/api/health  (-> loopback TLS :$TLS_PORT)"
+fi
+if [ "$NO_HTTP" = "0" ]; then
+  echo "  CAP 1.2     : http://localhost:$HTTP_PORT/cap/active   (Atom + CAP XML, status=Exercise)"
+  echo "  Metrics     : http://localhost:$HTTP_PORT/metrics       (Prometheus)  ·  /healthz"
+fi
+echo "  Backend DB  : $DB_TYPE${HA_ROLE:+  ·  HA role: $HA_ROLE}"
 echo "  RMI         : ./run rmi                           (Bài 9, thống kê chỉ đọc)"
+echo "  Audit Chain : ./run verify-audit                  (SHA-256 tamper-evident check)"
 echo "  Operator UI : ./run operator-ui auto  (hoặc máy Windows: run.cmd operator-ui auto)"
 echo "  Client UI   : ./run client DEV-A-F05-B-01 auto  (hoặc máy Windows: run.cmd client DEV-A-F05-B-01 auto)"
 echo "  Logs        : $EVIDENCE/{server,dashboard}.log"

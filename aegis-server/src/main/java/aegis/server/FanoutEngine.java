@@ -64,6 +64,12 @@ public final class FanoutEngine implements DeliveryEnqueuer {
 
   private record Dispatch(String deliveryId) {}
 
+  private static final class Shard {
+    final PriorityScheduler<Dispatch> scheduler = new PriorityScheduler<>();
+    final Semaphore signal = new Semaphore(0);
+    volatile Thread thread;
+  }
+
   private final AlertRepo alerts;
   private final DeliveryRepo deliveries;
   private final SessionRegistry sessions;
@@ -74,8 +80,7 @@ public final class FanoutEngine implements DeliveryEnqueuer {
   private final AuditService audit;
   private final StatusNotifier status;
 
-  private final PriorityScheduler<Dispatch> scheduler = new PriorityScheduler<>();
-  private final Semaphore signal = new Semaphore(0);
+  private final Shard[] shards;
   private final Map<String, Tracked> tracked = new ConcurrentHashMap<>();
   /** Per-device index parallel to {@link #tracked} so resumeDevice(deviceId) is O(k) (P2-E). */
   private final Map<String, Set<String>> trackedByDevice = new ConcurrentHashMap<>();
@@ -86,11 +91,17 @@ public final class FanoutEngine implements DeliveryEnqueuer {
   private final Set<String> userAckCounted = ConcurrentHashMap.newKeySet();
   private final Set<String> failedCounted = ConcurrentHashMap.newKeySet();
   private final AtomicBoolean running = new AtomicBoolean(true);
-  private volatile Thread dispatcher;
 
   public FanoutEngine(AlertRepo alerts, DeliveryRepo deliveries, SessionRegistry sessions,
                       RetryPolicy retryPolicy, ScheduledExecutorService timers, Clock clock,
                       MetricsRegistry metrics, AuditService audit, StatusNotifier status) {
+    this(alerts, deliveries, sessions, retryPolicy, timers, clock, metrics, audit, status, 4);
+  }
+
+  public FanoutEngine(AlertRepo alerts, DeliveryRepo deliveries, SessionRegistry sessions,
+                      RetryPolicy retryPolicy, ScheduledExecutorService timers, Clock clock,
+                      MetricsRegistry metrics, AuditService audit, StatusNotifier status,
+                      int workers) {
     this.alerts = Objects.requireNonNull(alerts);
     this.deliveries = Objects.requireNonNull(deliveries);
     this.sessions = Objects.requireNonNull(sessions);
@@ -100,12 +111,31 @@ public final class FanoutEngine implements DeliveryEnqueuer {
     this.metrics = Objects.requireNonNull(metrics);
     this.audit = Objects.requireNonNull(audit);
     this.status = Objects.requireNonNull(status);
+    int n = Math.max(1, workers);
+    this.shards = new Shard[n];
+    for (int i = 0; i < n; i++) {
+      this.shards[i] = new Shard();
+    }
   }
 
-  /** Starts the single dispatcher thread (virtual-thread friendly blocking loop). */
+  /** Starts the sharded dispatcher workers (one per shard, strict per-device ordering). */
   public void start(java.util.concurrent.Executor executor) {
-    executor.execute(this::dispatchLoop);
+    for (Shard shard : shards) {
+      executor.execute(() -> dispatchLoop(shard));
+    }
   }
+
+  private Shard shardFor(String deviceId) {
+    return shards[Math.floorMod(deviceId.hashCode(), shards.length)];
+  }
+
+  private void offerDispatch(Tracked t) {
+    Shard shard = shardFor(t.deviceId());
+    shard.scheduler.offer(t.alert().priority(), new Dispatch(t.deliveryId()));
+    shard.signal.release();
+  }
+
+  public int workerCount() { return shards.length; }
 
   // ---- enqueue paths ------------------------------------------------------
 
@@ -203,8 +233,7 @@ public final class FanoutEngine implements DeliveryEnqueuer {
               if (!running.get()) return;
               Integer cur = generations.get(d.id());
               if (cur == null || cur != gen) return; // superseded by resumeDevice / newer attempt
-              scheduler.offer(t.alert().priority(), new Dispatch(d.id()));
-              signal.release();
+              offerDispatch(t);
             }, delay, TimeUnit.MILLISECONDS);
           } catch (java.util.concurrent.RejectedExecutionException shuttingDown) {
             untrack(d.id());
@@ -213,8 +242,7 @@ public final class FanoutEngine implements DeliveryEnqueuer {
         return;
       }
     }
-    scheduler.offer(t.alert().priority(), new Dispatch(d.id()));
-    signal.release();
+    offerDispatch(t);
   }
 
   /**
@@ -227,8 +255,7 @@ public final class FanoutEngine implements DeliveryEnqueuer {
       return;
     }
     generations.merge(d.id(), 1, Integer::sum);
-    scheduler.offer(t.alert().priority(), new Dispatch(d.id()));
-    signal.release();
+    offerDispatch(t);
   }
 
   private void openLedger(String alertId, int revision) throws SQLException {
@@ -245,17 +272,17 @@ public final class FanoutEngine implements DeliveryEnqueuer {
 
   // ---- dispatcher ----------------------------------------------------------
 
-  private void dispatchLoop() {
-    dispatcher = Thread.currentThread();
+  private void dispatchLoop(Shard shard) {
+    shard.thread = Thread.currentThread();
     while (running.get()) {
       try {
-        signal.acquire();
+        shard.signal.acquire();
       } catch (InterruptedException e) {
         Thread.currentThread().interrupt();
         return;
       }
       Optional<Dispatch> next;
-      while (running.get() && (next = scheduler.poll()).isPresent()) {
+      while (running.get() && (next = shard.scheduler.poll()).isPresent()) {
         try {
           dispatch(next.get().deliveryId());
         } catch (RuntimeException e) {
@@ -335,13 +362,12 @@ public final class FanoutEngine implements DeliveryEnqueuer {
     String messageId = Json.uuid();
     Envelope push = buildPush(t, d, messageId, session);
     int attempt = d.attemptCount() + 1;
-    // S-02: commit the attempt + SENT BEFORE the frame can hit the socket (the
-    // writer thread may flush it the instant it is offered). The device can ACK
-    // immediately; the guarded transition guarantees a late dispatch commit can
-    // never regress a concurrent RECEIVED/ACKNOWLEDGED back to SENT.
+    // S-02: atomically commit attempt + SENT BEFORE the frame can hit the socket
+    // (cuts DB transactions in half vs separate recordAttempt + updateDispatchState).
+    // The rank guard guarantees a late dispatch commit can never regress a
+    // concurrent RECEIVED/ACKNOWLEDGED back to SENT.
     try {
-      deliveries.recordAttempt(d.id(), messageId, "SENT");
-      deliveries.updateDispatchState(d.id(), DeliveryState.SENT, null, attempt);
+      deliveries.recordAttemptAndMarkSent(d.id(), messageId, attempt);
     } catch (SQLException e) {
       LOG.warn("record attempt failed delivery={}: {}", d.id(), e.toString());
     }
@@ -411,8 +437,7 @@ public final class FanoutEngine implements DeliveryEnqueuer {
       if (settled(d.state())) { untrack(deliveryId); return; }
       int retriesConsumed = d.attemptCount() - 1;
       if (retryPolicy.shouldRetry(retriesConsumed)) {
-        scheduler.offer(t.alert().priority(), new Dispatch(deliveryId));
-        signal.release();
+        offerDispatch(t);
       } else {
         markFailed(t, d);
       }
@@ -597,8 +622,10 @@ public final class FanoutEngine implements DeliveryEnqueuer {
 
   public void shutdown() {
     running.set(false);
-    signal.release();
-    Thread d = dispatcher;
-    if (d != null) d.interrupt();
+    for (Shard shard : shards) {
+      shard.signal.release();
+      Thread d = shard.thread;
+      if (d != null) d.interrupt();
+    }
   }
 }

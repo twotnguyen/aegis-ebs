@@ -1,0 +1,71 @@
+{
+  "generatedAt" : "2026-12-25T06:05:39.929546Z",
+  "environment" : "Mac OS X 15.7.3 (aarch64), Java 27.0.1.1, host Macbook-Tinh",
+  "config" : {
+    "subscribers" : 16,
+    "messages" : 100,
+    "payloadBytes" : 512,
+    "mcast" : {
+      "group" : "239.10.10.10",
+      "port" : 9998,
+      "ttl" : 1,
+      "interfaceName" : null,
+      "loop" : true
+    },
+    "targetRatio" : 1.0
+  },
+  "probe" : {
+    "available" : true,
+    "detail" : "multicast loopback verified on 239.10.10.10:58700 (ttl=1, attempt 1)",
+    "interfaceUsed" : "default"
+  },
+  "modes" : [ {
+    "mode" : "TCP_FANOUT",
+    "publisherPackets" : 1600,
+    "publisherBytes" : 822144,
+    "receivedCopies" : 1600,
+    "receivedBytes" : 822144,
+    "latencyAvgNanos" : 14076126,
+    "latencyP50Nanos" : 14703291,
+    "latencyP95Nanos" : 20712459,
+    "latencyMaxNanos" : 22290750,
+    "fanoutWallMillis" : 23,
+    "note" : "Publisher writes N full-content EBSP ALERT_PUSH copies over N TCP connections (reliable, connection-oriented; TLS excluded from this transport-level bench)."
+  }, {
+    "mode" : "MULTICAST",
+    "publisherPackets" : 100,
+    "publisherBytes" : 8892,
+    "receivedCopies" : 1600,
+    "receivedBytes" : 142272,
+    "latencyAvgNanos" : 26758187,
+    "latencyP50Nanos" : 29106458,
+    "latencyP95Nanos" : 40664667,
+    "latencyMaxNanos" : 41800375,
+    "fanoutWallMillis" : 11,
+    "note" : "Real MulticastSocket 239.10.10.10:9998 ttl=1 iface=default: 1 copy on the source link; replication in network/kernel (Bài 8, Hình 8.1). Advisory ALERT_HINT only — authoritative content still fetched over TLS per subscriber (not counted here)."
+  }, {
+    "mode" : "UNICAST_UDP_FALLBACK",
+    "publisherPackets" : 1600,
+    "publisherBytes" : 142272,
+    "receivedCopies" : 1600,
+    "receivedBytes" : 142272,
+    "latencyAvgNanos" : 113851,
+    "latencyP50Nanos" : 106458,
+    "latencyP95Nanos" : 194709,
+    "latencyMaxNanos" : 736042,
+    "fanoutWallMillis" : 12,
+    "note" : "Unicast UDP fallback — the mode FallbackHintBus uses when the multicast probe fails (here also run for comparison; probe said: multicast loopback verified on 239.10.10.10:58700 (ttl=1, attempt 1)). N copies on the source link like TCP fanout, but connectionless — no handshake/retransmission overhead."
+  }, {
+    "mode" : "MULTICAST_HINT_PLUS_TLS_SYNC",
+    "publisherPackets" : 3300,
+    "publisherBytes" : 1134238,
+    "receivedCopies" : 1600,
+    "receivedBytes" : 1152829,
+    "latencyAvgNanos" : 59459126,
+    "latencyP50Nanos" : 57559667,
+    "latencyP95Nanos" : 98772209,
+    "latencyMaxNanos" : 132353792,
+    "fanoutWallMillis" : 290,
+    "note" : "End-to-end Ed25519-signed scoped hint + pinned TLS SYNC (targetRatio=1.00, inScope=16/16, outOfScope=0/16, hintTransport=MULTICAST): hintsSent=100 (21284 B), tlsSyncRequests=1600 (300669 B), tlsSyncResults=1600 (812285 B), outOfScopeHintsIgnored=0, outOfScopeTlsFetches=0, fullContentDeliveries=1600. Publisher totals count ALL server-link application frames (hints + TLS SYNC_REQUEST + TLS SYNC_RESULT; excludes TLS handshake/record framing)."
+  } ]
+}

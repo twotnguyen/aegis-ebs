@@ -44,6 +44,13 @@ import {
   pickTemplateTexts,
   buildSosEscalation,
   formatRoomColumn,
+  computeTargetFps,
+  computePixelRatio,
+  readEcoGpuPref,
+  writeEcoGpuPref,
+  createOperatorSessionClient,
+  extractHealthBadges,
+  formatAuditChainStatus,
 } from '../src/logic.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -1306,4 +1313,415 @@ test('T1-5: ALL_CLEAR roll-call stops polling without listing unconfirmed device
     false,
     'op-all-clear must not load the new ALL_CLEAR alert into unconfirmed roll-call',
   );
+});
+
+// --- Tier-2 TDD tests: Eco GPU, Operator Bearer, Health Pills, Audit Chain ---
+
+test('T2-1a: computeTargetFps and computePixelRatio enforce Eco GPU adaptive frame pacing deterministically', () => {
+  // Hidden tab ALWAYS pauses rendering (0 FPS), regardless of Eco mode or activity
+  assert.equal(computeTargetFps({ eco: true, hidden: true, panelOpen: false, activeAlerts: true, interacting: true }), 0);
+  assert.equal(computeTargetFps({ eco: false, hidden: true, panelOpen: false, activeAlerts: true, interacting: true }), 0);
+
+  // Eco GPU ON (default): 30 FPS active/alerts/replay, 10 FPS idle, 2 FPS when overlay panel covers scene
+  assert.equal(computeTargetFps({ eco: true, hidden: false, panelOpen: false, activeAlerts: false, interacting: false }), 10);
+  assert.equal(computeTargetFps({ eco: true, hidden: false, panelOpen: false, activeAlerts: true, interacting: false }), 30);
+  assert.equal(computeTargetFps({ eco: true, hidden: false, panelOpen: false, activeAlerts: 2, interacting: false }), 30);
+  assert.equal(computeTargetFps({ eco: true, hidden: false, panelOpen: false, activeAlerts: [{ alertId: 'A1' }], interacting: false }), 30);
+  assert.equal(computeTargetFps({ eco: true, hidden: false, panelOpen: false, activeAlerts: [], interacting: false }), 10);
+  assert.equal(computeTargetFps({ eco: true, hidden: false, panelOpen: false, activeAlerts: false, interacting: true }), 30);
+  assert.equal(computeTargetFps({ eco: true, hidden: false, panelOpen: false, activeAlerts: false, interacting: false, replaying: true }), 30);
+
+  // Overlay panel covers 3D scene -> drop to 2 FPS even if alerts exist, unless replaying or interacting on canvas
+  assert.equal(computeTargetFps({ eco: true, hidden: false, panelOpen: true, activeAlerts: false, interacting: false }), 2);
+  assert.equal(computeTargetFps({ eco: true, hidden: false, panelOpen: true, activeAlerts: true, interacting: false }), 2);
+  assert.equal(computeTargetFps({ eco: true, hidden: false, panelOpen: true, activeAlerts: false, interacting: false, replaying: true }), 30);
+  assert.equal(computeTargetFps({ eco: true, hidden: false, panelOpen: true, activeAlerts: false, interacting: true }), 30);
+
+  // Eco GPU OFF: full 60 FPS whenever visible
+  assert.equal(computeTargetFps({ eco: false, hidden: false, panelOpen: false, activeAlerts: false, interacting: false }), 60);
+  assert.equal(computeTargetFps({ eco: false, hidden: false, panelOpen: true, activeAlerts: false, interacting: false }), 60);
+
+  // Pixel ratio cap: 1.5 in Eco mode, 2 when Eco is OFF
+  assert.equal(computePixelRatio(2, true), 1.5);
+  assert.equal(computePixelRatio(3, true), 1.5);
+  assert.equal(computePixelRatio(1, true), 1);
+  assert.equal(computePixelRatio(2, false), 2);
+  assert.equal(computePixelRatio(3, false), 2);
+  assert.equal(computePixelRatio(1.25, false), 1.25);
+  assert.equal(computePixelRatio(undefined, true), 1);
+  assert.equal(computePixelRatio(0, false), 1);
+
+  // Eco preference helper defaults to true and persists cleanly via storage
+  const storeMap = new Map();
+  const mockStorage = {
+    getItem: (k) => (storeMap.has(k) ? storeMap.get(k) : null),
+    setItem: (k, v) => storeMap.set(k, String(v)),
+  };
+  assert.equal(readEcoGpuPref(mockStorage), true);
+  writeEcoGpuPref(false, mockStorage);
+  assert.equal(readEcoGpuPref(mockStorage), false);
+  writeEcoGpuPref(true, mockStorage);
+  assert.equal(readEcoGpuPref(mockStorage), true);
+  assert.equal(readEcoGpuPref(null), true);
+});
+
+test('T2-1b: 3D HUD exposes Eco GPU toggle button (aria-pressed=true by default) with VI/EN labels', () => {
+  const prevLang = getLang();
+  try {
+    withMockDom(({ getById }) => {
+      setLang('vi');
+      const root = new THREE.Group();
+      const seen = [];
+      const ui = buildUi({
+        THREE,
+        root,
+        helpers: {
+          ecoGpu: true,
+          onEcoChange: (val) => seen.push(val),
+        },
+      });
+      const hud = getById('at3-hud');
+      const ecoBtn = hud.queryAll((n) => n.dataset?.eco === 'toggle')[0];
+      assert.ok(ecoBtn, '3D HUD must render an Eco GPU toggle button');
+      assert.equal(ecoBtn.getAttribute('aria-pressed'), 'true');
+      assert.equal(ui.getEcoMode(), true);
+      assert.ok(ecoBtn.title.includes('30 FPS'));
+
+      // Toggle OFF -> aria-pressed="false" and fires onEcoChange(false)
+      ecoBtn.click();
+      assert.equal(ecoBtn.getAttribute('aria-pressed'), 'false');
+      assert.equal(ui.getEcoMode(), false);
+      assert.deepEqual(seen, [false]);
+
+      // Overview click must NOT silently reset Eco GPU back to true
+      const overviewBtn = hud.queryAll((n) => n.dataset?.view === 'overview')[0];
+      overviewBtn.click();
+      assert.equal(ecoBtn.getAttribute('aria-pressed'), 'false');
+
+      // Toggle back ON and switch language to EN
+      ecoBtn.click();
+      assert.equal(ecoBtn.getAttribute('aria-pressed'), 'true');
+      assert.deepEqual(seen, [false, true]);
+      setLang('en');
+      assert.equal(ecoBtn.title, t('hud.ecoGpuTitleOn'));
+
+      ui.dispose();
+    });
+  } finally {
+    setLang(prevLang);
+  }
+});
+
+test('T2-2: createOperatorSessionClient single-flight Bearer auth, strips password, handles 401 & logout, never uses localStorage', async () => {
+  const prevStorage = globalThis.localStorage;
+  let storageWrites = 0;
+  globalThis.localStorage = {
+    getItem: () => null,
+    setItem: () => { storageWrites += 1; },
+    removeItem: () => {},
+  };
+  try {
+    let loginCalls = 0;
+    let logoutCalls = 0;
+    const calls = [];
+    let failNextWith401 = false;
+
+    const client = createOperatorSessionClient({
+      getCredentials: () => ({ username: 'secops', password: 'secops-demo-secret' }),
+      fetchFn: async (path, body, headers) => {
+        calls.push({ path, body, headers });
+        if (path === '/api/operator/login') {
+          loginCalls += 1;
+          await sleep(10);
+          return { ok: true, token: `op-tok-${loginCalls}`, username: body.username, role: 'OPERATOR' };
+        }
+        if (path === '/api/operator/logout') {
+          logoutCalls += 1;
+          return { ok: true };
+        }
+        if (failNextWith401) {
+          failNextWith401 = false;
+          const err = new Error(`${path} → HTTP 401 · expired`);
+          err.status = 401;
+          throw err;
+        }
+        return { ok: true, path, auth: headers.Authorization };
+      },
+    });
+
+    // 4 concurrent requests coalesce to ONE /api/operator/login, send Bearer header, never send password in body
+    const res = await Promise.all([
+      client.request('/api/publish', { floor: '5', zone: 'A', title: 'Fire' }),
+      client.request('/api/alert-status', { alertId: 'AL-1' }),
+      client.request('/api/fleet/start', { count: 10, silentFloor: 1 }),
+      client.request('/api/update', { alertId: 'AL-1', title: 'Updated' }),
+    ]);
+    assert.equal(loginCalls, 1);
+    assert.equal(storageWrites, 0, 'operatorToken must NEVER be persisted in localStorage');
+    assert.equal(client.getToken(), 'op-tok-1');
+    assert.deepEqual(client.getSession(), { username: 'secops', role: 'OPERATOR' });
+    assert.ok(res.every((r) => r.auth === 'Bearer op-tok-1'));
+    const actionCalls = calls.filter((c) => c.path !== '/api/operator/login');
+    assert.equal(actionCalls.length, 4);
+    for (const c of actionCalls) {
+      assert.equal(c.headers.Authorization, 'Bearer op-tok-1');
+      assert.equal(Object.hasOwn(c.body ?? {}, 'password'), false, `password leaked in body for ${c.path}`);
+    }
+
+    // Even if caller passed password in payload, Bearer path strips it
+    await client.request('/api/cancel', { alertId: 'AL-1', password: 'should-be-stripped', reason: 'test' });
+    const cancelCall = calls[calls.length - 1];
+    assert.equal(cancelCall.headers.Authorization, 'Bearer op-tok-1');
+    assert.equal(Object.hasOwn(cancelCall.body, 'password'), false);
+
+    // 401 with retry: false (Roll-Call poll): clears token immediately, does NOT re-login, rejects 401
+    failNextWith401 = true;
+    await assert.rejects(
+      () => client.request('/api/alert-status', { alertId: 'AL-1' }, { retry: false }),
+      (err) => err.status === 401 && isRollCallTerminalError(err),
+    );
+    assert.equal(client.getToken(), null);
+    assert.equal(loginCalls, 1);
+
+    // Next interactive call acquires op-tok-2, and a 401 with default retry:true re-auths once cleanly
+    await client.request('/api/all-clear', { alertId: 'AL-1', sendNotice: true });
+    assert.equal(loginCalls, 2);
+    assert.equal(client.getToken(), 'op-tok-2');
+
+    failNextWith401 = true;
+    const retried = await client.request('/api/fleet/stop', {});
+    assert.equal(loginCalls, 3);
+    assert.equal(retried.auth, 'Bearer op-tok-3');
+
+    // Logout calls POST /api/operator/logout with Bearer token and clears token immediately
+    await client.logout();
+    assert.equal(logoutCalls, 1);
+    assert.equal(client.getToken(), null);
+    assert.equal(client.getSession(), null);
+    const logoutCall = calls[calls.length - 1];
+    assert.equal(logoutCall.path, '/api/operator/logout');
+    assert.equal(logoutCall.headers.Authorization, 'Bearer op-tok-3');
+
+    // Calling logout again when already cleared is a no-op (0 extra HTTP calls)
+    await client.logout();
+    assert.equal(logoutCalls, 1);
+
+    // Legacy server fallback: if /api/operator/login returns 404, falls back to body credentials cleanly
+    const legacyCalls = [];
+    const legacyClient = createOperatorSessionClient({
+      getCredentials: () => ({ username: 'admin', password: 'admin-demo-secret' }),
+      fetchFn: async (path, body, headers) => {
+        legacyCalls.push({ path, body, headers });
+        if (path === '/api/operator/login') {
+          const err = new Error('Not found');
+          err.status = 404;
+          throw err;
+        }
+        return { ok: true, alertId: 'AL-LEG' };
+      },
+    });
+    const legRes = await legacyClient.request('/api/publish', { floor: '1', zone: 'A' });
+    assert.equal(legRes.alertId, 'AL-LEG');
+    assert.equal(legacyCalls[1].body.username, 'admin');
+    assert.equal(legacyCalls[1].body.password, 'admin-demo-secret');
+    assert.equal(legacyCalls[1].headers.Authorization, undefined);
+  } finally {
+    globalThis.localStorage = prevStorage;
+  }
+});
+
+test('T2-3a: extractHealthBadges handles full Wave-2 health fields and gracefully hides missing legacy fields', () => {
+  // Older server omits optional fields -> empty badge list (nothing broken or shown)
+  assert.deepEqual(extractHealthBadges(null), []);
+  assert.deepEqual(extractHealthBadges({ ok: true, status: 'UP' }), []);
+
+  // Full Wave-2 health response
+  const badges = extractHealthBadges({
+    ok: true,
+    haRole: 'PRIMARY',
+    dbDialect: 'POSTGRESQL',
+    wsTls: true,
+    mtlsRequired: true,
+    auditHeadHash: '0123456789abcdef9988776655',
+  });
+  assert.equal(badges.length, 5);
+  assert.deepEqual(badges.map((b) => b.id), ['ha', 'db', 'wsTls', 'mtls', 'auditHead']);
+  assert.equal(badges[0].tone, 'ok');
+  assert.equal(badges[0].labelKey, 'health.ha.PRIMARY');
+  assert.equal(badges[0].shortKey, 'health.haShort.PRIMARY');
+  assert.equal(badges[1].tone, 'info');
+  assert.equal(badges[1].labelKey, 'health.db.POSTGRESQL');
+  assert.equal(badges[2].tone, 'ok');
+  assert.equal(badges[2].labelKey, 'health.wsTlsOn');
+  assert.equal(badges[3].tone, 'ok');
+  assert.equal(badges[3].labelKey, 'health.mtlsOn');
+  assert.equal(badges[4].vars.head, '0123456789ab');
+  assert.equal(badges[4].fullTitle, '0123456789abcdef9988776655');
+  assert.equal(badges[4].topBar, false);
+
+  // Failover PROMOTED gets warn tone; STANDBY gets info; STANDALONE & SQLITE get muted
+  const promoted = extractHealthBadges({ haRole: 'PROMOTED', dbDialect: 'SQLITE', wsTls: false, mtlsRequired: false });
+  assert.equal(promoted.find((b) => b.id === 'ha').tone, 'warn');
+  assert.equal(promoted.find((b) => b.id === 'db').tone, 'muted');
+  assert.equal(promoted.find((b) => b.id === 'wsTls').tone, 'muted');
+  assert.equal(promoted.find((b) => b.id === 'mtls').tone, 'muted');
+
+  const standby = extractHealthBadges({ haRole: 'STANDBY' });
+  assert.equal(standby[0].tone, 'info');
+  const standalone = extractHealthBadges({ haRole: 'STANDALONE' });
+  assert.equal(standalone[0].tone, 'muted');
+});
+
+test('T2-3b: formatAuditChainStatus renders localized green intact badge and red tamper alert banner', () => {
+  const prevLang = getLang();
+  try {
+    const validRes = {
+      ok: true,
+      valid: true,
+      totalRows: 42,
+      chainedRows: 42,
+      headHash: 'a1b2c3d4e5f67890fedcba0987654321',
+    };
+    setLang('vi');
+    const viOk = formatAuditChainStatus(validRes, t);
+    assert.equal(viOk.status, 'valid');
+    assert.equal(viOk.kind, 'ok');
+    assert.equal(viOk.headShort, 'a1b2c3d4e5f6');
+    assert.ok(viOk.text.includes('Chuỗi toàn vẹn'));
+    assert.ok(viOk.text.includes('42'));
+    assert.ok(viOk.text.includes('a1b2c3d4e5f6'));
+
+    setLang('en');
+    const enOk = formatAuditChainStatus(validRes, t);
+    assert.equal(enOk.status, 'valid');
+    assert.ok(enOk.text.includes('Chain intact'));
+    assert.ok(enOk.text.includes('42'));
+    assert.ok(enOk.text.includes('a1b2c3d4e5f6'));
+
+    // Partial legacy rows (totalRows > chainedRows) still valid and informative
+    const legacyValid = formatAuditChainStatus({ ...validRes, totalRows: 50, chainedRows: 42 }, t);
+    assert.equal(legacyValid.status, 'valid');
+    assert.ok(legacyValid.text.includes('50'));
+    assert.ok(legacyValid.text.includes('42'));
+
+    // Tamper detected
+    const brokenRes = {
+      ok: true,
+      valid: false,
+      totalRows: 42,
+      chainedRows: 42,
+      headHash: 'deadbeef12345678',
+      firstBrokenSeq: 17,
+      firstBrokenId: 'aud-017',
+      reason: 'entry_hash mismatch',
+    };
+    setLang('vi');
+    const viBad = formatAuditChainStatus(brokenRes, t);
+    assert.equal(viBad.status, 'tampered');
+    assert.equal(viBad.kind, 'error');
+    assert.ok(viBad.text.includes('PHÁT HIỆN GIẢ MẠO'));
+    assert.ok(viBad.text.includes('#17'));
+    assert.ok(viBad.text.includes('aud-017'));
+    assert.ok(viBad.text.includes('entry_hash mismatch'));
+
+    setLang('en');
+    const enBad = formatAuditChainStatus(brokenRes, t);
+    assert.equal(enBad.status, 'tampered');
+    assert.equal(enBad.kind, 'error');
+    assert.ok(enBad.text.includes('TAMPER DETECTED'));
+    assert.ok(enBad.text.includes('#17'));
+    assert.ok(enBad.text.includes('aud-017'));
+    assert.ok(enBad.text.includes('entry_hash mismatch'));
+
+    // Null/empty input -> unknown
+    assert.equal(formatAuditChainStatus(null, t).status, 'unknown');
+  } finally {
+    setLang(prevLang);
+  }
+});
+
+test('T2-4: panels.js & main.js structural wiring (Bearer-only operator actions, Eco GPU loop, Audit verify)', () => {
+  const panelsSrc = readFileSync(fileURLToPath(new URL('../src/panels.js', import.meta.url)), 'utf8');
+  const mainSrc = readFileSync(fileURLToPath(new URL('../src/main.js', import.meta.url)), 'utf8');
+
+  // Operator actions must NEVER spread ...opAuth() into JSON payloads (Bearer token carries auth)
+  assert.equal(panelsSrc.includes('...opAuth()'), false, 'panels.js must not spread ...opAuth() into request bodies');
+  for (const path of ['/api/publish', '/api/update', '/api/cancel', '/api/all-clear', '/api/alert-status', '/api/fleet/start', '/api/fleet/stop']) {
+    assert.ok(panelsSrc.includes(`opRequest('${path}'`), `expected opRequest('${path}') in panels.js`);
+  }
+  assert.ok(panelsSrc.includes("auditVerify: '/api/admin/audit/verify'"), 'Admin audit verify endpoint must be wired');
+  assert.ok(panelsSrc.includes('adminFetch(ADMIN_ENDPOINTS.auditVerify)'), 'Audit verify must use Admin Bearer token');
+
+  // main.js must wire computeTargetFps & computePixelRatio into renderer loop
+  assert.ok(mainSrc.includes('computeTargetFps('), 'main.js must use computeTargetFps in render loop');
+  assert.ok(mainSrc.includes('computePixelRatio('), 'main.js must cap pixel ratio via computePixelRatio');
+  assert.ok(mainSrc.includes('if (targetFps <= 0) return;'), 'main.js must skip rendering when document.hidden (0 FPS)');
+
+  // P3-4: account switch calls adminClient.logout() and audit verify clears prior banner before fetch
+  assert.ok(panelsSrc.includes("logout: '/api/admin/logout'"), 'ADMIN_ENDPOINTS must declare /api/admin/logout');
+  assert.ok(panelsSrc.includes('adminClient.logout()'), 'account switch must call best-effort adminClient.logout()');
+  const verifyStart = panelsSrc.indexOf('async function adminVerifyAuditChain()');
+  const verifyEnd = panelsSrc.indexOf('async function adminLoadDevices()');
+  const verifyBlock = panelsSrc.slice(verifyStart, verifyEnd);
+  assert.ok(
+    /adminState\.auditVerify\s*=\s*null[\s\S]*adminRenderAuditVerify\(\)[\s\S]*adminFetch\(ADMIN_ENDPOINTS\.auditVerify\)/.test(verifyBlock),
+    'adminVerifyAuditChain must clear prior green integrity banner before fetching',
+  );
+});
+
+test('P3-4: createAdminSessionClient.logout() sends best-effort POST /api/admin/logout and clears token cleanly', async () => {
+  const calls = [];
+  let failLogout = false;
+  const client = createAdminSessionClient({
+    getCredentials: () => ({ username: 'admin', password: 'secret' }),
+    fetchFn: async (path, body, headers) => {
+      calls.push({ path, body, headers });
+      if (path === '/api/admin/login') {
+        await sleep(5);
+        return { ok: true, token: `adm-tok-${calls.length}` };
+      }
+      if (path === '/api/admin/logout') {
+        if (failLogout) throw new TypeError('network down');
+        return { ok: true };
+      }
+      return { ok: true, auth: headers.Authorization };
+    },
+  });
+
+  // Logout before any login is a no-op (0 HTTP calls)
+  assert.equal(await client.logout(), false);
+  assert.equal(calls.length, 0);
+
+  // Login then logout sends Bearer header to /api/admin/logout and clears token immediately
+  await client.request('/api/admin/overview');
+  const issued = client.getToken();
+  assert.ok(issued);
+  const logoutPromise = client.logout();
+  assert.equal(client.getToken(), null, 'token must be cleared synchronously on logout');
+  assert.equal(await logoutPromise, true);
+  const last = calls[calls.length - 1];
+  assert.equal(last.path, '/api/admin/logout');
+  assert.equal(last.headers.Authorization, `Bearer ${issued}`);
+
+  // Second logout is a no-op
+  const before = calls.length;
+  assert.equal(await client.logout(), false);
+  assert.equal(calls.length, before);
+
+  // Best-effort: network error during logout does not throw
+  await client.request('/api/admin/overview');
+  failLogout = true;
+  assert.equal(await client.logout(), true);
+  assert.equal(client.getToken(), null);
+});
+
+test('P10: index.html #admin-audit-action includes Tier-2 audit actions and has no bridge.quản trị typo', () => {
+  const html = readFileSync(fileURLToPath(new URL('../index.html', import.meta.url)), 'utf8');
+  const selectMatch = html.match(/<select\s+id="admin-audit-action"[^>]*>([\s\S]*?)<\/select>/);
+  assert.ok(selectMatch, 'expected <select id="admin-audit-action"> in index.html');
+  const options = [...selectMatch[1].matchAll(/<option\s+value="([^"]+)"[^>]*>/g)].map((m) => m[1]);
+  for (const action of ['HA_PROMOTED', 'RECOVERY', 'SESSION_TTL_EXPIRED']) {
+    assert.ok(options.includes(action), `#admin-audit-action must include ${action}`);
+  }
+  assert.equal(html.includes('bridge.quản trị'), false, 'index.html must not contain bridge.quản trị typo');
 });

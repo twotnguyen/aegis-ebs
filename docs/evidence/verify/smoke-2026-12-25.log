@@ -1,0 +1,216 @@
+=== STEP 3.0: Generate isolated Internal CA + Primary + Standby + Client mTLS certs ===
+$ bash scripts/gen-server-cert.sh /tmp/aegis-t2-smoke/certs aegis-demo --extra-san ip:127.0.0.1
+CREATED /tmp/aegis-t2-smoke/certs/aegis-ca.p12
+EXPORTED /tmp/aegis-t2-smoke/certs/aegis-ca.crt
+CREATED /tmp/aegis-t2-smoke/certs/aegis-server.p12 (SAN=dns:AEGIS-BLD-A,dns:localhost,ip:127.0.0.1,ip:192.168.1.9)
+EXPORTED /tmp/aegis-t2-smoke/certs/aegis-server.crt
+TRUSTSTORE /tmp/aegis-t2-smoke/certs/aegis-truststore.p12 (alias aegis-ca)
+Run server: ./run
+  or direct: mvn -q -pl aegis-server exec:java -Dexec.mainClass=aegis.server.ServerMain \
+    -Dexec.args="--keystore /tmp/aegis-t2-smoke/certs/aegis-server.p12 --storepass aegis-demo"
+[stderr] Generating 2048-bit RSA key pair and self-signed certificate (SHA384withRSA) with a validity of 1,825 days
+	for: CN=AEGIS-EBS Internal Root CA, OU=AEGIS-EBS, O=CMP180, L=HoChiMinh, C=VN
+Certificate stored in file </tmp/aegis-t2-smoke/certs/aegis-ca.crt>
+Generating 2048-bit RSA key pair and self-signed certificate (SHA384withRSA) with a validity of 825 days
+	for: CN=AEGIS-BLD-A, OU=AEGIS-EBS, O=CMP180, L=HoChiMinh, C=VN
+Certificate was added to keystore
+Certificate reply was installed in keystore
+Certificate stored in file </tmp/aegis-t2-smoke/certs/aegis-server.crt>
+Certificate was added to keystore
+-> exit=0
+$ bash scripts/gen-server-cert.sh /tmp/aegis-t2-smoke/certs aegis-demo --node standby
+EXISTS  /tmp/aegis-t2-smoke/certs/aegis-ca.p12 (reusing Internal Root CA)
+CREATED /tmp/aegis-t2-smoke/certs/aegis-standby.p12 (SAN=dns:AEGIS-BLD-A,dns:localhost,ip:127.0.0.1,dns:aegis-standby,ip:192.168.1.9)
+EXPORTED /tmp/aegis-t2-smoke/certs/aegis-standby.crt
+EXISTS  /tmp/aegis-t2-smoke/certs/aegis-truststore.p12 (trusts Internal Root CA)
+[stderr] Generating 2048-bit RSA key pair and self-signed certificate (SHA384withRSA) with a validity of 825 days
+	for: CN=AEGIS-BLD-A, OU=AEGIS-EBS, O=CMP180, L=HoChiMinh, C=VN
+Certificate was added to keystore
+Certificate reply was installed in keystore
+Certificate stored in file </tmp/aegis-t2-smoke/certs/aegis-standby.crt>
+-> exit=0
+$ bash scripts/gen-server-cert.sh /tmp/aegis-t2-smoke/certs aegis-demo --client-cert dev01
+EXISTS  /tmp/aegis-t2-smoke/certs/aegis-ca.p12 (reusing Internal Root CA)
+CREATED /tmp/aegis-t2-smoke/certs/client-dev01.p12 (mTLS CN=dev01, eku=clientAuth)
+EXPORTED /tmp/aegis-t2-smoke/certs/client-dev01.crt
+EXISTS  /tmp/aegis-t2-smoke/certs/aegis-truststore.p12 (trusts Internal Root CA)
+[stderr] Generating 2048-bit RSA key pair and self-signed certificate (SHA384withRSA) with a validity of 825 days
+	for: CN=dev01, OU=AEGIS-EBS-Client, O=CMP180, L=HoChiMinh, C=VN
+Certificate was added to keystore
+Certificate reply was installed in keystore
+Certificate stored in file </tmp/aegis-t2-smoke/certs/client-dev01.crt>
+-> exit=0
+Generated cert files: ['aegis-ca.crt', 'aegis-ca.p12', 'aegis-server.crt', 'aegis-server.p12', 'aegis-standby.crt', 'aegis-standby.p12', 'aegis-truststore.p12', 'client-dev01.crt', 'client-dev01.p12']
+
+=== STEP 3.1: Start Primary ServerMain (ports 19443-19449) ===
+Primary PID=6775
+
+=== STEP 3a: GET http://127.0.0.1:19445/api/health ===
+{
+  "ok": true,
+  "mode": "java-ebsp-bridge",
+  "tlsPort": 19443,
+  "tlsOpen": true,
+  "bridgePort": 19445,
+  "fleetCount": 0,
+  "haRole": "PRIMARY",
+  "dbDialect": "SQLITE",
+  "wsTls": false,
+  "mtlsRequired": false,
+  "auditHeadHash": "0000000000000000000000000000000000000000000000000000000000000000"
+}
+
+=== STEP 3b: ./run rmi over TLS ===
+$ ./run rmi --port 19446 --truststore /tmp/aegis-t2-smoke/certs/aegis-truststore.p12 --trustpass aegis-demo
+AEGIS EBS — TLS RMI stats (rmi+tls://127.0.0.1:19446/EbsStats)
+  building AEGIS-BLD-A | devices online 0 | sessions 0 | active alerts 0 | multicast hints 0
+
+Active alerts:
+  (none)
+
+Recent audit:
+-> exit=0
+
+=== STEP 3c: ./run archive over TLS (pre-publish) ===
+$ ./run archive --port 19449 --truststore /tmp/aegis-t2-smoke/certs/aegis-truststore.p12 --trustpass aegis-demo
+AEGIS EBS — TLS AlertArchive (tls://127.0.0.1:19449) · 0 alert(s)
+-> exit=0
+
+=== STEP 3d: POST /api/operator/login (Bearer) -> POST /api/publish -> GET /cap/<alertId>.xml (XML-DSig) ===
+login HTTP 200: {"ok":true,"token":"kgrxTPuEe0FP-f9GuxqYdvLpAoo33nCk","username":"admin","role":"SYSTEM_ADMIN"}
+publish HTTP 200: {"alertId":"b681442f-9a23-4c46-8040-501bce6e67f1","revision":1,"deliveryCount":12,"duplicate":false,"ok":true}
+GET /cap/b681442f-9a23-4c46-8040-501bce6e67f1.xml HTTP 200, len=3651
+XML-DSig Signature element present=True, algorithm=http://www.w3.org/2001/04/xmldsig-more#rsa-sha256
+CAP XML-DSig snippet: <Signature xmlns="http://www.w3.org/2000/09/xmldsig#"><SignedInfo><CanonicalizationMethod Algorithm="http://www.w3.org/TR/2001/REC-xml-c14n-20010315"/><SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"/><Reference URI=""><Transforms><Transform Algorithm="http://www.w3.org
+
+=== STEP 3c (post-publish): ./run archive over TLS + ./run rmi (post-publish) ===
+$ ./run archive --port 19449 --truststore /tmp/aegis-t2-smoke/certs/aegis-truststore.p12 --trustpass aegis-demo
+AEGIS EBS — TLS AlertArchive (tls://127.0.0.1:19449) · 1 alert(s)
+  b681442f-9a23-4c46-8040-501bce6e67f1 rev=1  CRITICAL   2026-12-25T01:02:44.171489000Z TIER2 SMOKE DRILL
+-> exit=0
+
+=== STEP 3e: ./run verify-audit (valid -> exit 0, tampered -> exit 1) ===
+Primary post-publish /api/health auditHeadHash: b29df9e328ef3ea44c680ccfde748c880389ba482556b88d78b44ca9141fe977
+$ ./run verify-audit --db /tmp/aegis-t2-smoke/primary.db
+AEGIS EBS — Audit SHA-256 Hash-Chain Verification
+  source       : /tmp/aegis-t2-smoke/primary.db
+  status       : VALID (intact)
+  total rows   : 2 (chained=2, legacy=0)
+  head hash    : b29df9e328ef3ea44c680ccfde748c880389ba482556b88d78b44ca9141fe977
+[stderr] WARNING: A restricted method in java.lang.System has been called
+WARNING: java.lang.System::load has been called by org.sqlite.SQLiteJDBCLoader in an unnamed module (file:/Users/twot/.m2/repository/org/xerial/sqlite-jdbc/3.46.1.0/sqlite-jdbc-3.46.1.0.jar)
+WARNING: Use --enable-native-access=ALL-UNNAMED to avoid a warning for callers in this module
+WARNING: Restricted methods will be blocked in a future release unless native access is enabled
+-> exit=0
+$ sqlite3 /tmp/aegis-t2-smoke/primary.db .backup '/tmp/aegis-t2-smoke/tampered.db'
+-> exit=0
+Found triggers on audit_events: ['audit_events_no_update', 'audit_events_no_delete']
+Tampered row: seq=2 id=a5732e5f-4c50-4e27-8f81-c118f57f99e3 action=PUBLISH
+$ ./run verify-audit --db /tmp/aegis-t2-smoke/tampered.db
+AEGIS EBS — Audit SHA-256 Hash-Chain Verification
+  source       : /tmp/aegis-t2-smoke/tampered.db
+  status       : TAMPERED / BROKEN
+  total rows   : 2 (chained=2, legacy=0)
+  head hash    : b29df9e328ef3ea44c680ccfde748c880389ba482556b88d78b44ca9141fe977
+  first broken : seq=2 id=a5732e5f-4c50-4e27-8f81-c118f57f99e3
+  reason       : entry_hash mismatch at seq 2
+[stderr] WARNING: A restricted method in java.lang.System has been called
+WARNING: java.lang.System::load has been called by org.sqlite.SQLiteJDBCLoader in an unnamed module (file:/Users/twot/.m2/repository/org/xerial/sqlite-jdbc/3.46.1.0/sqlite-jdbc-3.46.1.0.jar)
+WARNING: Use --enable-native-access=ALL-UNNAMED to avoid a warning for callers in this module
+WARNING: Restricted methods will be blocked in a future release unless native access is enabled
+-> exit=1
+
+=== STEP 3f: Real 2-Process kill -9 Active-Standby Failover Measurement ===
+Standby PID=6880
+Standby pre-failover /healthz: {"status": "STANDBY", "role": "STANDBY", "db": false, "lastSyncAt": "2026-12-25T01:02:45.468256000Z"}
+Primary PID=6775 killed with SIGKILL (kill -9)
+Standby PROMOTED in 1992.88 ms! /healthz: {"status": "UP", "role": "PROMOTED", "db": true}
+Standby GET /cap/b681442f-9a23-4c46-8040-501bce6e67f1.xml HTTP 200: alert recovered & XML-DSig signed!
+Standby /api/health HTTP 200: {"ok":true,"mode":"java-ebsp-bridge","tlsPort":29443,"tlsOpen":true,"bridgePort":29445,"fleetCount":0,"haRole":"PROMOTED","dbDialect":"SQLITE","wsTls":false,"mtlsRequired":false,"auditHeadHash":"edba535843ce129b09dfaa4c1ecfa2253d501c82a3593cea1b0d6c55756e475c"}
+Standby PID=6880 stopped cleanly (exit=143)
+$ ./run verify-audit --db /tmp/aegis-t2-smoke/standby.db
+AEGIS EBS — Audit SHA-256 Hash-Chain Verification
+  source       : /tmp/aegis-t2-smoke/standby.db
+  status       : VALID (intact)
+  total rows   : 4 (chained=4, legacy=0)
+  head hash    : edba535843ce129b09dfaa4c1ecfa2253d501c82a3593cea1b0d6c55756e475c
+[stderr] WARNING: A restricted method in java.lang.System has been called
+WARNING: java.lang.System::load has been called by org.sqlite.SQLiteJDBCLoader in an unnamed module (file:/Users/twot/.m2/repository/org/xerial/sqlite-jdbc/3.46.1.0/sqlite-jdbc-3.46.1.0.jar)
+WARNING: Use --enable-native-access=ALL-UNNAMED to avoid a warning for callers in this module
+WARNING: Restricted methods will be blocked in a future release unless native access is enabled
+-> exit=0
+Standby HA_PROMOTED audit row(s): [(4, 'HA_PROMOTED', 'OK', '{"previousPrimary":"127.0.0.1:19448","recoveredDeliveries":12}')]
+
+=== ALL SMOKE TESTS PASSED ===
+SUMMARY_JSON:{
+  "3a_health": {
+    "haRole": "PRIMARY",
+    "dbDialect": "SQLITE",
+    "wsTls": false,
+    "mtlsRequired": false,
+    "auditHeadHash": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "3b_rmi_exit": 0,
+  "3c_archive_pre_exit": 0,
+  "3d_publish_cap_xmldsig": {
+    "alertId": "b681442f-9a23-4c46-8040-501bce6e67f1",
+    "deliveryCount": 12,
+    "capHttpStatus": 200,
+    "capXmlBytes": 3651,
+    "xmldsigPresent": true,
+    "xmldsigTag": "<Signature xmlns=\"http://www.w3.org/2000/09/xmldsig#\">",
+    "xmldsigAlgorithm": "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"
+  },
+  "3c_archive_post_exit": 0,
+  "3a_health_post_publish_auditHeadHash": "b29df9e328ef3ea44c680ccfde748c880389ba482556b88d78b44ca9141fe977",
+  "3e_verify_valid_exit": 0,
+  "3e_verify_tampered": {
+    "exitCode": 1,
+    "droppedTriggers": [
+      "audit_events_no_update",
+      "audit_events_no_delete"
+    ],
+    "tamperedSeq": 2,
+    "tamperedId": "a5732e5f-4c50-4e27-8f81-c118f57f99e3",
+    "tamperedAction": "PUBLISH"
+  },
+  "3f_ha_failover": {
+    "failoverWallMs": 1992.88,
+    "configuredFailoverMs": 2000,
+    "preFailoverHealthz": {
+      "status": "STANDBY",
+      "role": "STANDBY",
+      "db": false,
+      "lastSyncAt": "2026-12-25T01:02:45.468256000Z"
+    },
+    "promotedHealthz": {
+      "status": "UP",
+      "role": "PROMOTED",
+      "db": true
+    },
+    "standbyBridgeHealth": {
+      "ok": true,
+      "mode": "java-ebsp-bridge",
+      "tlsPort": 29443,
+      "tlsOpen": true,
+      "bridgePort": 29445,
+      "fleetCount": 0,
+      "haRole": "PROMOTED",
+      "dbDialect": "SQLITE",
+      "wsTls": false,
+      "mtlsRequired": false,
+      "auditHeadHash": "edba535843ce129b09dfaa4c1ecfa2253d501c82a3593cea1b0d6c55756e475c"
+    },
+    "recoveredAlertCapStatus": 200,
+    "recoveredAlertXmlDsig": true,
+    "standbyVerifyAuditExit": 0,
+    "haPromotedAuditRows": [
+      {
+        "seq": 4,
+        "action": "HA_PROMOTED",
+        "outcome": "OK",
+        "payload": "{\"previousPrimary\":\"127.0.0.1:19448\",\"recoveredDeliveries\":12}"
+      }
+    ]
+  }
+}

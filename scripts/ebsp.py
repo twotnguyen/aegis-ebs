@@ -113,7 +113,10 @@ _WOULD_BLOCK = (BlockingIOError, ssl.SSLWantReadError, ssl.SSLWantWriteError)
 
 
 def _tls_context() -> ssl.SSLContext:
-    ctx = ssl.create_default_context(cafile=str(CERTS / "aegis-server.crt"))
+    ca_file = CERTS / "aegis-ca.crt"
+    if not ca_file.is_file():
+        ca_file = CERTS / "aegis-server.crt"
+    ctx = ssl.create_default_context(cafile=str(ca_file))
     ctx.check_hostname = True
     ctx.verify_mode = ssl.CERT_REQUIRED
     return ctx

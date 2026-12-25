@@ -144,4 +144,24 @@ class OperatorAppLogicTest {
     assertEquals(Integer.valueOf(6), parsed.get().floorNumber());
     assertEquals("F06-C", parsed.get().zoneCode());
   }
+
+  @Test
+  void operatorAppParsesOptionalMtlsFlagsAndEnvFallback() {
+    OperatorApp.LaunchArgs fromEnv = OperatorApp.parseLaunchArgs(
+        List.of("--host", "auto", "--port", "9443", "--user", "admin"),
+        Map.of(
+            "AEGIS_CLIENT_KEYSTORE", "/tmp/op-env.p12",
+            "AEGIS_CLIENT_KEYPASS", "env-pass"));
+    assertEquals("auto", fromEnv.host());
+    assertEquals(java.nio.file.Path.of("/tmp/op-env.p12"), fromEnv.clientKeystore());
+    assertEquals("env-pass", fromEnv.clientKeystorePassword());
+
+    OperatorApp.LaunchArgs cliOverride = OperatorApp.parseLaunchArgs(
+        List.of("--client-keystore", "/tmp/op-cli.p12", "--client-keypass", "cli-pass"),
+        Map.of(
+            "AEGIS_CLIENT_KEYSTORE", "/tmp/op-env.p12",
+            "AEGIS_CLIENT_KEYPASS", "env-pass"));
+    assertEquals(java.nio.file.Path.of("/tmp/op-cli.p12"), cliOverride.clientKeystore());
+    assertEquals("cli-pass", cliOverride.clientKeystorePassword());
+  }
 }

@@ -1,6 +1,7 @@
 package aegis.client;
 
 import aegis.networklab.DiscoveryClient;
+import aegis.networklab.DiscoveryRejectedException;
 import aegis.networklab.MulticastConfig;
 import aegis.networklab.MulticastHintSubscriber;
 import aegis.networklab.MulticastSupport;
@@ -36,7 +37,9 @@ import javafx.scene.layout.VBox;
 import javafx.stage.Modality;
 import javafx.stage.Stage;
 
+import javax.net.ssl.SSLContext;
 import java.awt.Toolkit;
+import java.io.IOException;
 import java.time.Clock;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
@@ -45,6 +48,7 @@ import java.util.List;
 import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 
@@ -191,6 +195,7 @@ public class ClientApp extends Application {
 
   private volatile MulticastWakeup wakeup;
   private volatile MulticastHintSubscriber hintSubscriber;
+  private final AtomicBoolean multicastStarted = new AtomicBoolean(false);
   private volatile String discoveryNote = "";
 
   @Override
@@ -299,26 +304,65 @@ public class ClientApp extends Application {
     Thread.ofVirtual().name("aegis-client-bootstrap").start(this::bootstrapConnection);
   }
 
+  static AlertClientEngine.EndpointSupplier createAutoEndpointSupplier(
+      SSLContext sslContext,
+      TrustedDiscovery.EndpointResolver resolver,
+      Consumer<String> discoveryNoteSink) {
+    return () -> {
+      try {
+        DiscoveryClient.TrustedServer ts = resolver.resolve(sslContext);
+        String note = " (Trusted TLS discovery: " + ts.serverId() + ")";
+        if (discoveryNoteSink != null) discoveryNoteSink.accept(note);
+        System.out.println("[client] trusted discovery verified " + ts.serverId()
+            + " at " + ts.serverHost() + ":" + ts.tlsPort());
+        return new AlertClientEngine.Endpoint(ts.serverHost(), ts.tlsPort(), ts.serverId(), ts.nonce());
+      } catch (DiscoveryRejectedException dre) {
+        String reason = "Trusted discovery rejected: " + dre.getMessage();
+        if (discoveryNoteSink != null) discoveryNoteSink.accept(" (" + reason + ")");
+        System.err.println("[client] " + reason);
+        throw new IOException(reason, dre);
+      }
+    };
+  }
+
   private void bootstrapConnection() {
-    ClientConfig activeCfg = cfg;
-    if (activeCfg.autoDiscover()) {
-      activeCfg = discover(activeCfg);
-      if (closed.get()) return;
-      cfg = activeCfg;
-      ClientConfig resolved = activeCfg;
-      Platform.runLater(() -> {
-        statusBadge.setText("ĐANG KẾT NỐI...");
-        locationLabel.setText("Thiết bị: " + formatLocation() + " → " + resolved.host() + ":" + resolved.port());
-      });
-    }
+    final ClientConfig finalCfg = cfg;
     if (closed.get()) return;
-    final ClientConfig finalCfg = activeCfg;
-    AlertClientEngine eng = new AlertClientEngine(finalCfg, inbox,
-        (host, port) -> TlsSupport.clientContext(finalCfg.truststore(), finalCfg.truststorePassword())
-            .getSocketFactory().createSocket(host, port),
+    SSLContext sslCtx;
+    try {
+      String clientKeyPass = (finalCfg.clientKeystore() != null && finalCfg.clientKeystorePassword() == null)
+          ? finalCfg.truststorePassword() : finalCfg.clientKeystorePassword();
+      sslCtx = TlsSupport.clientContext(
+          finalCfg.truststore(), finalCfg.truststorePassword(),
+          finalCfg.clientKeystore(), clientKeyPass);
+    } catch (IOException ex) {
+      System.err.println("[client] TLS context initialization failed: " + ex.getMessage());
+      Platform.runLater(() -> {
+        statusBadge.setText("FAILED");
+        statusBadge.setStyle("-fx-background-color:#b91c1c;-fx-text-fill:white;-fx-font-weight:bold;-fx-padding:4 10;-fx-background-radius:6;");
+        errorLabel.setText("Lỗi khởi tạo TLS/mTLS: " + ex.getMessage());
+        errorLabel.setVisible(true);
+        errorLabel.setManaged(true);
+      });
+      return;
+    }
+
+    AlertClientEngine.EndpointSupplier endpointSupplier = finalCfg.autoDiscover()
+        ? createAutoEndpointSupplier(
+            sslCtx,
+            TrustedDiscovery.broadcast(finalCfg.discoveryPort(), TrustedDiscovery.DEFAULT_TIMEOUT_MS),
+            note -> discoveryNote = note)
+        : () -> new AlertClientEngine.Endpoint(finalCfg.host(), finalCfg.port());
+
+    AlertClientEngine eng = new AlertClientEngine(
+        finalCfg, inbox,
+        (host, port) -> TlsSupport.createVerifiedSocket(sslCtx, host, port),
+        endpointSupplier,
         Thread::sleep, Clock.systemUTC(), new Random(), new EngineListener());
     engine = eng;
-    startMulticastWakeup(finalCfg);
+    if (!finalCfg.autoDiscover()) {
+      startMulticastWakeupOnce(finalCfg, finalCfg.host());
+    }
     if (closed.get()) {
       eng.close();
       return;
@@ -563,21 +607,8 @@ public class ClientApp extends Application {
     if (inbox != null) inbox.close();
   }
 
-  private ClientConfig discover(ClientConfig c) {
-    try {
-      DiscoveryClient.UntrustedEndpoint ep = new DiscoveryClient(
-          new DiscoveryClient.Config("255.255.255.255", c.discoveryPort(), 2000, null)).discoverUntrusted();
-      discoveryNote = " (UDP discovery: " + ep.serverId() + ")";
-      System.out.println("[client] discovered " + ep.serverId() + " at " + ep.serverHost() + ":" + ep.tlsPort());
-      return c.withEndpoint(ep.serverHost(), ep.tlsPort());
-    } catch (Exception e) {
-      discoveryNote = " (UDP discovery failed, using localhost: " + e.getMessage() + ")";
-      System.out.println("[client] discovery failed: " + e.getMessage());
-      return c.withEndpoint("localhost", c.port());
-    }
-  }
-
-  private void startMulticastWakeup(ClientConfig activeCfg) {
+  private void startMulticastWakeupOnce(ClientConfig activeCfg, String targetHost) {
+    if (closed.get() || !multicastStarted.compareAndSet(false, true)) return;
     if (!activeCfg.multicastEnabled()) {
       Platform.runLater(() -> channelLabel.setText(
           "Fast channel: multicast tắt — cảnh báo đến qua TLS push" + discoveryNote));
@@ -619,9 +650,14 @@ public class ClientApp extends Application {
     wakeup = w;
     try {
       String nif = activeCfg.multicastInterface() != null ? activeCfg.multicastInterface()
-          : MulticastSupport.interfaceToward(activeCfg.host());
-      hintSubscriber = new MulticastHintSubscriber(new MulticastConfig(activeCfg.multicastGroup(),
+          : MulticastSupport.interfaceToward(targetHost);
+      MulticastHintSubscriber sub = new MulticastHintSubscriber(new MulticastConfig(activeCfg.multicastGroup(),
           activeCfg.multicastPort(), 1, nif, true), w);
+      if (closed.get()) {
+        sub.close();
+        return;
+      }
+      hintSubscriber = sub;
       Platform.runLater(() -> channelLabel.setText(
           "Fast channel: multicast " + where + " đã tham gia — chờ hint ký Ed25519" + discoveryNote));
     } catch (Exception e) {
@@ -687,6 +723,13 @@ public class ClientApp extends Application {
     @Override
     public void onState(AlertClientEngine.State oldState, AlertClientEngine.State newState) {
       System.out.println("[client] state " + oldState + " -> " + newState);
+      AlertClientEngine eng = engine;
+      AlertClientEngine.Endpoint ep = eng == null ? null : eng.currentEndpoint();
+      if (newState == AlertClientEngine.State.ONLINE && ep != null && !multicastStarted.get()) {
+        ClientConfig c = cfg;
+        Thread.ofVirtual().name("aegis-client-mcast-init")
+            .start(() -> startMulticastWakeupOnce(c, ep.host()));
+      }
       Platform.runLater(() -> {
         statusBadge.setText(newState.name());
         String bg = switch (newState) {
@@ -697,7 +740,8 @@ public class ClientApp extends Application {
         };
         statusBadge.setStyle("-fx-background-color:" + bg
             + ";-fx-text-fill:white;-fx-font-weight:bold;-fx-padding:4 10;-fx-background-radius:6;");
-        locationLabel.setText("Thiết bị: " + formatLocation() + " → " + cfg.host() + ":" + cfg.port());
+        String target = ep != null ? (ep.host() + ":" + ep.port()) : (cfg.host() + ":" + cfg.port());
+        locationLabel.setText("Thiết bị: " + formatLocation() + " → " + target);
         if (newState == AlertClientEngine.State.ONLINE) {
           errorLabel.setText("");
           errorLabel.setVisible(false);

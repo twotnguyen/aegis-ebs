@@ -53,6 +53,7 @@ public final class MessageRouter {
   private final AdminService admin;
   private final AuthRateLimiter authLimiter;
   private final String hintPublicKey;
+  private volatile Runnable stateChangeHook = () -> { };
 
   public MessageRouter(ServerConfig config, AuthService auth, RbacService rbac,
                        AlertService alertService, IncidentService incidents, SyncService sync,
@@ -78,6 +79,18 @@ public final class MessageRouter {
     this.admin = Objects.requireNonNull(admin);
     this.authLimiter = Objects.requireNonNull(authLimiter);
     this.hintPublicKey = Objects.requireNonNull(hintPublicKey);
+  }
+
+  void setStateChangeHook(Runnable hook) {
+    this.stateChangeHook = hook == null ? () -> { } : hook;
+  }
+
+  private void notifyStateChanged() {
+    try {
+      stateChangeHook.run();
+    } catch (RuntimeException e) {
+      LOG.debug("state change hook error: {}", e.toString());
+    }
   }
 
   public void route(ClientSession session, Envelope env) {
@@ -170,11 +183,18 @@ public final class MessageRouter {
   private void hello(ClientSession session, Envelope env) {
     ObjectNode payload = Json.obj();
     payload.put("version", Protocol.VERSION);
+    payload.put("serverId", config.buildingId());
+    if (env.payload() != null && env.payload().hasNonNull("nonce") && env.payload().get("nonce").isTextual()) {
+      String nonce = env.payload().get("nonce").asText();
+      if (!nonce.isBlank() && nonce.length() <= 128) {
+        payload.put("nonce", nonce);
+      }
+    }
     payload.put("sessionId", session.sessionId());
     payload.put("heartbeatIntervalMs", config.heartbeatIntervalMs());
     payload.put("maxMissedHeartbeats", config.heartbeatMaxMissed());
     payload.put("serverTime", Json.ts(clock.instant()));
-    payload.put("statusFeed", "ws://localhost:" + config.wsPort());
+    payload.put("statusFeed", (config.wsTls() ? "wss" : "ws") + "://localhost:" + config.wsPort());
     reply(session, "SERVER_HELLO", env.messageId(), payload);
   }
 
@@ -348,6 +368,7 @@ public final class MessageRouter {
     if (!detail.has("note")) detail.put("note", note);
     audit.append(deviceId, "DEVICE_SOS", session.zoneCode(), duplicate ? "DUPLICATE" : "OK",
         env.messageId(), detail);
+    if (!duplicate) notifyStateChanged();
     ObjectNode payload = Json.obj();
     payload.put("ok", true);
     payload.put("duplicate", duplicate);
@@ -408,6 +429,7 @@ public final class MessageRouter {
     audit.append(deviceId, "ACK_" + kind.name(), alertId, duplicate ? "DUPLICATE" : "OK",
         env.correlationId() == null ? env.messageId() : env.correlationId(),
         Json.obj().put("deliveryId", deliveryId).put("revision", revision));
+    if (inserted) notifyStateChanged();
     DeliveryStateView state = new DeliveryStateView(deliveries.findById(deliveryId).orElseThrow());
     ObjectNode payload = Json.obj();
     payload.put("ok", true);
@@ -460,6 +482,7 @@ public final class MessageRouter {
     }
     IncidentService.Outcome outcome = incidents.create(session.userId(), buildingId, kind, summary,
         simulation, env.messageId());
+    if (outcome.ok()) notifyStateChanged();
     replyOutcome(session, env, outcome.ok(), outcome.code(), outcome.message(),
         Json.obj().put("incidentId", outcome.incidentId() == null ? "" : outcome.incidentId())
             .put("state", outcome.state() == null ? "" : outcome.state()));
@@ -481,6 +504,7 @@ public final class MessageRouter {
     }
     IncidentService.Outcome outcome = incidents.transition(session.userId(), incidentId, state,
         env.messageId());
+    if (outcome.ok()) notifyStateChanged();
     replyOutcome(session, env, outcome.ok(), outcome.code(), outcome.message(),
         Json.obj().put("incidentId", incidentId).put("state", outcome.state() == null ? "" : outcome.state()));
   }
@@ -766,6 +790,7 @@ public final class MessageRouter {
     if (o.ok()) {
       alertService.refreshTargets();
       status.refreshTopology();
+      notifyStateChanged();
     }
     ObjectNode extra = Json.obj();
     if (o.device() != null) extra.set("device", o.device());
@@ -793,6 +818,7 @@ public final class MessageRouter {
       alertService.refreshTargets();
       status.refreshTopology();
       status.connectivityChanged();
+      notifyStateChanged();
     }
     ObjectNode extra = Json.obj();
     if (o.targetId() != null) {
@@ -816,8 +842,9 @@ public final class MessageRouter {
     }
     boolean enabled = p.get("enabled").asBoolean();
     AdminService.ToggleOutcome o = admin.toggleUser(session.userId(), target, enabled);
-    if (o.ok() && !enabled) {
-      sessions.closeUser(o.targetId());
+    if (o.ok()) {
+      if (!enabled) sessions.closeUser(o.targetId());
+      notifyStateChanged();
     }
     ObjectNode extra = Json.obj();
     if (o.targetId() != null) {
@@ -861,6 +888,7 @@ public final class MessageRouter {
     } else {
       o = admin.revoke(session.userId(), Json.text(p, "grantId"));
     }
+    if (o.ok() && !o.duplicate()) notifyStateChanged();
     ObjectNode extra = Json.obj();
     if (o.grant() != null) extra.set("grant", o.grant());
     extra.put("duplicate", o.duplicate());

@@ -1,5 +1,7 @@
 package aegis.client;
 
+import aegis.networklab.DiscoveryClient;
+import aegis.networklab.DiscoveryRejectedException;
 import aegis.protocol.Envelope;
 import aegis.protocol.FrameCodec;
 import aegis.protocol.FrameCodecImpl;
@@ -8,6 +10,7 @@ import aegis.protocol.Protocol;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import javax.net.ssl.SSLContext;
 import java.io.IOException;
 import java.io.PrintStream;
 import java.net.Socket;
@@ -28,9 +31,11 @@ public final class OperatorCli {
              cancel ALERT_ID --user U [--reason R]
              status ALERT_ID --user U          (who has not confirmed yet)
       common: [--host 127.0.0.1] [--port 9443] [--truststore certs/aegis-truststore.p12]
-              [--truststore-password aegis-demo] [--request-id ID]
+              [--truststore-password aegis-demo] [--client-keystore PATH] [--client-keypass PASS]
+              [--request-id ID]
       Omit --zone for a whole floor, --floor too for the whole building.
-      Password: env AEGIS_PASSWORD, otherwise prompted.""";
+      Password: env AEGIS_PASSWORD, otherwise prompted.
+      Optional mTLS env: AEGIS_CLIENT_KEYSTORE, AEGIS_CLIENT_KEYPASS.""";
 
   private static final ObjectMapper MAPPER = new ObjectMapper();
 
@@ -101,32 +106,78 @@ public final class OperatorCli {
       return 2;
     }
 
-    try (Socket socket = TlsSupport
-        .clientContext(Path.of(opt.getOrDefault("truststore", "certs/aegis-truststore.p12")),
-            opt.getOrDefault("truststore-password", "aegis-demo"))
-        .getSocketFactory()
-        .createSocket(opt.getOrDefault("host", "127.0.0.1"), Integer.parseInt(opt.getOrDefault("port", "9443")))) {
-      socket.setSoTimeout(15_000);
-      OperatorCli cli = new OperatorCli(socket);
-      cli.request("HELLO", MAPPER.createObjectNode().put("clientType", "OPERATOR"));
-      JsonNode auth = cli.request("AUTH_OPERATOR",
-          MAPPER.createObjectNode().put("username", opt.get("user")).put("password", password));
-      if (!auth.path("ok").asBoolean()) return refused(out, auth);
+    Path truststore = Path.of(opt.getOrDefault("truststore", "certs/aegis-truststore.p12"));
+    String trustPass = opt.getOrDefault("truststore-password", "aegis-demo");
+    String rawClientKs = opt.get("client-keystore");
+    if ((rawClientKs == null || rawClientKs.isBlank()) && env != null) {
+      rawClientKs = env.get(ClientConfig.ENV_CLIENT_KEYSTORE);
+    }
+    Path clientKeystore = (rawClientKs != null && !rawClientKs.isBlank()) ? Path.of(rawClientKs.trim()) : null;
+    String clientKeyPass = opt.containsKey("client-keypass")
+        ? opt.get("client-keypass")
+        : opt.get("client-keystore-password");
+    if (clientKeyPass == null && env != null) {
+      String envKp = env.get(ClientConfig.ENV_CLIENT_KEYPASS);
+      if (envKp != null && !envKp.isBlank()) clientKeyPass = envKp;
+    }
+    if (clientKeystore != null && clientKeyPass == null) clientKeyPass = trustPass;
 
-      String type = switch (command) {
-        case "publish" -> "ALERT_PUBLISH";
-        case "cancel" -> "ALERT_CANCEL";
-        default -> "ALERT_STATUS";
-      };
-      JsonNode result = cli.request(type, payload);
-      // an unknown alert is answered with an ERROR frame, which has a code but no "ok"
-      if (!result.path("ok").asBoolean()) return refused(out, result);
-      if (command.equals("status")) return printStatus(out, result);
-      out.println("OK " + command + " alertId=" + result.path("alertId").asText()
-          + " revision=" + result.path("revision").asInt()
-          + (result.has("deliveryCount") ? " deliveries=" + result.path("deliveryCount").asInt() : "")
-          + " duplicate=" + result.path("duplicate").asBoolean());
-      return 0;
+    String targetHost = opt.getOrDefault("host", "127.0.0.1");
+    int targetPort = Integer.parseInt(opt.getOrDefault("port", "9443"));
+    String discoveryNonce = null;
+    String discoveryServerId = null;
+    try {
+      SSLContext sslCtx = TlsSupport.clientContext(truststore, trustPass, clientKeystore, clientKeyPass);
+      if ("auto".equalsIgnoreCase(targetHost)) {
+        try {
+          DiscoveryClient.TrustedServer ts = TrustedDiscovery
+              .broadcast(TrustedDiscovery.DEFAULT_DISCOVERY_PORT, TrustedDiscovery.DEFAULT_TIMEOUT_MS)
+              .resolve(sslCtx);
+          targetHost = ts.serverHost();
+          targetPort = ts.tlsPort();
+          discoveryNonce = ts.nonce();
+          discoveryServerId = ts.serverId();
+        } catch (DiscoveryRejectedException dre) {
+          throw new IOException("Trusted discovery rejected: " + dre.getMessage(), dre);
+        }
+      }
+      try (Socket socket = TlsSupport.createVerifiedSocket(sslCtx, targetHost, targetPort, 15_000)) {
+        socket.setSoTimeout(15_000);
+        OperatorCli cli = new OperatorCli(socket);
+        ObjectNode hello = MAPPER.createObjectNode().put("clientType", "OPERATOR");
+        if (discoveryNonce != null && !discoveryNonce.isBlank()) hello.put("nonce", discoveryNonce);
+        JsonNode sh = cli.request("HELLO", hello);
+        if (discoveryNonce != null && !discoveryNonce.isBlank()) {
+          JsonNode echoedNode = sh.get("nonce");
+          if (echoedNode == null || !echoedNode.isTextual() || !discoveryNonce.equals(echoedNode.asText())) {
+            throw new IOException("SERVER_HELLO missing or mismatched nonce after trusted discovery");
+          }
+        }
+        if (discoveryServerId != null && !discoveryServerId.isBlank()) {
+          JsonNode claimedNode = sh.get("serverId");
+          if (claimedNode == null || !claimedNode.isTextual() || !discoveryServerId.equals(claimedNode.asText())) {
+            throw new IOException("SERVER_HELLO missing or mismatched serverId after trusted discovery");
+          }
+        }
+        JsonNode auth = cli.request("AUTH_OPERATOR",
+            MAPPER.createObjectNode().put("username", opt.get("user")).put("password", password));
+        if (!auth.path("ok").asBoolean()) return refused(out, auth);
+
+        String type = switch (command) {
+          case "publish" -> "ALERT_PUBLISH";
+          case "cancel" -> "ALERT_CANCEL";
+          default -> "ALERT_STATUS";
+        };
+        JsonNode result = cli.request(type, payload);
+        // an unknown alert is answered with an ERROR frame, which has a code but no "ok"
+        if (!result.path("ok").asBoolean()) return refused(out, result);
+        if (command.equals("status")) return printStatus(out, result);
+        out.println("OK " + command + " alertId=" + result.path("alertId").asText()
+            + " revision=" + result.path("revision").asInt()
+            + (result.has("deliveryCount") ? " deliveries=" + result.path("deliveryCount").asInt() : "")
+            + " duplicate=" + result.path("duplicate").asBoolean());
+        return 0;
+      }
     } catch (IOException | FrameException e) {
       out.println("error: " + e.getMessage());
       out.println("Outcome unknown. Repeating with --request-id " + requestId + " cannot send it twice.");

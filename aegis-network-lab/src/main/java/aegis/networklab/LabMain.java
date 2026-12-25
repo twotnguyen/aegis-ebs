@@ -47,26 +47,37 @@ public final class LabMain {
           subscribe  [--discovery-port 9999] [--host 127.0.0.1] [--cert-dir target/lab-certs]
                      [--tls-host H --tls-port P]  (explicit TLS instead of discovery)
                      [--group G] [--port P] [--ttl T] [--iface N]
-          bench      [--subscribers 8] [--messages 100] [--payload-bytes 512]
-                     [--report-dir target/lab-report] [--group G] [--port P] [--ttl T] [--iface N]
-          archive-serve [--port 9997]               (Bài 6: ObjectOutputStream over TCP)
-          archive-fetch [--host 127.0.0.1] [--port 9997]  (ObjectInputStream + allow-list filter)
+          bench      [--subscribers 8] [--messages 100] [--payload-bytes 512] [--target-ratio 1.0]
+                     [--json [path]] [--report-dir target/lab-report]
+                     [--group G] [--port P] [--ttl T] [--iface N]
+          archive-serve [--port 9997] [--tls] [--loopback-only] [--cert-dir target/lab-certs]
+          archive-fetch [--host 127.0.0.1] [--port 9997] [--tls] [--cert-dir target/lab-certs]
         """);
   }
 
-  private static Map<String, String> parseOpts(String[] args) {
+  static Map<String, String> parseOpts(String[] args) {
     Map<String, String> m = new HashMap<>();
     for (int i = 1; i < args.length; i++) {
       if (!args[i].startsWith("--")) continue;
-      String key = args[i].substring(2);
-      if (i + 1 < args.length && !args[i + 1].startsWith("--")) m.put(key, args[++i]);
-      else m.put(key, "true");
+      String raw = args[i].substring(2);
+      int eq = raw.indexOf('=');
+      if (eq > 0) {
+        m.put(raw.substring(0, eq), raw.substring(eq + 1));
+      } else if (i + 1 < args.length && !args[i + 1].startsWith("--")) {
+        m.put(raw, args[++i]);
+      } else {
+        m.put(raw, "true");
+      }
     }
     return m;
   }
 
   private static int intOpt(Map<String, String> o, String k, int def) {
     return o.containsKey(k) ? Integer.parseInt(o.get(k)) : def;
+  }
+
+  private static double doubleOpt(Map<String, String> o, String k, double def) {
+    return o.containsKey(k) ? Double.parseDouble(o.get(k)) : def;
   }
 
   private static MulticastConfig mcast(Map<String, String> o) {
@@ -211,7 +222,22 @@ public final class LabMain {
     List<AlertContent> demo = List.of(
         new AlertContent("ARCH-1", 1, "SIMULATION — fire drill", "Leave by stair B.", "CRITICAL", "2026-12-01T08:00:00Z"),
         new AlertContent("ARCH-2", 2, "SIMULATION — gas check", "Floor 5 only.", "WARNING", "2026-12-01T08:05:00Z"));
-    try (java.net.ServerSocket s = AlertArchive.serve(intOpt(o, "port", 9997), () -> demo)) {
+    int port = intOpt(o, "port", 9997);
+    if ("true".equals(o.get("tls"))) {
+      Path dir = certDir(o);
+      LabKeytool.LabKeystores ks = Files.exists(dir.resolve("lab-server.p12"))
+          ? new LabKeytool.LabKeystores(dir.resolve("lab-server.p12"), dir.resolve("lab-trust.p12"), LabKeytool.LAB_PASSWORD)
+          : LabKeytool.generate(dir, o.getOrDefault("server-id", LabDefaults.SERVER_ID));
+      SSLContext serverCtx = LabTlsContexts.server(ks.serverKeystore(), ks.password());
+      boolean loopbackOnly = !"false".equals(o.get("loopback-only"));
+      try (javax.net.ssl.SSLServerSocket s = AlertArchive.serveTls(serverCtx, port, loopbackOnly, () -> demo)) {
+        System.out.println("[archive] serving " + demo.size() + " serialized AlertContent over TLS :"
+            + s.getLocalPort() + " (loopbackOnly=" + loopbackOnly + ") — Ctrl-C to stop");
+        new CountDownLatch(1).await();
+      }
+      return;
+    }
+    try (java.net.ServerSocket s = AlertArchive.serve(port, () -> demo)) {
       System.out.println("[archive] serving " + demo.size() + " serialized AlertContent on tcp :" + s.getLocalPort()
           + " — Ctrl-C to stop");
       new CountDownLatch(1).await();
@@ -219,20 +245,59 @@ public final class LabMain {
   }
 
   private static void archiveFetch(Map<String, String> o) throws Exception {
-    List<AlertContent> got = AlertArchive.fetch(o.getOrDefault("host", "127.0.0.1"), intOpt(o, "port", 9997), 3000);
-    System.out.println("[archive] deserialized " + got.size() + " objects (filter: " + AlertArchive.FILTER + ")");
+    String host = o.getOrDefault("host", "127.0.0.1");
+    int port = intOpt(o, "port", 9997);
+    List<AlertContent> got;
+    if ("true".equals(o.get("tls"))) {
+      Path trust = certDir(o).resolve("lab-trust.p12");
+      if (!Files.exists(trust)) {
+        System.err.println("no trust store at " + trust + " — run 'archive-serve --tls' first or pass --cert-dir");
+        System.exit(1); return;
+      }
+      SSLContext pinned = LabTlsContexts.client(trust, LabKeytool.LAB_PASSWORD);
+      boolean verifyHostname = !"false".equals(o.get("verify-hostname"));
+      got = AlertArchive.fetchTls(pinned, host, port, 3000, verifyHostname);
+      System.out.println("[archive] deserialized " + got.size() + " objects over TLS (filter: " + AlertArchive.FILTER + ")");
+    } else {
+      got = AlertArchive.fetch(host, port, 3000);
+      System.out.println("[archive] deserialized " + got.size() + " objects (filter: " + AlertArchive.FILTER + ")");
+    }
     got.forEach(a -> System.out.println("  " + a));
   }
 
   private static void bench(Map<String, String> o) throws Exception {
     FanoutBenchmark.Config cfg = new FanoutBenchmark.Config(
         intOpt(o, "subscribers", 8), intOpt(o, "messages", 100),
-        intOpt(o, "payload-bytes", 512), mcast(o));
+        intOpt(o, "payload-bytes", 512), mcast(o), doubleOpt(o, "target-ratio", 1.0));
     FanoutBenchmark.Result result = new FanoutBenchmark(cfg).run();
-    Path dir = Path.of(o.getOrDefault("report-dir", "target/lab-report"));
-    BenchmarkReport.ReportPaths paths = BenchmarkReport.write(result, dir);
-    System.out.println(BenchmarkReport.toMarkdown(result));
-    System.out.println("[bench] report JSON: " + paths.json().toAbsolutePath());
-    System.out.println("[bench] report MD:   " + paths.markdown().toAbsolutePath());
+    String jsonOpt = o.get("json");
+    boolean jsonStdout = "true".equalsIgnoreCase(jsonOpt);
+    boolean jsonToPath = jsonOpt != null && !jsonOpt.isBlank()
+        && !jsonStdout && !"false".equalsIgnoreCase(jsonOpt);
+    if (jsonToPath) {
+      Path outJson = Path.of(jsonOpt);
+      if (outJson.getParent() != null) Files.createDirectories(outJson.getParent());
+      Files.writeString(outJson, BenchmarkReport.toJson(result), java.nio.charset.StandardCharsets.UTF_8);
+      if (o.containsKey("report-dir")) {
+        BenchmarkReport.ReportPaths paths = BenchmarkReport.write(result, Path.of(o.get("report-dir")));
+        System.out.println(BenchmarkReport.toMarkdown(result));
+        System.out.println("[bench] report JSON: " + outJson.toAbsolutePath());
+        System.out.println("[bench] report MD:   " + paths.markdown().toAbsolutePath());
+      } else {
+        System.out.println(BenchmarkReport.toMarkdown(result));
+        System.out.println("[bench] report JSON: " + outJson.toAbsolutePath());
+      }
+    } else if (jsonStdout) {
+      if (o.containsKey("report-dir")) {
+        BenchmarkReport.write(result, Path.of(o.get("report-dir")));
+      }
+      System.out.println(BenchmarkReport.toJson(result));
+    } else {
+      Path dir = Path.of(o.getOrDefault("report-dir", "target/lab-report"));
+      BenchmarkReport.ReportPaths paths = BenchmarkReport.write(result, dir);
+      System.out.println(BenchmarkReport.toMarkdown(result));
+      System.out.println("[bench] report JSON: " + paths.json().toAbsolutePath());
+      System.out.println("[bench] report MD:   " + paths.markdown().toAbsolutePath());
+    }
   }
 }

@@ -51,6 +51,7 @@ public final class ClientSession {
   private volatile int floorNumber;
   private volatile String zoneCode;
   private volatile Instant lastHeartbeatAt;
+  private volatile Instant authenticatedAt;
   private volatile boolean suspect = false;
   private final Instant createdAt;
 
@@ -115,6 +116,7 @@ public final class ClientSession {
     this.userId = userId;
     this.role = role;
     this.grants = grants == null ? Grants.none() : grants;
+    this.authenticatedAt = clock.instant();
     this.kind = Kind.OPERATOR;
     touchHeartbeat();
   }
@@ -129,6 +131,7 @@ public final class ClientSession {
     this.location = location;
     this.floorNumber = floorNumber;
     this.zoneCode = zoneCode;
+    this.authenticatedAt = clock.instant();
     this.kind = Kind.DEVICE;
     touchHeartbeat();
   }
@@ -161,6 +164,8 @@ public final class ClientSession {
   public Instant lastHeartbeatAt() { return lastHeartbeatAt; }
   /** Connection establishment time — basis for the absolute pre-auth TTL (S-07). */
   public Instant createdAt() { return createdAt; }
+  /** Authentication time — basis for the absolute operator session TTL. */
+  public Instant authenticatedAt() { return authenticatedAt; }
   public boolean isSuspect() { return suspect; }
   public boolean isClosed() { return closed.get(); }
   public InputStream input() { return in; }

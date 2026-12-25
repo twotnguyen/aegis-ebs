@@ -73,8 +73,9 @@ bool discoverOnce(ServerInfo& out, uint32_t timeoutMs) {
       continue;
     }
     out.host = host;
-    out.tlsPort = port;
+    out.tlsPort = (uint16_t)port;
     out.serverId = sid;
+    out.nonce = nonce;
     out.repliedFrom = udp.remoteIP();
     found = true;
   }
@@ -92,6 +93,7 @@ bool discoverFallback(ServerInfo& out) {
     out.host = host;
     out.tlsPort = (uint16_t)port;
     out.serverId = "static-fallback";
+    out.nonce = "";
     out.repliedFrom = ip;
     return true;
   }

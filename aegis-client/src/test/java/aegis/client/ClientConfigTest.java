@@ -67,7 +67,47 @@ class ClientConfigTest {
     ClientConfig moved = c.withEndpoint("192.168.1.10", 9443);
     assertEquals("192.168.1.10", moved.host());
     assertEquals("239.1.2.3", moved.multicastGroup());
+    assertTrue(moved.autoDiscover(), "autoDiscover flag must remain true after resolving endpoint");
 
     assertFalse(ClientConfig.fromArgs(new String[]{"--no-multicast"}).multicastEnabled());
+  }
+
+  @Test
+  void mtlsFlagsAndEnvironmentVariables() {
+    ClientConfig envCfg = ClientConfig.fromArgs(
+        new String[]{"--host", "auto", "--truststore-password", "ts-pw"},
+        java.util.Map.of(
+            "AEGIS_CLIENT_KEYSTORE", "/tmp/env-client.p12",
+            "AEGIS_CLIENT_KEYPASS", "env-keypass"));
+    assertEquals(Path.of("/tmp/env-client.p12"), envCfg.clientKeystore());
+    assertEquals("env-keypass", envCfg.clientKeystorePassword());
+    assertTrue(envCfg.mtlsEnabled());
+    assertTrue(envCfg.autoDiscover());
+
+    // CLI overrides env
+    ClientConfig cliCfg = ClientConfig.fromArgs(
+        new String[]{"--client-keystore", "/tmp/cli-client.p12", "--client-keypass", "cli-keypass"},
+        java.util.Map.of(
+            "AEGIS_CLIENT_KEYSTORE", "/tmp/env-client.p12",
+            "AEGIS_CLIENT_KEYPASS", "env-keypass"));
+    assertEquals(Path.of("/tmp/cli-client.p12"), cliCfg.clientKeystore());
+    assertEquals("cli-keypass", cliCfg.clientKeystorePassword());
+    assertTrue(cliCfg.mtlsEnabled());
+    assertFalse(cliCfg.autoDiscover());
+
+    // withEndpoint preserves mTLS config and autoDiscover
+    ClientConfig moved = envCfg.withEndpoint("10.0.0.5", 9443);
+    assertEquals(Path.of("/tmp/env-client.p12"), moved.clientKeystore());
+    assertEquals("env-keypass", moved.clientKeystorePassword());
+    assertTrue(moved.autoDiscover());
+
+    // 16-arg legacy constructor stays backward-compatible
+    ClientConfig legacy16 = new ClientConfig("127.0.0.1", 9443, "DEV-1", "", "sec",
+        Path.of("ts.p12"), "pw", Path.of("in.db"), false, 4, 3000L, 10_000L,
+        "239.10.10.10", 9998, null, 9999);
+    assertNull(legacy16.clientKeystore());
+    assertNull(legacy16.clientKeystorePassword());
+    assertFalse(legacy16.mtlsEnabled());
+    assertFalse(legacy16.autoDiscover());
   }
 }

@@ -12,8 +12,8 @@ CI runs exactly these commands on `ubuntu-latest` — see [`.github/workflows/ci
 | Step | Estimated time |
 |---|---|
 | Install JDK 24+ + Maven + Node 26 + sqlite3 | 5–10 minutes |
-| First `mvn -B -ntp verify` (dependency download + 511 Java tests across 76 XML files in the reactor) | 5–10 minutes |
-| `npm ci && npm run build && npm test` (dashboard, 43 tests) | 1–2 minutes |
+| First `mvn -B -ntp verify` (dependency download + 586 Java tests across 83 XML files in the reactor, incl. 7/7 native PostgreSQL 18.3) | 5–10 minutes |
+| `npm ci && npm test && npm run build` (dashboard, 52 tests) | 1–2 minutes |
 | `scripts/initdb.sh` (26 tables) + `scripts/gen-server-cert.sh` | < 5 seconds |
 | Server smoke test (demo world seeded with 480 devices) | < 1 minute |
 
@@ -62,14 +62,14 @@ Work through the steps in order; each has a **verification gate** — proceed on
   ```bash
   mvn -B -ntp verify
   ```
-  **Gate:** `BUILD SUCCESS`; **511 Java tests across 76 surefire XML reports, 0 failures/errors/skips** (table in §3; latest verification log: `docs/evidence/verify/verify-2026-12-24.log` — grand total **579/579** automated tests including 43 dashboard + 25 Python).
+  **Gate:** `BUILD SUCCESS`; **586 Java tests across 83 surefire XML reports, 0 failures/errors/skips** (incl. 7/7 native PostgreSQL 18.3; table in §3; latest verification log: `docs/evidence/verify/verify-2026-12-25.log` — grand total **663/663** automated tests including 52 dashboard + 25 Python).
   All tests run headless — no display/X server needed.
 - [ ] **Step 3 — Dashboard** (~1–2 minutes):
   ```bash
   cd aegis-dashboard && npm ci && npm test && npm run build && cd ..
   ```
   **Gate:** `dist/` contains index.html + assets (Vite 8.3.8; the Three.js > 500 kB chunk warning is benign);
-  `npm test` reports **pass 43 / fail 0** (35 logic + 8 i18n). CI runs the same command.
+  `npm test` reports **pass 52 / fail 0** (`test/logic.test.js` + `test/i18n.test.js`). CI runs the same command.
 - [ ] **Step 4 — Demo DB** (< 1 second):
   ```bash
   bash scripts/initdb.sh        # creates aegis.db at the repo root (gitignored)
@@ -77,11 +77,11 @@ Work through the steps in order; each has a **verification gate** — proceed on
   **Gate:** prints `TABLES=26`; `PRAGMA foreign_key_check` produces no output = clean.
   **Note:** the script refuses to overwrite an existing DB file unless `--force` is passed (`bash scripts/initdb.sh --force <path>` destroys old data — do not point it at a real DB).
   A custom path can be specified: `bash scripts/initdb.sh /path/to/aegis.db`.
-- [ ] **Step 5 — Demo TLS certificates** (< 5 seconds, LAB ONLY):
+- [ ] **Step 5 — Demo Internal Root CA TLS certificates** (< 5 seconds, LAB ONLY):
   ```bash
-  bash scripts/gen-server-cert.sh   # certs/aegis-server.p12 + aegis-truststore.p12, password aegis-demo
+  bash scripts/gen-server-cert.sh   # certs/aegis-ca.p12/.crt + certs/aegis-server.p12 + aegis-truststore.p12, password aegis-demo
   ```
-  **Gate:** `certs/aegis-server.p12`, `certs/aegis-server.crt`, `certs/aegis-truststore.p12` exist.
+  **Gate:** `certs/aegis-ca.crt`, `certs/aegis-server.p12`, `certs/aegis-truststore.p12` exist.
 - [ ] **Step 6 — Server smoke test** (< 1 minute):
   ```bash
   mvn -q -pl aegis-server dependency:build-classpath -Dmdep.outputFile=cp.txt
@@ -118,7 +118,7 @@ a running server (2026-11-21):
 | Device codes | `DEV-A-F{nn}-{A..D}-{01..12}` (e.g. `DEV-A-F05-A-01`) |
 | Users | `admin`/`admin-demo-secret` (SYSTEM_ADMIN) · `secops`/`secops-demo-secret` (SECURITY_OPERATOR) · `floor7`/`floor7-demo-secret` (FLOOR_MANAGER) · `employee`/`employee-demo-secret` (EMPLOYEE) |
 | Grants | `secops` → building-wide `PUBLISH`; `floor7` → floor 7 `PUBLISH`. SYSTEM_ADMIN publishes everywhere via ScopedRBAC (no grant row needed) |
-| Device credential | `device-demo-secret` — **one shared Argon2id hash** for the whole fleet (lab only), parameters `m=16384,t=2,p=1` |
+| Device credential | `device-demo-secret` — **one shared Argon2id hash** for the whole fleet (lab only; pass `--unique-device-secrets` for per-device credentials), OWASP 19 MiB parameters `m=19456,t=2,p=1` |
 
 `seed_demo.sql` (in aegis-persistence) has been **synchronized with the world above** (same building id/code,
 480 device codes, 4 users, 2 grants; every row checked against the real server, `foreign_key_check` clean).
@@ -154,13 +154,13 @@ Register the fleet with the shared credential `device-demo-secret` (same secret 
 ```bash
 CP="aegis-server/target/classes:aegis-core/target/classes:aegis-persistence/target/classes:aegis-protocol/target/classes:aegis-network-lab/target/classes:$(cat aegis-server/cp.txt)"
 jshell --class-path "$CP" - <<'EOF'
-var h = new aegis.server.Argon2idHasher(2, 16384, 1);
+var h = new aegis.server.Argon2idHasher(2, 19456, 1);
 String hash = h.hash("device-demo-secret");
 System.out.println("HASH=" + hash);
 System.out.println("VERIFY=" + h.verify("device-demo-secret", hash));
 /exit
 EOF
-# → HASH=$argon2id$v=19$m=16384,t=2,p=1$...  VERIFY=true
+# → HASH=$argon2id$v=19$m=19456,t=2,p=1$...  VERIFY=true
 ```
 
 **2) Load the fleet into the running server's DB** (replace `HASH_REAL` with the output above; example for 150 agents,
@@ -210,19 +210,19 @@ From the repository root. Use `-am` (also-make) so Maven automatically builds up
 or run `mvn -DskipTests install` once and then omit `-am`. **Do not run `-pl aegis-server` without `-am`
 when the `~/.m2` jars are old** — results will silently diverge from the working tree.
 
-| Module | Command | Tests (surefire XML, 2026-12-24) |
+| Module | Command | Tests (surefire XML, 2026-12-25) |
 |---|---|---|
 | aegis-protocol | `mvn -B -ntp -pl aegis-protocol test` | 57 (3 XML: FrameCodec fixture/stream/validation + timestamp) |
 | aegis-core | `mvn -B -ntp -pl aegis-core -am test` | 76 (6 XML: AckLedger, RetryPolicy, DedupIndex, RBAC, TargetResolver, PriorityScheduler) |
-| aegis-persistence | `mvn -B -ntp -pl aegis-persistence -am test` | 59 (19 XML: Db pragmas/WAL, MigrationRunner 26 tables, TransactionalPublisher, RecoveryScanner, repos) |
-| aegis-server | `mvn -B -ntp -pl aegis-server -am test` | 165 (23 XML: TLS gateway, FanoutEngine, WebBridgeServer, closeUser, durable SOS reload, Tier1PolishTest, RMI JEP 290, rate limit, CAP/HTTP) |
-| aegis-client | `mvn -B -ntp -pl aegis-client -am test` | 82 (11 XML: AlertRecord, ClientConfig, InboxStore, AlertClientEngine, OperatorSession/OperatorApp, TLS smoke, scoped MulticastWakeup) |
+| aegis-persistence | `mvn -B -ntp -pl aegis-persistence -am test` | 81 (21 XML: Db pragmas/WAL, MigrationRunner 26 tables, AuditHashChain, DeliveryRankGuard, PostgresHybridIntegrationTest 5/5 native PG 18.3, TransactionalPublisher, RecoveryScanner, repos) |
+| aegis-server | `mvn -B -ntp -pl aegis-server -am test` | 189 (26 XML: TLS/mTLS gateway, Sharded FanoutEngine, WebBridgeServer, HaActiveStandbyIntegrationTest 5/5, ServerPostgresIntegrationTest 2/2 native PG 18.3 fencing, Tier2SecurityAndFeaturesTest, TLS RMI JEP 290, CAP XML-DSig/HTTP) |
+| aegis-client | `mvn -B -ntp -pl aegis-client -am test` | 96 (13 XML: AlertRecord, ClientConfig, InboxStore, ClientEngine, ClientFailover, ClientMtlsAndDiscovery, OperatorSession/OperatorApp, TLS smoke, scoped MulticastWakeup) |
 | aegis-simulator | `mvn -B -ntp -pl aegis-simulator -am test` | 20 (3 XML: SimulatorConfig, deterministic FaultInjector, SimAgent, 100-agent smoke) |
-| aegis-network-lab | `mvn -B -ntp -pl aegis-network-lab -am test` | 52 (11 XML: UDP discovery trust gate, scoped Ed25519 multicast hint, benchmark, AlertArchive) |
-| **Whole reactor (Java)** | `mvn -B -ntp verify` (or `bash scripts/test.sh`) | **511** across **76 XML** (`docs/evidence/verify/verify-2026-12-24.log`; archived baselines: 347 / 407) |
-| aegis-dashboard | `cd aegis-dashboard && npm test && npm run build` | **43** (`node --test test/logic.test.js test/i18n.test.js`: 35 logic + 8 i18n; Vite 8.3.8 build OK) |
+| aegis-network-lab | `mvn -B -ntp -pl aegis-network-lab -am test` | 67 (11 XML: UDP discovery nonce/trust gate, scoped Ed25519 multicast hint, apples-to-apples benchmark, HintSigner, TLS AlertArchive) |
+| **Whole reactor (Java)** | `mvn -B -ntp verify` (or `bash scripts/test.sh`) | **586** across **83 XML** (incl. **7/7 native PostgreSQL 18.3**; `docs/evidence/verify/verify-2026-12-25.log`; archived baselines: 347 / 407) |
+| aegis-dashboard | `cd aegis-dashboard && npm test && npm run build` | **52** (`node --test test/logic.test.js test/i18n.test.js`; Vite 8.3.8 build OK) |
 | scripts (Python) | `python3 scripts/test-admin-bridge.py && python3 scripts/test-task2.py` | **25** (11 admin-bridge + 14 task2) |
-| **Grand total** | All automated suites above | **579 / 579 PASS** (0 fail, 0 error, 0 skip) |
+| **Grand total** | All automated suites above | **663 / 663 PASS** (586 Java / 83 XML + 52 Dashboard + 25 Python; 0 fail, 0 error, 0 skip) |
 
 One-command demo launcher: `./run` (macOS/Linux/Git Bash) or `run.cmd` (Windows cmd/PowerShell) starts the Java server with built-in `WebBridgeServer` (`:9445`) and the Vite 3D dashboard (`:5173`), with no Python process required at runtime. For a clean 2-machine defense reset: `./run demo reset DEV-A-F05-A-02 DEV-A-F05-B-01 && ./run`.
 
@@ -240,7 +240,7 @@ WS contract: [`aegis-dashboard/docs/status-contract.md`](../../aegis-dashboard/d
 `aegis-client` depends on JavaFX 24 (`javafx-controls`, `javafx-graphics`) to run the GUI
 (`mvn -pl aegis-client javafx:run` — needs a real display; the plugin forks with working dir =
 `aegis-client/`, so the truststore path in the run command is `../certs/…`).
-**All 82 current aegis-client tests do not start the JavaFX toolkit**
+**All 96 current aegis-client tests do not start the JavaFX toolkit**
 (only logic/config/store/engine/TLS tests), so `mvn verify` runs fine on headless
 `ubuntu-latest` — verified, no X server needed.
 

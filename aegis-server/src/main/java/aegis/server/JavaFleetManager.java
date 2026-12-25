@@ -203,7 +203,7 @@ final class JavaFleetManager {
 
   private void setEnabledBatch(List<String> ids, boolean enabled) throws SQLException {
     try (Connection c = db.open()) {
-      try (var s = c.createStatement()) { s.execute("BEGIN IMMEDIATE"); }
+      db.beginWrite(c);
       try (PreparedStatement ps = c.prepareStatement("UPDATE devices SET enabled=? WHERE id=?")) {
         for (String id : ids) {
           ps.setInt(1, enabled ? 1 : 0);

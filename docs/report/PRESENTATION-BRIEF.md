@@ -1,4 +1,4 @@
-# Hồ sơ Thuyết trình & Bảo vệ Đồ án AEGIS-EBS
+# Hồ sơ Thuyết trình & Bảo vệ Đồ án AEGIS-EBS — Tier-2 (2A + Hybrid)
 
 > **Học phần:** CMP180 — Lập trình mạng máy tính (HUTECH)  
 > **Giảng viên hướng dẫn:** ThS. Nguyễn Văn Cẩn  
@@ -7,120 +7,120 @@
 >
 > ⚠️ **SIMULATION / TRAINING ONLY.** Nguyên mẫu học thuật phục vụ môn học; không thay thế hệ thống PCCC hoặc thiết bị an toàn sinh mạng đã được chứng nhận.
 
-Tài liệu này tổng hợp ngắn gọn, bám sát đúng **4 câu hỏi trọng tâm giảng viên yêu cầu trình bày** trong **12,0 phút bảo vệ** (**5,5p slide + 6,0p demo sống + 0,5p kết luận**), kèm dẫn chứng mã nguồn và số liệu đo thật đã kiểm chứng ngày 24/12/2026 (`docs/evidence/verify/verify-2026-12-24.log`).
+Tài liệu này tổng hợp ngắn gọn, bám sát đúng **4 câu hỏi trọng tâm giảng viên yêu cầu trình bày** trong **12,0 phút bảo vệ** (**5,5p slide + 6,0p demo sống + 0,5p kết luận**), kèm dẫn chứng mã nguồn và số liệu đo thật Tier-2 đã kiểm chứng ngày **25/12/2026** ([`verify-2026-12-25.log`](../evidence/verify/verify-2026-12-25.log): **663/663 test PASS** · [`2026-12-25-tier2-zone-beacon.md`](../evidence/hardware/2026-12-25-tier2-zone-beacon.md): **12/12 phần cứng ESP32-S3 H01–H12 + chuyển đổi HA `3,63 s` PASS**).
 
 ---
 
 ## 1. Mô hình của dự án là gì? *(TV1 · Slide 3)*
 
-**AEGIS-EBS** được xây dựng theo **mô hình Client–Server tập trung dạng Modular Monolith 4 mặt phẳng** trên mạng cục bộ tòa nhà (LAN), sử dụng **giao thức ứng dụng tự thiết kế EBSP/2.0** chạy trực tiếp trên **Java Socket (`SSLServerSocket` / `SSLSocket`)**, không dùng message broker hay cloud push làm kênh chính.
+**AEGIS-EBS Tier-2 (2A + Hybrid)** được xây dựng theo **mô hình Client–Server 4 mặt phẳng sẵn sàng cao (Active-Standby HA)** trên mạng cục bộ tòa nhà (LAN), sử dụng **giao thức ứng dụng tự thiết kế EBSP/2.0** chạy trực tiếp trên **Java Socket (`SSLServerSocket` / `SSLSocket`)**, không dùng message broker hay cloud push làm kênh chính. Hệ thống hỗ trợ hai chế độ lưu trữ đồng nhất **đúng 26 bảng** (`db/001..004 == db/pg/001..004`): **Edge mặc định zero-Docker** (SQLite WAL + Active-Standby HA TLS `:9448`) và **Enterprise Hybrid** (`--db-type postgres`, PostgreSQL 18.3 + HikariCP + khóa lãnh đạo `pg_try_advisory_lock`).
 
 ```mermaid
 flowchart TB
   subgraph P1["1. Command Plane (Điều hành & Quản trị)"]
-    OP_FX["Desktop JavaFX OperatorApp<br/>(Laptop 2 · Operator + SOS + Admin)"]
-    WEB_UI["Web Command Center + 3D Twin<br/>(Trình duyệt :5173 · Click phòng 3D)"]
-    BRIDGE["Java WebBridgeServer<br/>(Loopback 127.0.0.1:9445 · Heartbeat + Auth)"]
+    OP_FX["Desktop JavaFX OperatorApp<br/>(Laptop 2 · TLS/mTLS :9443 · HTTPS SAN)"]
+    WEB_UI["Web Command Center + 3D Twin<br/>(Vite :5173 · Eco GPU · Audit Verify UI)"]
+    BRIDGE["Java WebBridgeServer<br/>(127.0.0.1:9445 · RAM-only Bearer · Loopback TLS)"]
     WEB_UI -->|HTTP Loopback + Origin Check| BRIDGE
   end
 
-  subgraph CORE["AegisServer — Modular Monolith (Java 24 · Virtual Threads)"]
-    GW["TlsGateway :9443<br/>EBSP/2.0 (4B Length + UTF-8 JSON)"]
-    RTR["MessageRouter + AuthRateLimiter + ScopedRBAC"]
-    ENG["AlertService · PriorityScheduler · FanoutEngine · AdminService"]
-    DB[("SQLite WAL · 26 bảng<br/>Transactional Outbox + Audit")]
-    OBS["WS Status :9444 · RMI :9446 (JEP 290) · CAP 1.2 / Prometheus :9447"]
+  subgraph CORE["3. Core, HA & Hybrid Persistence (Java 24 · Internal Root CA)"]
+    GW["TlsGateway :9443 (TLS/mTLS)<br/>EBSP/2.0 (4B BE + UTF-8 JSON)"]
+    RTR["MessageRouter + AuthRateLimiter + ScopedRBAC (8h TTL)"]
+    ENG["AlertService · PriorityScheduler · Sharded FanoutEngine (4 workers) · AdminService"]
+    HA["Active-Standby HA TLS :9448<br/>VACUUM INTO + haEpoch (1→2→3) + PG Advisory Lock"]
+    DB[("Hybrid 26 bảng (001..004)<br/>Edge: SQLite WAL  |  Enterprise: PG 18.3 HikariCP<br/>Outbox + SHA-256 Audit Chain")]
+    OBS["WS/WSS :9444 · TLS RMI :9446 (JEP 290) · HTTP CAP XML-DSig/Metrics :9447 · TLS Archive :9449"]
     GW --> RTR --> ENG --> DB
     ENG --> OBS
+    HA <--> DB
   end
 
   subgraph P2["2. Delivery Plane (Đầu cuối nhận cảnh báo)"]
-    CL_FX["Desktop JavaFX ClientApp<br/>(Máy trạm nhân viên + SOS)"]
-    ESP["ESP32-S3 Zone Beacon<br/>(Màn hình · 3 LED · Còi · LAN Offline)"]
-    SIM["Java Fleet Simulator<br/>(20–150+ agent + Chaos Faults)"]
+    CL_FX["Desktop JavaFX ClientApp<br/>(HTTPS SAN · mTLS · HA Failover · SOS)"]
+    ESP["ESP32-S3 Zone Beacon (Thật)<br/>(Pin aegis-ca.crt · 12/12 HW · HA 3,63 s)"]
+    SIM["Java Fleet Simulator<br/>(500/500 ACK · 0 retry · Chaos Seed)"]
   end
 
   subgraph P4["4. Discovery & Advisory Plane (UDP — Không tin cậy)"]
-    UDP["UDP Broadcast :9999 (Tìm Server)<br/>Multicast 239.10.10.10:9998 (Scoped ALERT_HINT ký Ed25519)"]
+    UDP["UDP Discovery :9999 (discoverTrusted + SERVER_HELLO nonce)<br/>Scoped Multicast 239.10.10.10:9998 (Ed25519 floor/zone)"]
   end
 
-  OP_FX <-->|TLS :9443 (Pinned)| GW
-  BRIDGE <-->|TLS :9443 (Pinned)| GW
-  GW <-->|TLS :9443 + ACK 2 tầng| CL_FX
-  GW <-->|TLS :9443 + ACK 2 tầng| ESP
+  OP_FX <-->|TLS/mTLS :9443| GW
+  BRIDGE <-->|Loopback TLS :9443| GW
+  GW <-->|TLS/mTLS :9443 + ACK 2 tầng| CL_FX
+  GW <-->|TLS :9443 (Internal CA) + ACK 2 tầng| ESP
   GW <-->|TLS :9443| SIM
   ENG -.->|Ký Ed25519 + scope| UDP
   UDP -.->|Lọc phạm vi → SYNC qua TLS| CL_FX
   UDP -.->|Lọc phạm vi → SYNC qua TLS| ESP
-  OBS -->|WS status/1| WEB_UI
+  OBS -->|WS/WSS status/1| WEB_UI
 ```
 
 ### Ba nguyên tắc bất biến của mô hình
 
-1. **TLS (`:9443`) là kênh tin cậy duy nhất:** Mọi lệnh phát, cập nhật, hủy, xác nhận, báo SOS và quản trị đều đi qua một cổng TLS ghim chứng chỉ. UDP Discovery (`:9999`) và Multicast (`239.10.10.10:9998`) chỉ đóng vai trò **Advisory Hint** được ký số Ed25519 kèm phạm vi `floorNumber`/`zoneCode` — thiết bị lọc bỏ hint ngoài phạm vi của mình và luôn tải bản tin chính thức qua TLS.
-2. **Durable-first & At-least-once Idempotent:** Server ghi trạng thái xuống SQLite WAL trước khi phát ra mạng; thiết bị lưu bền vững vào hộp thư cục bộ (`SQLite WAL` trên PC, `LittleFS` trên ESP32) trước khi gửi `ACK_RECEIVED`. Tách bạch **máy đã nhận** (`ACK_RECEIVED`) khỏi **người đã xác nhận** (`ACK_USER`).
-3. **100% Java từ Server tới 2 đầu Client:** Toàn bộ chuỗi vận hành chính (Server, `WebBridgeServer`, `JavaFleetManager`, Desktop `OperatorApp`, Desktop `ClientApp`, `RmiStatsMain`, `LabMain`) chạy thuần Java 24, không còn lệ thuộc cầu nối Python khi demo; giao diện Web giữ đúng vai trò chiếu **Digital Twin 3D** (đỏ nhấp nháy + beacon theo `activeAlerts`, tooltip 40 phòng thật, click phòng 3D chọn đích Operator) và điều khiển dự phòng.
+1. **Internal Root CA + TLS (`:9443`) là nguồn chân lý duy nhất trên 9 cổng phân tầng:** Mọi lệnh phát, cập nhật, hủy, xác nhận, báo SOS và quản trị đều đi qua cổng TLS `:9443` (hỗ trợ `--require-mtls`), bảo vệ bởi PKI 2 tầng (`certs/aegis-ca.crt`/`.p12`), `HTTPS` SAN và kiểm chặt `SERVER_HELLO` `nonce`/`serverId` trên cả Java lẫn ESP32-S3. UDP Discovery (`:9999`) và Multicast (`239.10.10.10:9998`) chỉ là kênh phát hiện/đánh thức advisory ký Ed25519 kèm phạm vi `floorNumber`/`zoneCode`.
+2. **Durable-first, Sharded Fanout & Active-Standby HA chống split-brain:** Server ghi trạng thái + nối chuỗi băm **SHA-256 Audit Chain** (`004`) xuống DB trước khi đẩy qua `FanoutEngine` 4 shard (theo `deviceId`); thiết bị lưu bền vào `SQLite WAL`/`LittleFS` trước khi gửi `ACK_RECEIVED`. Khi nút Primary sập (`kill -9`), nút Standby trên cổng HA TLS `:9448` tự thăng cấp với **`haEpoch` đơn điệu (`1→2→3`)** (từ chối epoch cũ) hoặc khóa phân tán **`pg_try_advisory_lock`** trong chế độ PostgreSQL 18.3.
+3. **100% Java từ Server tới 2 đầu Client & Trải nghiệm 3D Eco GPU:** Toàn bộ đường dẫn chính (Server, `WebBridgeServer`, `JavaFleetManager`, `OperatorApp`, `ClientApp`, `RmiStatsMain`, `AlertArchiveMain`, `AuditVerifyMain`, `LabMain`) chạy thuần Java 24, không phụ thuộc Python hay Docker ở chế độ Edge; giao diện Web 3D Digital Twin bật sẵn **Eco GPU Mode** (`0/2/10/30` vs `60` FPS, `DPR <= 1.5`) và nút **Audit Verify UI**.
 
-*(Chi tiết định nghĩa thuật ngữ xem [`GLOSSARY.md`](../../GLOSSARY.md); quyết định kiến trúc xem [`docs/design/ADR.md`](../design/ADR.md) và [`docs/adr/`](../adr/).)*
+*(Chi tiết định nghĩa 34 thuật ngữ xem [`GLOSSARY.md`](../../GLOSSARY.md); quyết định kiến trúc xem [`docs/design/ADR.md`](../design/ADR.md) và [`docs/adr/0003-tier2-ha-hybrid-trust-audit.md`](../adr/0003-tier2-ha-hybrid-trust-audit.md).)*
 
 ---
 
 ## 2. Các chức năng chính và nâng cao — Tính thực tế & Ứng dụng cao *(TV2 · Slide 4–5)*
 
-Thay vì đóng khung vào một công cụ "báo cháy chỉ dùng 1 năm 1 lần", AEGIS-EBS được định vị theo **mô hình 3 lớp thực tế thống nhất cho một tòa nhà văn phòng hiện đại**:
+Thay vì đóng khung vào công cụ "báo cháy chỉ dùng 1 năm 1 lần", AEGIS-EBS được thiết kế theo **mô hình 3 lớp thực tế cho tòa nhà văn phòng hiện đại**:
 
-1. **Lớp 1 — Vận hành & An toàn tòa nhà hằng ngày (4 mức ưu tiên):** Dùng xuyên suốt từ thông báo bảo trì, sự cố hạ tầng (cúp điện, rớt mạng, rò rỉ nước) đến sơ tán khẩn cấp.
-2. **Lớp 2 — Diễn tập số & Điểm danh an toàn (`Drill` & `Safety Roll-Call`):** Gắn nhãn `Exercise`, đo thời gian phản hồi thực của từng tầng/phòng và xuất báo cáo diễn tập.
-3. **Lớp 3 — Kiến trúc doanh nghiệp & Chuẩn mở:** Tương thích chuẩn cảnh báo quốc tế **OASIS CAP 1.2** và chuẩn giám sát **Prometheus**.
+1. **Lớp 1 — Vận hành & An toàn tòa nhà hằng ngày (4 mức ưu tiên · 9 SOP VI+EN):** Dùng xuyên suốt từ bảo trì định kỳ, sự cố hạ tầng (cúp điện, rớt mạng, rò nước) đến sơ tán khẩn cấp.
+2. **Lớp 2 — Diễn tập số & Điểm danh an toàn (`Drill` & `Safety Roll-Call`):** Gắn nhãn `Exercise`, tách bạch máy đã nhận (`ACK_RECEIVED`) và người đã đọc (`ACK_USER`), chỉ đích danh từng phòng chưa xác nhận.
+3. **Lớp 3 — Kiến trúc doanh nghiệp, Chuẩn mở & Hậu kiểm:** Sẵn sàng cao Active-Standby HA, Hybrid PostgreSQL 18.3, chuỗi băm kiểm toán SHA-256, chuẩn **OASIS CAP 1.2 có chữ ký số W3C Enveloped XML-DSig (`RSA-SHA256`)** và giám sát **Prometheus**.
 
-### Bảng 4 mức ưu tiên gắn với tình huống tòa nhà thực tế (9 mẫu SOP song ngữ VI/EN khớp `ServerStore.java`)
+### Bảng 4 mức ưu tiên gắn với tình huống tòa nhà thực tế (9 mẫu SOP song ngữ VI+EN khớp `ServerStore.java`)
 
 | Mức ưu tiên | Tình huống tòa nhà thực tế (SOP Templates) | Hành vi tại Máy trạm (`ClientApp`) & Đèn còi (`ESP32-S3`) |
 |---|---|---|
-| **`CRITICAL`** | Cháy/khói sơ tán khẩn cấp (`FIRE_EVAC`) | Chiếm quyền ưu tiên hàng đợi ngay lập tức; thẻ đỏ nổi bật + popup; đèn đỏ nhấp nháy nhanh + còi liên hồi tới khi có `ACK_USER` |
-| **`EMERGENCY`** | Rò rỉ khí/hóa chất (`HAZMAT_LEAK`), An ninh / hạn chế di chuyển (`SECURITY_LOCKDOWN`), Hỗ trợ y tế khẩn cấp (`MEDICAL_HELP`) | Ưu tiên cao; thẻ cam đỏ; đèn đỏ nháy + còi khẩn nhịp trung |
+| **`CRITICAL`** | Cháy/khói sơ tán khẩn cấp (`FIRE_EVAC`) | Chiếm quyền ưu tiên hàng đợi ngay lập tức; thẻ đỏ + popup; 3D nhấp nháy đỏ; đèn đỏ nháy nhanh + còi liên hồi tới khi có `ACK_USER` |
+| **`EMERGENCY`** | Rò rỉ khí/hóa chất (`HAZMAT_LEAK`), An ninh / hạn chế di chuyển (`SECURITY_LOCKDOWN`), Hỗ trợ y tế khẩn cấp (`MEDICAL_HELP`) | Ưu tiên cao; thẻ cam đỏ; đèn đỏ nháy + còi khẩn nhịp trung *(đã kiểm chứng sống trên ESP32-S3 thật `232,4 ms`)* |
 | **`WARNING`** | Cúp điện đột xuất (`POWER_OUTAGE`), Gián đoạn mạng LAN (`NET_OUTAGE`), Rò rỉ nước (`WATER_LEAK`) | Thẻ vàng; đèn vàng + bíp cảnh báo nhẹ, không gây hoảng loạn |
-| **`INFO`** | Bảo trì định kỳ (`PLANNED_MAINT`), **Báo an toàn (`ALL_CLEAR`)** | Thẻ xanh dương / màn hình xanh lá (`ALL_CLEAR`); tự hết hạn sau 10 phút, tắt còi và đóng popup khẩn cấp ngay |
+| **`INFO`** | Bảo trì định kỳ (`PLANNED_MAINT`), **Báo an toàn (`ALL_CLEAR`)** | Thẻ xanh dương / màn xanh lá (`ALL_CLEAR`, tự hết hạn sau 10 phút); tắt còi & đóng popup ngay; xuất CAP 1.2 `<responseType>AllClear</responseType>` có chữ ký XML-DSig |
 
-### A. Chức năng chính (đáp ứng 6/6 yêu cầu cốt lõi của đề tài)
+### A. Chức năng chính (đáp ứng 6/6 yêu cầu cốt lõi của đề tài · `663/663 PASS`)
 
-- **Phát cảnh báo đa đích chính xác:** Theo tòa nhà, theo tầng hoặc tới từng khu vực thực tế trong **40 nhãn phòng** (`10 tầng × 4 zone`, ví dụ `F05-A: Phòng Kỹ thuật & Hành lang A`, `F05-B: Văn phòng Kinh doanh`), đóng băng danh sách đích (`target snapshot`) tại thời điểm phát.
-- **Phân cấp ưu tiên chống nghẽn:** Hàng đợi `PriorityScheduler` ưu tiên `CRITICAL > EMERGENCY > WARNING > INFO` có cơ chế chống đói (anti-starvation, `MAX_BURST = 8`).
-- **Xác nhận 2 tầng & Điểm danh an toàn (`Safety Roll-Call`):** Phân biệt `ACK_RECEIVED` (đã lưu đĩa) và `ACK_USER` (người bấm xác nhận); màn hình điều hành liệt kê đích danh từng thiết bị & tên phòng **chưa xác nhận** theo thời gian thực.
-- **Gửi lại bền bỉ & Khôi phục sự cố (alerts + SOS):** Retry lũy thừa `3s / 6s / 12s + jitter` (tối đa 4 lần thử rồi `FAILED`), `deliveryId` ổn định chống trùng, `FanoutEngine.resumeDevice` lập chỉ mục O(k) đẩy retry ngay khi nối lại, tự đồng bộ `SYNC_REQUEST`, khôi phục phiên gửi dở dang sau khi server sập (`RecoveryScanner`) và **tái nạp báo cáo `DEVICE_SOS` bền vững từ `audit_events` trong cửa sổ 30 phút** (không mất SOS khi server restart).
-- **Phân quyền RBAC theo không gian:** Đúng **5 vai trò** trong `aegis.protocol.Role` (`SYSTEM_ADMIN`, `SECURITY_OPERATOR`, `FLOOR_MANAGER`, `EMPLOYEE`, `DEVICE`), `RbacService` tách bạch hoàn toàn quyền toàn tòa nhà (`floorId == null`) với quyền theo tầng; duyệt/thu hồi quyền và khóa tài khoản/thiết bị đóng socket TLS ngay lập tức (`SessionRegistry.closeUser()` đo sống **3,5 ms**).
-- **Nhật ký truy vết bất biến (`Audit Trail`):** Ghi append-only trong cùng transaction DB với mọi lệnh phát, xác nhận, báo SOS và thao tác quản trị.
+- **Phát cảnh báo đa đích hiệu năng cao:** Sharded `FanoutEngine` (4 worker theo `deviceId`) phát qua TLS `:9443` tới tòa nhà, tầng hoặc từng phòng trong **40 nhãn phòng thật** (`10 tầng × 4 zone`), đóng băng `target snapshot` ngay lúc phát — đã đo thật **`500/500 ACK`** (0 retry, publish `32,79 ms`).
+- **Phân cấp ưu tiên chống nghẽn:** `PriorityScheduler` ưu tiên `CRITICAL > EMERGENCY > WARNING > INFO` với cơ chế chống bỏ đói (`MAX_BURST = 8`) — đo thật **E1: `CRITICAL` `176,5 ms`** vượt 10.000 `INFO` (`10,9 s`).
+- **Xác nhận 2 tầng & Điểm danh an toàn (`Safety Roll-Call`):** Tách `ACK_RECEIVED` (lưu bền) khỏi `ACK_USER` (người bấm); màn hình điều hành liệt kê đích danh từng thiết bị & phòng chưa xác nhận (`2/2` sạch).
+- **Gửi lại bền bỉ & Sẵn sàng cao Active-Standby HA:** Backoff `3s / 6s / 12s + jitter` (4 lần → `FAILED`), SQL rank guard + tombstone, `SYNC` `0,27 s`, `RecoveryScanner` + tái nạp `DEVICE_SOS` 30 phút, và **Active-Standby HA `:9448`** (`1,99 s` chuẩn / `2,39 s` `--require-mtls` / **`3,63 s`** trên ESP32-S3 thật, 0 mất tin) với `haEpoch` đơn điệu + khóa PostgreSQL `pg_try_advisory_lock`.
+- **Phân quyền RBAC & Bảo mật chiều sâu:** 5 vai trò `aegis.protocol.Role` kiểm DB mỗi lệnh; **Internal Root CA + `--require-mtls`**; **OWASP Argon2id `19 MiB`** (`19.456 KiB`) mặc định; **Operator `8h` absolute session TTL** + RAM-only Bearer; `--unique-device-secrets` (`0600`); khóa tài khoản/thiết bị đóng socket TLS ngay (**`3,5 ms`**).
+- **Nhật ký chống sửa đổi (`SHA-256 Audit Chain`) & Chuẩn mở:** `audit_events` append-only gắn chuỗi băm SHA-256 (`004_audit_hash_chain.sql` & `db/pg/004`, giữ đúng 26 bảng, `./run verify-audit` bắt sửa 1 byte & Admin UI Verify), **CAP 1.2 W3C Enveloped XML-DSig**, **Prometheus `/metrics`**, **TLS RMI `:9446`** và **TLS AlertArchive `:9449`**.
 
 ### B. Chức năng nâng cao tạo giá trị ứng dụng thực tế
 
-- **Vòng ứng phó khép kín 2 chiều (`SOS → Escalate → Roll-Call → Update → All-Clear`):** Nhân viên bấm nút vật lý trên ESP32-S3 (giữ 3 giây) hoặc nút `🆘 BÁO SỰ CỐ / SOS` trên `ClientApp` → trung tâm chỉ huy nhận tức thời tại tab `2. Báo cáo SOS` kèm đúng phòng xác thực từ phiên TLS → bấm **`⚡ Xác minh & Phát cảnh báo ngay (Escalate 1 chạm)`** → kiểm tra phạm vi (Toàn tầng 5) và bấm `Phát cảnh báo (PUBLISH)` → **`Cập nhật (UPDATE)`** chỉ dẫn mới (revision 2) → **`Báo an toàn (ALL-CLEAR)`** (lệnh kép `ALERT_CANCEL` + `INFO/ALL_CLEAR` 10 phút, tắt còi & đóng popup ngay, hiện màn hình xanh lá trên cả PC lẫn ESP32).
-- **Cặp giao diện chỉ huy chuyên nghiệp:** Desktop **JavaFX `OperatorApp`** 3 tab tiếng Việt tối màu (`1. Phát lệnh & Điểm danh`, `2. Báo cáo SOS`, `3. Quản trị hệ thống (Admin)`) chạy từ laptop thứ hai qua TLS `--host auto`, kết hợp **Dashboard Web 3D Digital Twin** (Three.js 10 tầng × 4 zone đổi màu đỏ nhấp nháy + beacon theo `activeAlerts`/`userAcknowledged`, tooltip 40 phòng thật, click phòng 3D chọn đích Operator, Timeline/Replay, Chaos Lab, Delivery Funnel).
-- **Cấp phát thiết bị mới an toàn (`Device Enrollment`) & Ngắt phiên tức thời:** Admin đăng ký thiết bị mới vào phòng bất kỳ, hệ thống sinh mật khẩu ngẫu nhiên Argon2id trả về **đúng 1 lần duy nhất**; vô hiệu hóa thiết bị (`ADMIN_DEVICE_TOGGLE`) hoặc tài khoản (`ADMIN_USER_TOGGLE`) cắt ngay socket TLS đang mở (`closeDevice()` / `closeUser()`, đo **3,5 ms**).
-- **Thiết bị phần cứng thật ESP32-S3 (`Zone Beacon`):** Vi điều khiển chạy chung giao thức EBSP/2.0 TLS ghim chứng chỉ (handshake sống **325 ms**), **đồng bộ UTC từ `SERVER_HELLO.serverTime` nên chạy 100% LAN offline không cần Internet NTP**, fallback IP tĩnh tùy chọn (`AEGIS_FALLBACK_HOST`), hộp thư bền vững LittleFS, màn hình cảm ứng hiển thị `zoneLabel` + hướng dẫn sơ tán đầy đủ + màn xanh `ALL_CLEAR`, 3 LED, còi và nút ACK/SOS vật lý.
-- **Chuẩn công nghiệp & Khả năng tích hợp:** Xuất cảnh báo chuẩn **OASIS CAP 1.2** (`/cap/active`, `/cap/{id}.xml` có `<responseType>AllClear</responseType>` / `Evacuate`, đã kiểm định bằng XSD chính thức), xuất chỉ số **Prometheus** (`/metrics`, `/healthz`) và dịch vụ thống kê **Java RMI** (`./run rmi`) có JEP 290 `ObjectInputFilter` cả phía server lẫn client.
+- **Vòng ứng phó khép kín 2 chiều (`SOS → Escalate → Roll-Call → UPDATE rev 2 → ALL-CLEAR`):** Báo sự cố từ ESP32 (giữ 3 s) hoặc `ClientApp` (vị trí xác thực từ phiên TLS, bền 30 phút qua restart) → Operator bấm 1 chạm `Escalate` (chống báo động giả) → theo dõi Roll-Call → `UPDATE` rev 2 → `ALL-CLEAR` (ADR 0002, màn xanh lá cả PC & ESP32, ký CAP 1.2 XML-DSig).
+- **Cặp giao diện chỉ huy chuyên nghiệp & Eco GPU 3D Digital Twin:** JavaFX `OperatorApp` 3 tab tiếng Việt tối màu (`HTTPS` SAN, mTLS, HA reconnect) kết hợp **Web 3D Digital Twin** bật mặc định **Eco GPU Mode** (`0/2/10/30` vs `60` FPS, `DPR <= 1.5`, 100% VI/EN, Audit Verify UI, huy hiệu HA/DB/mTLS, `#admin-audit-action` có `HA_PROMOTED`/`RECOVERY`/`SESSION_TTL_EXPIRED`, **52/52 test PASS**).
+- **Phần cứng thật ESP32-S3 (`Zone Beacon`) đạt `12/12` kiểm chứng + HA `3,63 s`:** Chạy chung giao thức EBSP/2.0 TLS ghim **Internal Root CA (`certs/aegis-ca.crt`, `CN=AEGIS-BLD-A`)**, kiểm chặt `SERVER_HELLO` `nonce`/`serverId` (từ chối thiếu/`null`), đồng bộ UTC offline từ `SERVER_HELLO.serverTime`, hộp thư bền LittleFS đã chứng minh sống qua mất điện/hard-reset offline (`H10`: nạp 15 tin từ flash `3,26 s` trước Wi-Fi), `EMERGENCY` (`232,4 ms`), `Auto-Expiry` (`200,5 ms`) và tự chuyển đổi sang Standby sau `kill -9` trong **`3,63 s`** (`282 ms` TLS cert riêng của Standby).
 
 ---
 
 ## 3. Ưu điểm nổi bật của dự án *(TV4 · Slide 13)*
 
-### So sánh trực diện với các hướng làm phổ biến
+### So sánh trực diện, trung thực với hai hướng làm phổ biến
 
-| Tiêu chí | App Socket Chat / UDP Broadcast cơ bản | App dùng Cloud Push (Firebase) / MQTT Broker | **AEGIS-EBS (Dự án này)** |
+| Tiêu chí | App Socket Chat / UDP Broadcast cơ bản | App dùng Cloud Push (Firebase) / MQTT Broker | **AEGIS-EBS — Tier-2 (2A + Hybrid)** |
 |---|---|---|---|
-| **Nền tảng LTM (70%)** | Thường chỉ dừng ở TCP text hoặc UDP không tin cậy | Broker che khuất toàn bộ cơ chế socket, framing, retry | **Tự cài đặt trọn vẹn EBSP/2.0** trên `Socket`/`ServerSocket`/`DatagramSocket`/`MulticastSocket`/`ObjectOutputStream`/RMI (có JEP 290 filter) |
-| **Hoạt động khi mất Internet / sự cố điện lưới** | Hoạt động trong LAN nhưng dễ mất gói, không có retry/tombstone | **Tê liệt** khi mất Internet (Cloud Push) hoặc phụ thuộc broker ngoài | **Chạy độc lập 100% trong LAN** cho cả PC JavaFX lẫn **ESP32-S3** (đồng bộ giờ UTC từ `SERVER_HELLO.serverTime`, vẫn pin chặt TLS), tự khôi phục từ SQLite WAL + `SYNC` |
-| **Ngữ nghĩa xác nhận** | Không có hoặc chỉ dừng ở TCP ACK (mới tới OS, chưa tới người) | MQTT QoS 1/2 chỉ biết broker/client đã nhận, không biết người đã đọc | **ACK 2 tầng tách biệt** (`ACK_RECEIVED` ≠ `ACK_USER`) + **Điểm danh chưa xác nhận** theo 40 nhãn phòng thật |
-| **Chống giả mạo & Bảo mật LAN** | Gửi bản rõ, ai trong LAN cũng có thể phát broadcast giả | Phụ thuộc cấu hình broker/cloud | **TLS leaf-cert pin**, **Scoped Ed25519 multicast** (lọc ngoài tầng/zone), **Argon2id**, **Rate-limit theo IP**, **Khóa user/device ngắt socket ngay (3,5 ms)** |
-| **Tính thực tế & Khả năng mở rộng** | Thường chỉ có 1 màn hình console | Thường thiếu tương tác hiện trường vật lý | **100% Java + 4 giao diện (3D click-to-target) + phần cứng ESP32-S3 thật** + chuẩn **OASIS CAP 1.2** & **Prometheus** |
+| **Nền tảng LTM (70%)** | Thường chỉ dừng ở TCP text hoặc UDP gửi 1 chiều | Broker/Cloud che khuất socket, framing, retry | **Tự cài đặt trọn vẹn EBSP/2.0** đủ Bài 1–9 + **Active-Standby HA TLS `:9448`** + **TLS RMI `:9446` & TLS AlertArchive `:9449`** (JEP 290) |
+| **Mất Internet & Sập nút** | Dễ mất gói, server chết là mất toàn bộ trạng thái | **Tê liệt** khi đứt Internet hoặc sập cloud | **100% LAN offline** (PC + ESP32-S3) + **Active-Standby HA `1,99 s` / ESP32 `3,63 s`** (`haEpoch` + PG `pg_try_advisory_lock`) + Hybrid PG 18.3 |
+| **Xác nhận & Quy mô** | Chỉ dựa TCP ACK (mới tới bộ đệm OS) | Chỉ biết app nhận, không điểm danh người đọc | **ACK 2 tầng tách biệt** (`ACK_RECEIVED` ≠ `ACK_USER`) + **Live Roll-Call** + Sharded Fanout **`500/500 ACK`** (0 retry) |
+| **Bảo mật & Hậu kiểm** | Gửi bản rõ, ai trong LAN cũng giả mạo được | Phụ thuộc cấu hình bên thứ ba | **Internal Root CA + mTLS**, **Argon2id `19 MiB`**, **Operator `8h` TTL**, **SHA-256 Audit Chain**, **CAP 1.2 XML-DSig**, **`closeUser` `3,5 ms`** |
+| **Trải nghiệm & Chuẩn mở** | Thường chỉ có 1 màn hình console | Thiếu tương tác phần cứng tự chủ | **4 giao diện (3D Eco GPU `52/52`) + ESP32-S3 thật (`12/12` H01–H12) + OASIS CAP 1.2 & Prometheus** |
 
 ### Sáu ưu điểm cốt lõi dễ kiểm chứng trực tiếp khi bảo vệ
 
-1. **Làm chủ hoàn toàn giao thức tầng ứng dụng:** Tự thiết kế khung `4-byte length + strict UTF-8 JSON` chống gói tách/dính và chống cấp phát quá bộ nhớ (chặn frame > 64 KiB trước khi cấp phát).
-2. **Độ tin cậy được kiểm chứng bằng số liệu đo thật, không chỉ lý thuyết:** Chứng minh được bằng thí nghiệm `CRITICAL` vượt 10.000 lượt `INFO` trong **176,5 ms**, chịu tải 150 client p95 ~0,5 s không rơi gói và multicast thật trên `en0` giảm **87,5% gói / 97,8% byte**.
-3. **An toàn theo chiều sâu trong mạng nội bộ:** Chặn giả mạo máy chủ (truststore/firmware pinning, không `setInsecure()`), chặn giả mạo & bão `SYNC` multicast (chữ ký Ed25519 kèm phạm vi `floorNumber`/`zoneCode` + cửa sổ 30 giây), chặn dò mật khẩu trước bước băm Argon2id, khóa tài khoản/thiết bị ngắt socket ngay (**3,5 ms**), RMI gắn JEP 290 `ObjectInputFilter` cả server lẫn client.
-4. **Tính thực tế cao ở cả vận hành thường nhật lẫn khẩn cấp:** Không chờ hỏa hoạn mới dùng; nhân viên báo sự cố hai chiều (`SOS`), điều hành viên phản hồi chỉ bằng 1 chạm (`Escalate` → `Update` → `All-Clear`), click trực tiếp phòng trên 3D Twin để chọn đích phát.
-5. **Tương tác đa nền tảng & Phần cứng thật chạy 100% LAN offline:** Một giao thức EBSP/2.0 phục vụ đồng thời JavaFX trên macOS/Windows (`run.cmd` auto-skip build), trình duyệt Web 3D và vi điều khiển C++ ESP32-S3 (TLS 325 ms, đồng bộ giờ từ `SERVER_HELLO.serverTime`).
-6. **Kỷ luật kỹ thuật & Khả năng kiểm thử cao:** **579/579 bài kiểm thử tự động xanh 100%** (`511 Java trên 76 XML + 43 Dashboard + 25 Python`), tách biệt logic lõi không I/O (`aegis-core`), peer-review chéo nhiều vòng, đánh sạch lỗi biên P2 server/dashboard và bằng chứng đo đạc lưu vết kèm commit SHA (`docs/evidence/verify/verify-2026-12-24.log`).
+1. **Làm chủ hoàn toàn giao thức & 9 cổng mạng (70% LTM):** Khung `4B BE + UTF-8 JSON` chặn oversize trước cấp phát (`readFully()`), nâng cấp TLS trên cả RMI (`:9446`), AlertArchive (`:9449`), WS (`:9444`) và kênh nhân bản HA (`:9448`).
+2. **Sẵn sàng cao thực thụ không cần Docker nặng nề — mở rộng mượt sang Enterprise:** Chế độ Edge mặc định 2 tiến trình Java đạt failover **`1,99 s`** (`2,39 s` mTLS, **`3,63 s`** ESP32-S3 thật) với `haEpoch` chống split-brain; bật `--db-type postgres` chuyển ngay sang PostgreSQL 18.3 HikariCP kèm `pg_try_advisory_lock` (`7/7` native PG ITs PASS).
+3. **Chứng minh bằng đo đạc định lượng trung thực:** `500/500 ACK` (DB p50 `428,3` / p95 `829,0` / p99 `855,1 ms`, `1.003/1.003` audit chain), E1 `CRITICAL` `176,5 ms` vs `INFO` `10,9 s`, E5 `SYNC` `0,27 s`, và đánh đổi Bài 8 sòng phẳng (`−84,8% / −85,5%` vs Full 100% pull, `+59,5% B` vs `TCP_SCOPED_FANOUT`).
+4. **Phòng thủ chiều sâu đạt chuẩn doanh nghiệp:** Internal Root CA (`aegis-ca.crt`) + mTLS + `HTTPS` SAN + strict `SERVER_HELLO` nonce/serverId trên cả Java và ESP32-S3; OWASP Argon2id **`19 MiB`**; Operator `8h` TTL + RAM-only Bearer; SHA-256 Audit Chain (`./run verify-audit`) & CAP 1.2 W3C Enveloped XML-DSig.
+5. **Phần cứng thật ESP32-S3 kiểm chứng trọn vẹn `12/12` + HA:** Đóng sạch `EMERGENCY`, `Auto-Expiry`, `H10` mất điện LittleFS và chứng minh chuyển đổi Primary→Standby `kill -9` trong `3,63 s` với 0 mất tin và chuỗi audit `14/14 VALID`.
+6. **Kỷ luật kỹ thuật & Khả năng kiểm thử cao:** **`663/663` test tự động PASS** (`586 Java / 83 XML · 52 Dashboard · 25 Python` + ESP32 `pio run` 0 lỗi), peer-review Tier-2 PASS (0 lỗi mở), mọi bằng chứng lưu vết kèm runId & commit SHA (`docs/evidence/`).
 
 ---
 
@@ -128,51 +128,50 @@ Thay vì đóng khung vào một công cụ "báo cháy chỉ dùng 1 năm 1 l�
 
 ### A. Đánh giá Kiến thức nền tảng Lập trình mạng (70%)
 
-Phủ trọn vẹn **9/9 bài của giáo trình CMP180** (chi tiết từng lớp và test xem [`COURSE-MAP.md`](COURSE-MAP.md)):
+Phủ trọn vẹn **9/9 bài của giáo trình CMP180** với nâng cấp bảo mật/HA chuẩn Tier-2 (chi tiết từng lớp và test xem [`COURSE-MAP.md`](COURSE-MAP.md)):
 
-| Bài CMP180 | Hiện thực trọng tâm trong AEGIS-EBS | Chứng minh trực tiếp |
+| Bài CMP180 | Hiện thực trọng tâm trong AEGIS-EBS Tier-2 | Chứng minh trực tiếp |
 |---|---|---|
-| **Bài 1 — Mô hình Client–Server, TCP/UDP, Cổng** | 7 cổng phân tầng rõ ràng (`9443` TLS, `9444` WS, `9445` Bridge Java, `9446` RMI, `9447` HTTP, `9998` Multicast, `9999` Discovery) | Banner `./run` + `TlsLoopbackIntegrationTest` |
-| **Bài 2 — Luồng I/O, `DataInputStream.readFully`** | `FrameCodecImpl` đọc tiền tố 4 byte BE, xử lý partial/coalesced stream & strict UTF-8 | `FrameCodecStreamTest` (tách từng 1 byte) |
-| **Bài 3 — Đa luồng, đồng bộ hóa, Producer–Consumer** | Virtual threads mỗi phiên + `BoundedWriterQueue` (256, slow-client eviction), `PriorityScheduler`, `AckLedger` | `BoundedWriterQueueTest`, `PrioritySchedulerTest` |
-| **Bài 4 — `InetAddress`, `NetworkInterface`** | Tự động duyệt card mạng IPv4 LAN (`detectLanAddress`), kiểm địa chỉ multicast lớp D *(không dùng `URL`/`URLConnection` trên kênh chính)* | `MulticastLoopbackTest` |
-| **Bài 5 — `Socket` / `ServerSocket`** | `TlsGateway` (`SSLServerSocket`), `OperatorSession`/`AlertClientEngine`/`LoopbackEbspClient` (`SSLSocket`), `AlertArchive` (`ServerSocket`) | `ClientTlsSmokeTest`, `OperatorSessionTest` |
-| **Bài 6 — Đa client & Tuần tự hóa đối tượng** | Đa client tương tranh; `AlertArchive` truyền `ArrayList<AlertContent>` qua `ObjectOutputStream` + `ObjectInputFilter` allow-list | `AlertArchiveTest` (chặn class lạ) |
-| **Bài 7 — `DatagramSocket` & Broadcast** | `DiscoveryServer`/`DiscoveryClient` (`DISCOVER_EBS` cổng 9999 kèm nonce echo) → dùng ngay cho `--host auto` | `DiscoveryTrustTest`, `run.cmd operator-ui auto` |
-| **Bài 8 — `MulticastSocket`, lớp D, TTL** | Phát 1 gói scoped `ALERT_HINT` (`floorNumber`/`zoneCode`) tới `239.10.10.10:9998` (TTL 1) ký Ed25519; benchmark `en0` thật | `MulticastWakeupTest`, `AlertHintScopeTest`, dòng **Fast channel** |
-| **Bài 9 — Java RMI** | `EbsStatsService` / `EbsStatsServer` (`rmi://127.0.0.1:9446/EbsStats`) chỉ đọc + JEP 290 `ObjectInputFilter` cả **server lẫn client** | `RmiStatsIntegrationTest`, `./run rmi` |
+| **Bài 1 — Client–Server, TCP/UDP, Cổng** | **9 cổng** phân tầng (`9443` TLS/mTLS, `9444` WS/WSS, `9445` Java Bridge, `9446` `rmi+tls://`, `9447` HTTP CAP/Metrics, `9448` Active-Standby HA TLS, `9449` TLS AlertArchive, `9998` Multicast, `9999` Discovery) | Banner `./run` + `TlsLoopbackIntegrationTest` |
+| **Bài 2 — Luồng I/O, `DataInputStream.readFully`** | `FrameCodecImpl` 4B BE + `readFully()` chống tách 1B/dính khung & strict UTF-8 (`1..65.536 B`) | `FrameCodecStreamTest` (**57** protocol tests) |
+| **Bài 3 — Đa luồng, đồng bộ hóa, Producer–Consumer** | Virtual threads + Sharded `FanoutEngine` (4 worker theo `deviceId`), `BoundedWriterQueue` (256), `PriorityScheduler`, `AckLedger` | `tier2-500client-bench.json` (**`500/500 ACK`**, 0 retry) |
+| **Bài 4 — `InetAddress`, `NetworkInterface`** | `AegisServer.detectLanAddress()` lọc NIC ảo (bao gồm Linux `br-`/`veth`/`virbr`/`podman`/`cni`/`flannel`), kiểm lớp D (`MulticastConfig`; không dùng `URL`) | `MulticastLoopbackTest`, `Tier2SecurityAndFeaturesTest` |
+| **Bài 5 — `Socket` / `ServerSocket` (TLS & HA)** | `TlsGateway :9443` (Internal Root CA / mTLS), `TlsSupport` (`HTTPS` SAN trên JavaFX & `LoopbackEbspClient`), **`HaReplicationServer :9448` + `HaStandbyAgent`** (`haEpoch` + PG `pg_try_advisory_lock`) | `HaActiveStandbyIntegrationTest` (**5/5**), `ServerPostgresIntegrationTest` (**2/2**), live `kill -9` (`1,99 s` / `2,39 s` / `3,63 s`) |
+| **Bài 6 — Đa client & Tuần tự hóa đối tượng** | Production **TLS `AlertArchive :9449`** (`Semaphore(16)` virtual threads + `10s` `soTimeout` + JEP 290 `ObjectInputFilter` + loopback mTLS) | `AlertArchiveTest` (**10/10**), `./run archive` (`--help` exit 0) |
+| **Bài 7 — `DatagramSocket` & Broadcast** | `DiscoveryServer`/`DiscoveryClient` (`:9999`) + 2 giai đoạn `discoverTrusted()` (`HTTPS` SAN + `CN==AEGIS-BLD-A` + kiểm chặt `SERVER_HELLO` `nonce`/`serverId` trên **cả Java & ESP32-S3**) + HA rediscovery | `DiscoveryTrustTest`, `ClientFailoverTest`, `ClientMtlsAndDiscoveryTest`, `--host auto` |
+| **Bài 8 — `MulticastSocket`, lớp D, TTL** | Scoped Ed25519 `ALERT_HINT` (`239.10.10.10:9998`, TTL 1); đo E2E trung thực (**−84,8% frame / −85,5% B** vs Full 100% pull; **+150,0% / +59,5% B** vs `TCP_SCOPED_FANOUT`; hint-only `en0` −87,5%/−97,8%) | **67** lab tests (`FanoutBenchmarkTest` 8/8, `AlertHintScopeTest`), Fast channel |
+| **Bài 9 — Java RMI** | **TLS RMI** `EbsStatsService` / `EbsStatsServer` (`rmi+tls://127.0.0.1:9446/EbsStats`) + JEP 290 `ObjectInputFilter` ở **cả server, registry & client** + mTLS / `--rmi-token` | `RmiStatsIntegrationTest`, `./run rmi` (`--help` exit 0) |
 
 ### B. Đánh giá Mức độ hoàn thiện, Chuyên nghiệp & Tính ứng dụng (30%)
 
-| Khía cạnh | Mức độ hoàn thiện hiện tại (đã kiểm chứng 24/12/2026) | Bằng chứng cụ thể |
+| Khía cạnh | Mức độ hoàn thiện hiện tại (kiểm chứng 25/12/2026) | Bằng chứng cụ thể |
 |---|---|---|
-| **Chức năng & Độ ổn định** | **579/579 test tự động PASS** (0 fail, 0 error, 0 skip): **511 Java** trên **76 XML** (`protocol` 57 · `core` 76 · `persistence` 59 · `network-lab` 52 · `server` 165 · `client` 82 · `simulator` 20) + **43 Dashboard** (`8 i18n + 35 logic`, Vite 8.3.8 build OK) + **25 Python** (`11 + 14`). SOS bền vững 30p qua server restart (`audit_events`) & hardening P2 (`Tier1PolishTest`). Firmware ESP32-S3 kiểm chứng biên dịch & nạp sống (RAM **17,9%** `58.556 B`, Flash **20,7%** `1.358.187 B`). | `docs/evidence/verify/verify-2026-12-24.log` + `docs/reviews/` |
-| **Giao diện & Trải nghiệm (UX)** | **4 giao diện chuyên biệt theo vai trò:** (1) Dashboard 3D Digital Twin (nhấp nháy đỏ + beacon theo `activeAlerts`/`userAcknowledged`, tooltip 40 phòng thật, click phòng 3D chọn đích Operator, HUD `aria-pressed` độc lập, 1 Legend 5 trạng thái có `INFO #38bdf8`, 100% song ngữ VI/EN, Audit filter khớp chuỗi server) + Command Center Web; (2) Desktop JavaFX `OperatorApp` dark-mode 3 tab tiếng Việt (`"— Toàn tầng —"`); (3) Desktop JavaFX `ClientApp` Hero Card đổi màu ưu tiên, giữ ưu tiên popup khi `SYNC`, nhãn phòng thật (`Văn phòng Kinh doanh`), tự đóng popup khi All-Clear & nút SOS; (4) Màn hình cảm ứng + màn xanh `ALL_CLEAR` + 3 LED + còi trên ESP32-S3. | Chạy live 2 máy thật + ESP32-S3 ([`DEMO-DEFENSE-2MACHINES.md`](../guides/DEMO-DEFENSE-2MACHINES.md)) |
-| **Hiệu năng & Bằng chứng đo thật** | Đo thật trên Apple Silicon macOS 15.7.3:<br/>• **E1 (Ưu tiên, 23/12):** 100 client, 100 `INFO` + 1 `CRITICAL` → trung vị `CRITICAL` **176,5 ms** (max 316,5 ms) vs `INFO` **10.939,5 ms**.<br/>• **E2 (Quy mô, 23/12):** 100 client p95 **297–322 ms**; 150 client p95 **432–505 ms** (100% `ACK_RECEIVED`, 0 retry).<br/>• **E3 (Lỗi & Restart, 23/12):** 4 attempt → `FAILED`; reconnect → `SYNC` → `RECEIVED`; `kill -9` giữa retry → khởi động lại gửi tiếp.<br/>• **E5 (Lịch sử dài, 23/12):** 1.000 cảnh báo cũ + 100 đang hoạt động → `SYNC` trong **0,27 s**.<br/>• **Multicast thật trên `en0` (24/12):** 8 subscriber × 200 tin × 512 B → TCP 1.600 writes / 823.872 B vs Multicast 200 writes / 17.892 B (**−87,5% writes, −97,8% bytes**, 1.600/1.600 recv).<br/>• **ESP32-S3 thật (24/12) & Smoke sống:** TLS handshake **325 ms** + sync UTC từ `SERVER_HELLO`; `adminUserToggle(false)` ngắt socket trong **3,5 ms**; kiểm thử phần cứng `H01–H09, H11–H12 (trừ H10 chưa thử)`. | `docs/evidence/core/cdc4c40107b1.json`, `docs/evidence/benchmark/fanout-report.json`, `docs/evidence/benchmark/12299999843e/`, `docs/evidence/verify/verify-2026-12-24.log`, `docs/evidence/hardware/` |
+| **Kiểm thử & Chất lượng mã** | **`663/663` test tự động PASS** (0 fail/error/skip): **`586 Java`** trên **`83` surefire XML** (`protocol` 57 · `core` 76 · `persistence` 81 incl. `5/5` native PG 18.3 · `network-lab` 67 · `server` 189 incl. `2/2` native PG 18.3 w/ advisory lock + `5/5` HA epoch/failover · `client` 96 · `simulator` 20) + **`52 Dashboard`** (Vite 8.3.8 build OK) + **`25 Python`** (`14 + 11`). Peer-review Tier-2 PASS (0 lỗi mở). Firmware ESP32-S3 `pio run` 0 lỗi (RAM **`17,9%`** `58.572 B`, Flash **`20,7%`** `1.358.911 B`). | [`verify-2026-12-25.log`](../evidence/verify/verify-2026-12-25.log) · [`tier2-hybrid-review.md`](../reviews/tier2-hybrid-review.md) |
+| **Giao diện & Trải nghiệm (UX)** | **4 giao diện chuyên biệt:** (1) Web 3D Digital Twin **Eco GPU Mode** (`0/2/10/30` vs `60` FPS, `DPR <= 1.5`), Operator Bearer lưu RAM, Audit Verify UI, huy hiệu HA/DB/mTLS, `#admin-audit-action` đủ `HA_PROMOTED`/`RECOVERY`/`SESSION_TTL_EXPIRED`, 100% VI/EN (`52/52` test); (2) Desktop JavaFX `OperatorApp` 3 tab (`HTTPS` SAN, mTLS, HA reconnect); (3) Desktop JavaFX `ClientApp` Hero Card + SOS + HA failover; (4) ESP32-S3 màn TFT + màn xanh `ALL_CLEAR` + 3 LED + còi + nút ACK/SOS. | Chạy live 2 máy thật + ESP32-S3 ([`MASTER-GUIDE-AND-DEMO.md`](../guides/MASTER-GUIDE-AND-DEMO.md)) |
+| **Hiệu năng, HA & Phần cứng thật** | • **500 client (4 shard, SQLite WAL + Argon2id `19 MiB`):** **`500/500 ACK`** (0 retry), publish **`32,79 ms`**, DB **`p50=428,3 / p95=829,0 / p99=855,1 ms`**, `1.003/1.003` chuỗi audit.<br/>• **Active-Standby HA `kill -9`:** Process-level **`1,99 s`** chuẩn / **`2,39 s`** `--require-mtls`; **ESP32-S3 thật:** Standby promoted `2.910,4 ms` → UDP `:9999` `3.052,4 ms` → TLS Internal CA `282 ms` → **`ONLINE` `3,63 s`** (`3.630,7 ms`) → `SYNC` `3,83 s`, 0 mất tin, **`14/14 VALID`** chuỗi audit.<br/>• **Phần cứng ESP32-S3 `12/12` H01–H12 PASS:** `EMERGENCY` `232,4 ms`, `Auto-Expiry` 15 s TTL `200,5 ms`, `H10` hard-reset LittleFS nạp 15 tin từ flash `3,26 s` trước Wi-Fi offline.<br/>• **E1/E5 & Bài 8 trung thực:** E1 `CRITICAL` `176,5 ms` vs 10.000 `INFO` `10,9 s`; E5 `SYNC` 1.000 tin `0,27 s`; `scoped10` (`500` frame / `163.901 B`) **−84,8% / −85,5%** vs `full100` (`3.300` / `1.134.238 B`), **+150,0% / +59,5%** vs `TCP_SCOPED_FANOUT` (`200` / `102.762 B`). | `tier2-500client-bench.json` · `smoke-2026-12-25.log` · `smoke-mtls-2026-12-25.log` · [`2026-12-25-tier2-zone-beacon.md`](../evidence/hardware/2026-12-25-tier2-zone-beacon.md) · `fanout-tier2-*.json` |
 
-### C. Giới hạn trung thực & Hướng phát triển (Trung thực học thuật)
+### C. Giới hạn còn lại trung thực sau Tier-2 & Hướng phát triển (Trung thực học thuật)
 
-Nhóm chủ động nêu rõ các giới hạn hiện tại khi bảo vệ để chứng minh hiểu sâu hệ thống:
+Tier-2 đã xóa SPOF bằng Active-Standby HA `:9448` (`haEpoch` + PG `pg_try_advisory_lock`), nâng OWASP Argon2id lên `19 MiB`, thêm Internal Root CA/mTLS, SHA-256 Audit Chain, CAP 1.2 XML-DSig và hoàn tất `12/12` phần cứng ESP32-S3. Nhóm chủ động trình bày **4 giới hạn còn lại**:
 
-1. **Một nút server duy nhất (Single-node):** Có crash recovery nhờ SQLite WAL nhưng **không phải High Availability (HA)** — máy chủ tắt là gián đoạn phát mới cho đến khi khởi động lại. *Hướng mở rộng:* chuyển lớp lưu trữ sang PostgreSQL và triển khai active-passive failover.
-2. **Chứng chỉ tự ký leaf-cert pin trên LAN:** Truststore/firmware ghim đúng leaf certificate phù hợp mạng LAN khép kín (chưa bật hostname verification trên raw `SSLSocket` LAN, chưa có CA nội bộ tự xoay vòng ACME/mTLS).
-3. **Credential thiết bị mẫu trong môi trường lab:** Bộ thiết bị seed sẵn dùng chung mật khẩu mẫu để tiện chạy simulator (nên `ACK_USER` gắn theo thiết bị); các thiết bị thêm mới qua **Device Enrollment** đã được cấp secret ngẫu nhiên Argon2id riêng từng máy trả về đúng 1 lần.
-4. **Cổng giám sát nội bộ:** WebSocket (`:9444`), Web Bridge (`:9445`, đã có auth `/api/fleet/*` + Origin allowlist), RMI (`:9446`, có JEP 290 filter) và HTTP CAP/Metrics (`:9447`) mặc định chỉ nghe trên loopback (`127.0.0.1`), không mở công khai ra LAN trừ khi bật cờ tường minh.
-5. **Nguyên mẫu phần cứng ESP32-S3:** Hộp thư LittleFS giữ tối đa 16 cảnh báo đồng thời (khi đầy ưu tiên giữ cảnh báo mức cao hơn); kịch bản `H10` (mất điện đột ngột giữa lúc ghi flash / nhiều board) chưa thử và chưa có cập nhật OTA từ xa.
+1. **Cửa sổ RPO ngắn ở Edge SQLite HA:** Nhân bản snapshot `VACUUM INTO` có thể mất giao dịch vừa ghi giữa hai nhịp nếu nút Primary chết đột ngột (**chế độ Enterprise Hybrid PostgreSQL 18.3 dùng chung DB + `pg_try_advisory_lock` đã xóa bỏ cửa sổ RPO này**). *Hướng mở rộng:* Cụm Active-Active hoặc floor relay đa site.
+2. **Internal Root CA chưa có OCSP/CRL & Neo `headHash` ngoài DB:** Bật `--ws-tls` yêu cầu trình duyệt tin `aegis-ca.crt`; chuỗi SHA-256 cần neo `headHash` ra kho bất biến ngoài cơ sở dữ liệu; chưa có quota frame/giây theo phiên và bộ lọc log masking tập trung. *Hướng mở rộng:* KMS/HSM, OCSP/CRL, external audit anchor.
+3. **Multicast LAN `TTL=1` & Đánh đổi pull:** Phụ thuộc cấu hình IGMP router; phép đo sòng phẳng cho thấy scoped hint+TLS pull tốn **`+59,5%` byte** so với `TCP_SCOPED_FANOUT` cùng phạm vi (và full-building `100%` tốn **`+38,0%`** so với `TCP_FANOUT`), khẳng định multicast chỉ là kênh đánh thức advisory bổ trợ. *Hướng mở rộng:* Thu thập CPU/RSS/WAL chi tiết & benchmark trên mạng LAN đa switch thật.
+4. **Nguyên mẫu 1 board ESP32-S3 & Phạm vi học thuật:** Đã vượt qua toàn bộ **`12/12` H01–H12 + chuyển đổi HA `3,63 s`**, nhưng vẫn là nguyên mẫu 1 board (hộp thư LittleFS tối đa 16 cảnh báo, chưa cấp phát hàng loạt hay OTA ký số) và chỉ phục vụ **`SIMULATION / TRAINING`**.
 
 ---
 
 ## 5. Kịch bản thuyết trình 12,0 phút duy nhất & Phân vai TV1–TV4
 
-*(Khớp 1:1 với [`SLIDES.md`](SLIDES.md), `SLIDES.pptx` và [`DEMO-DEFENSE-2MACHINES.md`](../guides/DEMO-DEFENSE-2MACHINES.md) — tổng **5,5p Slide + 6,0p Demo + 0,5p Kết luận = 12,0 phút**.)*
+*(Khớp 1:1 với [`SLIDES.md`](SLIDES.md), `SLIDES.pptx` và [`MASTER-GUIDE-AND-DEMO.md`](../guides/MASTER-GUIDE-AND-DEMO.md) — tổng **5,5p Slide + 6,0p Demo + 0,5p Kết luận = 12,0 phút**.)*
 
 | Mốc thời gian | Thời lượng | Nội dung | Người phụ trách | Màn hình / Tài liệu |
 |---|---:|---|---|---|
-| **00:00 – 01:00** | 1,0p | **Slide 1** (câu chuyện mở đầu 15s + disclaimer) & **Slide 3** (**Câu hỏi 1 — Mô hình 4 mặt phẳng**) | **TV1** | `SLIDES.pptx` (Slide 1, 3) |
-| **01:00 – 02:25** | 1,4p | **Slide 4** (**Câu hỏi 2A — 6/6 chức năng chính**) & **Slide 5** (**Câu hỏi 2B — 4 mức SOP + vòng khép kín 2 chiều**) | **TV2** | `SLIDES.pptx` (Slide 4, 5) |
-| **02:25 – 03:35** | 1,2p | **Slide 6** (EBSP/2.0 · 37 loại) & **Slide 7** (Luồng cảnh báo · ACK 2 tầng · 3 số neo `176,5 ms` / `2 tầng ACK` / `0,27 s`) | **TV1** | `SLIDES.pptx` (Slide 6, 7) |
-| **03:35 – 05:30** | 1,9p | **Slide 13** (**Câu hỏi 3 — Ưu điểm**) · **Slide 14** (**70% Bài 1–9**) · **Slide 15** (**30% · 579 test · E1–E5**) · **Slide 16** (Hạn chế trung thực) | **TV4** | `SLIDES.pptx` (Slide 13–16) |
-| **05:30 – 09:00** | **3,5p** | **Demo Cảnh 1+2 (gộp):** `WARNING` (`POWER_OUTAGE` tầng 5, Roll-Call sạch `2/2`) → `SOS` ESP32 → `Escalate` `CRITICAL` → 3D nhấp nháy & click phòng → `UPDATE` rev 2 → `ALL-CLEAR` xanh lá | **TV1, TV2, TV3** | MacBook 3D Twin + Laptop 2 + ESP32-S3 ([`DEMO-DEFENSE-2MACHINES.md`](../guides/DEMO-DEFENSE-2MACHINES.md)) |
-| **09:00 – 10:30** | **1,5p** | **Demo Cảnh 3:** Đóng `ClientApp` / Java Fleet (20) + Retry `3s/6s/12s` → `FAILED` → Mở lại tự `SYNC` + dẫn chứng E1/E2/E5 & Multicast `en0` | **TV4, TV3** | Web Funnel + Laptop 2 `ClientApp` |
-| **10:30 – 11:30** | **1,0p** | **Demo Cảnh 4:** `floor7` `FORBIDDEN` · Admin Enroll 1-lần + khóa user ngắt socket ngay (`3,5 ms`) · `./run rmi` · `/cap/active` & `/metrics` | **TV2, TV4** | Laptop 2 Admin tab + MacBook Terminal & Browser |
-| **11:30 – 12:00** | **0,5p** | **Slide 17:** Kết luận 3 trụ cột & Mời Hội đồng đặt câu hỏi *(nhảy sang Slide 2, 8–12 `[Phụ lục / Q&A]` khi cần)* | **TV4** | `SLIDES.pptx` (Slide 17) + [`DEFENSE-QA.md`](DEFENSE-QA.md) |
+| **00:00 – 01:00** | 1,0p | **Slide 1** (Tier-2 `663/663 · HA 1,99 s · 12/12 ESP32` + câu chuyện 15s) & **Slide 3** (**Câu hỏi 1 — Mô hình Tier-2 4 mặt phẳng & HA**) | **TV1** | `SLIDES.pptx` (Slide 1, 3) |
+| **01:00 – 02:25** | 1,4p | **Slide 4** (**Câu hỏi 2A — 6/6 chức năng chính**) & **Slide 5** (**Câu hỏi 2B — 4 mức / 9 SOP + vòng khép kín 2 chiều**) | **TV2** | `SLIDES.pptx` (Slide 4, 5) |
+| **02:25 – 03:35** | 1,2p | **Slide 6** (EBSP/2.0 · 37 loại · `SERVER_HELLO` nonce) & **Slide 7** (Luồng 6 bước · Sharded Fanout · `500/500 ACK`, E1 `176,5 ms`, HA `1,99 s`, E5 `0,27 s`) | **TV1** | `SLIDES.pptx` (Slide 6, 7) |
+| **03:35 – 05:30** | 1,9p | **Slide 13** (**Câu hỏi 3 — Ưu điểm**) · **Slide 14** (**70% Bài 1–9**) · **Slide 15** (**30% · 663 test · 500/500 · 12/12 HW**) · **Slide 16** (4 giới hạn còn lại sau Tier-2) | **TV4** | `SLIDES.pptx` (Slide 13–16) |
+| **05:30 – 09:00** | **3,5p** | **Demo Cảnh 1+2 (gộp):** `WARNING` (`POWER_OUTAGE` tầng 5, Roll-Call `2/2`) → `SOS` ESP32 → `Escalate` `CRITICAL` → 3D Eco GPU nhấp nháy & click phòng → `UPDATE` rev 2 → `ALL-CLEAR` xanh lá | **TV1, TV2, TV3** | MacBook 3D Twin + Laptop 2 + ESP32-S3 ([`MASTER-GUIDE-AND-DEMO.md`](../guides/MASTER-GUIDE-AND-DEMO.md)) |
+| **09:00 – 10:30** | **1,5p** | **Demo Cảnh 3:** Đóng `ClientApp` / Java Fleet (20) + Retry `3s/6s/12s` → `FAILED` → Mở lại tự `SYNC` + dẫn chứng `500/500 ACK`, E1/E5 & Bài 8 | **TV4, TV3** | Web Funnel + Laptop 2 `ClientApp` |
+| **10:30 – 11:30** | **1,0p** | **Demo Cảnh 4:** `floor7` `FORBIDDEN` · Admin Enroll 1-lần + khóa user (`3,5 ms`) + Audit Verify UI · `./run verify-audit` · `./run rmi` · `./run archive` · `/cap/{id}.xml` (XML-DSig) & `/metrics` | **TV2, TV4** | Laptop 2 Admin tab + MacBook Terminal & Browser |
+| **11:30 – 12:00** | **0,5p** | **Slide 17:** Kết luận 3 trụ cột & Mời Hội đồng đặt câu hỏi *(nhảy sang Slide 2, 8–12 `[Phụ lục / Q&A]` & demo HA `kill -9` khi cần)* | **TV4** | `SLIDES.pptx` (Slide 17) + [`DEFENSE-QA.md`](DEFENSE-QA.md) |

@@ -32,7 +32,7 @@
 
 import { BUILDING, STATUS_COLORS, zoneCode } from './config.js';
 import { t, subscribe } from '../i18n.js';
-import { resolveZoneVisualState, zoneLabelFor, parseZoneCode } from '../logic.js';
+import { resolveZoneVisualState, zoneLabelFor, parseZoneCode, readEcoGpuPref, writeEcoGpuPref } from '../logic.js';
 
 const ROOT_ID = 'at3-hud';
 const STYLE_ID = 'at3-hud-style';
@@ -126,6 +126,9 @@ const CSS = `
 .at3-root .at3-view-btn:hover{color:var(--text,#dbe4f5);background:rgba(120,140,190,.16)}
 .at3-root .at3-view-btn[aria-pressed="true"]{background:rgba(56,189,248,.18);color:var(--at3-accent);
   box-shadow:inset 0 0 0 1px rgba(56,189,248,.45);}
+.at3-root .at3-views-sep{width:1px;align-self:stretch;margin:5px 2px;background:var(--at3-line);}
+.at3-root .at3-eco-btn[aria-pressed="true"]{background:rgba(34,197,94,.18);color:#4ade80;
+  box-shadow:inset 0 0 0 1px rgba(34,197,94,.45);}
 .at3-root .at3-view-glyph{font-size:12px;line-height:1;}
 
 /* --- zone tooltip --- */
@@ -236,7 +239,7 @@ export function build(ctx = {}) {
 
   const noop = {
     group, setStatus() {}, bindCamera() {}, showTooltip() {}, hideTooltip() {},
-    selectZone() {}, clearSelection() {}, dispose() {},
+    selectZone() {}, clearSelection() {}, getEcoMode: () => true, setEcoMode: (v) => Boolean(v), dispose() {},
   };
   if (typeof document === 'undefined') return noop; // Node / SSR guard
 
@@ -261,6 +264,7 @@ export function build(ctx = {}) {
   let selectedZone = null;
   let selectedFloor = null;
   let lastTooltipArgs = null;
+  let ecoGpu = typeof helpers.ecoGpu === 'boolean' ? helpers.ecoGpu : readEcoGpuPref();
   const viewState = { cutaway: false, explode: false, night: false };
   const sevLabels = {};
   const ttLabels = {};
@@ -345,7 +349,35 @@ export function build(ctx = {}) {
     viewBtns.set(v.id, btn);
     viewLabels.set(v.id, { btn, label, key: v.key });
   }
+  const viewsSep = el('span', 'at3-views-sep');
+  viewsSep.setAttribute('aria-hidden', 'true');
+  const ecoBtn = el('button', 'at3-view-btn at3-eco-btn');
+  ecoBtn.type = 'button';
+  ecoBtn.dataset.eco = 'toggle';
+  ecoBtn.setAttribute('aria-pressed', String(ecoGpu));
+  const ecoLabel = el('span', null, '');
+  ecoBtn.append(el('span', 'at3-view-glyph', '⚡'), ecoLabel);
+  ecoBtn.addEventListener('click', () => setEcoMode(!ecoGpu, true));
+  viewsBar.append(viewsSep, ecoBtn);
   root.appendChild(viewsBar);
+
+  function syncEcoButton() {
+    ecoBtn.setAttribute('aria-pressed', String(ecoGpu));
+    ecoLabel.textContent = t('view.ecoGpu');
+    ecoBtn.title = t(ecoGpu ? 'hud.ecoGpuTitleOn' : 'hud.ecoGpuTitleOff');
+  }
+
+  function setEcoMode(next, emit = false) {
+    if (disposed) return ecoGpu;
+    ecoGpu = Boolean(next);
+    writeEcoGpuPref(ecoGpu);
+    syncEcoButton();
+    if (emit) {
+      try { helpers.onEcoChange?.(ecoGpu); } catch (err) { console.warn('[at3-hud] onEcoChange failed:', err); }
+      window.dispatchEvent(new CustomEvent('aegis-ui:eco', { detail: { eco: ecoGpu } }));
+    }
+    return ecoGpu;
+  }
 
   // --- zone tooltip ----------------------------------------------------------------
   const tt = el('div', 'at3-tooltip');
@@ -733,6 +765,7 @@ export function build(ctx = {}) {
       label.textContent = text;
       btn.title = t('hud.viewTitle', { view: text });
     }
+    syncEcoButton();
     for (const { node, key } of Object.values(ttLabels)) node.textContent = t(key);
     ttHint.textContent = t('tooltip.clickHint');
     selTargetBtn.textContent = t('zoneCard.targetOperator');
@@ -817,5 +850,8 @@ export function build(ctx = {}) {
     cameraApi = null;
   }
 
-  return { group, setStatus, bindCamera, showTooltip, hideTooltip, selectZone, clearSelection, dispose };
+  return {
+    group, setStatus, bindCamera, showTooltip, hideTooltip, selectZone, clearSelection,
+    getEcoMode: () => ecoGpu, setEcoMode, dispose,
+  };
 }

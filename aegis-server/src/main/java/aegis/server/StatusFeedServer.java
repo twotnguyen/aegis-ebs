@@ -3,6 +3,9 @@ package aegis.server;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLServerSocket;
+import javax.net.ssl.SSLSocket;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -15,8 +18,10 @@ import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
@@ -49,25 +54,69 @@ public final class StatusFeedServer {
   private final Executor executor;
   private final boolean lan;
   private final int handshakeTimeoutMs;
+  private final Set<String> allowedOrigins;
+  private final SSLContext tlsContext;
   private volatile ServerSocket serverSocket;
   private volatile boolean running = false;
 
   public StatusFeedServer(int port, boolean lan, StatusFeedService feed, Executor executor) {
-    this(port, lan, feed, executor, DEFAULT_HANDSHAKE_TIMEOUT_MS);
+    this(port, lan, feed, executor, DEFAULT_HANDSHAKE_TIMEOUT_MS, null, null);
   }
 
   StatusFeedServer(int port, boolean lan, StatusFeedService feed, Executor executor,
                    int handshakeTimeoutMs) {
+    this(port, lan, feed, executor, handshakeTimeoutMs, null, null);
+  }
+
+  StatusFeedServer(int port, boolean lan, StatusFeedService feed, Executor executor,
+                   int handshakeTimeoutMs, String allowedOriginsCsv, SSLContext tlsContext) {
     this.port = port;
     this.lan = lan;
     this.feed = feed;
     this.executor = executor;
     this.handshakeTimeoutMs = Math.max(50, handshakeTimeoutMs);
+    this.allowedOrigins = parseOrigins(allowedOriginsCsv);
+    this.tlsContext = tlsContext;
   }
+
+  private static Set<String> parseOrigins(String raw) {
+    Set<String> out = new LinkedHashSet<>();
+    if (raw == null || raw.isBlank()) {
+      out.add("http://localhost:5173");
+      out.add("http://127.0.0.1:5173");
+      return out;
+    }
+    for (String part : raw.split(",")) {
+      String norm = normalizeOrigin(part);
+      if (!norm.isEmpty()) out.add(norm);
+    }
+    if (out.isEmpty()) {
+      out.add("http://localhost:5173");
+      out.add("http://127.0.0.1:5173");
+    }
+    return out;
+  }
+
+  private static String normalizeOrigin(String origin) {
+    if (origin == null) return "";
+    String s = origin.trim().toLowerCase(java.util.Locale.ROOT);
+    while (s.endsWith("/")) s = s.substring(0, s.length() - 1);
+    return s;
+  }
+
+  public boolean isTls() { return tlsContext != null; }
 
   public void start() throws IOException {
     // no authentication on this feed: loopback only unless --lan-status
-    serverSocket = new ServerSocket(port, 50, lan ? null : InetAddress.getLoopbackAddress());
+    InetAddress bindAddr = lan ? null : InetAddress.getLoopbackAddress();
+    if (tlsContext != null) {
+      SSLServerSocket ssl = (SSLServerSocket) tlsContext.getServerSocketFactory()
+          .createServerSocket(port, 50, bindAddr);
+      ssl.setNeedClientAuth(false);
+      serverSocket = ssl;
+    } else {
+      serverSocket = new ServerSocket(port, 50, bindAddr);
+    }
     running = true;
     CountDownLatch ready = new CountDownLatch(1);
     executor.execute(() -> acceptLoop(ready));
@@ -76,7 +125,8 @@ public final class StatusFeedServer {
     } catch (InterruptedException ie) {
       Thread.currentThread().interrupt();
     }
-    LOG.info("status feed listening on ws://localhost:{}/ (status/1)", serverSocket.getLocalPort());
+    LOG.info("status feed listening on {}://localhost:{}/ (status/1)",
+        tlsContext != null ? "wss" : "ws", serverSocket.getLocalPort());
   }
 
   public int port() {
@@ -146,6 +196,10 @@ public final class StatusFeedServer {
     try {
       socket.setTcpNoDelay(true);
       socket.setSoTimeout(handshakeTimeoutMs);
+      if (socket instanceof SSLSocket ssl) {
+        ssl.setUseClientMode(false);
+        ssl.startHandshake();
+      }
       List<String> headerLines = readHeaderLines(socket.getInputStream());
       if (headerLines == null) {
         sendHttpErrorAndClose(socket, "HTTP/1.1 431 Request Header Fields Too Large\r\nConnection: close\r\n\r\n");
@@ -158,6 +212,13 @@ public final class StatusFeedServer {
         int colon = line.indexOf(':');
         if (colon > 0) {
           headers.put(line.substring(0, colon).trim().toLowerCase(), line.substring(colon + 1).trim());
+        }
+      }
+      if (headers.containsKey("origin")) {
+        String origin = normalizeOrigin(headers.get("origin"));
+        if (origin.isEmpty() || !allowedOrigins.contains(origin)) {
+          sendHttpErrorAndClose(socket, "HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+          return;
         }
       }
       String key = headers.get("sec-websocket-key");

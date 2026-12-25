@@ -84,6 +84,24 @@ public final class AlertClientEngine implements AutoCloseable {
   /** Transport injection: TLS in production, plain loopback in logic tests. */
   public interface ConnectionFactory { Socket connect(String host, int port) throws IOException; }
 
+  /** Resolved server endpoint (with optional trusted-discovery serverId &amp; nonce for HELLO binding). */
+  public record Endpoint(String host, int port, String serverId, String nonce) {
+    public Endpoint(String host, int port) {
+      this(host, port, null, null);
+    }
+
+    public Endpoint {
+      if (host == null || host.isBlank()) throw new IllegalArgumentException("host required");
+      if (port < 1 || port > 65535) throw new IllegalArgumentException("port out of range: " + port);
+    }
+  }
+
+  /** Endpoint resolver invoked before initial connect and every reconnect attempt (HA failover). */
+  @FunctionalInterface
+  public interface EndpointSupplier {
+    Endpoint resolve() throws IOException;
+  }
+
   /** Backoff sleep injection (tests record delays instead of sleeping). */
   public interface Sleeper { void sleep(long ms) throws InterruptedException; }
 
@@ -95,6 +113,7 @@ public final class AlertClientEngine implements AutoCloseable {
   private final ClientConfig cfg;
   private final InboxStore inbox;
   private final ConnectionFactory connections;
+  private final EndpointSupplier endpointSupplier;
   private final Sleeper sleeper;
   private final Clock clock;
   private final RetryPolicy retry;
@@ -110,6 +129,7 @@ public final class AlertClientEngine implements AutoCloseable {
   private final AtomicLong lastFrameAt = new AtomicLong();
   private final AtomicInteger missedHeartbeats = new AtomicInteger();
   private final Object writeLock = new Object();
+  private volatile Endpoint currentEndpoint;
   private volatile Socket socket;
   private volatile OutputStream out;
   private volatile Thread controller;
@@ -123,9 +143,18 @@ public final class AlertClientEngine implements AutoCloseable {
 
   public AlertClientEngine(ClientConfig cfg, InboxStore inbox, ConnectionFactory connections,
                            Sleeper sleeper, Clock clock, RandomGenerator jitter, ClientListener listener) {
+    this(cfg, inbox, connections, () -> new Endpoint(cfg.host(), cfg.port()),
+        sleeper, clock, jitter, listener);
+  }
+
+  public AlertClientEngine(ClientConfig cfg, InboxStore inbox, ConnectionFactory connections,
+                           EndpointSupplier endpointSupplier,
+                           Sleeper sleeper, Clock clock, RandomGenerator jitter, ClientListener listener) {
     this.cfg = cfg;
     this.inbox = inbox;
     this.connections = connections;
+    this.endpointSupplier = endpointSupplier != null
+        ? endpointSupplier : () -> new Endpoint(cfg.host(), cfg.port());
     this.sleeper = sleeper;
     this.clock = clock;
     this.retry = new RetryPolicy(cfg.retryMaxAttempts(), cfg.retryBaseDelayMs(), jitter);
@@ -136,6 +165,7 @@ public final class AlertClientEngine implements AutoCloseable {
   public State state() { return state.get(); }
   public boolean isOnline() { return state.get() == State.ONLINE; }
   public ClientConfig config() { return cfg; }
+  public Endpoint currentEndpoint() { return currentEndpoint; }
   public int floorNumber() { return floorNumber; }
   public String zoneCode() { return zoneCode; }
   public String zoneLabel() { return zoneLabel; }
@@ -287,12 +317,15 @@ public final class AlertClientEngine implements AutoCloseable {
     while (running.get()) {
       setState(attempts == 0 && !connectedOnce.get() ? State.CONNECTING : State.RECONNECTING);
       try {
-        Socket s = connections.connect(cfg.host(), cfg.port());
+        Endpoint ep = endpointSupplier.resolve();
+        if (ep == null) throw new IOException("endpointSupplier returned null");
+        currentEndpoint = ep;
+        Socket s = connections.connect(ep.host(), ep.port());
         s.setTcpNoDelay(true);
         s.setSoTimeout((int) Math.min(cfg.heartbeatTimeoutMs(), Integer.MAX_VALUE));
         socket = s;
         out = s.getOutputStream();
-        handshake(s);
+        handshake(s, ep);
         // L1: anchor the read timeout to the interval negotiated in SERVER_HELLO/AUTH_RESULT
         // (fallback cfg.heartbeatTimeoutMs when the server advertises nothing) — a healthy
         // server whose interval exceeds 3 x the local timeout must not cause false suspects.
@@ -334,7 +367,7 @@ public final class AlertClientEngine implements AutoCloseable {
     setState(State.STOPPED);
   }
 
-  private void handshake(Socket s) throws IOException, FrameException {
+  private void handshake(Socket s, Endpoint ep) throws IOException, FrameException {
     // Negotiate per connection: fall back to the local cfg until the server advertises.
     heartbeatIntervalMs = cfg.heartbeatTimeoutMs();
     InputStream in = s.getInputStream();
@@ -342,8 +375,25 @@ public final class AlertClientEngine implements AutoCloseable {
     hello.put("clientType", "DEVICE");
     hello.put("deviceId", cfg.deviceId());
     hello.putArray("supportedVersions").add(Protocol.VERSION);
+    if (ep != null && ep.nonce() != null && !ep.nonce().isBlank()) {
+      hello.put("nonce", ep.nonce());
+    }
     send("HELLO", null, hello);
     Envelope serverHello = expect(readFrame(in), "SERVER_HELLO");
+    if (ep != null && ep.nonce() != null && !ep.nonce().isBlank()) {
+      JsonNode echoedNode = serverHello.payload().get("nonce");
+      if (echoedNode == null || !echoedNode.isTextual() || !ep.nonce().equals(echoedNode.asText())) {
+        throw new IOException("SERVER_HELLO missing or mismatched nonce: expected " + ep.nonce()
+            + ", got " + (echoedNode == null ? "<missing>" : echoedNode.asText()));
+      }
+    }
+    if (ep != null && ep.serverId() != null && !ep.serverId().isBlank()) {
+      JsonNode claimedNode = serverHello.payload().get("serverId");
+      if (claimedNode == null || !claimedNode.isTextual() || !ep.serverId().equals(claimedNode.asText())) {
+        throw new IOException("SERVER_HELLO missing or mismatched serverId: expected " + ep.serverId()
+            + ", got " + (claimedNode == null ? "<missing>" : claimedNode.asText()));
+      }
+    }
     captureHeartbeatInterval(serverHello.payload());
     ObjectNode auth = mapper.createObjectNode();
     // aegis-server AuthService contract: deviceCode + credential (deviceId/secret kept

@@ -124,4 +124,78 @@ class DeliveryRankGuardTest {
     assertFalse(repo.markFailed(d.id()));
     assertEquals(DeliveryState.CANCELLED, reload(d.id()).state());
   }
+
+  // ---- Atomic recordAttemptAndMarkSent -------------------------------------
+
+  @Test
+  void recordAttemptAndMarkSentAtomicallyInsertsAttemptAndAdvancesPending() throws Exception {
+    Delivery d = fresh();
+    repo.scheduleRetry(d.id(), Fixtures.NOW.plusSeconds(30)); // state=RETRY_SCHEDULED, next_retry_at set, attempt=1
+
+    assertTrue(repo.recordAttemptAndMarkSent(d.id(), "msg-atomic-1", 2));
+
+    Delivery after = reload(d.id());
+    assertEquals(DeliveryState.SENT, after.state());
+    assertEquals(2, after.attemptCount());
+    assertEquals(null, after.nextRetryAt(), "SENT must clear next_retry_at");
+    try (var c = db.open();
+         var ps = c.prepareStatement(
+             "SELECT message_id, outcome FROM delivery_attempts WHERE delivery_id=?")) {
+      ps.setString(1, d.id());
+      try (var rs = ps.executeQuery()) {
+        assertTrue(rs.next(), "delivery_attempts row must be inserted");
+        assertEquals("msg-atomic-1", rs.getString(1));
+        assertEquals("SENT", rs.getString(2));
+      }
+    }
+  }
+
+  @Test
+  void recordAttemptAndMarkSentNeverRegressesReceivedOrAcknowledged() throws Exception {
+    Delivery d0 = fresh();
+    repo.recordAck(dev, alert.id(), 1, d0.id(), AckKind.RECEIVED, null);
+    assertFalse(repo.recordAttemptAndMarkSent(d0.id(), "msg-late-recv", 1));
+    Delivery afterRecv = reload(d0.id());
+    assertEquals(DeliveryState.RECEIVED, afterRecv.state(), "RECEIVED must never regress to SENT");
+    assertEquals(0, afterRecv.attemptCount(), "attempt_count must not be overwritten when guard rejects");
+
+    Delivery d1 = repo.create(alert.id(), 1, base.deviceIds().get(1));
+    repo.recordAck(base.deviceIds().get(1), alert.id(), 1, d1.id(), AckKind.USER, base.operatorId());
+    assertFalse(repo.recordAttemptAndMarkSent(d1.id(), "msg-late-ack", 1));
+    Delivery afterAck = reload(d1.id());
+    assertEquals(DeliveryState.ACKNOWLEDGED, afterAck.state(),
+        "ACKNOWLEDGED must never regress to SENT");
+    assertEquals(0, afterAck.attemptCount());
+
+    // Terminal states (FAILED / CANCELLED) also never regress to SENT
+    DeviceRepo devices = new DeviceRepo(db, Fixtures.CLOCK);
+    String dev2 = devices.enroll(base.floorId(), "DEV-TERM-F", "h").id();
+    String dev3 = devices.enroll(base.floorId(), "DEV-TERM-C", "h").id();
+    Delivery df = repo.create(alert.id(), 1, dev2);
+    repo.markFailed(df.id());
+    assertFalse(repo.recordAttemptAndMarkSent(df.id(), "msg-late-fail", 4));
+    assertEquals(DeliveryState.FAILED, reload(df.id()).state());
+
+    Delivery dc = repo.create(alert.id(), 1, dev3);
+    repo.updateState(dc.id(), DeliveryState.CANCELLED, null, 1);
+    assertFalse(repo.recordAttemptAndMarkSent(dc.id(), "msg-late-cancel", 2));
+    assertEquals(DeliveryState.CANCELLED, reload(dc.id()).state());
+  }
+
+  @Test
+  void recordAttemptAndMarkSentRollsBackAttemptOnInvalidAttemptCount() throws Exception {
+    Delivery d = fresh();
+    // CHECK(attempt_count>=0) violation on deliveries UPDATE must roll back delivery_attempts INSERT too.
+    org.junit.jupiter.api.Assertions.assertThrows(java.sql.SQLException.class,
+        () -> repo.recordAttemptAndMarkSent(d.id(), "msg-neg", -1));
+    assertEquals(DeliveryState.PENDING, reload(d.id()).state());
+    try (var c = db.open();
+         var ps = c.prepareStatement("SELECT count(*) FROM delivery_attempts WHERE delivery_id=?")) {
+      ps.setString(1, d.id());
+      try (var rs = ps.executeQuery()) {
+        assertTrue(rs.next());
+        assertEquals(0, rs.getInt(1), "attempt insert must roll back with failed delivery update");
+      }
+    }
+  }
 }

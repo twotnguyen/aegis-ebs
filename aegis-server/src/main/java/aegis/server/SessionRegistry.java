@@ -126,6 +126,24 @@ public final class SessionRegistry {
     return sweep(clock.instant(), intervalMs, maxMissed);
   }
 
+  /** Authenticated OPERATOR sessions whose absolute age has reached {@code operatorSessionTtlMs}. */
+  public List<ClientSession> sweepExpiredOperators(Instant now, long operatorSessionTtlMs) {
+    if (operatorSessionTtlMs <= 0) return List.of();
+    List<ClientSession> expired = new ArrayList<>();
+    for (ClientSession s : byId.values()) {
+      if (s.isClosed() || s.kind() != ClientSession.Kind.OPERATOR) continue;
+      Instant start = s.authenticatedAt() != null ? s.authenticatedAt() : s.createdAt();
+      if (Duration.between(start, now).toMillis() >= operatorSessionTtlMs) {
+        expired.add(s);
+      }
+    }
+    return expired;
+  }
+
+  public List<ClientSession> sweepExpiredOperators(Clock clock, long operatorSessionTtlMs) {
+    return sweepExpiredOperators(clock.instant(), operatorSessionTtlMs);
+  }
+
   public void closeAll() {
     for (ClientSession s : List.copyOf(byId.values())) {
       s.close();

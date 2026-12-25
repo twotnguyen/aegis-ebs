@@ -34,10 +34,46 @@ class MigrationRunnerTest {
     Db db = new Db(dir.resolve("fresh.db"));
     List<String> applied = new MigrationRunner(db).migrate();
     assertEquals(List.of("db/001_base_schema.sql", "db/002_showcase_expansion.sql",
-        "db/003_audit_append_only.sql"), applied);
+        "db/003_audit_append_only.sql", "db/004_audit_hash_chain.sql"), applied);
     Set<String> tables = tableNames(db);
     assertEquals(26, tables.size(), "expected exactly 26 tables, got: " + tables);
     assertEquals(EXPECTED_TABLES, tables);
+  }
+
+  @Test
+  void splitStatementsHandlesDollarQuotedPlpgsqlAndTriggers() {
+    String script = """
+        -- PL/pgSQL function with embedded semicolons and single quotes
+        CREATE OR REPLACE FUNCTION aegis_audit_events_append_only()
+        RETURNS trigger AS $$
+        BEGIN
+          -- comment inside dollar quote;
+          RAISE EXCEPTION 'audit_events is append-only; blocked';
+        END;
+        $$ LANGUAGE plpgsql;
+
+        CREATE OR REPLACE FUNCTION tagged_fn()
+        RETURNS trigger AS $body$
+        BEGIN
+          RETURN NEW;
+        END;
+        $body$ LANGUAGE plpgsql;
+
+        DROP TRIGGER IF EXISTS audit_events_no_modify ON audit_events;
+        CREATE TRIGGER audit_events_no_modify
+          BEFORE UPDATE OR DELETE ON audit_events
+          FOR EACH ROW EXECUTE FUNCTION aegis_audit_events_append_only();
+        CREATE INDEX IF NOT EXISTS idx_after_trigger ON audit_events(seq_no);
+        """;
+    List<String> stmts = MigrationRunner.splitStatements(script);
+    assertEquals(5, stmts.size(), "expected 5 statements, got: " + stmts);
+    assertTrue(stmts.get(0).startsWith("CREATE OR REPLACE FUNCTION aegis_audit_events_append_only"));
+    assertTrue(stmts.get(0).endsWith("LANGUAGE plpgsql"));
+    assertTrue(stmts.get(1).contains("$body$"));
+    assertTrue(stmts.get(2).startsWith("DROP TRIGGER IF EXISTS"));
+    assertTrue(stmts.get(3).startsWith("CREATE TRIGGER audit_events_no_modify"));
+    assertTrue(stmts.get(3).endsWith("aegis_audit_events_append_only()"));
+    assertTrue(stmts.get(4).startsWith("CREATE INDEX IF NOT EXISTS idx_after_trigger"));
   }
 
   @Test

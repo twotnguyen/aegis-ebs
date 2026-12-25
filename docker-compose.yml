@@ -1,0 +1,165 @@
+# =============================================================================
+# AEGIS-EBS — OPTIONAL Enterprise Mode (PostgreSQL 17 + 2-Node HA Cluster)
+# =============================================================================
+# SIMULATION / TRAINING ONLY.
+#
+# IMPORTANT: Docker is COMPLETELY OPTIONAL!
+#   - Edge / Classroom Mode (ZERO Docker, SQLite WAL, instant start):
+#       ./run
+#   - Enterprise Hybrid Mode (PostgreSQL in Docker + Java server on host):
+#       docker compose up -d postgres
+#       ./run postgres
+#   - Full Enterprise 2-Node Containerized Cluster (PostgreSQL + node1 + node2):
+#       bash scripts/gen-server-cert.sh certs aegis-demo --extra-san dns:node1
+#       bash scripts/gen-server-cert.sh certs aegis-demo --node standby --extra-san dns:node2
+#       docker compose --profile cluster up
+#
+# Notes:
+#   - This file is self-contained (no separate Dockerfile required).
+#   - App containers use `maven:3.9-eclipse-temurin-24` with a cached `aegis-m2`
+#     volume so the Linux classpath is built in /root/.m2/.aegis-linux-cp.txt
+#     (serialized via flock) without overwriting your host's aegis-server/cp.txt.
+#   - For minimal runtime images, package a shaded/lib bundle and swap the
+#     image to `eclipse-temurin:24-jre`.
+# =============================================================================
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: aegis-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${AEGIS_PG_DB:-aegis}
+      POSTGRES_USER: ${AEGIS_PG_USER:-aegis}
+      POSTGRES_PASSWORD: ${AEGIS_PG_PASS:-aegis}
+    ports:
+      - "${AEGIS_PG_PORT:-5432}:5432"
+    volumes:
+      - aegis-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 5s
+
+  # Primary Enterprise Node (PostgreSQL backend + HA Primary replication :9448)
+  node1:
+    image: maven:3.9-eclipse-temurin-24
+    container_name: aegis-node1
+    profiles: ["cluster", "node1"]
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    working_dir: /workspace
+    volumes:
+      - .:/workspace
+      - ./certs:/certs:ro
+      - aegis-m2:/root/.m2
+    ports:
+      - "9443:9443" # EBSP/2.0 TLS gateway
+      - "9444:9444" # Status feed WebSocket (ws/wss)
+      - "9445:9445" # Built-in Java HTTP bridge
+      - "9446:9446" # Read-only RMI stats (TLS + JEP 290)
+      - "9447:9447" # CAP 1.2 XML / Prometheus /metrics / /healthz
+      - "9448:9448" # Active-Standby HA replication channel
+      - "9449:9449" # TLS AlertArchive (Bài 6, JEP 290)
+    environment:
+      AEGIS_PG_DB: ${AEGIS_PG_DB:-aegis}
+      AEGIS_PG_USER: ${AEGIS_PG_USER:-aegis}
+      AEGIS_PG_PASS: ${AEGIS_PG_PASS:-aegis}
+      AEGIS_STOREPASS: ${AEGIS_STOREPASS:-aegis-demo}
+      AEGIS_HA_SECRET: ${AEGIS_HA_SECRET:-aegis-ha-demo}
+      WEB_BRIDGE_ORIGINS: ${WEB_BRIDGE_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
+    command:
+      - bash
+      - -euo
+      - pipefail
+      - -c
+      - |
+        flock /root/.m2/.aegis-build.lock bash -euo pipefail -c '
+          if [ ! -f /workspace/aegis-server/target/classes/aegis/server/ServerMain.class ] || [ ! -s /root/.m2/.aegis-linux-cp.txt ]; then
+            mvn -B -ntp -q -pl aegis-server -am -Dmaven.test.skip=true install
+            mvn -B -ntp -q -pl aegis-server dependency:build-classpath -Dmdep.outputFile=/root/.m2/.aegis-linux-cp.txt
+          fi
+        '
+        CP="/workspace/aegis-server/target/classes:/workspace/aegis-persistence/target/classes:/workspace/aegis-core/target/classes:/workspace/aegis-protocol/target/classes:/workspace/aegis-network-lab/target/classes:$(tr -d '\r\n' < /root/.m2/.aegis-linux-cp.txt)"
+        KS="/certs/aegis-node1.p12"
+        [ -f "$$KS" ] || KS="/certs/aegis-server.p12"
+        exec java -cp "$$CP" aegis.server.ServerMain \
+          --db-type postgres \
+          --pg-url "jdbc:postgresql://postgres:5432/$${AEGIS_PG_DB}" \
+          --pg-user "$${AEGIS_PG_USER}" \
+          --pg-pass "$${AEGIS_PG_PASS}" \
+          --keystore "$$KS" \
+          --storepass "$${AEGIS_STOREPASS}" \
+          --truststore /certs/aegis-truststore.p12 \
+          --trustpass "$${AEGIS_STOREPASS}" \
+          --ha-role primary \
+          --ha-port 9448 \
+          --ha-secret "$${AEGIS_HA_SECRET}" \
+          --lan-status
+
+  # Standby / Secondary Enterprise Node (shared PostgreSQL + HA Standby of node1)
+  node2:
+    image: maven:3.9-eclipse-temurin-24
+    container_name: aegis-node2
+    profiles: ["cluster", "node2"]
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    working_dir: /workspace
+    volumes:
+      - .:/workspace
+      - ./certs:/certs:ro
+      - aegis-m2:/root/.m2
+    ports:
+      - "9543:9443" # EBSP/2.0 TLS gateway (standby host offset +100)
+      - "9544:9444" # Status feed WebSocket
+      - "9545:9445" # Built-in Java HTTP bridge
+      - "9546:9446" # Read-only RMI stats
+      - "9547:9447" # CAP 1.2 / Metrics / Healthz
+      - "9549:9449" # TLS AlertArchive (Bài 6, host offset +100)
+    environment:
+      AEGIS_PG_DB: ${AEGIS_PG_DB:-aegis}
+      AEGIS_PG_USER: ${AEGIS_PG_USER:-aegis}
+      AEGIS_PG_PASS: ${AEGIS_PG_PASS:-aegis}
+      AEGIS_STOREPASS: ${AEGIS_STOREPASS:-aegis-demo}
+      AEGIS_HA_SECRET: ${AEGIS_HA_SECRET:-aegis-ha-demo}
+      WEB_BRIDGE_ORIGINS: ${WEB_BRIDGE_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
+    command:
+      - bash
+      - -euo
+      - pipefail
+      - -c
+      - |
+        flock /root/.m2/.aegis-build.lock bash -euo pipefail -c '
+          if [ ! -f /workspace/aegis-server/target/classes/aegis/server/ServerMain.class ] || [ ! -s /root/.m2/.aegis-linux-cp.txt ]; then
+            mvn -B -ntp -q -pl aegis-server -am -Dmaven.test.skip=true install
+            mvn -B -ntp -q -pl aegis-server dependency:build-classpath -Dmdep.outputFile=/root/.m2/.aegis-linux-cp.txt
+          fi
+        '
+        CP="/workspace/aegis-server/target/classes:/workspace/aegis-persistence/target/classes:/workspace/aegis-core/target/classes:/workspace/aegis-protocol/target/classes:/workspace/aegis-network-lab/target/classes:$(tr -d '\r\n' < /root/.m2/.aegis-linux-cp.txt)"
+        KS="/certs/aegis-standby.p12"
+        [ -f "$$KS" ] || KS="/certs/aegis-server.p12"
+        exec java -cp "$$CP" aegis.server.ServerMain \
+          --db-type postgres \
+          --pg-url "jdbc:postgresql://postgres:5432/$${AEGIS_PG_DB}" \
+          --pg-user "$${AEGIS_PG_USER}" \
+          --pg-pass "$${AEGIS_PG_PASS}" \
+          --keystore "$$KS" \
+          --storepass "$${AEGIS_STOREPASS}" \
+          --truststore /certs/aegis-truststore.p12 \
+          --trustpass "$${AEGIS_STOREPASS}" \
+          --ha-role standby \
+          --ha-primary node1:9448 \
+          --ha-secret "$${AEGIS_HA_SECRET}" \
+          --lan-status
+
+volumes:
+  aegis-pgdata:
+    name: aegis-pgdata
+  aegis-m2:
+    name: aegis-m2
