@@ -85,9 +85,9 @@ Khi không có cảnh báo, LED rời thể hiện trạng thái mạng:
 Cần Python và PlatformIO (`python -m pip install platformio`). Chạy trong `firmware/zone-beacon`.
 
 1. **WiFi và danh tính thiết bị.** Chép `include/secrets.example.h` thành `include/secrets.h`, điền SSID (chỉ băng tần 2,4 GHz), mật khẩu, mã thiết bị (một mã có thật trong dữ liệu seed của server, dạng `DEV-A-F{nn}-{A..D}-{01..12}`) và bí mật thiết bị. `secrets.h` bị `.gitignore`, không lên GitHub.
-2. **Chứng chỉ server.** Firmware chỉ tin đúng một chứng chỉ, nhúng lúc biên dịch:
-   `python tools/gen_server_cert_h.py ../../certs/aegis-server.crt`
-   Chạy lại lệnh này mỗi khi `scripts/gen-server-cert.sh` sinh chứng chỉ mới, nếu không board sẽ từ chối server ("server certificate NOT trusted").
+2. **Chứng chỉ Internal Root CA.** Firmware ghim duy nhất Internal Root CA (`CN=AEGIS-BLD-A`), nhúng lúc biên dịch để tin cậy cả Primary lẫn Standby HA:
+   `python3 tools/gen_server_cert_h.py ../../certs/aegis-ca.crt`
+   Chạy lại lệnh này mỗi khi `scripts/gen-server-cert.sh` tái tạo Internal Root CA mới, nếu không board sẽ từ chối server ("server certificate NOT trusted"). Bằng chứng kiểm chứng phần cứng thật **12/12 `H01–H12` + HA failover `3,63 s` PASS**: [`docs/evidence/hardware/2026-12-25-tier2-zone-beacon.md`](../evidence/hardware/2026-12-25-tier2-zone-beacon.md).
 3. **Nạp.** Cắm cáp vào cổng USB có nhãn **COM** (chip CH343, thường là COM4 trên Windows):
    `python -m platformio run -t upload --upload-port COM4`
 4. **Xem log.** `python -m platformio device monitor` (115200 baud).

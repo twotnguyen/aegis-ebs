@@ -1,5 +1,6 @@
 package aegis.server;
 
+import aegis.persistence.AuditEvent;
 import aegis.persistence.AuditRepo;
 import aegis.persistence.DbDialect;
 import aegis.persistence.DeliveryRepo;
@@ -30,6 +31,7 @@ import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -239,6 +241,118 @@ class ServerPostgresIntegrationTest {
       JsonNode cliJson = Json.MAPPER.readTree(cliOut.toString(StandardCharsets.UTF_8));
       assertTrue(cliJson.path("valid").asBoolean(), cliJson.toString());
       assertEquals(v.headHash(), cliJson.path("headHash").asText());
+    }
+  }
+
+  @Test
+  void sharedPostgresHaAdvisoryLockFencesDualActivePrimaryAndStandbyUntilLeaderCloses() throws Exception {
+    Path ksDir = Files.createTempDirectory(pgTempRoot, "ks-pg-ha-");
+    Path ks = TestSupport.generateKeystore(ksDir);
+    String haDbName = "aegis_ha_fence";
+    try (java.sql.Connection admin = java.sql.DriverManager.getConnection(
+            "jdbc:postgresql://127.0.0.1:" + pgPort + "/" + PG_DB, PG_USER, "");
+         java.sql.Statement st = admin.createStatement()) {
+      st.execute("CREATE DATABASE " + haDbName);
+    }
+    String jdbcUrl = "jdbc:postgresql://127.0.0.1:" + pgPort + "/" + haDbName;
+    String buildingId = "AEGIS-PG-HA-FENCE";
+    String haSecret = "pg-ha-advisory-secret";
+
+    ServerConfig primaryCfg1 = ServerConfig.builder(null, ks, "changeit")
+        .postgres(jdbcUrl, PG_USER, "", 6)
+        .buildingId(buildingId)
+        .tlsPort(0).tlsBindHost("127.0.0.1").wsPort(0)
+        .devicesPerZone(1).argon2(1, 4096, 1)
+        .haRole(HaRole.PRIMARY).haPort(0).haSecret(haSecret)
+        .build();
+
+    ServerConfig primaryCfg2 = ServerConfig.builder(null, ks, "changeit")
+        .postgres(jdbcUrl, PG_USER, "", 6)
+        .buildingId(buildingId)
+        .tlsPort(0).tlsBindHost("127.0.0.1").wsPort(0)
+        .devicesPerZone(1).argon2(1, 4096, 1)
+        .haRole(HaRole.PRIMARY).haPort(0).haSecret(haSecret)
+        .build();
+
+    AegisServer node1 = new AegisServer(primaryCfg1);
+    AegisServer standby = null;
+    try {
+      node1.start();
+      assertEquals(HaRole.PRIMARY, node1.haRole());
+      assertEquals(1L, node1.haEpoch());
+      assertTrue(node1.holdsPgLeaderLock(), "Primary must hold session-level PG advisory lock");
+
+      // 1. A 2nd PRIMARY node targeting the same shared PG building MUST be fenced / refused!
+      IllegalStateException dualErr = assertThrows(IllegalStateException.class, () -> {
+        try (AegisServer dual = new AegisServer(primaryCfg2)) {
+          dual.start();
+        }
+      }, "2nd PRIMARY must be refused while 1st node holds PostgreSQL advisory lock");
+      assertTrue(dualErr.getMessage().toLowerCase().contains("advisory")
+          || dualErr.getMessage().toLowerCase().contains("lock"), dualErr.getMessage());
+
+      // 2. Connect a STANDBY node to node1 over HA TLS
+      ServerConfig standbyCfg = ServerConfig.builder(null, ks, "changeit")
+          .postgres(jdbcUrl, PG_USER, "", 6)
+          .buildingId(buildingId)
+          .tlsPort(0).tlsBindHost("127.0.0.1").wsPort(0).http(0)
+          .devicesPerZone(1).argon2(1, 4096, 1)
+          .haRole(HaRole.STANDBY).haPrimary("127.0.0.1", node1.haPort())
+          .haSecret(haSecret).haFailoverMs(500L)
+          .build();
+      standby = new AegisServer(standbyCfg);
+      standby.start();
+      AegisServer standbyRef = standby;
+      TestSupport.until("PG standby authenticates and receives epoch=1 heartbeat",
+          () -> standbyRef.haHighestSeenEpoch() == 1L && standbyRef.haLastAuditHeadHash() != null, 8000);
+      assertFalse(standby.holdsPgLeaderLock(), "STANDBY must not hold PG leader lock before promotion");
+
+      // 3. Simulate Primary<->Standby partition while node1 STILL holds the PG advisory lock
+      node1.stopHaReplicationForTest();
+      TestSupport.until("partitioned standby is fenced by PG advisory lock",
+          standbyRef::haFenced, 5000);
+      TestSupport.sleep(600);
+      assertEquals(HaRole.STANDBY, standby.haRole(),
+          "fenced standby must stay STANDBY while Primary still holds PG advisory lock");
+      assertEquals(-1, standby.tlsPort(), "fenced standby must keep TLS gateway OFF");
+      assertFalse(standby.holdsPgLeaderLock());
+
+      // 4. Now close node1 (releasing the PG advisory lock) -> standby acquires lock and promotes cleanly!
+      node1.close();
+      node1 = null;
+      TestSupport.until("standby acquires PG advisory lock and promotes to PROMOTED",
+          () -> standbyRef.haRole() == HaRole.PROMOTED && standbyRef.tlsPort() > 0, 8000);
+      assertTrue(standby.holdsPgLeaderLock(), "promoted standby must hold PG advisory lock");
+      assertFalse(standby.haFenced(), "fenced flag must clear once promotion succeeds");
+      assertEquals(2L, standby.haEpoch(), "promoted PG standby must advance monotonic epoch to 2");
+
+      AuditRepo audit = new AuditRepo(standby.db());
+      AuditRepo.ChainVerification chain = audit.verifyChain();
+      assertTrue(chain.valid(), "PG audit chain must stay valid after failover: " + chain.reason());
+      AuditEvent haEvt = audit.recent(20).stream()
+          .filter(e -> "HA_PROMOTED".equals(e.action()) && buildingId.equals(e.scope()))
+          .findFirst()
+          .orElseThrow(() -> new AssertionError("expected HA_PROMOTED audit row in PostgreSQL"));
+      assertEquals(2L, Json.MAPPER.readTree(haEvt.payloadJson()).path("epoch").asLong());
+
+      // 5. While promoted standby holds PG advisory lock, returning Primary is fenced; once standby closes, it succeeds!
+      assertThrows(IllegalStateException.class, () -> {
+        try (AegisServer returning = new AegisServer(primaryCfg2)) {
+          returning.start();
+        }
+      }, "returning Primary must be fenced while promoted Standby holds PG advisory lock");
+
+      standby.close();
+      standby = null;
+
+      try (AegisServer cleanNext = new AegisServer(primaryCfg2)) {
+        cleanNext.start();
+        assertTrue(cleanNext.holdsPgLeaderLock(), "new Primary must acquire PG advisory lock after previous leader closes");
+        assertEquals(2L, cleanNext.haEpoch(), "new Primary on shared PG must resume persisted epoch=2");
+      }
+    } finally {
+      if (standby != null) standby.close();
+      if (node1 != null) node1.close();
     }
   }
 

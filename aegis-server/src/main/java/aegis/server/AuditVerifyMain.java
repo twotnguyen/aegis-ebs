@@ -38,6 +38,10 @@ public final class AuditVerifyMain {
     try {
       for (int i = 0; i < args.length; i++) {
         switch (args[i]) {
+          case "-h", "--help" -> {
+            printUsage(out);
+            return 0;
+          }
           case "--db" -> dbPath = Path.of(requireArg(args, ++i, "--db"));
           case "--pg-url" -> pgUrl = requireArg(args, ++i, "--pg-url");
           case "--pg-user" -> pgUser = requireArg(args, ++i, "--pg-user");
@@ -91,6 +95,21 @@ public final class AuditVerifyMain {
       }
       return v.valid() ? 0 : 1;
     }
+  }
+
+  private static void printUsage(PrintStream out) {
+    out.println("AEGIS EBS — Audit SHA-256 Hash-Chain Verifier");
+    out.println("Usage: ./run verify-audit [--db <path>] [--pg-url <jdbc> --pg-user <u> --pg-pass <p>] [--json] [-h|--help]");
+    out.println();
+    out.println("Options:");
+    out.println("  --db <path>       SQLite database path (default: aegis.db)");
+    out.println("  --pg-url <url>    PostgreSQL JDBC URL (overrides --db)");
+    out.println("  --pg-user <user>  PostgreSQL username (env: AEGIS_PG_USER)");
+    out.println("  --pg-pass <pass>  PostgreSQL password (env: AEGIS_PG_PASS)");
+    out.println("  --json            Emit machine-readable JSON output");
+    out.println("  -h, --help        Print this usage message and exit 0");
+    out.println();
+    out.println("Exit codes: 0 = intact, 1 = tampered/broken, 2 = invalid arguments");
   }
 
   private static String requireArg(String[] args, int idx, String flag) {

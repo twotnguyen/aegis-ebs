@@ -11,8 +11,8 @@ CI chạy `mvn verify`, tạo cert + classpath, chạy test Python bridge rồi 
 | Bước | Thời gian ước tính |
 |---|---|
 | Cài JDK 24+ + Maven + Node 26 + sqlite3 | 5–10 phút |
-| `mvn -B -ntp verify` lần đầu (tải dependency + 511 test Java trên 76 XML toàn reactor) | 5–10 phút |
-| `npm ci && npm test && npm run build` (dashboard, 43 test) | 1–2 phút |
+| `mvn -B -ntp verify` lần đầu (tải dependency + 586 test Java trên 83 XML toàn reactor, gồm 7/7 native PostgreSQL 18.3) | 5–10 phút |
+| `npm ci && npm test && npm run build` (dashboard, 52 test) | 1–2 phút |
 | `scripts/initdb.sh` (26 bảng) + `scripts/gen-server-cert.sh` | < 5 giây |
 | Smoke test server (seed thế giới demo 480 device) | < 1 phút |
 
@@ -62,14 +62,14 @@ Làm lần lượt; mỗi bước có **cổng kiểm chứng** — chỉ bướ
   ```bash
   mvn -B -ntp verify
   ```
-  **Cổng:** `BUILD SUCCESS`; **511 test Java trên 76 surefire XML, 0 failure/error/skip** (bảng §3; log kiểm định mới nhất: `docs/evidence/verify/verify-2026-12-24.log` — tổng **579/579** test tự động).
+  **Cổng:** `BUILD SUCCESS`; **586 test Java trên 83 surefire XML, 0 failure/error/skip** (gồm 7/7 native PostgreSQL 18.3; bảng §3; log kiểm định mới nhất: `docs/evidence/verify/verify-2026-12-25.log` — tổng **663/663** test tự động gồm 586 Java + 52 Dashboard + 25 Python).
   Toàn bộ test chạy headless — không cần màn hình/X server.
 - [ ] **Bước 3 — Dashboard** (~1–2 phút):
   ```bash
   cd aegis-dashboard && npm ci && npm test && npm run build && cd ..
   ```
   **Cổng:** `dist/` có index.html + assets (Vite 8.3.8; cảnh báo chunk > 500 kB của Three.js là benign);
-  `node --test` báo **pass 43 / fail 0** (`35 logic + 8 i18n`). CI chạy cùng lệnh này.
+  `node --test` báo **pass 52 / fail 0** (`test/logic.test.js` + `test/i18n.test.js`). CI chạy cùng lệnh này.
 - [ ] **Bước 4 — DB demo** (< 1 giây):
   ```bash
   bash scripts/initdb.sh        # tạo aegis.db ở gốc repo (đã gitignore)
@@ -77,11 +77,11 @@ Làm lần lượt; mỗi bước có **cổng kiểm chứng** — chỉ bướ
   **Cổng:** in `TABLES=26`; `PRAGMA foreign_key_check` không output = sạch.
   **Lưu ý:** script **từ chối** ghi đè file DB đã tồn tại; muốn tạo lại phải dùng `bash scripts/initdb.sh --force <path>` (phá hủy dữ liệu).
   Có thể chỉ định đường dẫn: `bash scripts/initdb.sh /duong/dan/aegis.db`.
-- [ ] **Bước 5 — Chứng chỉ TLS demo** (< 5 giây, LAB ONLY):
+- [ ] **Bước 5 — Chứng chỉ TLS Internal Root CA** (< 5 giây, LAB ONLY):
   ```bash
-  bash scripts/gen-server-cert.sh   # certs/aegis-server.p12 + aegis-truststore.p12, password aegis-demo
+  bash scripts/gen-server-cert.sh   # certs/aegis-ca.p12/.crt + certs/aegis-server.p12 + aegis-truststore.p12, password aegis-demo
   ```
-  **Cổng:** `certs/aegis-server.p12`, `certs/aegis-server.crt`, `certs/aegis-truststore.p12` tồn tại.
+  **Cổng:** `certs/aegis-ca.crt`, `certs/aegis-server.p12`, `certs/aegis-truststore.p12` tồn tại.
 - [ ] **Bước 6 — Smoke test server** (< 1 phút):
   ```bash
   mvn -q -pl aegis-server dependency:build-classpath -Dmdep.outputFile=cp.txt
@@ -118,7 +118,7 @@ một server chạy thật (2026-11-21):
 | Device code | `DEV-A-F{nn}-{A..D}-{01..12}` (vd `DEV-A-F05-A-01`) |
 | Users | `admin`/`admin-demo-secret` (SYSTEM_ADMIN) · `secops`/`secops-demo-secret` (SECURITY_OPERATOR) · `floor7`/`floor7-demo-secret` (FLOOR_MANAGER) · `employee`/`employee-demo-secret` (EMPLOYEE) |
 | Grants | `secops` → building-wide `PUBLISH`; `floor7` → floor 7 `PUBLISH`. SYSTEM_ADMIN publish mọi nơi qua ScopedRBAC (không cần grant row) |
-| Credential device | `device-demo-secret` — **một hash Argon2id chung** cho cả fleet (lab only), tham số `m=16384,t=2,p=1` |
+| Credential device | `device-demo-secret` — **một hash Argon2id chung** cho cả fleet (lab only, dùng `--unique-device-secrets` để cấp secret riêng), tham số OWASP 19 MiB `m=19456,t=2,p=1` |
 
 `seed_demo.sql` (aegis-persistence) đã được **đồng bộ đúng thế giới trên** (cùng building id/code,
 480 device code, 4 user, 2 grant; kiểm chứng từng hàng khớp server thật, `foreign_key_check` sạch).
@@ -154,13 +154,13 @@ chạy ngay sẽ bị `auth rejections (permanent)` (đã quan sát thật: 2/2 
 ```bash
 CP="aegis-server/target/classes:aegis-core/target/classes:aegis-persistence/target/classes:aegis-protocol/target/classes:aegis-network-lab/target/classes:$(cat aegis-server/cp.txt)"
 jshell --class-path "$CP" - <<'EOF'
-var h = new aegis.server.Argon2idHasher(2, 16384, 1);
+var h = new aegis.server.Argon2idHasher(2, 19456, 1);
 String hash = h.hash("device-demo-secret");
 System.out.println("HASH=" + hash);
 System.out.println("VERIFY=" + h.verify("device-demo-secret", hash));
 /exit
 EOF
-# → HASH=$argon2id$v=19$m=16384,t=2,p=1$...  VERIFY=true
+# → HASH=$argon2id$v=19$m=19456,t=2,p=1$...  VERIFY=true
 ```
 
 **2) Nạp fleet vào DB của server đang chạy** (thay `HASH_THẬT` bằng output trên; ví dụ 150 agent,
@@ -210,18 +210,19 @@ Từ thư mục gốc repo. Dùng `-am` (also-make) để Maven tự build modul
 hoặc `mvn -DskipTests install` một lần rồi bỏ `-am`. **Không chạy `-pl aegis-server` thiếu `-am`
 khi jar `~/.m2` cũ** — kết quả sẽ âm thầm lệch working tree.
 
-| Module | Lệnh | Test (surefire XML, verify 24/12/2026) |
+| Module | Lệnh | Test (surefire XML, verify 25/12/2026) |
 |---|---|---|
 | aegis-protocol | `mvn -B -ntp -pl aegis-protocol test` | 57 (3 XML: FrameCodec fixture/stream/validation + timestamp) |
 | aegis-core | `mvn -B -ntp -pl aegis-core -am test` | 76 (6 XML: AckLedger revision, RetryPolicy, DedupIndex, RBAC, TargetResolver, PriorityScheduler) |
-| aegis-persistence | `mvn -B -ntp -pl aegis-persistence -am test` | 59 (19 XML: Db pragmas/WAL, MigrationRunner 26 bảng, TransactionalPublisher, RecoveryScanner, repos) |
-| aegis-server | `mvn -B -ntp -pl aegis-server -am test` | 165 (23 XML: TLS gateway, FanoutEngine, WebBridgeServer, closeUser, SOS bền vững, Tier1PolishTest, RMI JEP 290, rate limit, CAP/HTTP) |
-| aegis-client | `mvn -B -ntp -pl aegis-client -am test` | 82 (11 XML: AlertRecord, ClientConfig, InboxStore, AlertClientEngine, OperatorSession/App, TLS smoke, MulticastWakeup chữ ký) |
+| aegis-persistence | `mvn -B -ntp -pl aegis-persistence -am test` | 81 (21 XML: Db pragmas/WAL, MigrationRunner 26 bảng, AuditHashChain, DeliveryRankGuard, PostgresHybridIntegrationTest 5/5 native PG 18.3, TransactionalPublisher, RecoveryScanner, repos) |
+| aegis-server | `mvn -B -ntp -pl aegis-server -am test` | 189 (26 XML: TLS/mTLS gateway, Sharded FanoutEngine, WebBridgeServer, HaActiveStandbyIntegrationTest 5/5, ServerPostgresIntegrationTest 2/2 native PG 18.3 fencing, Tier2SecurityAndFeaturesTest, TLS RMI JEP 290, CAP XML-DSig/HTTP) |
+| aegis-client | `mvn -B -ntp -pl aegis-client -am test` | 96 (13 XML: AlertRecord, ClientConfig, InboxStore, ClientEngine, ClientFailover, ClientMtlsAndDiscovery, OperatorSession/App, TLS smoke, MulticastWakeup chữ ký) |
 | aegis-simulator | `mvn -B -ntp -pl aegis-simulator -am test` | 20 (3 XML: SimulatorConfig, FaultInjector deterministic, SimAgent, 100-agent smoke) |
-| aegis-network-lab | `mvn -B -ntp -pl aegis-network-lab -am test` | 52 (11 XML: UDP discovery trust gate, scoped multicast hint, benchmark, HintSigner Ed25519, AlertArchive) |
-| **Toàn reactor (Java)** | `mvn -B -ntp verify` (hoặc `bash scripts/test.sh`) | **511** trên **76 XML** (`docs/evidence/verify/verify-2026-12-24.log` — tổng **579/579** gồm 511 Java + 43 Dashboard + 25 Python; bản lưu trữ cũ: 347 / 407) |
-| aegis-dashboard | `cd aegis-dashboard && npm test && npm run build` | **43** (`node --test test/logic.test.js test/i18n.test.js`: 35 logic + 8 i18n; Vite 8.3.8) |
+| aegis-network-lab | `mvn -B -ntp -pl aegis-network-lab -am test` | 67 (11 XML: UDP discovery nonce/trust gate, scoped Ed25519 multicast hint, apples-to-apples benchmark, HintSigner, TLS AlertArchive) |
+| **Toàn reactor (Java)** | `mvn -B -ntp verify` (hoặc `bash scripts/test.sh`) | **586** trên **83 XML** (gồm **7/7 native PostgreSQL 18.3**; `docs/evidence/verify/verify-2026-12-25.log`; bản lưu trữ cũ: 347 / 407) |
+| aegis-dashboard | `cd aegis-dashboard && npm test && npm run build` | **52** (`node --test test/logic.test.js test/i18n.test.js`; Vite 8.3.8) |
 | scripts (Python) | `python3 scripts/test-admin-bridge.py && python3 scripts/test-task2.py` | **25** (11 admin-bridge + 14 task2) |
+| **Tổng cộng** | Toàn bộ bộ test tự động trên | **663 / 663 PASS** (586 Java / 83 XML + 52 Dashboard + 25 Python; 0 fail/error/skip) |
 
 Đếm test chính xác: `-q` ẩn số liệu — đọc XML trong `<module>/target/surefire-reports/`:
 
@@ -237,7 +238,7 @@ contract WS: [`aegis-dashboard/docs/status-contract.md`](../../aegis-dashboard/d
 `aegis-client` phụ thuộc JavaFX 24 (`javafx-controls`, `javafx-graphics`) để chạy GUI
 (`mvn -pl aegis-client javafx:run` — cần màn hình thật; plugin fork với working dir =
 `aegis-client/` nên đường dẫn truststore trong lệnh chạy là `../certs/…`).
-**Toàn bộ 82 test hiện tại của aegis-client không khởi động JavaFX toolkit**
+**Toàn bộ 96 test hiện tại của aegis-client không khởi động JavaFX toolkit**
 (chỉ test logic/config/store/engine/TLS), nên `mvn verify` chạy tốt trên
 `ubuntu-latest` headless — đã kiểm chứng, không cần X server.
 

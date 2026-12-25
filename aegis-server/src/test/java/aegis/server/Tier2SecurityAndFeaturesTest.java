@@ -813,4 +813,87 @@ class Tier2SecurityAndFeaturesTest {
     assertEquals(2, AlertArchiveMain.run(new String[] {"--out"}, sink, sink));
     assertEquals(2, AuditVerifyMain.run(new String[] {"--db"}, sink, sink));
   }
+
+  @Test
+  void detectLanAddressFiltersLinuxVirtualInterfaces() {
+    assertTrue(AegisServer.isVirtualOrIgnoredInterface("br-9f8e7d6c5b4a", "br-9f8e7d6c5b4a"));
+    assertTrue(AegisServer.isVirtualOrIgnoredInterface("veth1a2b3c", "veth1a2b3c"));
+    assertTrue(AegisServer.isVirtualOrIgnoredInterface("virbr0", "virbr0"));
+    assertTrue(AegisServer.isVirtualOrIgnoredInterface("docker0", "docker0"));
+    assertTrue(AegisServer.isVirtualOrIgnoredInterface("utun4", "utun4"));
+    assertTrue(AegisServer.isVirtualOrIgnoredInterface("bridge100", "bridge100"));
+    assertTrue(AegisServer.isVirtualOrIgnoredInterface("vmnet8", "vmnet8"));
+    assertTrue(AegisServer.isVirtualOrIgnoredInterface("eth9", "Hyper-V Virtual Ethernet Adapter"));
+    assertFalse(AegisServer.isVirtualOrIgnoredInterface("en0", "en0"));
+    assertFalse(AegisServer.isVirtualOrIgnoredInterface("eth0", "Realtek PCIe GbE Family Controller"));
+    assertFalse(AegisServer.isVirtualOrIgnoredInterface("wlan0", "Intel Wi-Fi 6"));
+  }
+
+  @Test
+  void cliMainsSupportHelpFlagAndExitZero() throws Exception {
+    for (String flag : List.of("--help", "-h")) {
+      ByteArrayOutputStream avOut = new ByteArrayOutputStream();
+      ByteArrayOutputStream avErr = new ByteArrayOutputStream();
+      assertEquals(0, AuditVerifyMain.run(new String[] {flag},
+          new PrintStream(avOut, true, StandardCharsets.UTF_8),
+          new PrintStream(avErr, true, StandardCharsets.UTF_8)), avErr.toString());
+      assertTrue(avOut.toString(StandardCharsets.UTF_8).contains("Usage:"), avOut.toString(StandardCharsets.UTF_8));
+      assertEquals("", avErr.toString(StandardCharsets.UTF_8));
+
+      ByteArrayOutputStream aaOut = new ByteArrayOutputStream();
+      ByteArrayOutputStream aaErr = new ByteArrayOutputStream();
+      assertEquals(0, AlertArchiveMain.run(new String[] {"--truststore", "nonexistent.p12", flag},
+          new PrintStream(aaOut, true, StandardCharsets.UTF_8),
+          new PrintStream(aaErr, true, StandardCharsets.UTF_8)), aaErr.toString());
+      assertTrue(aaOut.toString(StandardCharsets.UTF_8).contains("Usage:"), aaOut.toString(StandardCharsets.UTF_8));
+      assertEquals("", aaErr.toString(StandardCharsets.UTF_8));
+
+      ByteArrayOutputStream rmiOut = new ByteArrayOutputStream();
+      ByteArrayOutputStream rmiErr = new ByteArrayOutputStream();
+      assertEquals(0, RmiStatsMain.run(new String[] {"--truststore", "nonexistent.p12", flag},
+          new PrintStream(rmiOut, true, StandardCharsets.UTF_8),
+          new PrintStream(rmiErr, true, StandardCharsets.UTF_8)), rmiErr.toString());
+      assertTrue(rmiOut.toString(StandardCharsets.UTF_8).contains("Usage:"), rmiOut.toString(StandardCharsets.UTF_8));
+      assertEquals("", rmiErr.toString(StandardCharsets.UTF_8));
+    }
+  }
+
+  @Test
+  void alertArchiveEnforcesMtlsAndLoopbackConsistencyWhenRequireMtlsIsEnabled() throws Exception {
+    Path dir = Files.createTempDirectory(tmp, "archive-mtls");
+    CaBundle ca = generateCaBundle(dir);
+    ServerConfig cfg = ServerConfig.builder(dir.resolve("aegis.db"), ca.serverKs(), "changeit")
+        .tlsPort(0).tlsBindHost("127.0.0.1").wsPort(0)
+        .lanStatus(true)
+        .requireMtls(true).truststore(ca.truststore(), "changeit")
+        .archive(0)
+        .devicesPerZone(1).argon2(1, 4096, 1).build();
+
+    try (AegisServer server = new AegisServer(cfg)) {
+      server.start();
+      assertTrue(server.archivePort() > 0);
+      assertTrue(server.isArchiveLoopbackOnly(),
+          "AlertArchive must stay loopback-only when --require-mtls is active even with --lan-status");
+
+      // Client WITHOUT client cert MUST fail TLS handshake against mTLS AlertArchive
+      SSLContext noClientCert = TlsGateway.clientContext(ca.truststore(), "changeit", null, null);
+      assertThrows(IOException.class, () ->
+          AlertArchive.fetchTls(noClientCert, "127.0.0.1", server.archivePort(), 3000),
+          "AlertArchive under --require-mtls must reject client without client certificate");
+
+      // AlertArchiveMain WITH --client-keystore succeeds with exit 0
+      ByteArrayOutputStream out = new ByteArrayOutputStream();
+      ByteArrayOutputStream err = new ByteArrayOutputStream();
+      int code = AlertArchiveMain.run(new String[] {
+          "--host", "127.0.0.1",
+          "--port", String.valueOf(server.archivePort()),
+          "--truststore", ca.truststore().toString(),
+          "--trustpass", "changeit",
+          "--client-keystore", ca.clientKs().toString(),
+          "--client-keypass", "changeit"
+      }, new PrintStream(out, true, StandardCharsets.UTF_8), new PrintStream(err, true, StandardCharsets.UTF_8));
+      assertEquals(0, code, err.toString());
+      assertTrue(out.toString(StandardCharsets.UTF_8).contains("TLS AlertArchive"), out.toString(StandardCharsets.UTF_8));
+    }
+  }
 }

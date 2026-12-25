@@ -45,10 +45,13 @@ import java.util.stream.Stream;
  * - latency: send→receive per message per subscriber (avg/p50/p95/max),
  * - fanoutWallMillis: wall time for the publisher/end-to-end delivery of all M messages.
  *
- * TCP mode carries FULL content (EBSP ALERT_PUSH frames) N times; multicast/unicast modes isolate
- * the small advisory ALERT_HINT transport; {@link #MODE_MCAST_PULL} measures the full end-to-end
- * AEGIS architecture (Ed25519-signed scoped multicast hint + pinned TLS SYNC_REQUEST/SYNC_RESULT
- * only for in-scope subscribers), counting ALL hint and TLS SYNC frames honestly.
+ * TCP mode ({@link #MODE_TCP}) carries FULL content (EBSP ALERT_PUSH frames) N times (building-wide);
+ * when {@code targetRatio < 1.0}, {@link #MODE_TCP_SCOPED} also measures the apples-to-apples
+ * same-scope TCP unicast baseline sending FULL content ONLY to the {@code inScope} subscribers;
+ * multicast/unicast modes isolate the small advisory ALERT_HINT transport; {@link #MODE_MCAST_PULL}
+ * measures the full end-to-end AEGIS architecture (Ed25519-signed scoped multicast hint + pinned TLS
+ * SYNC_REQUEST/SYNC_RESULT only for in-scope subscribers), counting ALL hint and TLS SYNC frames
+ * honestly.
  */
 public final class FanoutBenchmark {
 
@@ -87,6 +90,7 @@ public final class FanoutBenchmark {
                        MulticastSupport.ProbeResult probe, List<ModeResult> modes) {}
 
   public static final String MODE_TCP = "TCP_FANOUT";
+  public static final String MODE_TCP_SCOPED = "TCP_SCOPED_FANOUT";
   public static final String MODE_MCAST = "MULTICAST";
   public static final String MODE_UNICAST = "UNICAST_UDP_FALLBACK";
   public static final String MODE_MCAST_PULL = "MULTICAST_HINT_PLUS_TLS_SYNC";
@@ -97,10 +101,15 @@ public final class FanoutBenchmark {
 
   public FanoutBenchmark(Config cfg) { this.cfg = cfg; }
 
+  static int inScopeCount(Config cfg) {
+    return Math.min(cfg.subscribers(), Math.max(1, (int) Math.round(cfg.subscribers() * cfg.targetRatio())));
+  }
+
   public Result run() throws Exception {
     MulticastSupport.ProbeResult probe = MulticastSupport.probe(cfg.mcast());
     List<ModeResult> modes = new ArrayList<>();
     modes.add(tcpFanout());
+    if (cfg.targetRatio() < 1.0) modes.add(tcpScopedFanout());
     if (probe.available()) modes.add(multicast());
     modes.add(unicastFallback(probe));
     modes.add(multicastHintPlusTlsSync(probe));
@@ -115,22 +124,45 @@ public final class FanoutBenchmark {
     return multicastHintPlusTlsSync(MulticastSupport.probe(cfg.mcast()));
   }
 
-  // ---- TCP fanout: N full-content copies over N TCP connections ----
+  // ---- TCP fanout: N full-content copies over N TCP connections (full-building) ----
   private ModeResult tcpFanout() throws Exception {
+    return runTcpFanout(cfg.subscribers(), MODE_TCP, "bench-tcp-sub-",
+        "Publisher writes N full-content EBSP ALERT_PUSH copies over N TCP connections "
+            + "(reliable, connection-oriented; TLS excluded from this transport-level bench).");
+  }
+
+  // ---- Same-scope TCP fanout: full-content copies ONLY to inScope subscribers ----
+  private ModeResult tcpScopedFanout() throws Exception {
     int n = cfg.subscribers(), m = cfg.messages();
+    int inScope = inScopeCount(cfg);
+    int outOfScope = n - inScope;
+    String note = String.format(Locale.ROOT,
+        "Same-scope TCP unicast baseline (targetRatio=%.2f, inScope=%d/%d, outOfScope=%d/%d): "
+            + "publisher writes full-content EBSP ALERT_PUSH ONLY to the %d in-scope %s "
+            + "(exact %d deliveries matching %s; reliable, connection-oriented; "
+            + "TLS excluded from this transport-level bench).",
+        cfg.targetRatio(), inScope, n, outOfScope, n, inScope,
+        inScope == 1 ? "subscriber" : "subscribers",
+        (long) inScope * m, MODE_MCAST_PULL);
+    return runTcpFanout(inScope, MODE_TCP_SCOPED, "bench-tcp-scoped-sub-", note);
+  }
+
+  private ModeResult runTcpFanout(int recipients, String modeName, String threadPrefix,
+                                  String note) throws Exception {
+    int m = cfg.messages();
     long[] sendNanos = new long[m + 1];
-    long[][] recvNanos = new long[n][m + 1];
-    long[] recvBytes = new long[n];
-    int[] recvCount = new int[n];
+    long[][] recvNanos = new long[recipients][m + 1];
+    long[] recvBytes = new long[recipients];
+    int[] recvCount = new int[recipients];
     long publisherBytes = 0;
     long wall;
     try (ServerSocket ss = new ServerSocket()) {
       ss.setReuseAddress(true);
-      ss.bind(new InetSocketAddress("127.0.0.1", 0), n + 1);
+      ss.bind(new InetSocketAddress("127.0.0.1", 0), recipients + 1);
       int port = ss.getLocalPort();
-      CountDownLatch connected = new CountDownLatch(n);
-      CountDownLatch done = new CountDownLatch(n);
-      for (int i = 0; i < n; i++) {
+      CountDownLatch connected = new CountDownLatch(recipients);
+      CountDownLatch done = new CountDownLatch(recipients);
+      for (int i = 0; i < recipients; i++) {
         final int idx = i;
         Thread t = new Thread(() -> {
           try (Socket s = new Socket()) {
@@ -153,14 +185,14 @@ public final class FanoutBenchmark {
           } finally {
             done.countDown();
           }
-        }, "bench-tcp-sub-" + i);
+        }, threadPrefix + i);
         t.setDaemon(true);
         t.start();
       }
-      List<Socket> accepted = new ArrayList<>(n);
-      for (int i = 0; i < n; i++) accepted.add(ss.accept());
+      List<Socket> accepted = new ArrayList<>(recipients);
+      for (int i = 0; i < recipients; i++) accepted.add(ss.accept());
       if (!connected.await(10, TimeUnit.SECONDS)) throw new IOException("TCP subscribers did not connect");
-      List<OutputStream> outs = new ArrayList<>(n);
+      List<OutputStream> outs = new ArrayList<>(recipients);
       for (Socket s : accepted) { s.setTcpNoDelay(true); outs.add(s.getOutputStream()); }
 
       String baseBody = "";
@@ -171,7 +203,7 @@ public final class FanoutBenchmark {
         byte[] frame = codec.encode(pushEnvelope(seq, padding));
         sendNanos[seq] = System.nanoTime();
         for (OutputStream out : outs) { out.write(frame); out.flush(); }
-        publisherBytes += (long) frame.length * n;
+        publisherBytes += (long) frame.length * recipients;
       }
       wall = (System.nanoTime() - t0) / 1_000_000;
       boolean finished = done.await(30, TimeUnit.SECONDS);
@@ -179,12 +211,10 @@ public final class FanoutBenchmark {
       if (!finished) throw new IOException("TCP fanout did not complete within 30s");
     }
     long copies = 0, bytes = 0;
-    for (int i = 0; i < n; i++) { copies += recvCount[i]; bytes += recvBytes[i]; }
-    long[] stats = latencyStats(sendNanos, recvNanos, n, m);
-    return new ModeResult(MODE_TCP, (long) n * m, publisherBytes, copies, bytes,
-        stats[0], stats[1], stats[2], stats[3], wall,
-        "Publisher writes N full-content EBSP ALERT_PUSH copies over N TCP connections "
-            + "(reliable, connection-oriented; TLS excluded from this transport-level bench).");
+    for (int i = 0; i < recipients; i++) { copies += recvCount[i]; bytes += recvBytes[i]; }
+    long[] stats = latencyStats(sendNanos, recvNanos, recipients, m);
+    return new ModeResult(modeName, (long) recipients * m, publisherBytes, copies, bytes,
+        stats[0], stats[1], stats[2], stats[3], wall, note);
   }
 
   private Envelope pushEnvelope(int seq, String body) {
@@ -276,7 +306,7 @@ public final class FanoutBenchmark {
   // ---- Honest end-to-end: Ed25519-signed scoped multicast hint + pinned TLS SYNC pull ----
   private ModeResult multicastHintPlusTlsSync(MulticastSupport.ProbeResult probe) throws Exception {
     int n = cfg.subscribers(), m = cfg.messages();
-    int inScopeCount = Math.min(n, Math.max(1, (int) Math.round(n * cfg.targetRatio())));
+    int inScopeCount = inScopeCount(cfg);
     int outOfScopeCount = n - inScopeCount;
     boolean scoped = cfg.targetRatio() < 1.0;
     Integer targetFloor = scoped ? 5 : null;

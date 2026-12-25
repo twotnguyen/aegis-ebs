@@ -30,6 +30,7 @@ import java.util.UUID;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
 
 /**
  * Active-Standby 2-node HA Standby replication agent.
@@ -45,10 +46,12 @@ final class HaStandbyAgent {
 
   private final ServerConfig config;
   private final Clock clock;
-  private final Runnable onPromote;
+  private final BooleanSupplier onPromote;
   private final AtomicBoolean running = new AtomicBoolean(false);
   private final AtomicBoolean promoted = new AtomicBoolean(false);
   private final AtomicLong snapshotsReceived = new AtomicLong();
+  private final AtomicLong highestSeenEpoch = new AtomicLong(0L);
+  private final AtomicLong staleEpochRejections = new AtomicLong(0L);
 
   private volatile SSLSocket activeSocket;
   private volatile Instant lastSyncAt;
@@ -56,10 +59,15 @@ final class HaStandbyAgent {
   private volatile String lastAuditHeadHash;
   private volatile boolean authRejected;
   private volatile boolean tlsError;
+  private volatile boolean staleEpochRejected;
   private volatile boolean everAuthenticated;
   private volatile Thread workerThread;
 
-  HaStandbyAgent(ServerConfig config, Clock clock, Runnable onPromote) {
+  private static final class StaleEpochException extends IOException {
+    StaleEpochException(String message) { super(message); }
+  }
+
+  HaStandbyAgent(ServerConfig config, Clock clock, BooleanSupplier onPromote) {
     this.config = Objects.requireNonNull(config);
     this.clock = Objects.requireNonNull(clock);
     this.onPromote = Objects.requireNonNull(onPromote);
@@ -74,9 +82,26 @@ final class HaStandbyAgent {
   Instant lastHeartbeatAt() { return lastHeartbeatAt; }
   String lastAuditHeadHash() { return lastAuditHeadHash; }
   long snapshotsReceived() { return snapshotsReceived.get(); }
+  long highestSeenEpoch() { return highestSeenEpoch.get(); }
+  long staleEpochRejections() { return staleEpochRejections.get(); }
   boolean isAuthRejected() { return authRejected; }
   boolean isTlsError() { return tlsError; }
+  boolean isStaleEpochRejected() { return staleEpochRejected; }
   boolean everAuthenticated() { return everAuthenticated; }
+
+  private void acceptEpochOrReject(long epoch, String frameKind, String primaryHost, int primaryPort)
+      throws StaleEpochException {
+    long prev = highestSeenEpoch.get();
+    if (epoch < 1L || epoch < prev) {
+      staleEpochRejected = true;
+      staleEpochRejections.incrementAndGet();
+      LOG.warn("HA standby rejected stale {} from {}:{} with epoch={} < highestSeenEpoch={} "
+          + "(stale-leader hijack prevented)", frameKind, primaryHost, primaryPort, epoch, prev);
+      throw new StaleEpochException("stale HA epoch " + epoch + " < " + prev + " in " + frameKind);
+    }
+    highestSeenEpoch.accumulateAndGet(epoch, Math::max);
+    staleEpochRejected = false;
+  }
 
   private SSLContext buildClientContext() throws Exception {
     Path trustPath = config.truststore() != null ? config.truststore() : config.keystore();
@@ -148,11 +173,15 @@ final class HaStandbyAgent {
             return; // misconfigured secret: do NOT split-brain promote
           }
 
+          JsonNode authHeader = Json.MAPPER.readTree(respHeaderBytes);
+          acceptEpochOrReject(authHeader.path("epoch").asLong(0L), "HA_AUTH_OK", primaryHost, primaryPort);
+
           authRejected = false;
           tlsError = false;
           everAuthenticated = true;
           lastContactMs = clock.millis();
-          LOG.info("HA standby connected to primary {}:{}", primaryHost, primaryPort);
+          LOG.info("HA standby connected to primary {}:{} (epoch={})",
+              primaryHost, primaryPort, highestSeenEpoch.get());
 
           while (running.get() && !promoted.get()) {
             byte type = in.readByte();
@@ -167,17 +196,20 @@ final class HaStandbyAgent {
               throw new IOException("invalid HA body length: " + bodyLen);
             }
             JsonNode header = Json.MAPPER.readTree(headerBytes);
-            lastContactMs = clock.millis();
 
             if (type == HaReplicationServer.FRAME_HEARTBEAT) {
+              acceptEpochOrReject(header.path("epoch").asLong(0L), "HA_HEARTBEAT", primaryHost, primaryPort);
+              lastContactMs = clock.millis();
               lastHeartbeatAt = clock.instant();
               String head = header.path("auditHeadHash").asText(null);
               if (head != null && !head.isBlank()) lastAuditHeadHash = head;
               skipExact(in, bodyLen);
             } else if (type == HaReplicationServer.FRAME_SNAPSHOT) {
+              acceptEpochOrReject(header.path("epoch").asLong(0L), "HA_SNAPSHOT", primaryHost, primaryPort);
               receiveSnapshot(in, header, bodyLen);
               lastContactMs = clock.millis();
             } else {
+              lastContactMs = clock.millis();
               skipExact(in, bodyLen);
             }
           }
@@ -185,6 +217,9 @@ final class HaStandbyAgent {
           this.activeSocket = null;
           try { sock.close(); } catch (IOException ignored) { }
         }
+      } catch (StaleEpochException e) {
+        if (!running.get() || promoted.get()) return;
+        // Do NOT reset lastContactMs on a stale returning Primary; close socket and retry.
       } catch (SSLException e) {
         if (!running.get() || promoted.get()) return;
         tlsError = true;
@@ -220,8 +255,19 @@ final class HaStandbyAgent {
           || (config.dbFile() != null && Files.exists(config.dbFile()));
       long silentMs = clock.millis() - lastContactMs;
       if (hasSqliteState && silentMs >= failoverMs) {
-        triggerPromotion(silentMs);
-        return;
+        if (triggerPromotion(silentMs)) {
+          return;
+        }
+        // Promotion was fenced (e.g. active leader still holds PostgreSQL advisory lock):
+        // stay in STANDBY, back off briefly, and either reconnect to Primary or retry once lock frees.
+        long fenceBackoffMs = Math.min(200L, Math.max(50L, failoverMs / 3));
+        try {
+          Thread.sleep(fenceBackoffMs);
+        } catch (InterruptedException ie) {
+          Thread.currentThread().interrupt();
+          return;
+        }
+        continue;
       }
       long sleepMs = Math.min(200L, Math.max(25L, failoverMs - silentMs));
       try {
@@ -298,13 +344,16 @@ final class HaStandbyAgent {
     }
   }
 
-  private void triggerPromotion(long silentMs) {
-    if (!promoted.compareAndSet(false, true)) return;
-    if (!running.get()) return;
+  private boolean triggerPromotion(long silentMs) {
+    if (!running.get() || promoted.get()) return false;
     LOG.warn("HA primary silent/unreachable for {}ms (>= {}ms) — initiating STANDBY -> PROMOTED failover",
         silentMs, config.haFailoverMs());
-    running.set(false);
-    onPromote.run();
+    if (onPromote.getAsBoolean()) {
+      promoted.set(true);
+      running.set(false);
+      return true;
+    }
+    return false;
   }
 
   void stop() {

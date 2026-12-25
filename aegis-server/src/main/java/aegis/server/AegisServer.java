@@ -33,10 +33,17 @@ import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.NetworkInterface;
 import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
+import java.util.Properties;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -70,8 +77,17 @@ public final class AegisServer implements AutoCloseable {
   private final Object lifecycleLock = new Object();
 
   private volatile HaRole currentRole;
+  private volatile long haEpoch = 1L;
   private volatile boolean started = false;
   private volatile boolean closing = false;
+  private volatile Connection pgLeaderLockConn;
+  private volatile boolean pgLeaderLockHeld = false;
+  private volatile boolean haFenced = false;
+  private volatile boolean archiveLoopbackOnly = true;
+
+  private static final class PgLeaderLockFencedException extends IllegalStateException {
+    PgLeaderLockFencedException(String message) { super(message); }
+  }
 
   // Active runtime components (initialized in constructor for STANDALONE/PRIMARY,
   // or lazily inside promoteFromStandby() when transitioning STANDBY -> PROMOTED)
@@ -114,86 +130,190 @@ public final class AegisServer implements AutoCloseable {
     if (config.haRole() == HaRole.STANDBY) {
       // Standby does NOT open SQLite yet so HaStandbyAgent can atomically swap dbFile;
       // HTTP API is created immediately so /healthz reports 200 STANDBY before promotion.
+      this.haEpoch = 0L;
       this.httpApi = new HttpApiServer(config, null, null, metrics, sessions, this::hintsSent, clock,
-          this::haRole, this::lastHaSyncAt);
+          this::haRole, this::lastHaSyncAt, this::haEpoch);
     } else {
-      initActiveRuntime(false);
+      try {
+        initActiveRuntime(false);
+      } catch (Exception e) {
+        releasePgLeaderLock();
+        Db opened = this.db;
+        this.db = null;
+        if (opened != null) opened.close();
+        this.timers.shutdownNow();
+        this.ioExecutor.shutdownNow();
+        throw e;
+      }
+    }
+  }
+
+  private boolean requiresPgHaLeaderLock() {
+    return config.dbDialect() == DbDialect.POSTGRESQL
+        && (config.haRole() == HaRole.PRIMARY || config.haRole() == HaRole.STANDBY);
+  }
+
+  /**
+   * Acquires a session-held PostgreSQL advisory lock on a dedicated keeper {@link Connection}
+   * kept open until {@link #close()} (and auto-released by PostgreSQL on process crash).
+   * Prevents dual-active split-brain between Primary and Standby nodes sharing PostgreSQL.
+   */
+  private boolean tryAcquirePgLeaderLock() throws SQLException {
+    Connection existing = this.pgLeaderLockConn;
+    if (this.pgLeaderLockHeld && existing != null && !existing.isClosed()) {
+      return true;
+    }
+    Properties props = new Properties();
+    if (config.pgUser() != null) props.setProperty("user", config.pgUser());
+    if (config.pgPassword() != null) props.setProperty("password", config.pgPassword());
+    props.setProperty("tcpKeepAlive", "true");
+    Connection keeper = DriverManager.getConnection(config.pgUrl(), props);
+    boolean acquired = false;
+    try {
+      keeper.setAutoCommit(true);
+      try (PreparedStatement ps = keeper.prepareStatement(
+          "SELECT pg_try_advisory_lock(hashtext('aegis_ha_leader:' || ?))")) {
+        ps.setString(1, config.buildingId());
+        try (ResultSet rs = ps.executeQuery()) {
+          acquired = rs.next() && rs.getBoolean(1);
+        }
+      }
+      if (acquired) {
+        this.pgLeaderLockConn = keeper;
+        this.pgLeaderLockHeld = true;
+        this.haFenced = false;
+        LOG.info("Acquired PostgreSQL HA leader advisory lock for building {}", config.buildingId());
+        return true;
+      }
+      return false;
+    } finally {
+      if (!acquired) {
+        try { keeper.close(); } catch (SQLException ignored) { }
+      }
+    }
+  }
+
+  private void releasePgLeaderLock() {
+    Connection keeper = this.pgLeaderLockConn;
+    this.pgLeaderLockConn = null;
+    this.pgLeaderLockHeld = false;
+    if (keeper != null) {
+      try (PreparedStatement ps = keeper.prepareStatement(
+          "SELECT pg_advisory_unlock(hashtext('aegis_ha_leader:' || ?))")) {
+        ps.setString(1, config.buildingId());
+        ps.execute();
+      } catch (SQLException ignored) {
+        // closing the session connection below also releases session advisory locks
+      }
+      try {
+        keeper.close();
+      } catch (SQLException ignored) {
+      }
     }
   }
 
   private void initActiveRuntime(boolean promoted) throws Exception {
-    Db openedDb = config.dbDialect() == DbDialect.POSTGRESQL
-        ? Db.postgres(config.pgUrl(), config.pgUser(), config.pgPassword(), config.pgPoolSize())
-        : new Db(config.dbFile());
-    new MigrationRunner(openedDb).migrate();
-
-    UserRepo users = new UserRepo(openedDb, clock);
-    DeviceRepo devices = new DeviceRepo(openedDb, clock);
-    AlertRepo alertRepo = new AlertRepo(openedDb, clock);
-    DeliveryRepo deliveryRepo = new DeliveryRepo(openedDb, clock);
-    AuditRepo aRepo = new AuditRepo(openedDb, clock);
-    RoleGrantRepo grantRepo = new RoleGrantRepo(openedDb, clock);
-
-    PasswordHasher hasher = new Argon2idHasher(config.argon2Iterations(), config.argon2MemoryKib(),
-        config.argon2Parallelism());
-    ServerStore serverStore = new ServerStore(openedDb, clock, alertRepo, deliveryRepo);
-    if (config.seedDemo() && !promoted) {
-      Path secretsOut = config.uniqueDeviceSecrets() ? deviceSecretsOutputPath(config) : null;
-      serverStore.seedWorld(config.buildingId(), config.devicesPerZone(), hasher,
-          config.uniqueDeviceSecrets(), secretsOut);
+    if (requiresPgHaLeaderLock()) {
+      if (!tryAcquirePgLeaderLock()) {
+        this.haFenced = true;
+        throw new PgLeaderLockFencedException(
+            "Refusing dual-active HA " + (promoted ? "promotion" : "startup")
+                + ": PostgreSQL advisory lock 'aegis_ha_leader:" + config.buildingId()
+                + "' is already held by another active leader");
+      }
     }
-    serverStore.ensureRealWorldMetadata(config.buildingId());
 
-    AuditService auditSvc = new AuditService(aRepo);
-    EbsStatsServer rmi = new EbsStatsServer(config, sessions, serverStore, aRepo, this::hintsSent);
-    StatusFeedService statusSvc = new StatusFeedService(config.buildingId(), serverStore, alertRepo,
-        sessions, metrics, clock);
-    statusSvc.init();
+    Db openedDb = null;
+    FanoutEngine fanout = null;
+    try {
+      openedDb = config.dbDialect() == DbDialect.POSTGRESQL
+          ? Db.postgres(config.pgUrl(), config.pgUser(), config.pgPassword(), config.pgPoolSize())
+          : new Db(config.dbFile());
+      new MigrationRunner(openedDb).migrate();
 
-    RetryPolicy retryPolicy = new RetryPolicy(Math.max(1, config.maxRetries()), config.retryBaseDelayMs());
-    FanoutEngine fanout = new FanoutEngine(alertRepo, deliveryRepo, sessions, retryPolicy, timers, clock,
-        metrics, auditSvc, statusSvc, config.fanoutWorkers());
-    fanout.start(ioExecutor);
+      long persistedEpoch = HaReplicationServer.loadPersistedHaEpoch(openedDb, config.buildingId());
+      long nextEpoch;
+      if (promoted) {
+        long seen = haStandby == null ? 0L : haStandby.highestSeenEpoch();
+        nextEpoch = Math.max(persistedEpoch, seen) + 1L;
+      } else {
+        nextEpoch = persistedEpoch;
+      }
 
-    TransactionalPublisher publisher = new TransactionalPublisher(openedDb, clock, fanout);
-    TargetResolver targets = TargetResolver.of(serverStore.deviceLocations());
-    AlertService alertSvc = new AlertService(alertRepo, deliveryRepo, serverStore, publisher, fanout,
-        targets, auditSvc, metrics, statusSvc, clock);
-    alertSvc.setScopedHintSink(this::sendHint);
-    alertSvc.setStateChangeHook(this::notifyHaStateChanged);
+      UserRepo users = new UserRepo(openedDb, clock);
+      DeviceRepo devices = new DeviceRepo(openedDb, clock);
+      AlertRepo alertRepo = new AlertRepo(openedDb, clock);
+      DeliveryRepo deliveryRepo = new DeliveryRepo(openedDb, clock);
+      AuditRepo aRepo = new AuditRepo(openedDb, clock);
+      RoleGrantRepo grantRepo = new RoleGrantRepo(openedDb, clock);
 
-    RbacService rbac = new RbacService(grantRepo);
-    IncidentService incidents = new IncidentService(serverStore, auditSvc, sessions, clock, rbac);
-    SyncService sync = new SyncService(serverStore, clock);
-    AuthService auth = new AuthService(users, devices, hasher);
-    MessageRouter msgRouter = new MessageRouter(config, auth, rbac, alertSvc, incidents, sync,
-        fanout, sessions, serverStore, alertRepo, deliveryRepo, users, auditSvc, statusSvc, clock,
-        new AdminService(openedDb, clock, hasher), AuthRateLimiter.defaults(), hintSigner.publicKeyBase64());
-    msgRouter.setStateChangeHook(this::notifyHaStateChanged);
+      PasswordHasher hasher = new Argon2idHasher(config.argon2Iterations(), config.argon2MemoryKib(),
+          config.argon2Parallelism());
+      ServerStore serverStore = new ServerStore(openedDb, clock, alertRepo, deliveryRepo);
+      if (config.seedDemo() && !promoted) {
+        Path secretsOut = config.uniqueDeviceSecrets() ? deviceSecretsOutputPath(config) : null;
+        serverStore.seedWorld(config.buildingId(), config.devicesPerZone(), hasher,
+            config.uniqueDeviceSecrets(), secretsOut);
+      }
+      serverStore.ensureRealWorldMetadata(config.buildingId());
 
-    TlsGateway tlsGw = new TlsGateway(config, sessions, msgRouter, ioExecutor, clock, auditSvc, metrics, statusSvc);
-    SSLContext wsSsl = config.wsTls() ? TlsGateway.sslContext(config) : null;
-    StatusFeedServer wsSrv = new StatusFeedServer(config.wsPort(), config.lanStatus(), statusSvc, ioExecutor,
-        StatusFeedServer.DEFAULT_HANDSHAKE_TIMEOUT_MS, config.bridgeOrigins(), wsSsl);
+      AuditService auditSvc = new AuditService(aRepo);
+      EbsStatsServer rmi = new EbsStatsServer(config, sessions, serverStore, aRepo, this::hintsSent);
+      StatusFeedService statusSvc = new StatusFeedService(config.buildingId(), serverStore, alertRepo,
+          sessions, metrics, clock);
+      statusSvc.init();
 
-    this.db = openedDb;
-    this.alerts = alertRepo;
-    this.deliveries = deliveryRepo;
-    this.auditRepo = aRepo;
-    this.store = serverStore;
-    this.audit = auditSvc;
-    this.rmiStats = rmi;
-    this.status = statusSvc;
-    this.engine = fanout;
-    this.alertService = alertSvc;
-    this.router = msgRouter;
-    this.gateway = tlsGw;
-    this.feedServer = wsSrv;
-    if (this.httpApi == null) {
-      this.httpApi = new HttpApiServer(config, alertRepo, serverStore, metrics, sessions,
-          this::hintsSent, clock, this::haRole, this::lastHaSyncAt);
-    } else {
-      this.httpApi.attachActiveState(alertRepo, serverStore);
+      RetryPolicy retryPolicy = new RetryPolicy(Math.max(1, config.maxRetries()), config.retryBaseDelayMs());
+      fanout = new FanoutEngine(alertRepo, deliveryRepo, sessions, retryPolicy, timers, clock,
+          metrics, auditSvc, statusSvc, config.fanoutWorkers());
+      fanout.start(ioExecutor);
+
+      TransactionalPublisher publisher = new TransactionalPublisher(openedDb, clock, fanout);
+      TargetResolver targets = TargetResolver.of(serverStore.deviceLocations());
+      AlertService alertSvc = new AlertService(alertRepo, deliveryRepo, serverStore, publisher, fanout,
+          targets, auditSvc, metrics, statusSvc, clock);
+      alertSvc.setScopedHintSink(this::sendHint);
+      alertSvc.setStateChangeHook(this::notifyHaStateChanged);
+
+      RbacService rbac = new RbacService(grantRepo);
+      IncidentService incidents = new IncidentService(serverStore, auditSvc, sessions, clock, rbac);
+      SyncService sync = new SyncService(serverStore, clock);
+      AuthService auth = new AuthService(users, devices, hasher);
+      MessageRouter msgRouter = new MessageRouter(config, auth, rbac, alertSvc, incidents, sync,
+          fanout, sessions, serverStore, alertRepo, deliveryRepo, users, auditSvc, statusSvc, clock,
+          new AdminService(openedDb, clock, hasher), AuthRateLimiter.defaults(), hintSigner.publicKeyBase64());
+      msgRouter.setStateChangeHook(this::notifyHaStateChanged);
+
+      TlsGateway tlsGw = new TlsGateway(config, sessions, msgRouter, ioExecutor, clock, auditSvc, metrics, statusSvc);
+      SSLContext wsSsl = config.wsTls() ? TlsGateway.sslContext(config) : null;
+      StatusFeedServer wsSrv = new StatusFeedServer(config.wsPort(), config.lanStatus(), statusSvc, ioExecutor,
+          StatusFeedServer.DEFAULT_HANDSHAKE_TIMEOUT_MS, config.bridgeOrigins(), wsSsl);
+
+      this.haEpoch = nextEpoch;
+      this.db = openedDb;
+      this.alerts = alertRepo;
+      this.deliveries = deliveryRepo;
+      this.auditRepo = aRepo;
+      this.store = serverStore;
+      this.audit = auditSvc;
+      this.rmiStats = rmi;
+      this.status = statusSvc;
+      this.engine = fanout;
+      this.alertService = alertSvc;
+      this.router = msgRouter;
+      this.gateway = tlsGw;
+      this.feedServer = wsSrv;
+      if (this.httpApi == null) {
+        this.httpApi = new HttpApiServer(config, alertRepo, serverStore, metrics, sessions,
+            this::hintsSent, clock, this::haRole, this::lastHaSyncAt, this::haEpoch);
+      } else {
+        this.httpApi.attachActiveState(alertRepo, serverStore);
+      }
+    } catch (Exception e) {
+      if (fanout != null) fanout.shutdown();
+      if (openedDb != null) openedDb.close();
+      releasePgLeaderLock();
+      throw e;
     }
   }
 
@@ -233,23 +353,47 @@ public final class AegisServer implements AutoCloseable {
     this.haStandby = new HaStandbyAgent(config, clock, this::promoteFromStandby);
     this.haStandby.start(ioExecutor);
     LOG.info("aegis-server up in STANDBY mode -> primary {}:{} failover={}ms db={}",
-        config.haPrimaryHost(), config.haPrimaryPort(), config.haFailoverMs(), config.dbFile());
+        config.haPrimaryHost(), config.haPrimaryPort(), config.haFailoverMs(),
+        config.dbDialect() == DbDialect.POSTGRESQL ? config.pgUrl() : config.dbFile());
   }
 
-  private void promoteFromStandby() {
+  private boolean promoteFromStandby() {
     synchronized (lifecycleLock) {
-      if (closing || currentRole != HaRole.STANDBY) return;
+      if (closing || currentRole != HaRole.STANDBY) return false;
       try {
-        LOG.warn("Promoting STANDBY node to PROMOTED active primary (db={})", config.dbFile());
+        LOG.warn("Promoting STANDBY node to PROMOTED active primary (db={})",
+            config.dbDialect() == DbDialect.POSTGRESQL ? config.pgUrl() : config.dbFile());
         initActiveRuntime(true);
         startActiveServices(true);
-        currentRole = HaRole.PROMOTED;
-        LOG.warn("STANDBY promotion complete: TLS {} WS {} role={}",
-            gateway.port(), feedServer.port(), currentRole);
+        this.haFenced = false;
+        LOG.warn("STANDBY promotion complete: TLS {} WS {} role={} epoch={}",
+            gateway.port(), feedServer.port(), currentRole, haEpoch);
+        return true;
+      } catch (PgLeaderLockFencedException e) {
+        LOG.warn("STANDBY promotion fenced (staying STANDBY): {}", e.getMessage());
+        return false;
       } catch (Exception e) {
         LOG.error("STANDBY promotion failed", e);
+        rollbackFailedPromotion();
+        return false;
       }
     }
+  }
+
+  private void rollbackFailedPromotion() {
+    if (gateway != null) { gateway.stop(); gateway = null; }
+    if (feedServer != null) { feedServer.stop(); feedServer = null; }
+    if (rmiStats != null) { rmiStats.stop(); rmiStats = null; }
+    if (webBridge != null) { webBridge.stop(); webBridge = null; }
+    if (archiveServer != null) {
+      try { archiveServer.close(); } catch (IOException ignored) { }
+      archiveServer = null;
+    }
+    if (discovery != null) { discovery.close(); discovery = null; }
+    if (hints != null) { hints.close(); hints = null; }
+    if (engine != null) { engine.shutdown(); engine = null; }
+    if (db != null) { db.close(); db = null; }
+    releasePgLeaderLock();
   }
 
   private void startActiveServices(boolean promoted) throws Exception {
@@ -264,6 +408,7 @@ public final class AegisServer implements AutoCloseable {
     if (promoted) {
       audit.append(null, "HA_PROMOTED", config.buildingId(), "OK", null,
           Json.obj()
+              .put("epoch", haEpoch)
               .put("previousPrimary", config.haPrimaryHost() + ":" + config.haPrimaryPort())
               .put("recoveredDeliveries", recovered));
     }
@@ -281,7 +426,7 @@ public final class AegisServer implements AutoCloseable {
     if (config.bridgeEnabled()) {
       try {
         webBridge = new WebBridgeServer(config, gateway.port(), store, db, alertService, status, clock,
-            this::haRole);
+            this::haRole, this::haEpoch);
         LOG.info("Java HTTP command bridge on http://127.0.0.1:{} (-> loopback TLS :{})",
             webBridge.start(config.bridgePort()), gateway.port());
       } catch (Exception e) {
@@ -298,16 +443,24 @@ public final class AegisServer implements AutoCloseable {
     }
     if (config.archiveEnabled()) {
       try {
-        archiveServer = AlertArchive.serveTls(TlsGateway.sslContext(config), config.archivePort(),
-            !config.lanStatus(), this::snapshotArchive);
-        LOG.info("TLS AlertArchive (Bài 6) listening on :{} (loopbackOnly={})",
-            archiveServer.getLocalPort(), !config.lanStatus());
+        // When --require-mtls is active, keep AlertArchive strictly loopback-only (even if
+        // --lan-status is set) AND enforce client-certificate authentication consistently.
+        boolean loopbackOnly = !config.lanStatus() || config.requireMtls();
+        this.archiveLoopbackOnly = loopbackOnly;
+        SSLServerSocket srv = AlertArchive.serveTls(TlsGateway.sslContext(config), config.archivePort(),
+            loopbackOnly, this::snapshotArchive);
+        if (config.requireMtls()) {
+          srv.setNeedClientAuth(true);
+        }
+        archiveServer = srv;
+        LOG.info("TLS AlertArchive (Bài 6) listening on :{} (loopbackOnly={}, mTLS={})",
+            archiveServer.getLocalPort(), loopbackOnly, config.requireMtls());
       } catch (Exception e) {
         LOG.warn("TLS AlertArchive disabled: {}", e.toString());
       }
     }
     if (config.haReplicationEnabled() && !promoted) {
-      haServer = new HaReplicationServer(config, db, auditRepo, ioExecutor, timers, clock);
+      haServer = new HaReplicationServer(config, db, auditRepo, ioExecutor, timers, clock, haEpoch);
       haServer.start();
     }
 
@@ -322,10 +475,13 @@ public final class AegisServer implements AutoCloseable {
         TimeUnit.MILLISECONDS);
     timers.scheduleAtFixedRate(this::expireAlerts, 1000, 1000, TimeUnit.MILLISECONDS);
     timers.scheduleAtFixedRate(this::flushMetrics, 30_000, 30_000, TimeUnit.MILLISECONDS);
-    LOG.info("aegis-server up: TLS {} {} {} building {} db {} ({}) role {}",
+    if (promoted) {
+      currentRole = HaRole.PROMOTED;
+    }
+    LOG.info("aegis-server up: TLS {} {} {} building {} db {} ({}) role {} epoch {}",
         gateway.port(), config.wsTls() ? "WSS" : "WS", feedServer.port(),
         config.buildingId(), config.dbDialect() == DbDialect.POSTGRESQL ? config.pgUrl() : config.dbFile(),
-        config.dbDialect(), currentRole);
+        config.dbDialect(), currentRole, haEpoch);
   }
 
   private List<AlertContent> snapshotArchive() {
@@ -388,14 +544,12 @@ public final class AegisServer implements AutoCloseable {
     }
   }
 
-  /** First up, non-virtual, site-local IPv4 (skips loopback, utun/Tailscale, bridges); else loopback. */
+  /** First up, non-virtual, site-local IPv4 (skips loopback, utun/Tailscale, Linux/Docker bridges); else loopback. */
   static String detectLanAddress() {
     try {
       for (NetworkInterface ni : Collections.list(NetworkInterface.getNetworkInterfaces())) {
-        String name = ni.getName().toLowerCase();
-        if (!ni.isUp() || ni.isLoopback() || ni.isVirtual() || name.startsWith("utun")
-            || name.startsWith("bridge") || name.startsWith("vmnet") || name.startsWith("docker")
-            || ni.getDisplayName().toLowerCase().contains("virtual")) continue;
+        if (!ni.isUp() || ni.isLoopback() || ni.isVirtual()
+            || isVirtualOrIgnoredInterface(ni.getName(), ni.getDisplayName())) continue;
         for (InetAddress a : Collections.list(ni.getInetAddresses())) {
           if (a instanceof Inet4Address && a.isSiteLocalAddress()) return a.getHostAddress();
         }
@@ -406,19 +560,48 @@ public final class AegisServer implements AutoCloseable {
     return "127.0.0.1";
   }
 
+  static boolean isVirtualOrIgnoredInterface(String name, String displayName) {
+    String lowerName = name == null ? "" : name.toLowerCase(Locale.ROOT);
+    String lowerDisplay = displayName == null ? "" : displayName.toLowerCase(Locale.ROOT);
+    return lowerName.startsWith("utun")
+        || lowerName.startsWith("bridge")
+        || lowerName.startsWith("vmnet")
+        || lowerName.startsWith("docker")
+        || lowerName.startsWith("br-")
+        || lowerName.startsWith("veth")
+        || lowerName.startsWith("virbr")
+        || lowerName.startsWith("podman")
+        || lowerName.startsWith("cni")
+        || lowerName.startsWith("flannel")
+        || lowerDisplay.contains("virtual");
+  }
+
   public long hintsSent() { MulticastHintPublisher p = hints; return p == null ? 0 : p.packetsSent(); }
   public int httpPort() { return httpApi != null && config.httpEnabled() ? httpApi.port() : -1; }
   public int bridgePort() { WebBridgeServer b = webBridge; return b == null ? -1 : b.port(); }
   public int rmiPort() { EbsStatsServer r = rmiStats; return r != null && config.rmiEnabled() ? r.port() : -1; }
   public int discoveryPort() { DiscoveryServer d = discovery; return d == null ? -1 : d.port(); }
   public int archivePort() { SSLServerSocket s = archiveServer; return s == null ? -1 : s.getLocalPort(); }
+  public boolean isArchiveLoopbackOnly() { return archiveLoopbackOnly; }
   public int haPort() { HaReplicationServer h = haServer; return h == null ? -1 : h.port(); }
   public HaRole haRole() { return currentRole; }
+  public long haEpoch() { return currentRole == HaRole.STANDBY ? haHighestSeenEpoch() : haEpoch; }
+  public long haHighestSeenEpoch() { HaStandbyAgent a = haStandby; return a == null ? haEpoch : a.highestSeenEpoch(); }
+  public boolean haStaleEpochRejected() { HaStandbyAgent a = haStandby; return a != null && a.isStaleEpochRejected(); }
+  public long haStaleEpochRejections() { HaStandbyAgent a = haStandby; return a == null ? 0L : a.staleEpochRejections(); }
+  public boolean haFenced() { return haFenced; }
+  public boolean holdsPgLeaderLock() { return pgLeaderLockHeld; }
   public Instant lastHaSyncAt() { HaStandbyAgent a = haStandby; return a == null ? null : a.lastSyncAt(); }
   public String haLastAuditHeadHash() { HaStandbyAgent a = haStandby; return a == null ? null : a.lastAuditHeadHash(); }
   public long haSnapshotsReceived() { HaStandbyAgent a = haStandby; return a == null ? 0 : a.snapshotsReceived(); }
   public boolean haAuthRejected() { HaStandbyAgent a = haStandby; return a != null && a.isAuthRejected(); }
   public boolean haTlsError() { HaStandbyAgent a = haStandby; return a != null && a.isTlsError(); }
+
+  /** Test hook simulating a Primary&lt;-&gt;Standby HA network partition while keeping Primary active. */
+  void stopHaReplicationForTest() {
+    HaReplicationServer h = this.haServer;
+    if (h != null) h.stop();
+  }
 
   private void sweepHeartbeats() {
     try {
@@ -554,5 +737,8 @@ public final class AegisServer implements AutoCloseable {
       Thread.currentThread().interrupt();
     }
     if (dbToClose != null) dbToClose.close();
+    // Release the session-held PostgreSQL advisory lock LAST, after all active services and DB
+    // pools are closed, so no trailing write can occur after another node acquires leadership.
+    releasePgLeaderLock();
   }
 }

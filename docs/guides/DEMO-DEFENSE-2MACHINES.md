@@ -11,7 +11,7 @@ Tài liệu này là sổ tay thao tác trực tiếp cho **6,0 phút Demo sốn
 ```mermaid
 flowchart LR
   subgraph M1["Máy 1: MacBook (Server + Màn hình chiếu 3D · TV1 & TV4)"]
-    SRV["AegisServer (Java 24)<br/>TLS :9443 · WS :9444 · Bridge :9445<br/>RMI :9446 (JEP 290) · CAP/Metrics :9447<br/>UDP Discovery :9999 · Scoped Multicast :9998"]
+    SRV["AegisServer (Java 24)<br/>TLS :9443 · WS :9444 · Bridge :9445<br/>TLS RMI :9446 (JEP 290) · CAP/Metrics :9447<br/>UDP Discovery :9999 · Scoped Multicast :9998"]
     WEB["Dashboard 3D Twin + Command Center<br/>http://localhost:5173 (Tooltip 40 phòng · Click phòng)"]
     C1["(Tùy chọn 3 máy) ClientApp<br/>DEV-A-F05-A-01 (Phòng Kỹ thuật & Hành lang A)"]
     SRV <-->|WS + Loopback TLS| WEB
@@ -58,7 +58,7 @@ flowchart LR
 2. **Firmware ESP32-S3:**
    - Kiểm tra `firmware/zone-beacon/include/secrets.h` đã cài đúng SSID/mật khẩu **Wi-Fi 2.4 GHz** sẽ dùng tại trường (khuyến nghị phát hotspot điện thoại tên `Twot`, iPhone bật *Tối đa hóa khả năng tương thích* để phát băng tần 2.4 GHz). Có thể đặt thêm `AEGIS_FALLBACK_HOST` (IP tĩnh tùy chọn) nếu Wi-Fi chặn UDP broadcast.
    - **Điểm mạnh mới:** Firmware mới đồng bộ UTC trực tiếp từ `SERVER_HELLO.serverTime` (fallback thời điểm biên dịch cho bước kiểm hạn chứng chỉ đầu tiên) nên chạy được **100% LAN offline không cần Internet NTP**, vẫn pin chặt chứng chỉ TLS (không `setInsecure()`).
-   - Nếu đổi chứng chỉ `certs/aegis-server.crt`, chạy lại `gen_server_cert_h.py` và nạp lại board trước ở nhà.
+   - Nếu tạo lại Internal Root CA `certs/aegis-ca.crt`, chạy lại `python3 tools/gen_server_cert_h.py ../../certs/aegis-ca.crt` và nạp lại board trước ở nhà.
 3. **Tường lửa Windows:**
    - Lần chạy đầu `run.cmd operator-ui auto` và `run.cmd client ...`, khi Windows Defender Firewall hỏi quyền cho `java.exe`, chọn **Private networks** (Allow access).
 
@@ -99,7 +99,7 @@ run.cmd client DEV-A-F05-B-01 auto
 | **TV1** — Điều phối & Kiến trúc | Slide **1, 3, 6, 7** *(Phụ lục 2, 11)* | Điều khiển màn hình chiếu **3D Digital Twin** trên MacBook (di chuột xem tooltip 40 phòng, click phòng 3D chọn đích Operator, chuyển tab Web khi cần) |
 | **TV2** — Chức năng & Điều hành | Slide **4, 5** *(Phụ lục 9)* | Thao tác `OperatorApp` trên **Laptop Windows** (Cảnh 1+2: Mẫu SOP `WARNING`, `Escalate`, `UPDATE`, `ALL-CLEAR`; Cảnh 4: Admin Enroll & Toggle khóa user tức thì) |
 | **TV3** — Nhân viên & Phần cứng ESP32 | *(Phụ lục 12)* | Giơ board **ESP32-S3** cho giảng viên thấy LED/còi/màn hình xanh `ALL_CLEAR`; bấm nút SOS/ACK thật & thao tác `ClientApp` (`Văn phòng Kinh doanh`) trên Laptop 2 |
-| **TV4** — Ưu điểm, Đánh giá & Kiểm chứng | Slide **13, 14, 15, 16, 17** *(Phụ lục 8, 10)* | Dẫn Cảnh 3 (Retry/SYNC, Java Fleet 20, Fast channel) & Cảnh 4 (`./run rmi`, `/cap/active`, `/metrics`), báo cáo số đo **579 test** & E1–E5 |
+| **TV4** — Ưu điểm, Đánh giá & Kiểm chứng | Slide **13, 14, 15, 16, 17** *(Phụ lục 8, 10)* | Dẫn Cảnh 3 (Retry/SYNC, Java Fleet 20, Fast channel) & Cảnh 4 (`./run rmi`, `/cap/active`, `/metrics`), báo cáo số đo **663 test** (`586 Java / 83 XML · 52 Dashboard · 25 Python`) & E1–E5 |
 
 ---
 
@@ -158,7 +158,7 @@ run.cmd client DEV-A-F05-B-01 auto
    - **Device Enrollment:** Đăng ký thử thiết bị mới `DEV-A-F05-C-99` vào khu `F05-C` → server sinh **secret ngẫu nhiên Argon2id trả về đúng 1 lần duy nhất** (không lưu bản rõ, không in log).
    - **Khóa tài khoản / thiết bị tức thì:** Chọn `floor7` (hoặc `DEV-A-F05-C-99`) rồi bấm **`Khóa / Mở tài khoản đang chọn`** → server gọi `SessionRegistry.closeUser()` / `closeDevice()` **đóng socket TLS đang mở ngay lập tức** (đo sống **3,5 ms** trong `verify-2026-12-24.log`) và ghi **Audit Trail** trong cùng một transaction.
 3. **RMI (Bài 9) + Chuẩn mở CAP 1.2 & Prometheus (TV4 trên MacBook):**
-   - Chạy `./run rmi` → đọc tổng quan, cảnh báo hiệu lực và audit qua `rmi://127.0.0.1:9446/EbsStats` (có JEP 290 `ObjectInputFilter` cả server lẫn client).
+   - Chạy `./run rmi` → đọc tổng quan, cảnh báo hiệu lực và audit qua `rmi+tls://127.0.0.1:9446/EbsStats` (TLS RMI, có JEP 290 `ObjectInputFilter` cả server lẫn client).
    - Mở nhanh trình duyệt MacBook:
      - `http://localhost:9447/cap/active` → Feed Atom **OASIS CAP 1.2** (`status=Exercise`, `<responseType>AllClear</responseType>` / `Evacuate`, validate XSD chính thức).
      - `http://localhost:9447/metrics` → Chỉ số giám sát **Prometheus** (`p50/p95/p99`).

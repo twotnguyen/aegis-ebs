@@ -82,9 +82,9 @@ With no alert, the LEDs show the network state:
 Needs Python and PlatformIO (`python -m pip install platformio`). Run inside `firmware/zone-beacon`.
 
 1. **WiFi and device identity.** Copy `include/secrets.example.h` to `include/secrets.h` and fill in the SSID (2.4 GHz only), password, a device code that exists in the server seed (`DEV-A-F{nn}-{A..D}-{01..12}`) and the device secret. `secrets.h` is git-ignored.
-2. **Server certificate.** The firmware trusts exactly one certificate, embedded at build time:
-   `python tools/gen_server_cert_h.py ../../certs/aegis-server.crt`
-   Re-run it whenever `scripts/gen-server-cert.sh` creates a new certificate, otherwise the board refuses the server ("server certificate NOT trusted").
+2. **Internal Root CA certificate.** The firmware pins the single Internal Root CA (`CN=AEGIS-BLD-A`), embedded at build time so it trusts both Primary and Standby HA leaf certificates:
+   `python3 tools/gen_server_cert_h.py ../../certs/aegis-ca.crt`
+   Re-run it whenever `scripts/gen-server-cert.sh` regenerates the Internal Root CA, otherwise the board refuses the server ("server certificate NOT trusted"). Full Tier-2 hardware evidence (**12/12 `H01–H12` + `3.63 s` physical HA failover PASS**): [`../evidence/hardware/2026-12-25-tier2-zone-beacon.md`](../evidence/hardware/2026-12-25-tier2-zone-beacon.md).
 3. **Upload.** Plug the cable into the USB port labelled **COM** (CH343 chip, usually COM4 on Windows):
    `python -m platformio run -t upload --upload-port COM4`
 4. **Logs.** `python -m platformio device monitor` (115200 baud).

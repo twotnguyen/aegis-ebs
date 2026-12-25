@@ -66,22 +66,26 @@ LinkResult EbspClient::connect(const String& host, uint16_t port, const String& 
     return LinkResult::NetError;
   }
   JsonVariantConst helloPayload = env["payload"];
-  // Discovery -> TLS binding: if the server echoes nonce/serverId inside TLS SERVER_HELLO,
-  // verify exact match against UDP discovery before trusting serverTime or sending credentials.
-  if (discoveryNonce.length() > 0 && !helloPayload["nonce"].isNull()) {
-    const char* echoedNonce = helloPayload["nonce"].as<const char*>();
+  // Discovery -> TLS binding: when connected via UDP discovery, REQUIRE serverId and echoed
+  // nonce inside pinned TLS SERVER_HELLO to be present (non-null strings) and strictly match
+  // UDP discovery before trusting serverTime or sending credentials.
+  if (discoveryNonce.length() > 0) {
+    const char* echoedNonce = helloPayload["nonce"].is<const char*>()
+                                  ? helloPayload["nonce"].as<const char*>()
+                                  : nullptr;
     if (!echoedNonce || discoveryNonce != echoedNonce) {
-      Serial.println("[ebsp] SERVER_HELLO nonce mismatch — rejecting potential spoof");
+      Serial.println("[ebsp] SERVER_HELLO missing/mismatched nonce — rejecting");
       close();
       return LinkResult::BadCert;
     }
   }
-  if (expectedServerId.length() > 0 && expectedServerId != "static-fallback" &&
-      !helloPayload["serverId"].isNull()) {
-    const char* actualServerId = helloPayload["serverId"].as<const char*>();
+  if (expectedServerId.length() > 0 && expectedServerId != "static-fallback") {
+    const char* actualServerId = helloPayload["serverId"].is<const char*>()
+                                     ? helloPayload["serverId"].as<const char*>()
+                                     : nullptr;
     if (!actualServerId || expectedServerId != actualServerId) {
-      Serial.printf("[ebsp] SERVER_HELLO serverId mismatch (expected '%s', got '%s') — rejecting potential spoof\n",
-                    expectedServerId.c_str(), actualServerId ? actualServerId : "<non-string>");
+      Serial.printf("[ebsp] SERVER_HELLO missing/mismatched serverId — rejecting (expected '%s', got '%s')\n",
+                    expectedServerId.c_str(), actualServerId ? actualServerId : "<missing/non-string>");
       close();
       return LinkResult::BadCert;
     }

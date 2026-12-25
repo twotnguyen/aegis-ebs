@@ -1714,3 +1714,14 @@ test('P3-4: createAdminSessionClient.logout() sends best-effort POST /api/admin/
   assert.equal(await client.logout(), true);
   assert.equal(client.getToken(), null);
 });
+
+test('P10: index.html #admin-audit-action includes Tier-2 audit actions and has no bridge.quản trị typo', () => {
+  const html = readFileSync(fileURLToPath(new URL('../index.html', import.meta.url)), 'utf8');
+  const selectMatch = html.match(/<select\s+id="admin-audit-action"[^>]*>([\s\S]*?)<\/select>/);
+  assert.ok(selectMatch, 'expected <select id="admin-audit-action"> in index.html');
+  const options = [...selectMatch[1].matchAll(/<option\s+value="([^"]+)"[^>]*>/g)].map((m) => m[1]);
+  for (const action of ['HA_PROMOTED', 'RECOVERY', 'SESSION_TTL_EXPIRED']) {
+    assert.ok(options.includes(action), `#admin-audit-action must include ${action}`);
+  }
+  assert.equal(html.includes('bridge.quản trị'), false, 'index.html must not contain bridge.quản trị typo');
+});

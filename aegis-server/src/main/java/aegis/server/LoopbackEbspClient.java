@@ -8,6 +8,7 @@ import aegis.protocol.Protocol;
 import com.fasterxml.jackson.databind.JsonNode;
 
 import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.TrustManagerFactory;
 import java.io.IOException;
@@ -91,6 +92,9 @@ final class LoopbackEbspClient implements AutoCloseable {
     try {
       sock.setTcpNoDelay(true);
       sock.setSoTimeout(15_000);
+      SSLParameters params = sock.getSSLParameters();
+      params.setEndpointIdentificationAlgorithm("HTTPS");
+      sock.setSSLParameters(params);
       sock.startHandshake();
       LoopbackEbspClient handshake = new LoopbackEbspClient(sock, null, null);
       handshake.handshakeRequest("HELLO", Json.obj().put("clientType", "OPERATOR"));

@@ -22,6 +22,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Clock;
 import java.util.HexFormat;
@@ -156,14 +159,63 @@ final class HaReplicationServer {
 
   HaReplicationServer(ServerConfig config, Db db, AuditRepo auditRepo,
                       Executor ioExecutor, ScheduledExecutorService timers, Clock clock) {
+    this(config, db, auditRepo, ioExecutor, timers, clock,
+        loadPersistedHaEpochUnchecked(db, config.buildingId()));
+  }
+
+  HaReplicationServer(ServerConfig config, Db db, AuditRepo auditRepo,
+                      Executor ioExecutor, ScheduledExecutorService timers, Clock clock,
+                      long epoch) {
     this.config = Objects.requireNonNull(config);
     this.db = Objects.requireNonNull(db);
     this.auditRepo = Objects.requireNonNull(auditRepo);
     this.ioExecutor = Objects.requireNonNull(ioExecutor);
     this.timers = Objects.requireNonNull(timers);
     this.clock = Objects.requireNonNull(clock);
-    this.epoch = 1L;
+    if (epoch < 1L) throw new IllegalArgumentException("HA epoch must be >= 1, got: " + epoch);
+    this.epoch = epoch;
   }
+
+  /**
+   * Computes the monotonic persisted HA epoch from durable {@code audit_events}:
+   * {@code max(1 + count(HA_PROMOTED), max(payload.epoch))}. Starts at {@code 1} on a fresh DB
+   * and advances monotonically across promotions and restarts.
+   */
+  static long loadPersistedHaEpoch(Db db, String buildingId) throws SQLException {
+    long count = 0L;
+    long maxPayloadEpoch = 0L;
+    try (Connection c = db.open();
+         PreparedStatement ps = c.prepareStatement(
+             "SELECT payload_json FROM audit_events WHERE action = 'HA_PROMOTED' AND scope = ?")) {
+      ps.setString(1, buildingId);
+      try (ResultSet rs = ps.executeQuery()) {
+        while (rs.next()) {
+          count++;
+          String raw = rs.getString(1);
+          if (raw != null && !raw.isBlank()) {
+            try {
+              long ep = Json.MAPPER.readTree(raw).path("epoch").asLong(0L);
+              if (ep > maxPayloadEpoch) maxPayloadEpoch = ep;
+            } catch (Exception ignored) {
+              // tolerate legacy HA_PROMOTED rows without numeric epoch
+            }
+          }
+        }
+      }
+    }
+    return Math.max(1L + count, maxPayloadEpoch);
+  }
+
+  private static long loadPersistedHaEpochUnchecked(Db db, String buildingId) {
+    try {
+      return loadPersistedHaEpoch(db, buildingId);
+    } catch (SQLException e) {
+      LOG.warn("Failed to read persisted HA epoch from audit_events (defaulting to 1): {}", e.toString());
+      return 1L;
+    }
+  }
+
+  long epoch() { return epoch; }
 
   int start() throws Exception {
     SSLContext ctx = TlsGateway.sslContext(config);

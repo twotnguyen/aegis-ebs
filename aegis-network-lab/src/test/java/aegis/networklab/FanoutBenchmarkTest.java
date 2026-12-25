@@ -33,6 +33,8 @@ class FanoutBenchmarkTest {
     assertTrue(tcp.publisherBytes() >= (long) n * m * 200, "full-content frames, not tiny hints");
     assertTrue(tcp.latencyAvgNanos() > 0);
     assertTrue(tcp.latencyMaxNanos() < 30_000_000_000L);
+    assertNull(find(result, FanoutBenchmark.MODE_TCP_SCOPED),
+        "TCP_SCOPED_FANOUT must be omitted when targetRatio == 1.0");
 
     FanoutBenchmark.ModeResult uc = find(result, FanoutBenchmark.MODE_UNICAST);
     assertNotNull(uc);
@@ -61,7 +63,9 @@ class FanoutBenchmarkTest {
     assertEquals(n, root.get("config").get("subscribers").asInt());
     assertTrue(root.get("probe").has("available"));
     String md = Files.readString(paths.markdown());
-    assertTrue(md.contains("TCP_FANOUT"));
+    assertTrue(md.contains("| TCP_FANOUT |"));
+    assertFalse(md.contains("| " + FanoutBenchmark.MODE_TCP_SCOPED + " |"));
+    assertFalse(md.contains("- **" + FanoutBenchmark.MODE_TCP_SCOPED + "**"));
     assertTrue(md.contains("UNICAST_UDP_FALLBACK"));
     assertTrue(md.contains("Caveats"));
     if (mc != null) assertTrue(md.contains("MULTICAST"));
@@ -93,6 +97,8 @@ class FanoutBenchmarkTest {
     FanoutBenchmark.ModeResult tcp = find(result, FanoutBenchmark.MODE_TCP);
     FanoutBenchmark.ModeResult mp = find(result, FanoutBenchmark.MODE_MCAST_PULL);
     assertNotNull(tcp);
+    assertNull(find(result, FanoutBenchmark.MODE_TCP_SCOPED),
+        "TCP_SCOPED_FANOUT must be omitted when targetRatio == 1.0");
     assertNotNull(mp, "MULTICAST_HINT_PLUS_TLS_SYNC must always be included");
 
     long expectedHintPkts = result.probe().available() ? m : (long) n * m;
@@ -109,6 +115,12 @@ class FanoutBenchmarkTest {
     assertTrue(mp.note().contains("targetRatio=1.00"), mp.note());
     assertTrue(mp.note().contains("inScope=4/4"), mp.note());
     assertTrue(mp.note().contains("outOfScopeTlsFetches=0"), mp.note());
+
+    String md = BenchmarkReport.toMarkdown(result);
+    assertFalse(md.contains("| " + FanoutBenchmark.MODE_TCP_SCOPED + " |"), md);
+    assertFalse(md.contains("- **" + FanoutBenchmark.MODE_TCP_SCOPED + "**"), md);
+    assertTrue(md.contains("full-building `TCP_FANOUT`"), md);
+    assertTrue(md.contains("apples-to-apples"), md);
   }
 
   @Test
@@ -118,36 +130,87 @@ class FanoutBenchmarkTest {
     FanoutBenchmark.Result result = new FanoutBenchmark(cfg).run();
 
     FanoutBenchmark.ModeResult tcp = find(result, FanoutBenchmark.MODE_TCP);
+    FanoutBenchmark.ModeResult tcpScoped = find(result, FanoutBenchmark.MODE_TCP_SCOPED);
     FanoutBenchmark.ModeResult mp = find(result, FanoutBenchmark.MODE_MCAST_PULL);
     assertNotNull(tcp);
+    assertNotNull(tcpScoped, "TCP_SCOPED_FANOUT must be measured when targetRatio < 1.0");
     assertNotNull(mp);
 
     int expectedInScope = 2; // 25% of 8 subscribers
+    long expectedScopedDeliveries = (long) expectedInScope * m;
     long expectedHintPkts = result.probe().available() ? m : (long) n * m;
-    assertEquals((long) expectedInScope * m, mp.receivedCopies(),
+
+    assertEquals((long) n * m, tcp.publisherPackets(), "TCP_FANOUT stays full-building N*M");
+    assertEquals(expectedScopedDeliveries, tcpScoped.publisherPackets(),
+        "TCP_SCOPED_FANOUT writes full-content EBSP ALERT_PUSH ONLY to inScope subscribers");
+    assertEquals(expectedScopedDeliveries, tcpScoped.receivedCopies(),
+        "TCP_SCOPED_FANOUT delivery count matches MULTICAST_HINT_PLUS_TLS_SYNC exactly");
+    assertEquals(tcpScoped.publisherBytes(), tcpScoped.receivedBytes());
+    assertTrue(tcpScoped.publisherBytes() >= expectedScopedDeliveries * 400,
+        "TCP_SCOPED_FANOUT carries full-content frames");
+    assertTrue(tcpScoped.latencyAvgNanos() > 0);
+    assertTrue(tcpScoped.note().contains("targetRatio=0.25"), tcpScoped.note());
+    assertTrue(tcpScoped.note().contains("inScope=2/8"), tcpScoped.note());
+
+    assertEquals(expectedScopedDeliveries, mp.receivedCopies(),
         "only the 2 in-scope subscribers fetch full TLS content; 6 out-of-scope subscribers trigger zero fetches");
-    assertEquals(expectedHintPkts + 2L * expectedInScope * m, mp.publisherPackets(),
+    assertEquals(tcpScoped.receivedCopies(), mp.receivedCopies(),
+        "same-scope baseline must match exact delivery count of MULTICAST_HINT_PLUS_TLS_SYNC");
+    assertEquals(expectedHintPkts + 2L * expectedScopedDeliveries, mp.publisherPackets(),
         "honest packet total = hints + 2 * (inScope * M) TLS SYNC frames");
     assertTrue(mp.note().contains("targetRatio=0.25"), mp.note());
     assertTrue(mp.note().contains("inScope=2/8"), mp.note());
     assertTrue(mp.note().contains("outOfScope=6/8"), mp.note());
-    assertTrue(mp.note().contains("tlsSyncRequests=" + (expectedInScope * m)), mp.note());
+    assertTrue(mp.note().contains("tlsSyncRequests=" + expectedScopedDeliveries), mp.note());
     assertTrue(mp.note().contains("outOfScopeTlsFetches=0"), mp.note());
     assertTrue(mp.latencyAvgNanos() > 0);
 
-    if (result.probe().available()) {
-      assertTrue(mp.publisherPackets() < tcp.publisherPackets(),
-          "scoped multicast hint + TLS pull uses fewer total server-link frames than full-building TCP fanout");
-      assertTrue(mp.publisherBytes() < tcp.publisherBytes(),
-          "scoped multicast hint + TLS pull saves real end-to-end server-link bytes vs full-building TCP fanout");
-    }
+    // Apples-to-apples (a): against same-scope TCP_SCOPED_FANOUT, hint + TLS pull honestly costs MORE
+    assertTrue(mp.publisherPackets() > tcpScoped.publisherPackets(),
+        "against same-scope TCP_SCOPED_FANOUT, multicast hint + TLS SYNC pull uses more server-link frames");
+    assertTrue(mp.publisherBytes() > tcpScoped.publisherBytes(),
+        "against same-scope TCP_SCOPED_FANOUT, multicast hint + TLS SYNC pull uses more server-link bytes");
+
+    // Apples-to-apples (b): against unscoped full100 pull, scoped hints avoid out-of-scope TLS SYNC storms
+    long unscopedPullPackets = expectedHintPkts + 2L * n * m;
+    assertTrue(mp.publisherPackets() < unscopedPullPackets,
+        "scoped hints save server-link TLS SYNC frames vs unscoped targetRatio=1.0 pull");
 
     BenchmarkReport.ReportPaths paths = BenchmarkReport.write(result, reportDir.resolve("scoped"));
     JsonNode root = new ObjectMapper().readTree(paths.json().toFile());
     assertEquals(0.25, root.get("config").get("targetRatio").asDouble(), 1e-9);
+    assertTrue(hasMode(root, FanoutBenchmark.MODE_TCP_SCOPED));
+    assertTrue(hasMode(root, FanoutBenchmark.MODE_MCAST_PULL));
     String md = Files.readString(paths.markdown());
+    assertTrue(md.contains(FanoutBenchmark.MODE_TCP_SCOPED), md);
     assertTrue(md.contains(FanoutBenchmark.MODE_MCAST_PULL), md);
     assertTrue(md.contains("targetRatio=0.25"), md);
+    assertTrue(md.contains("same-scope `TCP_SCOPED_FANOUT`"), md);
+    assertTrue(md.contains("0 TLS fetches"), md);
+    assertTrue(md.contains("NOT an apples-to-apples"), md);
+  }
+
+  @Test
+  void tcpScopedFanoutAppearsWhenScopedAndOmittedWhenFullBuilding() throws Exception {
+    int n = 10, m = 10;
+    FanoutBenchmark.Result scoped = new FanoutBenchmark(
+        new FanoutBenchmark.Config(n, m, 512, MulticastConfig.defaults(), 0.1)).run();
+    FanoutBenchmark.ModeResult tcpScoped = find(scoped, FanoutBenchmark.MODE_TCP_SCOPED);
+    FanoutBenchmark.ModeResult mpScoped = find(scoped, FanoutBenchmark.MODE_MCAST_PULL);
+    assertNotNull(tcpScoped, "targetRatio=0.1 must include TCP_SCOPED_FANOUT");
+    assertNotNull(mpScoped);
+    assertEquals(10L, tcpScoped.publisherPackets(), "1 in-scope subscriber x 10 messages = 10 frames");
+    assertEquals(10L, tcpScoped.receivedCopies(), "1 in-scope subscriber x 10 messages = 10 deliveries");
+    assertEquals(mpScoped.receivedCopies(), tcpScoped.receivedCopies());
+    assertTrue(mpScoped.publisherPackets() > tcpScoped.publisherPackets());
+    assertTrue(mpScoped.publisherBytes() > tcpScoped.publisherBytes());
+
+    FanoutBenchmark.Result full = new FanoutBenchmark(
+        new FanoutBenchmark.Config(n, m, 512, MulticastConfig.defaults(), 1.0)).run();
+    assertNull(find(full, FanoutBenchmark.MODE_TCP_SCOPED),
+        "targetRatio=1.0 must omit TCP_SCOPED_FANOUT");
+    assertNotNull(find(full, FanoutBenchmark.MODE_TCP));
+    assertNotNull(find(full, FanoutBenchmark.MODE_MCAST_PULL));
   }
 
   @Test
@@ -164,13 +227,19 @@ class FanoutBenchmarkTest {
     JsonNode root = new ObjectMapper().readTree(json.toFile());
     assertEquals(0.25, root.get("config").get("targetRatio").asDouble(), 1e-9);
     boolean foundPullMode = false;
+    boolean foundScopedTcp = false;
     for (JsonNode mode : root.get("modes")) {
       if (FanoutBenchmark.MODE_MCAST_PULL.equals(mode.get("mode").asText())) {
         foundPullMode = true;
         assertEquals(5L, mode.get("receivedCopies").asLong(), "1 of 4 subscribers x 5 messages");
+      } else if (FanoutBenchmark.MODE_TCP_SCOPED.equals(mode.get("mode").asText())) {
+        foundScopedTcp = true;
+        assertEquals(5L, mode.get("publisherPackets").asLong(), "1 of 4 subscribers x 5 messages");
+        assertEquals(5L, mode.get("receivedCopies").asLong(), "1 of 4 subscribers x 5 messages");
       }
     }
     assertTrue(foundPullMode, "CLI bench JSON must include MULTICAST_HINT_PLUS_TLS_SYNC");
+    assertTrue(foundScopedTcp, "CLI bench JSON must include TCP_SCOPED_FANOUT when targetRatio < 1.0");
   }
 
   @Test

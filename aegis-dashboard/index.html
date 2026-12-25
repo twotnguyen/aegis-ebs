@@ -260,7 +260,7 @@
         <section id="view-admin" class="view" hidden>
           <div class="panel">
             <h2><span data-i18n="admin.overview.title">System overview</span> <span id="admin-status" class="pill" data-i18n="admin.idle">idle</span> <span id="admin-bridge" class="pill">bridge: –</span></h2>
-            <p class="hint" data-i18n="admin.overview.note">Đọc số liệu từ bridge.quản trị; không lưu mật khẩu hay secret trong bảng điều khiển.</p>
+            <p class="hint" data-i18n="admin.overview.note">Đọc số liệu từ bridge quản trị; không lưu mật khẩu hay secret trong bảng điều khiển.</p>
             <div class="row">
               <button id="admin-overview-refresh" data-i18n="admin.refresh">Refresh</button>
             </div>
@@ -391,10 +391,13 @@
                   <option value="AUTH_DEVICE_THROTTLED">AUTH_DEVICE_THROTTLED</option>
                   <option value="AUTH_DEVICE_REJECTED">AUTH_DEVICE_REJECTED</option>
                   <option value="LOGOUT">LOGOUT</option>
+                  <option value="SESSION_TTL_EXPIRED">SESSION_TTL_EXPIRED</option>
                   <option value="HEARTBEAT_SUSPECT">HEARTBEAT_SUSPECT</option>
                   <option value="SLOW_CLIENT_DISCONNECT">SLOW_CLIENT_DISCONNECT</option>
                   <option value="RETRY">RETRY</option>
                   <option value="DELIVERY_FAILED">DELIVERY_FAILED</option>
+                  <option value="HA_PROMOTED">HA_PROMOTED</option>
+                  <option value="RECOVERY">RECOVERY</option>
                 </select>
               </label>
               <label><span data-i18n="admin.audit.outcome">Outcome</span>

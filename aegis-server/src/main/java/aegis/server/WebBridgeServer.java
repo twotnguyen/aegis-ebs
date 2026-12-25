@@ -34,6 +34,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -65,6 +66,7 @@ final class WebBridgeServer {
   private final StatusFeedService status;
   private final Clock clock;
   private final Supplier<HaRole> roleSupplier;
+  private final LongSupplier haEpochSupplier;
   private final Set<String> allowedOrigins;
   private final Map<String, AdminSession> adminSessions = new ConcurrentHashMap<>();
   static final int MAX_ADMIN_SESSIONS = 32;
@@ -95,12 +97,18 @@ final class WebBridgeServer {
 
   WebBridgeServer(ServerConfig config, int tlsPort, ServerStore store, aegis.persistence.Db db,
                   AlertService alertService, StatusFeedService status, Clock clock) {
-    this(config, tlsPort, store, db, alertService, status, clock, config::haRole);
+    this(config, tlsPort, store, db, alertService, status, clock, config::haRole, () -> 1L);
   }
 
   WebBridgeServer(ServerConfig config, int tlsPort, ServerStore store, aegis.persistence.Db db,
                   AlertService alertService, StatusFeedService status, Clock clock,
                   Supplier<HaRole> roleSupplier) {
+    this(config, tlsPort, store, db, alertService, status, clock, roleSupplier, () -> 1L);
+  }
+
+  WebBridgeServer(ServerConfig config, int tlsPort, ServerStore store, aegis.persistence.Db db,
+                  AlertService alertService, StatusFeedService status, Clock clock,
+                  Supplier<HaRole> roleSupplier, LongSupplier haEpochSupplier) {
     this.config = config;
     this.tlsPort = tlsPort;
     this.store = store;
@@ -110,6 +118,7 @@ final class WebBridgeServer {
     this.status = status;
     this.clock = clock;
     this.roleSupplier = roleSupplier == null ? config::haRole : roleSupplier;
+    this.haEpochSupplier = haEpochSupplier == null ? () -> 1L : haEpochSupplier;
     this.allowedOrigins = parseOrigins(config.bridgeOrigins());
     RANDOM.nextBytes(readSessionKey);
   }
@@ -270,6 +279,7 @@ final class WebBridgeServer {
             .put("bridgePort", port())
             .put("fleetCount", fleet.activeCount())
             .put("haRole", roleSupplier.get().name())
+            .put("haEpoch", haEpochSupplier.getAsLong())
             .put("dbDialect", db.dialect().name())
             .put("wsTls", config.wsTls())
             .put("mtlsRequired", config.requireMtls());

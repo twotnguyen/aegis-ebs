@@ -44,6 +44,10 @@ public final class RmiStatsMain {
     try {
       for (int i = 0; i < args.length; i++) {
         switch (args[i]) {
+          case "-h", "--help" -> {
+            printUsage(out);
+            return 0;
+          }
           case "--port" -> port = Integer.parseInt(requireArg(args, ++i, "--port"));
           case "--audit" -> auditRows = Integer.parseInt(requireArg(args, ++i, "--audit"));
           case "--truststore" -> truststore = Path.of(requireArg(args, ++i, "--truststore"));
@@ -101,6 +105,22 @@ public final class RmiStatsMain {
       out.printf("  %-30s %-26s %-8s %s%n", r.occurredAt(), r.action(), r.outcome(), r.actorId());
     }
     return 0;
+  }
+
+  private static void printUsage(PrintStream out) {
+    out.println("AEGIS EBS — Read-Only TLS RMI Stats Client (Bài 9)");
+    out.println("Usage: ./run rmi [--port 9446] [--audit 10] [--truststore <p12>] [--trustpass <pw>]");
+    out.println("                 [--client-keystore <p12>] [--client-keypass <pw>] [--token <secret>] [-h|--help]");
+    out.println();
+    out.println("Options:");
+    out.println("  --port <port>             Loopback TLS RMI port (default: 9446)");
+    out.println("  --audit <rows>            Recent audit rows to display (default: 10)");
+    out.println("  --truststore <path>       PKCS12/JKS truststore (default: certs/aegis-truststore.p12)");
+    out.println("  --trustpass <pass>        Truststore password (default: aegis-demo)");
+    out.println("  --client-keystore <path>  Optional client PKCS12 keystore for mTLS (env: AEGIS_CLIENT_KEYSTORE)");
+    out.println("  --client-keypass <pass>   Client keystore password (env: AEGIS_CLIENT_KEYPASS)");
+    out.println("  --token <secret>          Optional RMI bearer token (env: AEGIS_RMI_TOKEN)");
+    out.println("  -h, --help                Print this usage message and exit 0");
   }
 
   private static String requireArg(String[] args, int idx, String flag) {

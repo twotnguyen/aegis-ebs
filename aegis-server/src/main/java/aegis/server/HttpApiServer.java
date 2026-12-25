@@ -59,6 +59,7 @@ final class HttpApiServer {
   private final Clock clock;
   private final Supplier<HaRole> roleSupplier;
   private final Supplier<Instant> lastSyncSupplier;
+  private final LongSupplier haEpochSupplier;
   private final PrivateKey rsaSigningKey;
   private final X509Certificate rsaSigningCert;
   private HttpServer http;
@@ -67,12 +68,20 @@ final class HttpApiServer {
   HttpApiServer(ServerConfig config, AlertRepo alerts, ServerStore store, MetricsRegistry metrics,
                 SessionRegistry sessions, LongSupplier hintsSent, Clock clock) {
     this(config, alerts, store, metrics, sessions, hintsSent, clock,
-        config::haRole, () -> null);
+        config::haRole, () -> null, () -> 1L);
   }
 
   HttpApiServer(ServerConfig config, AlertRepo alerts, ServerStore store, MetricsRegistry metrics,
                 SessionRegistry sessions, LongSupplier hintsSent, Clock clock,
                 Supplier<HaRole> roleSupplier, Supplier<Instant> lastSyncSupplier) {
+    this(config, alerts, store, metrics, sessions, hintsSent, clock,
+        roleSupplier, lastSyncSupplier, () -> 1L);
+  }
+
+  HttpApiServer(ServerConfig config, AlertRepo alerts, ServerStore store, MetricsRegistry metrics,
+                SessionRegistry sessions, LongSupplier hintsSent, Clock clock,
+                Supplier<HaRole> roleSupplier, Supplier<Instant> lastSyncSupplier,
+                LongSupplier haEpochSupplier) {
     this.config = config;
     this.alerts = alerts;
     this.store = store;
@@ -82,6 +91,7 @@ final class HttpApiServer {
     this.clock = clock;
     this.roleSupplier = roleSupplier == null ? config::haRole : roleSupplier;
     this.lastSyncSupplier = lastSyncSupplier == null ? () -> null : lastSyncSupplier;
+    this.haEpochSupplier = haEpochSupplier == null ? () -> 1L : haEpochSupplier;
     RsaSigningMaterial mat = loadRsaSigningMaterial(config);
     this.rsaSigningKey = mat == null ? null : mat.privateKey();
     this.rsaSigningCert = mat == null ? null : mat.certificate();
@@ -176,11 +186,13 @@ final class HttpApiServer {
 
   private void health(HttpExchange ex) throws IOException {
     HaRole role = roleSupplier.get();
+    long epoch = haEpochSupplier.getAsLong();
     if (role == HaRole.STANDBY) {
       ObjectNode o = Json.obj()
           .put("status", "STANDBY")
           .put("role", HaRole.STANDBY.name())
           .put("db", false);
+      if (epoch > 0L) o.put("haEpoch", epoch);
       Instant sync = lastSyncSupplier.get();
       if (sync != null) o.put("lastSyncAt", Json.ts(sync));
       send(ex, 200, "application/json", Json.write(o) + "\n");
@@ -197,6 +209,7 @@ final class HttpApiServer {
         .put("status", db ? "UP" : "DOWN")
         .put("role", role.name())
         .put("db", db);
+    if (epoch > 0L) o.put("haEpoch", epoch);
     send(ex, db ? 200 : 503, "application/json", Json.write(o) + "\n");
   }
 
