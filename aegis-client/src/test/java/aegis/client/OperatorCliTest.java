@@ -102,4 +102,24 @@ class OperatorCliTest {
     assertEquals(2, r.exit(), r.out());
     assertTrue(r.out().contains("--title"), r.out());
   }
+
+  @Test
+  void helpFlagsExitZeroAndPrintUsageWithoutUserOrPassword() {
+    String[][] helpInvocations = {
+        {"--help"},
+        {"-h"},
+        {"help"},
+        {"publish", "--help"},
+        {"cancel", "-h"},
+        {"status", "--help"}
+    };
+    for (String[] args : helpInvocations) {
+      ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+      int exit = OperatorCli.run(args, Map.of(), new PrintStream(bytes, true, StandardCharsets.UTF_8));
+      String out = bytes.toString(StandardCharsets.UTF_8);
+      assertEquals(0, exit, "args=" + List.of(args) + " output=" + out);
+      assertTrue(out.contains("usage:"), "args=" + List.of(args) + " output=" + out);
+      assertTrue(!out.contains("error:"), "help output must not contain error: " + out);
+    }
+  }
 }

@@ -118,9 +118,12 @@ function syncChromeMetrics() {
   const header = $('hud-top');
   const foot = $('hud-foot');
   const hh = header ? header.getBoundingClientRect().height : 0;
-  const fh = foot ? foot.getBoundingClientRect().height : 0;
+  const footRect = foot ? foot.getBoundingClientRect() : null;
+  const fh = footRect ? footRect.height : 0;
+  const footBottomGap = (footRect && footRect.bottom > 0 && footRect.bottom <= window.innerHeight)
+    ? Math.max(0, window.innerHeight - footRect.bottom) : 0;
   if (hh > 0) document.documentElement.style.setProperty('--at3-top', `${Math.round(hh) + 10}px`);
-  if (fh > 0) document.documentElement.style.setProperty('--at3-bottom', `${Math.round(fh) + 10}px`);
+  if (fh > 0) document.documentElement.style.setProperty('--at3-bottom', `${Math.round(fh + footBottomGap) + 14}px`);
 }
 syncChromeMetrics();
 window.addEventListener('resize', syncChromeMetrics);
@@ -143,7 +146,7 @@ function initTwin() {
   const applyPixelRatio = () => renderer.setPixelRatio(computePixelRatio(window.devicePixelRatio, ecoGpu));
   applyPixelRatio();
   renderer.setSize(window.innerWidth, window.innerHeight);
-  applyLightingRenderer(renderer); // PCFSoft shadows + ACESFilmic tone mapping
+  applyLightingRenderer(renderer); // PCF shadows + ACESFilmic tone mapping
 
   let interactingUntil = performance.now() + 1800;
   let dirtyFrame = true;
@@ -416,6 +419,7 @@ function initTwin() {
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) {
       lastRenderMs = 0;
+      lastTickMs = null;
       wakeTwin(1200);
     }
   });
@@ -504,10 +508,12 @@ function initTwin() {
     });
   }
 
-  const clock = new THREE.Clock();
+  let lastTickMs = null;
+  let elapsedSec = 0;
   renderer.setAnimationLoop((nowRaw) => {
     const now = Number.isFinite(nowRaw) ? nowRaw : performance.now();
     const targetFps = currentTargetFps(now);
+    if (targetFps <= 0) lastTickMs = null;
     if (targetFps <= 0) return; // document.hidden -> pause completely (0 FPS)
 
     if (!dirtyFrame && targetFps < 60 && lastRenderMs > 0) {
@@ -517,8 +523,10 @@ function initTwin() {
     dirtyFrame = false;
     lastRenderMs = now;
 
-    const dt = Math.min(clock.getDelta(), 0.1);
-    const t = clock.elapsedTime;
+    const dt = lastTickMs === null ? 0 : Math.min(Math.max((now - lastTickMs) / 1000, 0), 0.1);
+    lastTickMs = now;
+    elapsedSec += dt;
+    const t = elapsedSec;
     const s = paintedState;
 
     if (cameraApi) cameraApi.update(dt); // flights, explode, re-scan, controls

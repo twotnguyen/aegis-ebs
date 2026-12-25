@@ -117,7 +117,7 @@ const CSS = `
   font-variant-numeric:tabular-nums;}
 
 /* --- view toggles --- */
-.at3-root .at3-views{position:absolute;left:50%;transform:translateX(-50%);bottom:var(--at3-bottom);
+.at3-root .at3-views{position:absolute;left:50%;transform:translateX(-50%);bottom:calc(var(--at3-bottom) + 4px);
   display:flex;gap:4px;padding:5px;border-radius:999px;pointer-events:auto;}
 .at3-root .at3-view-btn{display:inline-flex;align-items:center;gap:6px;border:0;background:transparent;
   color:var(--at3-muted);font:inherit;font-size:11px;font-weight:700;letter-spacing:1.1px;
@@ -164,7 +164,7 @@ const CSS = `
 @keyframes at3-tt{from{opacity:0;transform:translateY(3px)}to{opacity:1;transform:none}}
 
 /* --- selected room quick-action card (click 3D zone -> Target in Operator) --- */
-.at3-root .at3-sel{position:absolute;left:50%;transform:translateX(-50%);bottom:calc(var(--at3-bottom) + 54px);
+.at3-root .at3-sel{position:absolute;left:50%;transform:translateX(-50%);bottom:calc(var(--at3-bottom) + 58px);
   width:min(420px,calc(100vw - 28px));padding:10px 12px;pointer-events:auto;z-index:25;
   display:flex;flex-direction:column;gap:6px;animation:at3-tt .15s ease;}
 .at3-root .at3-sel[hidden]{display:none!important}
@@ -790,9 +790,12 @@ export function build(ctx = {}) {
     const header = document.getElementById('hud-top');
     const foot = document.getElementById('hud-foot');
     const hh = header ? header.getBoundingClientRect().height : 0;
-    const fh = foot ? foot.getBoundingClientRect().height : 0;
+    const footRect = foot ? foot.getBoundingClientRect() : null;
+    const fh = footRect ? footRect.height : 0;
+    const footBottomGap = (footRect && footRect.bottom > 0 && footRect.bottom <= window.innerHeight)
+      ? Math.max(0, window.innerHeight - footRect.bottom) : 0;
     const topPx = `${Math.round(hh) + 10}px`;
-    const botPx = `${Math.round(fh) + 10}px`;
+    const botPx = `${Math.round(fh + footBottomGap) + 14}px`;
     root.style.setProperty('--at3-top', topPx);
     root.style.setProperty('--at3-bottom', botPx);
     document.documentElement?.style?.setProperty('--at3-top', topPx);

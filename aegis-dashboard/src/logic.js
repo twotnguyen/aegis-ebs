@@ -321,14 +321,23 @@ export function createAdminSessionClient({
   getCredentials,
   loginPath = '/api/admin/login',
   logoutPath = '/api/admin/logout',
+  onSessionChange,
 }) {
   let token = null;
   let loginInFlight = null;
   let sessionGen = 0;
 
+  function notify() {
+    try {
+      onSessionChange?.(Boolean(token));
+    } catch { /* listener errors must not break requests */ }
+  }
+
   function invalidateToken(expectedToken) {
     if (expectedToken === undefined || token === expectedToken) {
+      const changed = token !== null;
       token = null;
+      if (changed) notify();
     }
   }
 
@@ -363,6 +372,7 @@ export function createAdminSessionClient({
           throw err;
         }
         token = data.token;
+        notify();
         return token;
       })().finally(() => {
         loginInFlight = null;
@@ -390,7 +400,9 @@ export function createAdminSessionClient({
   async function logout() {
     const prevToken = token;
     sessionGen += 1;
+    const changed = token !== null;
     token = null;
+    if (changed) notify();
     if (!prevToken) return false;
     try {
       await fetchFn(logoutPath, {}, { Authorization: `Bearer ${prevToken}` });
@@ -404,6 +416,7 @@ export function createAdminSessionClient({
     invalidateToken,
     logout,
     getToken: () => token,
+    hasToken: () => Boolean(token),
   };
 }
 
@@ -460,9 +473,53 @@ export function resetAdminStateForAccountChange(state) {
   state.users = [];
   state.grants = [];
   state.devices = [];
+  state.devicesTotal = 0;
+  state.devicesTruncated = false;
   state.audit = [];
   state.auditVerify = null;
   return state;
+}
+
+/**
+ * Build GET /api/admin/devices URL with optional search query and floor filter.
+ */
+export function buildAdminDevicesUrl(
+  basePath = '/api/admin/devices',
+  { onlyEnabled = true, limit = 200, query = '', floor = '' } = {},
+) {
+  const params = new URLSearchParams();
+  params.set('onlyEnabled', onlyEnabled ? 'true' : 'false');
+  const safeLimit = Number.isFinite(Number(limit)) ? Math.max(1, Math.min(500, Math.trunc(Number(limit)))) : 200;
+  params.set('limit', String(safeLimit));
+  const q = String(query ?? '').trim();
+  if (q) params.set('query', q);
+  const f = String(floor ?? '').trim();
+  if (f && f.toUpperCase() !== 'ALL') {
+    const fn = Number(f);
+    if (Number.isInteger(fn) && fn >= 1 && fn <= 100) params.set('floor', String(fn));
+    else params.set('floor', f);
+  }
+  return `${basePath}?${params.toString()}`;
+}
+
+/**
+ * Format Admin Devices count / truncation summary cleanly for VI & EN.
+ */
+export function formatAdminDevicesSummary(
+  { returnedCount = 0, totalCount, truncated = false } = {},
+  translate,
+) {
+  const shown = Number.isFinite(Number(returnedCount)) ? Math.max(0, Math.trunc(Number(returnedCount))) : 0;
+  const rawTotal = totalCount != null && Number.isFinite(Number(totalCount))
+    ? Math.max(0, Math.trunc(Number(totalCount)))
+    : shown;
+  const total = Math.max(rawTotal, shown);
+  const isTruncated = Boolean(truncated) || shown < total;
+  const text = translate(
+    isTruncated ? 'admin.devices.summaryTruncated' : 'admin.devices.summary',
+    { shown, total },
+  );
+  return { text, isTruncated, shown, total };
 }
 
 /** True iff the Roll-Call auto-poller (every ROLLCALL_POLL_MS) should run. */

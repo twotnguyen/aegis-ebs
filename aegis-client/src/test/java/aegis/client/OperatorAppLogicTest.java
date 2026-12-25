@@ -221,6 +221,40 @@ class OperatorAppLogicTest {
     assertTrue(src.contains("ovBar.setMinHeight(Region.USE_PREF_SIZE)"));
   }
 
+  @Test
+  void adminDevicesSearchAndFloorFilterHelpersWorkCleanly() throws Exception {
+    assertEquals("Tất cả tầng", OperatorApp.DEVICE_FLOOR_ALL_LABEL);
+    List<String> choices = OperatorApp.deviceFloorFilterChoices();
+    assertEquals(11, choices.size());
+    assertEquals("Tất cả tầng", choices.get(0));
+    assertEquals("Tầng 1", choices.get(1));
+    assertEquals("Tầng 5", choices.get(5));
+    assertEquals("Tầng 10", choices.get(10));
+
+    assertNull(OperatorApp.parseDeviceFloorFilter(null));
+    assertNull(OperatorApp.parseDeviceFloorFilter(""));
+    assertNull(OperatorApp.parseDeviceFloorFilter("Tất cả tầng"));
+    assertEquals(Integer.valueOf(1), OperatorApp.parseDeviceFloorFilter("Tầng 1"));
+    assertEquals(Integer.valueOf(5), OperatorApp.parseDeviceFloorFilter("Tầng 5"));
+    assertEquals(Integer.valueOf(10), OperatorApp.parseDeviceFloorFilter("Tầng 10"));
+    assertEquals(Integer.valueOf(7), OperatorApp.parseDeviceFloorFilter("7"));
+    assertNull(OperatorApp.parseDeviceFloorFilter("invalid"));
+
+    assertNull(OperatorApp.normalizeDeviceSearchQuery(null));
+    assertNull(OperatorApp.normalizeDeviceSearchQuery("   "));
+    assertEquals("DEV-WIN-QA-01", OperatorApp.normalizeDeviceSearchQuery("  DEV-WIN-QA-01  "));
+
+    java.nio.file.Path sourcePath = java.nio.file.Path.of("src/main/java/aegis/client/OperatorApp.java");
+    if (!java.nio.file.Files.exists(sourcePath)) {
+      sourcePath = java.nio.file.Path.of("aegis-client/src/main/java/aegis/client/OperatorApp.java");
+    }
+    String src = java.nio.file.Files.readString(sourcePath);
+    assertTrue(src.contains("Tìm mã thiết bị / khu..."),
+        "OperatorApp Admin Devices panel must include search TextField prompt");
+    assertTrue(src.contains("s.adminDevices(onlyEnabled, OperatorSession.DEFAULT_ADMIN_DEVICES_LIMIT, query, floor)"),
+        "OperatorApp must pass search query and floor filter to OperatorSession.adminDevices(...)");
+  }
+
   private static int countOccurrences(String haystack, String needle) {
     int count = 0, idx = 0;
     while ((idx = haystack.indexOf(needle, idx)) >= 0) {

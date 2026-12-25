@@ -266,6 +266,23 @@ export function build(ctx = {}) {
   const sky = put(gSky, new T.SphereGeometry(480, 24, 12), skyMat, 'env-sky-dome', 0, 0, 0, { cast: false, kind: 'sky' });
   sky.renderOrder = -1;
 
+  // Cross-fade sky dome, distant terrain, and street-lamp glow day <-> night.
+  const skyDayTop = new T.Color(0x2c6fbb);
+  const skyNightTop = new T.Color(0x040712);
+  const skyDayHorizon = new T.Color(0xd9ecf4);
+  const skyNightHorizon = new T.Color(0x101c36);
+  const terrainDayColor = new T.Color(0xa9bfa2);
+  const terrainNightColor = new T.Color(0x111a28);
+
+  function setNightMix(mix = 0) {
+    const m = Math.max(0, Math.min(1, Number(mix) || 0));
+    skyMat.uniforms.topColor.value.lerpColors(skyDayTop, skyNightTop, m);
+    skyMat.uniforms.horizonColor.value.lerpColors(skyDayHorizon, skyNightHorizon, m);
+    terrainFar.color.lerpColors(terrainDayColor, terrainNightColor, m);
+    lampGlow.emissiveIntensity = 0.9 + (2.6 - 0.9) * m;
+  }
+  sky.userData.setNightMix = setNightMix;
+
   // ---------------------------------------------------------------- stats + wiring
   let triangles = 0;
   group.traverse((o) => {
@@ -302,5 +319,5 @@ export function build(ctx = {}) {
     group.removeFromParent();
   }
 
-  return { group, dispose };
+  return { group, setNightMix, dispose };
 }

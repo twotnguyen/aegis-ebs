@@ -104,7 +104,7 @@ class AdminFrameBudgetTest {
       assertTrue(dev300.payload().path("ok").asBoolean(), dev300.payload().toString());
       assertWithinFrameBudget(dev300, "ADMIN_QUERY(DEVICES, limit=300)");
       assertTrue(dev300.payload().path("truncated").asBoolean(), "300 devices must be trimmed to fit frame");
-      assertEquals(300, dev300.payload().path("totalCount").asInt());
+      assertEquals(480, dev300.payload().path("totalCount").asInt());
       int ret300 = dev300.payload().path("returnedCount").asInt();
       assertTrue(ret300 > 0 && ret300 < 300, "returnedCount=" + ret300);
       assertEquals(ret300, dev300.payload().path("devices").size());

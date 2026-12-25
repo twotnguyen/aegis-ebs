@@ -361,11 +361,23 @@ public final class OperatorSession implements AutoCloseable {
   }
 
   public JsonNode adminDevices(boolean onlyEnabled, int limit) throws IOException, FrameException {
+    return adminDevices(onlyEnabled, limit, null, null);
+  }
+
+  public JsonNode adminDevices(boolean onlyEnabled, int limit, String query, Integer floorNumber)
+      throws IOException, FrameException {
     int effectiveLimit = limit > 0 ? limit : DEFAULT_ADMIN_DEVICES_LIMIT;
-    return request("ADMIN_QUERY", MAPPER.createObjectNode()
+    ObjectNode p = MAPPER.createObjectNode()
         .put("kind", "DEVICES")
         .put("onlyEnabled", onlyEnabled)
-        .put("limit", effectiveLimit)).payload();
+        .put("limit", effectiveLimit);
+    if (query != null && !query.trim().isEmpty()) {
+      p.put("query", query.trim());
+    }
+    if (floorNumber != null && floorNumber > 0) {
+      p.put("floorNumber", floorNumber);
+    }
+    return request("ADMIN_QUERY", p).payload();
   }
 
   public JsonNode adminAudit(int limit, String action, String outcome) throws IOException, FrameException {

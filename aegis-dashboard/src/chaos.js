@@ -58,6 +58,7 @@ export function createChaosEngine({ emit, onLog, ackDelayMs = 250 } = {}) {
       params: { enabled, ...(name === 'DELAY_ACK' ? { ms: state.delayMs } : {}), ...(name === 'DISCONNECT' ? { pct: state.disconnectPct } : {}) },
       status: 'sent',
       result: null,
+      resultCode: null,
     };
     log.unshift(rec);
     if (log.length > 50) log.pop();
@@ -73,6 +74,7 @@ export function createChaosEngine({ emit, onLog, ackDelayMs = 250 } = {}) {
     setTimeout(() => {
       rec.status = 'acknowledged';
       rec.result = 'OK (mock)';
+      rec.resultCode = 'OK_MOCK';
       onLog?.();
     }, ackDelayMs);
     onLog?.();
@@ -149,4 +151,21 @@ export function createChaosEngine({ emit, onLog, ackDelayMs = 250 } = {}) {
       return state.dropAck || state.delayEnabled || state.disconnectEnabled;
     },
   };
+}
+
+/** Format a Chaos command log status/result cleanly in the active UI language. */
+export function formatChaosCommandStatus(rec, translate = (k) => k) {
+  if (!rec) return '';
+  const statusText = rec.status === 'acknowledged'
+    ? translate('chaos.status.acknowledged')
+    : rec.status === 'sent'
+      ? translate('chaos.status.sent')
+      : String(rec.status ?? '');
+  let resultText = '';
+  if (rec.resultCode === 'OK_MOCK' || rec.result === 'OK (mock)') {
+    resultText = translate('chaos.result.okMock');
+  } else if (rec.result) {
+    resultText = String(rec.result);
+  }
+  return resultText ? `${statusText} · ${resultText}` : statusText;
 }

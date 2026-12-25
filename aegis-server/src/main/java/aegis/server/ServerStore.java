@@ -1334,29 +1334,56 @@ public final class ServerStore {
   }
 
   /**
-   * Safe device list (never includes credential_hash). Prioritizes currently online devices first
-   * (then enabled DESC, floor_number, zone_code, device_code) so live devices on upper floors are
-   * never lost when a reply is trimmed to the EBSP/2.0 frame budget.
+   * Safe device list (never includes credential_hash). Prioritizes currently online devices first,
+   * then disabled devices (when {@code onlyEnabled == false}) so they can be re-enabled in 1 click,
+   * then floor/zone/device_code order.
    */
   public com.fasterxml.jackson.databind.node.ArrayNode listDevices(String buildingId, Set<String> onlineIds,
                                                                    boolean onlyEnabled, int limit)
       throws SQLException {
+    return listDevices(buildingId, onlineIds, onlyEnabled, limit, null, null);
+  }
+
+  /**
+   * Safe device list with optional case-insensitive substring {@code query} (against
+   * {@code device_code}, {@code zone_code}, {@code zone_label}) and optional {@code floorNumber}
+   * filter. Prioritizes online devices first, then disabled devices when {@code onlyEnabled == false},
+   * then {@code floor_number, zone_code, device_code}.
+   */
+  public com.fasterxml.jackson.databind.node.ArrayNode listDevices(String buildingId, Set<String> onlineIds,
+                                                                   boolean onlyEnabled, int limit,
+                                                                   String query, Integer floorNumber)
+      throws SQLException {
     int capped = Math.max(1, Math.min(limit, 500));
     boolean hasOnline = onlineIds != null && !onlineIds.isEmpty();
-    String sql = "SELECT d.id, d.device_code, f.floor_number, COALESCE(z.zone_code, ''), "
-        + "COALESCE(z.label, z.zone_code, ''), d.enabled, d.enrolled_at "
-        + "FROM devices d JOIN floors f ON f.id=d.floor_id "
-        + "LEFT JOIN zone_devices zd ON zd.device_id=d.id LEFT JOIN zones z ON z.id=zd.zone_id "
-        + "WHERE f.building_id=?" + (onlyEnabled ? " AND d.enabled=1" : "")
-        + " ORDER BY d.enabled DESC, f.floor_number, COALESCE(z.zone_code, ''), d.device_code"
-        + (hasOnline ? "" : " LIMIT ?");
+    String norm = normalizeQuery(query);
+    boolean javaQueryFilter = norm != null && !isAscii(norm);
+    String qLower = javaQueryFilter ? norm.toLowerCase(java.util.Locale.ROOT) : null;
+    StringBuilder sql = new StringBuilder(
+        "SELECT d.id, d.device_code, f.floor_number, COALESCE(z.zone_code, ''), "
+            + "COALESCE(z.label, z.zone_code, ''), d.enabled, d.enrolled_at "
+            + "FROM devices d JOIN floors f ON f.id=d.floor_id "
+            + "LEFT JOIN zone_devices zd ON zd.device_id=d.id LEFT JOIN zones z ON z.id=zd.zone_id "
+            + "WHERE f.building_id=?");
+    List<Object> params = new ArrayList<>();
+    params.add(buildingId);
+    appendDeviceWhere(sql, params, onlyEnabled, norm, !javaQueryFilter, floorNumber);
+    sql.append(" ORDER BY d.enabled ASC, f.floor_number, COALESCE(z.zone_code, ''), d.device_code");
+    boolean sqlLimit = !hasOnline && !javaQueryFilter;
+    if (sqlLimit) {
+      sql.append(" LIMIT ?");
+      params.add(capped);
+    }
     List<com.fasterxml.jackson.databind.node.ObjectNode> onlineRows = hasOnline ? new ArrayList<>() : List.of();
     List<com.fasterxml.jackson.databind.node.ObjectNode> offlineRows = new ArrayList<>();
-    try (Connection c = db.open(); PreparedStatement ps = c.prepareStatement(sql)) {
-      ps.setString(1, buildingId);
-      if (!hasOnline) ps.setInt(2, capped);
+    try (Connection c = db.open(); PreparedStatement ps = c.prepareStatement(sql.toString())) {
+      for (int i = 0; i < params.size(); i++) ps.setObject(i + 1, params.get(i));
       try (ResultSet rs = ps.executeQuery()) {
         while (rs.next()) {
+          if (javaQueryFilter
+              && !matchesDeviceQuery(rs.getString(2), rs.getString(4), rs.getString(5), qLower)) {
+            continue;
+          }
           String id = rs.getString(1);
           boolean isOnline = hasOnline && onlineIds.contains(id);
           if (isOnline) {
@@ -1378,6 +1405,91 @@ public final class ServerStore {
       arr.add(n);
     }
     return arr;
+  }
+
+  /** Returns the TRUE matching DB device count BEFORE {@code LIMIT} for the given filter criteria. */
+  public int countDevices(String buildingId, boolean onlyEnabled, String query, Integer floorNumber)
+      throws SQLException {
+    String norm = normalizeQuery(query);
+    boolean javaQueryFilter = norm != null && !isAscii(norm);
+    StringBuilder sql = new StringBuilder(javaQueryFilter
+        ? "SELECT d.device_code, COALESCE(z.zone_code, ''), COALESCE(z.label, z.zone_code, '') "
+        : "SELECT COUNT(*) ");
+    sql.append("FROM devices d JOIN floors f ON f.id=d.floor_id "
+        + "LEFT JOIN zone_devices zd ON zd.device_id=d.id LEFT JOIN zones z ON z.id=zd.zone_id "
+        + "WHERE f.building_id=?");
+    List<Object> params = new ArrayList<>();
+    params.add(buildingId);
+    appendDeviceWhere(sql, params, onlyEnabled, norm, !javaQueryFilter, floorNumber);
+    try (Connection c = db.open(); PreparedStatement ps = c.prepareStatement(sql.toString())) {
+      for (int i = 0; i < params.size(); i++) ps.setObject(i + 1, params.get(i));
+      try (ResultSet rs = ps.executeQuery()) {
+        if (!javaQueryFilter) {
+          return rs.next() ? rs.getInt(1) : 0;
+        }
+        String qLower = norm.toLowerCase(java.util.Locale.ROOT);
+        int total = 0;
+        while (rs.next()) {
+          if (matchesDeviceQuery(rs.getString(1), rs.getString(2), rs.getString(3), qLower)) {
+            total++;
+          }
+        }
+        return total;
+      }
+    }
+  }
+
+  private static String normalizeQuery(String query) {
+    if (query == null) return null;
+    String trimmed = query.trim();
+    return trimmed.isEmpty() ? null : trimmed;
+  }
+
+  private static boolean isAscii(String s) {
+    for (int i = 0; i < s.length(); i++) {
+      if (s.charAt(i) > 0x7F) return false;
+    }
+    return true;
+  }
+
+  private static String likePattern(String lowerQuery) {
+    StringBuilder sb = new StringBuilder(lowerQuery.length() + 4);
+    sb.append('%');
+    for (int i = 0; i < lowerQuery.length(); i++) {
+      char ch = lowerQuery.charAt(i);
+      if (ch == '!' || ch == '%' || ch == '_') sb.append('!');
+      sb.append(ch);
+    }
+    sb.append('%');
+    return sb.toString();
+  }
+
+  private static boolean matchesDeviceQuery(String deviceCode, String zoneCode, String zoneLabel,
+                                            String queryLower) {
+    return (deviceCode != null && deviceCode.toLowerCase(java.util.Locale.ROOT).contains(queryLower))
+        || (zoneCode != null && zoneCode.toLowerCase(java.util.Locale.ROOT).contains(queryLower))
+        || (zoneLabel != null && zoneLabel.toLowerCase(java.util.Locale.ROOT).contains(queryLower));
+  }
+
+  private static void appendDeviceWhere(StringBuilder sql, List<Object> params,
+                                        boolean onlyEnabled, String normalizedQuery,
+                                        boolean sqlLikeFilter, Integer floorNumber) {
+    if (onlyEnabled) {
+      sql.append(" AND d.enabled=1");
+    }
+    if (floorNumber != null && floorNumber > 0) {
+      sql.append(" AND f.floor_number=?");
+      params.add(floorNumber);
+    }
+    if (normalizedQuery != null && sqlLikeFilter) {
+      String pattern = likePattern(normalizedQuery.toLowerCase(java.util.Locale.ROOT));
+      sql.append(" AND (LOWER(d.device_code) LIKE ? ESCAPE '!' "
+          + "OR LOWER(COALESCE(z.zone_code, '')) LIKE ? ESCAPE '!' "
+          + "OR LOWER(COALESCE(z.label, '')) LIKE ? ESCAPE '!')");
+      params.add(pattern);
+      params.add(pattern);
+      params.add(pattern);
+    }
   }
 
   private static com.fasterxml.jackson.databind.node.ObjectNode deviceRowNode(

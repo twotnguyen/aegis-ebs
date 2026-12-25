@@ -8,6 +8,7 @@
 // ---------------------------------------------------------------------------
 
 import { KIND_CATEGORY, summarizeEvent } from './events.js';
+import { formatChaosCommandStatus } from './chaos.js';
 import { downloadFile, exportMetricsCSV, exportMetricsJSON, sparklineSVG, toCSV } from './reports.js';
 import { t, getLang, subscribe } from './i18n.js';
 import {
@@ -27,6 +28,8 @@ import {
   createOperatorSessionClient,
   extractHealthBadges,
   formatAuditChainStatus,
+  buildAdminDevicesUrl,
+  formatAdminDevicesSummary,
 } from './logic.js';
 
 const $ = (id) => document.getElementById(id);
@@ -318,7 +321,7 @@ export function createPanels(deps) {
     tbody.replaceChildren(
       ...chaos.log.map((r) => {
         const tr = document.createElement('tr');
-        for (const text of [timeOf(r.ts), r.id, r.command, JSON.stringify(r.params), `${r.status}${r.result ? ` · ${r.result}` : ''}`]) {
+        for (const text of [timeOf(r.ts), r.id, r.command, JSON.stringify(r.params), formatChaosCommandStatus(r, t)]) {
           const td = document.createElement('td');
           td.textContent = text;
           tr.append(td);
@@ -704,7 +707,7 @@ export function createPanels(deps) {
       }
     }
     if (logoutBtn && !opState.busy) {
-      logoutBtn.disabled = !hasToken;
+      logoutBtn.disabled = !(hasToken || adminClient.hasToken());
     }
   }
 
@@ -1130,6 +1133,10 @@ export function createPanels(deps) {
   $('op-logout')?.addEventListener('click', () => opWithBusy(t('operator.logout'), async () => {
     stopRollCallPolling();
     await operatorClient.logout();
+    if (adminClient.hasToken()) {
+      await adminClient.logout();
+      clearAdminViewForSignOut();
+    }
     opLogLine(t('operator.logLogoutOk'), 'info');
     renderOperatorSession();
   }));
@@ -1325,10 +1332,33 @@ export function createPanels(deps) {
   const ADMIN_SENSITIVE_RE = /(pass(word|hash)?|secret|credential|token|authorization)/i;
   const adminState = {
     loaded: false, busy: false, token: null, formSeeded: false,
-    overview: null, fleet: null, users: [], grants: [], devices: [], audit: [],
+    overview: null, fleet: null, users: [], grants: [], devices: [], devicesTotal: 0, devicesTruncated: false, audit: [],
     auditVerify: null,
     status: { key: 'admin.idle', kind: '', vars: undefined },
   };
+  let adminDevicesSearchTimer = null;
+  let adminDevicesSearchPending = false;
+
+  function renderAdminSession() {
+    const logoutBtn = $('admin-logout');
+    if (logoutBtn) logoutBtn.disabled = adminState.busy || !adminClient.hasToken();
+  }
+
+  function clearAdminViewForSignOut() {
+    if (adminDevicesSearchTimer !== null) {
+      clearTimeout(adminDevicesSearchTimer);
+      adminDevicesSearchTimer = null;
+    }
+    adminDevicesSearchPending = false;
+    resetAdminStateForAccountChange(adminState);
+    const secret = $('admin-enroll-secret');
+    if (secret) {
+      secret.textContent = '';
+      secret.hidden = true;
+    }
+    adminSetStatus('admin.signedOut', '');
+    renderAdmin();
+  }
 
   function adminSetStatus(key, kind = '', vars) {
     adminState.status = { key, kind, vars };
@@ -1343,6 +1373,8 @@ export function createPanels(deps) {
       const el = $(id);
       if (el) el.disabled = disabled;
     }
+    const logoutBtn = $('admin-logout');
+    if (logoutBtn) logoutBtn.disabled = disabled || !adminClient.hasToken();
   }
 
   /** First non-empty value for any of `keys`, including one nested level. */
@@ -1464,8 +1496,24 @@ export function createPanels(deps) {
     const tbody = $('admin-devices-table')?.querySelector('tbody');
     if (!tbody) return;
     const rows = adminState.devices;
+    const summary = formatAdminDevicesSummary({
+      returnedCount: rows.length,
+      totalCount: adminState.devicesTotal,
+      truncated: adminState.devicesTruncated,
+    }, t);
     const cnt = $('admin-devices-count');
-    if (cnt) cnt.textContent = String(rows.length);
+    if (cnt) {
+      cnt.textContent = summary.total > summary.shown
+        ? `${summary.shown} / ${summary.total}`
+        : String(summary.shown);
+    }
+    const summaryEl = $('admin-devices-summary');
+    if (summaryEl) {
+      const hasData = adminState.loaded || rows.length > 0 || adminState.devicesTotal > 0;
+      summaryEl.hidden = !hasData;
+      summaryEl.textContent = hasData ? summary.text : '';
+      summaryEl.classList.toggle('admin-devices-truncated', hasData && summary.isTruncated);
+    }
     tbody.replaceChildren(
       ...rows.map((d) => {
         const tr = document.createElement('tr');
@@ -1652,6 +1700,7 @@ export function createPanels(deps) {
     adminRenderDevices();
     adminRenderAudit();
     adminRenderAuditVerify();
+    renderAdminSession();
   }
 
   // Shared single-flight admin login + max-1 retry on HTTP 401 (V-P1-7).
@@ -1660,6 +1709,10 @@ export function createPanels(deps) {
     getCredentials: opAuth,
     loginPath: ADMIN_ENDPOINTS.login,
     logoutPath: ADMIN_ENDPOINTS.logout,
+    onSessionChange: () => {
+      renderAdminSession();
+      renderOperatorSession();
+    },
   });
 
   // A changed operator account must revoke the previous operator/admin sessions cleanly.
@@ -1668,15 +1721,9 @@ export function createPanels(deps) {
     if (el) el.addEventListener('input', () => {
       stopRollCallPolling();
       operatorClient.logout();
-      renderOperatorSession();
       adminClient.logout();
-      resetAdminStateForAccountChange(adminState);
-      const secret = $('admin-enroll-secret');
-      if (secret) {
-        secret.textContent = '';
-        secret.hidden = true;
-      }
-      adminRenderAuditVerify();
+      clearAdminViewForSignOut();
+      renderOperatorSession();
     });
   }
 
@@ -1790,10 +1837,41 @@ export function createPanels(deps) {
   }
 
   async function adminLoadDevices() {
-    const only = $('admin-devices-only-enabled')?.checked ? 'true' : 'false';
-    const data = await adminFetch(`${ADMIN_ENDPOINTS.devices}?onlyEnabled=${only}&limit=200`);
-    adminState.devices = adminRows(data, ['devices', 'rows']);
+    const onlyEnabled = Boolean($('admin-devices-only-enabled')?.checked);
+    const query = $('admin-device-search')?.value ?? '';
+    const floor = $('admin-device-floor')?.value ?? '';
+    const url = buildAdminDevicesUrl(ADMIN_ENDPOINTS.devices, { onlyEnabled, limit: 200, query, floor });
+    const data = await adminFetch(url);
+    const rows = adminRows(data, ['devices', 'rows']);
+    const returned = Number.isFinite(Number(data?.returnedCount)) ? Number(data.returnedCount) : rows.length;
+    const total = Number.isFinite(Number(data?.totalCount)) ? Math.max(Number(data.totalCount), returned) : returned;
+    adminState.devices = rows;
+    adminState.devicesTotal = total;
+    adminState.devicesTruncated = Boolean(data?.truncated) || returned < total;
     renderAdmin();
+  }
+
+  function scheduleAdminDevicesLoad(immediate = false) {
+    if (adminDevicesSearchTimer !== null) {
+      clearTimeout(adminDevicesSearchTimer);
+      adminDevicesSearchTimer = null;
+    }
+    const run = () => {
+      if (adminState.busy) {
+        adminDevicesSearchPending = true;
+        return;
+      }
+      adminSingle(adminLoadDevices, 'devices');
+    };
+    if (immediate) run();
+    else adminDevicesSearchTimer = setTimeout(run, 250);
+  }
+
+  function flushPendingAdminDeviceSearch() {
+    if (adminDevicesSearchPending && !adminState.busy) {
+      adminDevicesSearchPending = false;
+      scheduleAdminDevicesLoad(true);
+    }
   }
 
   async function adminFetchAll() {
@@ -1819,6 +1897,7 @@ export function createPanels(deps) {
       adminState.busy = false;
       adminButtonsDisabled(false);
       renderAdmin();
+      flushPendingAdminDeviceSearch();
     }
   }
 
@@ -1845,6 +1924,7 @@ export function createPanels(deps) {
         if (el) el.disabled = false;
       }
       renderAdmin();
+      flushPendingAdminDeviceSearch();
     }
   }
 
@@ -1882,9 +1962,30 @@ export function createPanels(deps) {
   }
 
   $('admin-overview-refresh').addEventListener('click', () => adminLoadAll());
+  $('admin-logout')?.addEventListener('click', async () => {
+    if (adminState.busy) return;
+    adminState.busy = true;
+    adminButtonsDisabled(true);
+    try {
+      await adminClient.logout();
+    } finally {
+      adminState.busy = false;
+      clearAdminViewForSignOut();
+      adminButtonsDisabled(false);
+      renderOperatorSession();
+    }
+  });
   $('admin-grants-refresh').addEventListener('click', () => adminLoadAll());
-  $('admin-devices-refresh')?.addEventListener('click', () => adminSingle(adminLoadDevices, 'devices'));
-  $('admin-devices-only-enabled')?.addEventListener('change', () => adminSingle(adminLoadDevices, 'devices'));
+  $('admin-devices-refresh')?.addEventListener('click', () => scheduleAdminDevicesLoad(true));
+  $('admin-devices-only-enabled')?.addEventListener('change', () => scheduleAdminDevicesLoad(true));
+  $('admin-device-floor')?.addEventListener('change', () => scheduleAdminDevicesLoad(true));
+  $('admin-device-search')?.addEventListener('input', () => scheduleAdminDevicesLoad(false));
+  $('admin-device-search')?.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      scheduleAdminDevicesLoad(true);
+    }
+  });
   $('admin-audit-refresh').addEventListener('click', () => adminLoadAll());
   $('admin-audit-verify')?.addEventListener('click', () => adminSingle(adminVerifyAuditChain, 'audit/verify'));
 
@@ -1994,7 +2095,9 @@ export function createPanels(deps) {
       adminSetStatus(adminState.status.key, adminState.status.kind, adminState.status.vars);
     }
     adminRenderFloorOptions();
+    adminRenderDevices();
     adminRenderAuditVerify();
+    renderAdminSession();
   });
 
   setTab('twin');
