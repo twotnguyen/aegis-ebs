@@ -9,6 +9,7 @@ Bắt đầu từ đâu cũng được, hoặc đọc [NHAT-KY-DU-AN.md](NHAT-KY
 | Tài liệu | Nội dung |
 |---|---|
 | [guides/MASTER-GUIDE-AND-DEMO.md](guides/MASTER-GUIDE-AND-DEMO.md) | **Cẩm nang Sử dụng Toàn diện (A–Z) & Kịch bản Demo Bảo vệ 12 phút** (tệp chính hợp nhất 1 cửa) |
+| [guides/VISUAL-DEMO-PLAYBOOK.md](guides/VISUAL-DEMO-PLAYBOOK.md) | **Sổ tay Thực hành & Đối chiếu Trực quan 36 Ảnh Chụp Thực Tế** (từng bước Mac 3D Twin + Windows JavaFX + ESP32-S3 + HA Failover + CLI/CAP/Audit) |
 | [guides/BUILD.md](guides/BUILD.md) | Build tái lập, cài mới trong dưới 30 phút |
 | [guides/USER-GUIDE.md](guides/USER-GUIDE.md) | Hướng dẫn vận hành |
 | [guides/DEMO-DEFENSE-2MACHINES.md](guides/DEMO-DEFENSE-2MACHINES.md) | **Kịch bản demo bảo vệ 2 máy thật + ESP32-S3** (MacBook Server/3D Twin + Laptop Windows `OperatorApp`/`ClientApp`) |

@@ -14,6 +14,7 @@ This is the entry point for the English parallel documentation of the CMP180 cap
 | [`en/USER-GUIDE.md`](USER-GUIDE.md) | [`../guides/USER-GUIDE.md`](../guides/USER-GUIDE.md) | Operation guide: web-only demo, server/client/simulator, troubleshooting |
 | [`en/BUILD.md`](BUILD.md) | [`../guides/BUILD.md`](../guides/BUILD.md) | Reproducible build, fresh install < 30 minutes, per-module tests |
 | [`en/DEMO-3ROLES.md`](DEMO-3ROLES.md) | [`../guides/DEMO-3ROLES.md`](../guides/DEMO-3ROLES.md) | 3-role live demo: 3D Digital Twin, JavaFX Zone Client, Admin Console |
+| *(VI)* [`../guides/VISUAL-DEMO-PLAYBOOK.md`](../guides/VISUAL-DEMO-PLAYBOOK.md) | [`../guides/VISUAL-DEMO-PLAYBOOK.md`](../guides/VISUAL-DEMO-PLAYBOOK.md) | **Visual Step-by-Step Demo & Feature Playbook (36 real screenshots)** — Mac 3D Twin, Windows JavaFX, ESP32-S3 simulator, cross-machine HA failover & CLI/CAP/Audit proofs |
 
 ## Protocol, architecture & data
 
