@@ -45,6 +45,8 @@ import {
   writeEcoGpuPref,
   extractHealthBadges,
   classifySosSource,
+  parseWallboardFromSearch,
+  buildWallboardUrl,
 } from './logic.js';
 
 // --- 3D modules (foundation + 9 base modules + extras) -----------------------
@@ -84,7 +86,10 @@ const lastUpdateEl = $('last-update');
 const replayBadgeEl = $('replay-badge');
 const healthPillsEl = $('health-pills');
 const sensorCountdownBarEl = $('sensor-countdown-bar');
+const wallboardToggleEl = $('wallboard-toggle');
+const wallboardBadgeEl = $('wallboard-badge');
 let lastHealth = null;
+let wallboardMode = false;
 let pendingSensorCountdowns = [];
 let sensorCountdownTickTimer = null;
 
@@ -608,7 +613,13 @@ function renderHud(s = state) {
       const ackBadge = (typeof a.targeted === 'number' && a.targeted > 0)
         ? ` · ACK_USER ${a.userAcknowledged ?? 0}/${a.targeted}` : '';
       li.append(head, document.createTextNode(` ${a.message}${ackBadge}`));
-      li.addEventListener('click', () => panels?.selectAlert(a.alertId));
+      li.addEventListener('click', () => {
+        if (wallboardMode) {
+          if (a.zoneCode) highlightZone(a.zoneCode);
+        } else {
+          panels?.selectAlert(a.alertId);
+        }
+      });
       return li;
     }),
   );
@@ -904,6 +915,42 @@ const feed = createStatusFeed({
 });
 panels.setFeed(feed);
 
+// --- read-only Wallboard mode (?mode=wallboard) ------------------------------
+function applyWallboardUi() {
+  document.body.dataset.wallboard = wallboardMode ? 'true' : 'false';
+  if (wallboardBadgeEl) wallboardBadgeEl.hidden = !wallboardMode;
+  if (wallboardToggleEl) {
+    wallboardToggleEl.setAttribute('aria-pressed', String(wallboardMode));
+    wallboardToggleEl.classList.toggle('active', wallboardMode);
+    wallboardToggleEl.textContent = t(wallboardMode ? 'wallboard.exit' : 'wallboard.enter');
+    wallboardToggleEl.title = t(wallboardMode ? 'wallboard.exitTitle' : 'wallboard.enterTitle');
+  }
+}
+
+function setWallboardMode(next, { syncUrl = true } = {}) {
+  wallboardMode = Boolean(next);
+  if (wallboardMode && panels?.activeTab !== 'twin') {
+    panels?.setTab('twin');
+  }
+  applyWallboardUi();
+  if (syncUrl && typeof window !== 'undefined' && window.history?.replaceState) {
+    const nextUrl = buildWallboardUrl(window.location.href, wallboardMode);
+    if (nextUrl && nextUrl !== window.location.href) {
+      try { window.history.replaceState(null, '', nextUrl); } catch { /* sandboxed */ }
+    }
+  }
+  syncChromeMetrics();
+  twin?.wake?.(1200);
+}
+
+wallboardToggleEl?.addEventListener('click', () => setWallboardMode(!wallboardMode));
+window.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape' && wallboardMode) {
+    setWallboardMode(false);
+  }
+});
+setWallboardMode(parseWallboardFromSearch(window.location.search), { syncUrl: false });
+
 // --- language toggle ----------------------------------------------------------
 function syncLangToggle() {
   $('lang-vi')?.classList.toggle('lang-active', getLang() === 'vi');
@@ -913,6 +960,7 @@ function syncLangToggle() {
 subscribe(() => {
   applyStatic(document);   // static nodes first
   syncLangToggle();
+  applyWallboardUi();      // restore Wallboard button & badge label
   setMode(lastMode);       // restore dynamic top-bar text
   renderTopHealthPills();  // restore top-bar HA/DB/TLS pills
   renderHud();             // alerts + footer

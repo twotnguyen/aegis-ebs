@@ -118,6 +118,7 @@ export function createPanels(deps) {
     btn.addEventListener('click', () => setTab(btn.dataset.tab));
   });
   window.addEventListener('keydown', (ev) => {
+    if (document.body?.dataset?.wallboard === 'true') return;
     const tag = document.activeElement?.tagName;
     if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
     const i = Number(ev.key);

@@ -1350,6 +1350,51 @@ input[type='range'] {
   to { box-shadow: 0 10px 36px rgba(239, 68, 68, 0.72); }
 }
 
+/* --- Read-only Wallboard / Projector Mode (?mode=wallboard) --- */
+
+.wallboard-btn {
+  padding: 5px 10px;
+  font-size: 11.5px;
+  font-weight: 700;
+  border-radius: 999px;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  background: rgba(15, 23, 42, 0.72);
+  color: #e0f2fe;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 150ms ease, border-color 150ms ease;
+}
+
+.wallboard-btn:hover {
+  background: rgba(56, 189, 248, 0.2);
+  border-color: #38bdf8;
+}
+
+.wallboard-btn.active {
+  background: rgba(16, 185, 129, 0.22);
+  border-color: #10b981;
+  color: #bbf7d0;
+}
+
+.badge-wallboard {
+  background: rgba(56, 189, 248, 0.18);
+  border: 1px solid rgba(56, 189, 248, 0.65);
+  color: #bae6fd;
+  letter-spacing: 0.6px;
+}
+
+body[data-wallboard='true'] #tabs,
+body[data-wallboard='true'] #panel-host,
+body[data-wallboard='true'] .sos-escalate-btn,
+body[data-wallboard='true'] .sensor-cd-actions button {
+  display: none !important;
+}
+
+body[data-wallboard='true'] #hud-side {
+  opacity: 1 !important;
+  filter: none !important;
+}
+
 @media (max-width: 900px) {
   .health-pills {
     display: none;

@@ -60,6 +60,8 @@ import {
   fetchPostIncidentReport,
   presentPostIncidentBlob,
   classifySosSource,
+  parseWallboardFromSearch,
+  buildWallboardUrl,
 } from '../src/logic.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -2283,4 +2285,32 @@ test('Sensor Positive Alarm Sequence: applyDelta merges sensorPolicy & pendingSe
   assert.ok(panelsSrc.includes('/api/sensor-policy'));
   assert.ok(panelsSrc.includes('/api/sensor-countdown/dismiss'));
   assert.ok(panelsSrc.includes('/api/sensor-countdown/fire'));
+});
+
+test('Wallboard read-only mode: parses URL params, preserves other query args, and wires UI/CSS cleanly', () => {
+  assert.equal(parseWallboardFromSearch(''), false);
+  assert.equal(parseWallboardFromSearch('?ws=ws://localhost:9444'), false);
+  assert.equal(parseWallboardFromSearch('?mode=wallboard'), true);
+  assert.equal(parseWallboardFromSearch('?ws=ws://localhost:9444&mode=WALLBOARD'), true);
+  assert.equal(parseWallboardFromSearch('?wallboard=1'), true);
+  assert.equal(parseWallboardFromSearch('?wallboard=true'), true);
+
+  const onUrl = buildWallboardUrl('http://localhost:5173/?ws=ws://192.168.1.5:9444', true);
+  assert.ok(onUrl.includes('mode=wallboard'));
+  assert.ok(onUrl.includes('ws=ws%3A%2F%2F192.168.1.5%3A9444'));
+
+  const offUrl = buildWallboardUrl(onUrl, false);
+  assert.ok(!offUrl.includes('mode=wallboard'));
+  assert.ok(offUrl.includes('ws=ws%3A%2F%2F192.168.1.5%3A9444'));
+
+  const html = readFileSync(fileURLToPath(new URL('../index.html', import.meta.url)), 'utf8');
+  const css = readFileSync(fileURLToPath(new URL('../src/styles.css', import.meta.url)), 'utf8');
+  const mainSrc = readFileSync(fileURLToPath(new URL('../src/main.js', import.meta.url)), 'utf8');
+
+  assert.ok(html.includes('id="wallboard-toggle"'));
+  assert.ok(html.includes('id="wallboard-badge"'));
+  assert.ok(css.includes("body[data-wallboard='true'] #tabs"));
+  assert.ok(css.includes("body[data-wallboard='true'] .sos-escalate-btn"));
+  assert.ok(mainSrc.includes('parseWallboardFromSearch('));
+  assert.ok(mainSrc.includes("ev.key === 'Escape'"));
 });

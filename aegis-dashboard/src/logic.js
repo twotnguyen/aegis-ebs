@@ -1154,3 +1154,38 @@ export function classifySosSource(report) {
     suggestedCategory: 'FIRE',
   };
 }
+
+/**
+ * Detect read-only SOC Wallboard mode from URL query parameters:
+ * `?mode=wallboard` or `?wallboard=1` / `?wallboard=true`.
+ */
+export function parseWallboardFromSearch(search = '') {
+  const params = new URLSearchParams(String(search ?? ''));
+  const mode = String(params.get('mode') ?? '').trim().toLowerCase();
+  if (mode === 'wallboard' || mode === 'kiosk') return true;
+  const wb = String(params.get('wallboard') ?? '').trim().toLowerCase();
+  return wb === '1' || wb === 'true' || wb === 'yes';
+}
+
+/**
+ * Toggle `?mode=wallboard` on a URL while preserving unrelated query params
+ * (such as `?ws=...` or `?bridge=...`) and hash fragments.
+ */
+export function buildWallboardUrl(href, enabled) {
+  try {
+    const u = new URL(String(href));
+    if (enabled) {
+      u.searchParams.set('mode', 'wallboard');
+      u.searchParams.delete('wallboard');
+    } else {
+      if (String(u.searchParams.get('mode') ?? '').toLowerCase() === 'wallboard'
+          || String(u.searchParams.get('mode') ?? '').toLowerCase() === 'kiosk') {
+        u.searchParams.delete('mode');
+      }
+      u.searchParams.delete('wallboard');
+    }
+    return u.toString();
+  } catch {
+    return String(href ?? '');
+  }
+}

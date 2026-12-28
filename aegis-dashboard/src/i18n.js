@@ -39,6 +39,11 @@ const ENTRIES = [
 
   // top badges + feed states
   ['badge.replay', 'PHÁT LẠI', 'REPLAY'],
+  ['wallboard.enter', '🖥️ Wallboard', '🖥️ Wallboard'],
+  ['wallboard.exit', 'Thoát Wallboard (Esc)', 'Exit Wallboard (Esc)'],
+  ['wallboard.badge', 'GIÁM SÁT CHỈ XEM', 'READ-ONLY WALLBOARD'],
+  ['wallboard.enterTitle', 'Chế độ Màn hình Giám sát chỉ-xem (?mode=wallboard): ẩn thanh 7 tab và nút thao tác cho máy chiếu', 'Read-only Wallboard mode (?mode=wallboard): hide tabs and action buttons for projector view'],
+  ['wallboard.exitTitle', 'Thoát chế độ Wallboard để hiện lại đầy đủ 7 tab (phím Esc)', 'Exit Wallboard mode and restore all 7 tabs (Esc)'],
   ['badge.connecting', 'ĐANG KẾT NỐI…', 'CONNECTING…'],
   ['badge.live', 'TRỰC TIẾP', 'LIVE'],
   ['badge.reconnecting', 'ĐANG KẾT NỐI LẠI…', 'RECONNECTING…'],
