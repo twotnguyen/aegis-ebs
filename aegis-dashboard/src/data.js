@@ -80,6 +80,7 @@ export const CONTRACT = {
       'optional — same shape as snapshot but ONLY changed floors/zones; zone fields may be partial',
     activeAlerts: 'optional — FULL replacement list when present',
     sosReports: 'optional — FULL replacement list of device SOS reports {sosId, deviceCode, floorNumber, zoneCode, at}',
+    facilityReports: 'optional — FULL replacement list of operational facility reports {reportId, deviceCode, category, status, affectedFloor, affectedZone, affectedAsset, note, at}',
     metrics: 'optional — partial; present fields overwrite',
   },
   severityRules: [
@@ -133,6 +134,13 @@ export function applyDelta(state, delta) {
   }
   if (Array.isArray(delta.activeAlerts)) next.activeAlerts = structuredClone(delta.activeAlerts);
   if (Array.isArray(delta.sosReports)) next.sosReports = structuredClone(delta.sosReports);
+  if (Array.isArray(delta.facilityReports)) next.facilityReports = structuredClone(delta.facilityReports);
+  if (delta.sensorPolicy && typeof delta.sensorPolicy === 'object') {
+    next.sensorPolicy = structuredClone(delta.sensorPolicy);
+  }
+  if (Array.isArray(delta.pendingSensorCountdowns)) {
+    next.pendingSensorCountdowns = structuredClone(delta.pendingSensorCountdowns);
+  }
   if (delta.metrics) {
     for (const key of METRIC_FIELDS) {
       if (typeof delta.metrics[key] === 'number') next.metrics[key] = delta.metrics[key];

@@ -951,3 +951,206 @@ export function formatAuditChainStatus(result, translate) {
     reason: result.reason ?? '',
   };
 }
+
+// --- Phase 3: Post-Incident Report export & Sensor SOS classification --------
+
+/**
+ * Build GET /api/reports/post-incident URL cleanly.
+ * NEVER embeds credentials or Bearer tokens in the URL; returns null if alertId is empty.
+ */
+export function buildPostIncidentReportUrl(bridgeBase, alertId, format = 'html') {
+  const id = String(alertId ?? '').trim();
+  if (!id) return null;
+  const base = String(bridgeBase ?? '').trim().replace(/\/+$/, '');
+  const fmt = String(format ?? 'html').trim().toLowerCase() === 'csv' ? 'csv' : 'html';
+  return `${base}/api/reports/post-incident?alertId=${encodeURIComponent(id)}&format=${fmt}`;
+}
+
+/** Build a safe download filename for a post-incident report. */
+export function postIncidentReportFilename(alertId, format = 'csv') {
+  const ext = String(format ?? 'csv').trim().toLowerCase() === 'html' ? 'html' : 'csv';
+  const safeId = String(alertId ?? '')
+    .trim()
+    .replace(/[^a-zA-Z0-9._-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    || 'alert';
+  return `aegis-post-incident-${safeId}.${ext}`;
+}
+
+function parseContentDispositionFilename(header) {
+  if (typeof header !== 'string' || !header.trim()) return null;
+  const match = /filename\*?=(?:UTF-8''|")?([^";\r\n]+)"?/i.exec(header);
+  if (!match) return null;
+  let name = match[1].trim();
+  try { name = decodeURIComponent(name); } catch { /* keep raw */ }
+  name = name.replace(/[/\\]+/g, '-').trim();
+  return name || null;
+}
+
+/**
+ * Fetch a Post-Incident Report (`html` or `csv`) using an active Operator/Admin
+ * Bearer Authorization header (never putting credentials in URLs).
+ */
+export async function fetchPostIncidentReport({
+  bridgeBase,
+  alertId,
+  format = 'html',
+  token,
+  fetchFn = globalThis.fetch,
+  timeoutMs = 15000,
+} = {}) {
+  const id = String(alertId ?? '').trim();
+  if (!id) {
+    const err = new Error('Alert ID is required');
+    err.code = 'NO_ALERT_ID';
+    throw err;
+  }
+  const tok = String(token ?? '').trim();
+  if (!tok) {
+    const err = new Error('Active Operator or Admin Bearer session is required');
+    err.status = 401;
+    err.code = 'NOT_AUTHENTICATED';
+    err.detail = 'Active Operator or Admin Bearer session is required';
+    throw err;
+  }
+  const fmt = String(format ?? 'html').trim().toLowerCase() === 'csv' ? 'csv' : 'html';
+  const url = buildPostIncidentReportUrl(bridgeBase, id, fmt);
+  const mime = fmt === 'csv' ? 'text/csv;charset=utf-8' : 'text/html;charset=utf-8';
+
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    const res = await fetchFn(url, {
+      method: 'GET',
+      signal: controller?.signal,
+      headers: {
+        Authorization: `Bearer ${tok}`,
+        Accept: fmt === 'csv' ? 'text/csv, application/json' : 'text/html, application/json',
+      },
+    });
+    if (!res?.ok) {
+      const raw = typeof res?.text === 'function' ? await res.text() : '';
+      let data = null;
+      try { data = raw ? JSON.parse(raw) : null; } catch { /* non-JSON error body */ }
+      const detail = data?.error ?? data?.message ?? raw?.slice(0, 200) ?? '';
+      const status = typeof res?.status === 'number' ? res.status : 500;
+      const err = new Error(`/api/reports/post-incident → HTTP ${status}${detail ? ` · ${detail}` : ''}`);
+      err.status = status;
+      err.code = data?.code ?? null;
+      err.detail = detail;
+      err.data = data;
+      if (typeof data?.retryAfterSeconds === 'number') err.retryAfterSeconds = data.retryAfterSeconds;
+      throw err;
+    }
+
+    let blob;
+    if (typeof res.blob === 'function') {
+      const rawBlob = await res.blob();
+      blob = new Blob([rawBlob], { type: mime });
+    } else if (typeof res.arrayBuffer === 'function') {
+      blob = new Blob([await res.arrayBuffer()], { type: mime });
+    } else {
+      const text = typeof res.text === 'function' ? await res.text() : '';
+      blob = new Blob([text], { type: mime });
+    }
+
+    const cdHeader = typeof res.headers?.get === 'function' ? res.headers.get('content-disposition') : null;
+    const filename = parseContentDispositionFilename(cdHeader) || postIncidentReportFilename(id, fmt);
+    return { ok: true, alertId: id, format: fmt, url, mime, filename, blob };
+  } catch (err) {
+    if (err?.name === 'AbortError') {
+      const timeoutErr = new Error('/api/reports/post-incident timeout');
+      timeoutErr.name = 'AbortError';
+      timeoutErr.isTimeout = true;
+      throw timeoutErr;
+    }
+    throw err;
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
+}
+
+/**
+ * Present a fetched Post-Incident Report Blob:
+ *  - `html`: opens in a new browser tab for print-to-PDF (falls back to download if popups are blocked).
+ *  - `csv`: triggers a `.csv` file download.
+ */
+export function presentPostIncidentBlob({
+  blob,
+  format = 'html',
+  filename,
+  doc = globalThis.document,
+  win = globalThis.window,
+  urlApi = globalThis.URL,
+  scheduleRevoke = (fn, ms) => setTimeout(fn, ms),
+} = {}) {
+  if (!blob || typeof urlApi?.createObjectURL !== 'function') {
+    return { ok: false, mode: 'unsupported' };
+  }
+  const fmt = String(format ?? 'html').trim().toLowerCase() === 'csv' ? 'csv' : 'html';
+  const resolvedFilename = filename || postIncidentReportFilename('alert', fmt);
+  const objectUrl = urlApi.createObjectURL(blob);
+
+  const triggerDownload = (mode) => {
+    if (!doc?.createElement || !doc?.body) {
+      scheduleRevoke(() => urlApi.revokeObjectURL?.(objectUrl), 1000);
+      return { ok: false, mode: 'unsupported', filename: resolvedFilename, objectUrl };
+    }
+    const a = doc.createElement('a');
+    a.href = objectUrl;
+    a.download = resolvedFilename;
+    doc.body.append(a);
+    a.click();
+    a.remove();
+    scheduleRevoke(() => urlApi.revokeObjectURL?.(objectUrl), 5000);
+    return { ok: true, mode, filename: resolvedFilename, objectUrl };
+  };
+
+  if (fmt === 'html') {
+    const tab = typeof win?.open === 'function' ? win.open(objectUrl, '_blank') : null;
+    if (tab) {
+      try { tab.opener = null; } catch { /* cross-context or frozen mock */ }
+      scheduleRevoke(() => urlApi.revokeObjectURL?.(objectUrl), 60000);
+      return { ok: true, mode: 'tab', filename: resolvedFilename, objectUrl };
+    }
+    return triggerDownload('fallback-download');
+  }
+
+  return triggerDownload('download');
+}
+
+/**
+ * Classify an SOS report into sensor-originated (`SENSOR_FIRE` / `SENSOR_GAS`)
+ * vs manual SOS metadata for bilingual badge rendering and escalation category.
+ */
+export function classifySosSource(report) {
+  const raw = String(report?.kind ?? report?.category ?? '').trim().toUpperCase();
+  if (raw === 'SENSOR_FIRE') {
+    return {
+      isSensor: true,
+      kind: 'SENSOR_FIRE',
+      badgeKey: 'sos.badge.sensorFire',
+      badgeClass: 'sos-badge-fire',
+      cardClass: 'alert-sos-sensor-fire',
+      suggestedCategory: 'FIRE',
+    };
+  }
+  if (raw === 'SENSOR_GAS') {
+    return {
+      isSensor: true,
+      kind: 'SENSOR_GAS',
+      badgeKey: 'sos.badge.sensorGas',
+      badgeClass: 'sos-badge-gas',
+      cardClass: 'alert-sos-sensor-gas',
+      suggestedCategory: 'GAS_LEAK',
+    };
+  }
+  return {
+    isSensor: false,
+    kind: raw || 'SOS',
+    badgeKey: null,
+    badgeClass: '',
+    cardClass: '',
+    suggestedCategory: 'FIRE',
+  };
+}

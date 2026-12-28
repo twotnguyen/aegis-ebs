@@ -149,10 +149,12 @@ static void netStyle(NetState s, const char*& label, uint32_t& bg) {
 }
 
 // ---------- các vùng ----------
-static void drawHeader(bool allClear = false) {
-  uint32_t bg = allClear ? C(0, 115, 45) : TFT_NAVY;
+static void drawHeader(int mode = 0) {
+  uint32_t bg = mode == 2 ? C(185, 0, 0) : mode == 1 ? C(0, 115, 45) : TFT_NAVY;
+  const char* title = mode == 2 ? "AEGIS - PRE-ALARM"
+                                : mode == 1 ? "AEGIS - DA AN TOAN" : "AEGIS Zone Beacon";
   lcd.fillRect(0, 0, W, HEAD_H, bg);
-  drawCentered(allClear ? "AEGIS - DA AN TOAN" : "AEGIS Zone Beacon", W / 2, 7, 2, TFT_WHITE, bg);
+  drawCentered(title, W / 2, 7, 2, TFT_WHITE, bg);
 }
 
 static void drawNet(NetState s) {
@@ -164,6 +166,42 @@ static void drawNet(NetState s) {
 }
 
 static void drawBody(const DisplayState& s) {
+  if (s.preAlarm) {
+    uint32_t bodyBg = C(48, 0, 0);
+    uint32_t bannerBg = C(210, 0, 0);
+    lcd.fillRect(0, BODY_Y, W, BODY_H, bodyBg);
+    lcd.fillRect(0, BODY_Y, W, 42, bannerBg);
+    drawCentered("CANH BAO CAM BIEN", W / 2, BODY_Y + 3, 2, TFT_WHITE, bannerBg);
+    drawCentered(s.preAlarmKind == "SENSOR_GAS" ? "KHI/KHOI (MQ-2)" : "LUA (KY-026)",
+                 W / 2, BODY_Y + 22, 2, TFT_WHITE, bannerBg);
+
+    if (s.sosMode == 1) {
+      drawCentered("DANG GUI SOS...", W / 2, BODY_Y + 48, 2, C(255, 210, 80), bodyBg);
+    } else if (s.net != NetState::Online) {
+      drawCentered("CHO KET NOI SOS", W / 2, BODY_Y + 48, 2, C(255, 190, 80), bodyBg);
+    } else {
+      drawCentered("DA GUI SOS", W / 2, BODY_Y + 48, 2, TFT_YELLOW, bodyBg);
+    }
+
+    int y = BODY_Y + 74;
+    if (!s.preAlarmDetail.isEmpty()) {
+      int used = drawWrapped(s.preAlarmDetail, MARGIN, y, W - 2 * MARGIN, 1, 3, TFT_WHITE, bodyBg);
+      y += used * 11 + 8;
+    }
+    int sy = BODY_Y + BODY_H - 24;
+    int maxLines = (sy - 4 - y) / 11;
+    if (maxLines > 0) {
+      drawWrapped("Bao dong tai phong. Cho truc ban xac minh va nang cap (Escalate).",
+                  MARGIN, y, W - 2 * MARGIN, 1, maxLines, C(240, 205, 205), bodyBg);
+    }
+    if (s.preAlarmSilenced) {
+      drawCentered("DA TAT COI TAI CHO", W / 2, sy, 2, C(130, 255, 160), bodyBg);
+    } else {
+      drawCentered("COI DANG KEU", W / 2, sy, 2, TFT_YELLOW, bodyBg);
+    }
+    return;
+  }
+
   InboxAlert* a = s.alert;
   if (!a) {
     lcd.fillRect(0, BODY_Y, W, BODY_H, TFT_BLACK);
@@ -197,6 +235,10 @@ static void drawBody(const DisplayState& s) {
     lcd.setCursor(MARGIN, y + 16);  lcd.printf("Thiet bi : %s", AEGIS_DEVICE_CODE);
     lcd.setCursor(MARGIN, y + 32);  lcd.printf("May chu  : %s", s.host.isEmpty() ? "(chua tim thay)" : s.host.c_str());
     lcd.setCursor(MARGIN, y + 48);  lcd.printf("IP       : %s", s.ip.isEmpty() ? "(chua co)" : s.ip.c_str());
+    if (!s.sensorStatus.isEmpty()) {
+      lcd.setCursor(MARGIN, y + 64);
+      lcd.printf("Cam bien : %s", s.sensorStatus.c_str());
+    }
     return;
   }
 
@@ -255,12 +297,18 @@ static void drawFooter(const DisplayState& s) {
     lcd.fillRect(MARGIN, FOOT_Y + 4, bar, 14, TFT_RED);
     drawCentered(s.sosHoldMs >= 3000 ? "DA KICH HOAT SOS" : "GIU NUT SOS...", W / 2, FOOT_Y + 24, 2,
                  TFT_WHITE, TFT_BLACK);
+  } else if (s.preAlarm && !s.preAlarmSilenced) {
+    lcd.fillRect(4, FOOT_Y + 2, W - 8, FOOT_H - 4, C(0, 150, 60));
+    drawCentered("CHAM DE TAT COI", W / 2, cy, 2, TFT_WHITE, C(0, 150, 60));
+    footerHasButton = true;
   } else if (s.sosMode == 1) {
     lcd.fillRect(0, FOOT_Y, W, FOOT_H, C(220, 110, 0));
     drawCentered("DANG GUI SOS...", W / 2, cy, 2, TFT_WHITE, C(220, 110, 0));
   } else if (s.sosMode == 2) {
     lcd.fillRect(0, FOOT_Y, W, FOOT_H, C(200, 0, 0));
     drawCentered("DA GUI SOS", W / 2, cy, 2, TFT_WHITE, C(200, 0, 0));
+  } else if (s.preAlarm && s.preAlarmSilenced) {
+    drawCentered("Nhan ACK de dong khung canh bao", W / 2, cy + 4, 1, TFT_LIGHTGREY, TFT_BLACK);
   } else if (s.alert && !s.alert->userAcked) {
     lcd.fillRect(4, FOOT_Y + 2, W - 8, FOOT_H - 4, C(0, 150, 60));
     drawCentered("CHAM DE XAC NHAN", W / 2, cy, 2, TFT_WHITE, C(0, 150, 60));
@@ -287,22 +335,31 @@ void displayUpdate(const DisplayState& s) {
   static int headKey = -1;
   static String netKey, bodyKey, footKey;
 
-  int hk = (s.alert && isAllClear(*s.alert)) ? 1 : 0;
-  if (hk != headKey) { headKey = hk; drawHeader(hk == 1); }
+  int hk = s.preAlarm ? 2 : (s.alert && isAllClear(*s.alert)) ? 1 : 0;
+  if (hk != headKey) { headKey = hk; drawHeader(hk); }
 
   String nk = String((int)s.net);
   if (nk != netKey) { netKey = nk; drawNet(s.net); }
 
-  String bk = String((int)s.net) + "|" + s.host + "|" + s.ip + "|" + s.zoneCode + "|" +
-              s.zoneLabel + "|" + s.floorNumber + "|" + s.otherUnacked + "|";
-  if (s.alert) {
-    bk += s.alert->alertId + ":" + s.alert->revision + ":" + s.alert->category + ":" +
-          s.alert->userAcked;
+  String bk;
+  if (s.preAlarm) {
+    bk = "PA|" + String((int)s.net) + "|" + s.sosMode + "|" + (s.preAlarmSilenced ? "s" : "a") +
+         "|" + s.preAlarmKind + "|" + s.preAlarmDetail;
+  } else {
+    bk = String((int)s.net) + "|" + s.host + "|" + s.ip + "|" + s.zoneCode + "|" +
+         s.zoneLabel + "|" + s.floorNumber + "|" + s.otherUnacked + "|";
+    if (s.alert) {
+      bk += s.alert->alertId + ":" + s.alert->revision + ":" + s.alert->category + ":" +
+            s.alert->userAcked;
+    } else {
+      bk += s.sensorStatus;
+    }
   }
   if (bk != bodyKey) { bodyKey = bk; drawBody(s); }
 
   int bucket = s.sosHoldMs ? (int)min<uint32_t>(s.sosHoldMs / 150, 20) + 1 : 0;
   String fk = String(bucket) + "|" + s.sosMode + "|" +
+              (s.preAlarm ? (s.preAlarmSilenced ? "ps" : "pa") : "pn") + "|" +
               (s.alert ? (s.alert->userAcked ? "a" : "u") : "n");
   if (fk != footKey) { footKey = fk; drawFooter(s); }
 }

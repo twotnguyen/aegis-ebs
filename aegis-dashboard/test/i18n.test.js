@@ -228,3 +228,34 @@ test('Polish VI/EN i18n parity: zero literal "giao hàng" regressions and locali
     assert.deepEqual(placeholders(DICT.vi[key]), placeholders(DICT.en[key]), `placeholder mismatch for ${key}`);
   }
 });
+
+test('Phase 3 VI/EN parity: Post-Incident Report & Sensor SOS keys match placeholders with zero diacritics in EN', () => {
+  const viDiacritic = /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i;
+  const phase3Keys = [
+    'sos.badge.sensorFire',
+    'sos.badge.sensorGas',
+    'operator.reportHtml',
+    'operator.reportHtmlTitle',
+    'operator.reportCsv',
+    'operator.reportCsvTitle',
+    'operator.reportNoAlert',
+    'operator.reportAuthRequired',
+    'operator.reportGenerating',
+    'operator.reportHtmlReady',
+    'operator.reportHtmlPopupFallback',
+    'operator.reportCsvReady',
+    'operator.reportNotFound',
+    'operator.reportFailed',
+  ];
+  const placeholders = (str) => [...str.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort();
+  for (const key of phase3Keys) {
+    assert.ok(Object.hasOwn(DICT.vi, key), `missing DICT.vi.${key}`);
+    assert.ok(Object.hasOwn(DICT.en, key), `missing DICT.en.${key}`);
+    assert.deepEqual(placeholders(DICT.vi[key]), placeholders(DICT.en[key]), `placeholder mismatch for ${key}`);
+    assert.equal(viDiacritic.test(DICT.en[key]), false, `DICT.en.${key} leaked Vietnamese diacritics: ${DICT.en[key]}`);
+  }
+  assert.equal(DICT.vi['sos.badge.sensorFire'], '🔥 Cảm biến lửa KY-026');
+  assert.equal(DICT.en['sos.badge.sensorFire'], '🔥 Flame Sensor KY-026');
+  assert.equal(DICT.vi['sos.badge.sensorGas'], '💨 Cảm biến khí/khói MQ-2');
+  assert.equal(DICT.en['sos.badge.sensorGas'], '💨 Gas/Smoke Sensor MQ-2');
+});

@@ -16,6 +16,7 @@
 #include "inbox.h"
 #include "pins.h"
 #include "secrets.h"
+#include "sensors.h"
 #include "status_led.h"
 
 static const uint32_t WIFI_TIMEOUT_MS = 20000;
@@ -35,7 +36,8 @@ static int tlsFails = 0;
 static ServerInfo server;
 static EbspClient ebsp;
 static Button btnAck(PIN_BTN_ACK), btnSos(PIN_BTN_SOS);
-static bool sosFired = false;  // SOS button held >= 3 s in the current press
+static bool sosFired = false;        // SOS button held >= 3 s in the current press
+static uint32_t preAlarmAlertSeq = 0;  // ebsp.alertSeq() snapshot when Local Pre-Alarm started
 
 static void enter(NetState s) {
   if (s == state) return;
@@ -81,6 +83,23 @@ static void startDiscovery() {
 static const uint32_t DEBOUNCE_MS = 30;
 static const uint32_t LONG_PRESS_MS = 3000;
 static void onShortPress(InboxAlert* cur) {
+  if (sensors.preAlarmActive()) {
+    if (!sensors.preAlarmSilenced()) {
+      ledFlashConfirm();
+      hwLedsConfirm();
+      buzzerBeep(80);
+      sensors.silencePreAlarm();
+      return;
+    }
+    if (!cur || cur->userAcked) {
+      ledFlashConfirm();
+      hwLedsConfirm();
+      buzzerBeep(60);
+      sensors.clearPreAlarm();
+      return;
+    }
+    sensors.clearPreAlarm();
+  }
   if (!cur || cur->userAcked) {
     Serial.println("[btn] short press: nothing to acknowledge");
     return;
@@ -125,22 +144,28 @@ static void handlePanel(InboxAlert* cur) {
 
 static void updateOutputs(InboxAlert* cur) {
   static uint32_t seenSosConfirm = 0;
-  int rank = cur ? priorityRank(cur->priority) : 0;
-  bool acked = cur ? cur->userAcked : false;
-  bool allClear = cur && isAllClear(*cur);
+  bool preAlarm = sensors.preAlarmActive();
+  bool preSilenced = sensors.preAlarmSilenced();
+  int rank = preAlarm ? 4 : (cur ? priorityRank(cur->priority) : 0);
+  bool acked = preAlarm ? preSilenced : (cur ? cur->userAcked : false);
+  bool allClear = preAlarm ? false : (cur && isAllClear(*cur));
   uint32_t sosAt = ebsp.sosConfirmedAt();
   int sosMode = ebsp.sosPending() ? 1 : (sosAt && millis() - sosAt < 3000) ? 2 : 0;
   if (sosAt && sosAt != seenSosConfirm) {  // server confirmed the SOS: one long beep
     seenSosConfirm = sosAt;
-    buzzerBeep(400);
+    if (!preAlarm) buzzerBeep(400);
   }
   int holdState = !btnSos.pressed() ? 0 : sosFired ? 2 : 1;
+  // During an active unsilenced Local Pre-Alarm, keep red LED flashing urgently instead of
+  // letting the 3s blue/solid SOS-confirm overlay mask the local warning.
+  int ledSosMode = (preAlarm && !preSilenced) ? 0 : sosMode;
+  String buzzerKey = preAlarm ? ("PREALARM:" + sensors.preAlarmKind() + ":" + String(sensors.preAlarmId()))
+                              : (cur ? cur->alertId + ":" + cur->revision + ":" + cur->category : String());
 
   ledAlert(rank, acked, allClear);
-  ledSos(sosMode);
-  hwLedsUpdate(state, rank, acked, sosMode, holdState, allClear);
-  buzzerAlert(rank, acked, cur ? cur->alertId + ":" + cur->revision + ":" + cur->category : String(),
-              allClear);
+  ledSos(ledSosMode);
+  hwLedsUpdate(state, rank, acked, ledSosMode, holdState, allClear);
+  buzzerAlert(rank, acked, buzzerKey, allClear);
   buzzerTick();
 
   DisplayState ds;
@@ -157,6 +182,11 @@ static void updateOutputs(InboxAlert* cur) {
   }
   ds.sosMode = sosMode;
   ds.sosHoldMs = btnSos.pressed() ? max<uint32_t>(btnSos.heldMs(), 1) : 0;
+  ds.preAlarm = preAlarm;
+  ds.preAlarmSilenced = preSilenced;
+  ds.preAlarmKind = sensors.preAlarmKind();
+  ds.preAlarmDetail = sensors.preAlarmDetail();
+  ds.sensorStatus = sensors.statusSummary();
   displayUpdate(ds);
 }
 
@@ -169,10 +199,11 @@ void setup() {
   buzzerBegin();
   btnAck.begin();
   btnSos.begin();
+  sensors.begin();
   displayBegin();
   buzzerBeep(100);
   inbox.begin();
-  Serial.println("\n=== AEGIS Zone Beacon - stage 3 (alerts + two-tier ACK) ===");
+  Serial.println("\n=== AEGIS Zone Beacon - stage 4 (alerts + two-tier ACK + KY-026/MQ-2) ===");
   Serial.printf("device %s\n", AEGIS_DEVICE_CODE);
   startWifi();
 }
@@ -278,7 +309,20 @@ void loop() {
 
   hintPoll(ebsp);  // after poll(): a TLS push that already arrived wins over its hint
 
-  // The most urgent active alert drives every output (RGB LED, 3 LEDs, buzzer, screen).
+  // If the server pushed a brand-new alert (e.g. Operator 1-click Escalate or All-Clear)
+  // after Local Pre-Alarm started, yield immediately so the official alert owns the display/ACK.
+  if (sensors.preAlarmActive() && ebsp.alertSeq() != preAlarmAlertSeq) {
+    sensors.clearPreAlarm();
+  }
+
+  // Optional KY-026 (flame) and MQ-2 (gas/smoke) sensors -> Local Pre-Alarm + DEVICE_SOS.
+  SensorTrigger trig = sensors.poll();
+  if (trig.fired) {
+    preAlarmAlertSeq = ebsp.alertSeq();
+    ebsp.requestSos(trig.kind, trig.note.c_str());
+  }
+
+  // The most urgent active alert (or Local Pre-Alarm) drives every output.
   InboxAlert* cur = inbox.current();
   handleButton(cur);
   handlePanel(cur);

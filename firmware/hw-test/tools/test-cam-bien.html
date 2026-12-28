@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>Test cảm biến – Zone Beacon</title>
+<style>
+  body { font-family: Arial, sans-serif; margin: 24px; max-width: 760px; color: #222; }
+  button { padding: 8px 14px; font-size: 15px; cursor: pointer; }
+  #status { margin: 12px 0; font-weight: bold; }
+  #big { font-size: 42px; font-weight: bold; padding: 18px; border-radius: 10px; text-align: center; }
+  .safe { background: #e6f4ea; color: #1e6b33; }
+  .fire { background: #fde2e1; color: #a1180f; }
+  .wait { background: #eee; color: #555; }
+  #bar { height: 22px; background: #ddd; border-radius: 6px; overflow: hidden; margin: 10px 0; }
+  #fill { height: 100%; width: 0%; background: #3a7bd5; transition: width .2s; }
+  pre { background: #f5f5f5; padding: 10px; height: 220px; overflow: auto; font-size: 13px; }
+  .note { color: #666; font-size: 13px; }
+</style>
+</head>
+<body>
+<h2>Test cảm biến KY-026 / MQ-2 qua Serial</h2>
+<p class="note">Dùng Chrome hoặc Edge. Đóng Serial Monitor và các cửa sổ đọc cổng khác trước khi bấm Kết nối.
+Firmware đang nạp phải in ra dạng <code>DO=x AO=yyyy ...</code> (bước 8) hoặc <code>AO=zzzz mV</code> (bước 9).</p>
+
+<button id="connect">Kết nối ESP32</button>
+<button id="disconnect" disabled>Ngắt</button>
+<div id="status">Chưa kết nối</div>
+
+<div id="big" class="wait">--</div>
+<div>AO (0–4095): <span id="aoVal">--</span></div>
+<div id="bar"><div id="fill"></div></div>
+<div>MQ-2 (mV, GPIO 1 × 2): <span id="mqVal">--</span></div>
+
+<h3>Dữ liệu nhận được</h3>
+<pre id="log"></pre>
+
+<script>
+let port = null, reader = null, keepReading = false;
+const $ = (id) => document.getElementById(id);
+
+function show(line) {
+  $("log").textContent += line + "\n";
+  $("log").scrollTop = $("log").scrollHeight;
+  const doM = line.match(/DO=(\d)/);
+  const aoM = line.match(/AO=\s*(\d+)(?!\s*mV)/);
+  const mvM = line.match(/tren cam bien ~\s*(\d+)/);
+  if (doM) {
+    const big = $("big");
+    if (doM[1] === "0") { big.className = "fire"; big.textContent = "CÓ LỬA"; }
+    else { big.className = "safe"; big.textContent = "KHÔNG LỬA"; }
+  }
+  if (aoM) {
+    const ao = +aoM[1];
+    $("aoVal").textContent = ao;
+    $("fill").style.width = Math.min(100, (ao / 4095) * 100) + "%";
+  }
+  if (mvM) $("mqVal").textContent = mvM[1] + " mV";
+}
+
+async function connect() {
+  if (!("serial" in navigator)) { $("status").textContent = "Trình duyệt không hỗ trợ Web Serial. Dùng Chrome hoặc Edge."; return; }
+  try {
+    port = await navigator.serial.requestPort();
+    await port.open({ baudRate: 115200 });
+    keepReading = true;
+    $("status").textContent = "Đã kết nối";
+    $("connect").disabled = true; $("disconnect").disabled = false;
+    const decoder = new TextDecoderStream();
+    port.readable.pipeTo(decoder.writable).catch(() => {});
+    reader = decoder.readable.getReader();
+    let buf = "";
+    while (keepReading) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += value;
+      let idx;
+      while ((idx = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, idx).replace(/\r/g, "");
+        buf = buf.slice(idx + 1);
+        if (line.trim()) show(line.trim());
+      }
+    }
+  } catch (e) {
+    $("status").textContent = "Lỗi: " + e.message;
+  } finally {
+    await disconnect();
+  }
+}
+
+async function disconnect() {
+  keepReading = false;
+  try { if (reader) await reader.cancel(); } catch (_) {}
+  try { if (port) await port.close(); } catch (_) {}
+  reader = null; port = null;
+  $("status").textContent = "Đã ngắt";
+  $("connect").disabled = false; $("disconnect").disabled = true;
+}
+
+$("connect").onclick = connect;
+$("disconnect").onclick = disconnect;
+</script>
+</body>
+</html>

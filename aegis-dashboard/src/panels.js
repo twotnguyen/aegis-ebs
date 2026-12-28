@@ -30,6 +30,9 @@ import {
   formatAuditChainStatus,
   buildAdminDevicesUrl,
   formatAdminDevicesSummary,
+  fetchPostIncidentReport,
+  presentPostIncidentBlob,
+  classifySosSource,
 } from './logic.js';
 
 const $ = (id) => document.getElementById(id);
@@ -582,7 +585,7 @@ export function createPanels(deps) {
   const OP_DEFAULT_HOST = (globalThis.location?.hostname === '127.0.0.1')
     ? '127.0.0.1' : 'localhost';
   const OP_DEFAULT_BRIDGE = `http://${OP_DEFAULT_HOST}:9445`;
-  const OP_BUTTONS = ['op-login', 'op-logout', 'op-ping', 'op-fleet-start', 'op-fleet-stop', 'op-publish', 'op-update', 'op-all-clear', 'op-retry-demo', 'op-cancel', 'op-rollcall-btn'];
+  const OP_BUTTONS = ['op-login', 'op-logout', 'op-ping', 'op-fleet-start', 'op-fleet-stop', 'op-publish', 'op-update', 'op-all-clear', 'op-retry-demo', 'op-cancel', 'op-rollcall-btn', 'op-report-html', 'op-report-csv'];
   const BRIDGE_BASE = (() => {
     let override = '';
     try {
@@ -595,6 +598,7 @@ export function createPanels(deps) {
     templatesLoaded: false, templatesInFlight: null,
     statusKey: 'operator.idle', statusKind: '',
     rcAlertId: null, rcAlertState: null, rcIsAllClear: false, rcLastStatus: null,
+    rcFeedback: null,
     lastAutoTitle: null, lastAutoInstruction: null,
   };
   let rcTimer = null;
@@ -1070,6 +1074,26 @@ export function createPanels(deps) {
     } catch { /* ignore if non-scoped or bridge offline */ }
   }
 
+  function opRcSetFeedback(key, kind = '', vars) {
+    opState.rcFeedback = key ? { key, kind, vars } : null;
+    renderRollCallFeedback();
+  }
+
+  function renderRollCallFeedback() {
+    const el = $('op-rc-feedback');
+    if (!el) return;
+    if (!opState.rcFeedback?.key) {
+      el.hidden = true;
+      el.textContent = '';
+      el.className = 'op-rc-feedback';
+      return;
+    }
+    const { key, kind, vars } = opState.rcFeedback;
+    el.hidden = false;
+    el.textContent = t(key, vars);
+    el.className = `op-rc-feedback${kind ? ` op-rc-feedback-${kind}` : ''}`;
+  }
+
   function renderOperator(opts = {}) {
     if (opts.tabEnter || !opState.templatesLoaded && !opts.fromFeed) opLoadTemplates();
     opUpdateZoneOptionLabels();
@@ -1089,6 +1113,7 @@ export function createPanels(deps) {
     }
     if (opState.statusKey) opSetStatus(opState.statusKey, opState.statusKind ?? '');
     renderOperatorSession();
+    renderRollCallFeedback();
     if (opState.rcLastStatus) renderRollCall(opState.rcLastStatus);
   }
 
@@ -1132,6 +1157,7 @@ export function createPanels(deps) {
 
   $('op-logout')?.addEventListener('click', () => opWithBusy(t('operator.logout'), async () => {
     stopRollCallPolling();
+    opRcSetFeedback(null);
     await operatorClient.logout();
     if (adminClient.hasToken()) {
       await adminClient.logout();
@@ -1241,6 +1267,137 @@ export function createPanels(deps) {
     opLogLine(`ALERT_STATUS · state=${st.state ?? 'ACTIVE'} · targeted=${st.targeted} · received=${st.received} · userAcked=${st.userAcked} · failed=${st.failed}`, 'ok');
   }));
 
+  async function opExportPostIncident(format) {
+    const fmt = format === 'csv' ? 'csv' : 'html';
+    const label = t(fmt === 'csv' ? 'operator.reportCsv' : 'operator.reportHtml');
+    const alertId = $('op-alert-id')?.value.trim() || opState.rcAlertId || opState.lastAlertId || '';
+    if (!alertId) {
+      opRcSetFeedback('operator.reportNoAlert', 'warn');
+      opLogLine(t('operator.reportNoAlert'), 'warn');
+      return;
+    }
+    const opToken = operatorClient.getToken();
+    const admToken = adminClient.getToken();
+    const activeToken = opToken || admToken || '';
+    const tokenOwner = opToken ? 'operator' : (admToken ? 'admin' : null);
+    if (!activeToken) {
+      opRcSetFeedback('operator.reportAuthRequired', 'warn');
+      opLogLine(t('operator.reportAuthRequired'), 'warn');
+      return;
+    }
+    await opWithBusy(label, async () => {
+      opRcSetFeedback('operator.reportGenerating', 'info', { format: fmt.toUpperCase(), id: alertId });
+      try {
+        const res = await fetchPostIncidentReport({
+          bridgeBase: BRIDGE_BASE,
+          alertId,
+          format: fmt,
+          token: activeToken,
+        });
+        const presented = presentPostIncidentBlob({
+          blob: res.blob,
+          format: res.format,
+          filename: res.filename,
+        });
+        if (fmt === 'html') {
+          if (presented.mode === 'fallback-download') {
+            opRcSetFeedback('operator.reportHtmlPopupFallback', 'warn', { filename: res.filename });
+            opLogLine(t('operator.reportHtmlPopupFallback', { filename: res.filename }), 'warn');
+          } else {
+            opRcSetFeedback('operator.reportHtmlReady', 'ok', { id: alertId });
+            opLogLine(t('operator.reportHtmlReady', { id: alertId }), 'ok');
+          }
+        } else {
+          opRcSetFeedback('operator.reportCsvReady', 'ok', { filename: res.filename, id: alertId });
+          opLogLine(t('operator.reportCsvReady', { filename: res.filename, id: alertId }), 'ok');
+        }
+      } catch (err) {
+        if (err?.status === 401) {
+          if (tokenOwner === 'operator') operatorClient.invalidateToken(activeToken);
+          else if (tokenOwner === 'admin') adminClient.invalidateToken(activeToken);
+          renderOperatorSession();
+          renderAdminSession();
+          opRcSetFeedback('operator.reportAuthRequired', 'error');
+        } else if (err?.status === 404) {
+          opRcSetFeedback('operator.reportNotFound', 'error', { id: alertId });
+        } else {
+          const cls = classifyBridgeError(err);
+          if (cls.kind === 'offline') {
+            opRcSetFeedback('admin.bridgeOffline', 'error', { bridge: BRIDGE_BASE });
+          } else if (cls.kind === 'timeout') {
+            opRcSetFeedback('admin.timeout', 'error', { path: '/api/reports/post-incident' });
+          } else {
+            opRcSetFeedback('operator.reportFailed', 'error', { message: cls.detail || cls.message });
+          }
+        }
+        throw err;
+      }
+    });
+  }
+
+  $('op-report-html')?.addEventListener('click', () => opExportPostIncident('html'));
+  $('op-report-csv')?.addEventListener('click', () => opExportPostIncident('csv'));
+
+  let lastSyncedSensorPolicyKey = '';
+  function syncSensorPolicyFromFeed(pol) {
+    if (!pol || typeof pol !== 'object') return;
+    const key = `${pol.mode}|${pol.countdownSec}|${pol.fireScope}|${pol.gasScope}`;
+    const pill = $('op-sensor-policy-pill');
+    if (pill) {
+      pill.textContent = pol.mode === 'COUNTDOWN'
+        ? `COUNTDOWN · ${pol.countdownSec ?? 10}s`
+        : String(pol.mode ?? 'MANUAL');
+    }
+    if (key === lastSyncedSensorPolicyKey) return;
+    lastSyncedSensorPolicyKey = key;
+    const modeSel = $('op-sensor-mode');
+    if (modeSel && pol.mode) modeSel.value = pol.mode;
+    const cdSel = $('op-sensor-countdown');
+    if (cdSel && pol.countdownSec) {
+      const val = String(pol.countdownSec);
+      if ([...cdSel.options].some((o) => o.value === val)) cdSel.value = val;
+    }
+    const fireSel = $('op-sensor-fire-scope');
+    if (fireSel && pol.fireScope) fireSel.value = pol.fireScope;
+    const gasSel = $('op-sensor-gas-scope');
+    if (gasSel && pol.gasScope) gasSel.value = pol.gasScope;
+  }
+
+  $('op-sensor-apply')?.addEventListener('click', () => opWithBusy(t('sensor.policy.apply'), async () => {
+    const mode = $('op-sensor-mode')?.value || 'COUNTDOWN';
+    const countdownSec = Number($('op-sensor-countdown')?.value || 10);
+    const fireScope = $('op-sensor-fire-scope')?.value || 'BUILDING';
+    const gasScope = $('op-sensor-gas-scope')?.value || 'FLOOR';
+    const res = await opRequest('/api/sensor-policy', {
+      mode,
+      countdownSec,
+      fireScope,
+      gasScope,
+    });
+    if (res?.sensorPolicy) {
+      lastSyncedSensorPolicyKey = '';
+      syncSensorPolicyFromFeed(res.sensorPolicy);
+    }
+    opLogLine(t('sensor.policy.saved', {
+      mode, sec: countdownSec, fire: fireScope, gas: gasScope,
+    }), 'ok');
+  }));
+
+  async function sensorCountdownAction(action, reportId) {
+    if (!reportId) return;
+    const isFire = action === 'fire';
+    const label = t(isFire ? 'sensor.countdown.fireNow' : 'sensor.countdown.dismiss');
+    await opWithBusy(label, async () => {
+      const endpoint = isFire ? '/api/sensor-countdown/fire' : '/api/sensor-countdown/dismiss';
+      const res = await opRequest(endpoint, { reportId });
+      if (isFire) {
+        opLogLine(t('sensor.countdown.firedLog', { alertId: res?.alertId ?? '–' }), 'ok');
+      } else {
+        opLogLine(t('sensor.countdown.dismissedLog', { reportId }), 'info');
+      }
+    });
+  }
+
   $('op-retry-demo').addEventListener('click', () => opWithBusy(t('operator.retryDemo'), async () => {
     // Scope to F01-A: JavaFleetManager enables & connects a clean simulation fleet with 1 silent device.
     $('op-floor').value = '1';
@@ -1298,8 +1455,9 @@ export function createPanels(deps) {
     const zc = String(report?.zoneCode ?? '');
     if (zc.includes('-')) $('op-zone').value = zc.split('-').pop();
     opUpdateZoneOptionLabels();
+    const src = classifySosSource(report);
     $('op-priority').value = 'CRITICAL';
-    $('op-category').value = 'FIRE';
+    $('op-category').value = src.suggestedCategory;
     const esc = buildSosEscalation(report, t);
     $('op-title').value = esc.title;
     $('op-instruction').value = esc.instruction;
@@ -1720,6 +1878,7 @@ export function createPanels(deps) {
     const el = $(id);
     if (el) el.addEventListener('input', () => {
       stopRollCallPolling();
+      opRcSetFeedback(null);
       operatorClient.logout();
       adminClient.logout();
       clearAdminViewForSignOut();
@@ -2087,6 +2246,7 @@ export function createPanels(deps) {
   subscribe(() => {
     if (opState.statusKey) opSetStatus(opState.statusKey, opState.statusKind ?? '');
     renderOperatorSession();
+    renderRollCallFeedback();
     renderHealthPills();
     opRenderTemplateOptions();
     opSyncLocalizedDefaults();
@@ -2106,6 +2266,8 @@ export function createPanels(deps) {
     setFeed,
     selectAlert,
     escalateFromSos,
+    syncSensorPolicyFromFeed,
+    sensorCountdownAction,
     targetZone,
     refresh,
     refreshIfActive,

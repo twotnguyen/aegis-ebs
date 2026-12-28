@@ -55,6 +55,11 @@ import {
   formatAuditChainStatus,
   buildAdminDevicesUrl,
   formatAdminDevicesSummary,
+  buildPostIncidentReportUrl,
+  postIncidentReportFilename,
+  fetchPostIncidentReport,
+  presentPostIncidentBlob,
+  classifySosSource,
 } from '../src/logic.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -75,6 +80,20 @@ test('applyDelta replaces sosReports wholesale and keeps them when absent', () =
   assert.deepEqual(withSos.sosReports, [report]);
   const kept = applyDelta(withSos, { version: 1, type: 'STATUS_DELTA', buildingId: snap.buildingId, metrics: { connected: 2 } });
   assert.deepEqual(kept.sosReports, [report]);
+});
+
+test('applyDelta replaces facilityReports wholesale and keeps them when absent', () => {
+  const snap = { ...makeMockSnapshot(7), facilityReports: [] };
+  const report = {
+    reportId: 'f1', reportType: 'FACILITY', status: 'OPEN', category: 'NET_OUTAGE',
+    deviceCode: 'DEV-A-F05-B-01', floorNumber: 5, zoneCode: 'F05-B',
+    affectedFloor: 6, affectedZone: 'F06-A', affectedAsset: 'PC-06-03',
+    note: 'Mất mạng LAN', at: '2026-12-28T08:00:00Z',
+  };
+  const withFac = applyDelta(snap, { version: 1, type: 'STATUS_DELTA', buildingId: snap.buildingId, facilityReports: [report] });
+  assert.deepEqual(withFac.facilityReports, [report]);
+  const kept = applyDelta(withFac, { version: 1, type: 'STATUS_DELTA', buildingId: snap.buildingId, metrics: { connected: 3 } });
+  assert.deepEqual(kept.facilityReports, [report]);
 });
 
 test('applyDelta merges partial zones, recomputes severity, replaces alerts', () => {
@@ -1940,4 +1959,328 @@ test('Pol-4a..4d: CSS & HTML apply day-mode glass contrast, Operator .panel-head
   // Audit table compact fixed layout prevents KẾT QUẢ column right-edge clipping
   assert.ok(css.includes('#admin-audit-table'), 'styles.css must tune #admin-audit-table column widths');
   assert.ok(panelsSrc.includes('formatChaosCommandStatus('), 'panels.js must localize chaos log status via formatChaosCommandStatus');
+});
+
+// --- Phase 3 TDD: Post-Incident Report export & Sensor SOS badges ------------
+
+test('P3-1: buildPostIncidentReportUrl encodes alertId/format cleanly and never embeds credentials', () => {
+  assert.equal(
+    buildPostIncidentReportUrl('http://localhost:9445', 'AL-2026/05#1', 'html'),
+    'http://localhost:9445/api/reports/post-incident?alertId=AL-2026%2F05%231&format=html',
+  );
+  assert.equal(
+    buildPostIncidentReportUrl('http://127.0.0.1:9445///', 'AL-99', 'CSV'),
+    'http://127.0.0.1:9445/api/reports/post-incident?alertId=AL-99&format=csv',
+  );
+  // Unknown format falls back safely to html; blank alertId returns null
+  assert.equal(
+    buildPostIncidentReportUrl('http://localhost:9445', 'AL-1', 'pdf'),
+    'http://localhost:9445/api/reports/post-incident?alertId=AL-1&format=html',
+  );
+  assert.equal(buildPostIncidentReportUrl('http://localhost:9445', '   ', 'html'), null);
+  assert.equal(buildPostIncidentReportUrl('http://localhost:9445', null, 'csv'), null);
+
+  // Filenames sanitize unsafe characters cleanly
+  assert.equal(postIncidentReportFilename('AL-2026/05:01', 'csv'), 'aegis-post-incident-AL-2026-05-01.csv');
+  assert.equal(postIncidentReportFilename('AL-42', 'html'), 'aegis-post-incident-AL-42.html');
+  assert.equal(postIncidentReportFilename('   ', 'csv'), 'aegis-post-incident-alert.csv');
+});
+
+test('P3-2: fetchPostIncidentReport sends Bearer Authorization header, preserves HTML/CSV blobs, and rejects missing alert/auth', async () => {
+  const calls = [];
+
+  // Missing alertId -> rejects cleanly without making any HTTP request
+  await assert.rejects(
+    () => fetchPostIncidentReport({
+      bridgeBase: 'http://localhost:9445',
+      alertId: '  ',
+      format: 'html',
+      token: 'tok-op',
+      fetchFn: async (...args) => { calls.push(args); },
+    }),
+    (err) => err.code === 'NO_ALERT_ID',
+  );
+  assert.equal(calls.length, 0);
+
+  // Missing Bearer token -> rejects cleanly with 401 NOT_AUTHENTICATED and zero HTTP calls
+  await assert.rejects(
+    () => fetchPostIncidentReport({
+      bridgeBase: 'http://localhost:9445',
+      alertId: 'AL-100',
+      format: 'csv',
+      token: '',
+      fetchFn: async (...args) => { calls.push(args); },
+    }),
+    (err) => err.code === 'NOT_AUTHENTICATED' && err.status === 401,
+  );
+  assert.equal(calls.length, 0);
+
+  // HTML fetch sends Authorization: Bearer and never puts token in URL
+  const htmlRes = await fetchPostIncidentReport({
+    bridgeBase: 'http://localhost:9445/',
+    alertId: 'AL-100',
+    format: 'html',
+    token: 'secret-op-token-xyz',
+    fetchFn: async (url, init) => {
+      calls.push({ url, init });
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'Content-Type': 'text/html; charset=utf-8' }),
+        blob: async () => new Blob(['<!doctype html><html><body>Report AL-100</body></html>'], { type: 'text/html' }),
+      };
+    },
+  });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, 'http://localhost:9445/api/reports/post-incident?alertId=AL-100&format=html');
+  assert.equal(calls[0].url.includes('secret-op-token-xyz'), false, 'Bearer token must NEVER appear in URL');
+  assert.equal(calls[0].init.method, 'GET');
+  assert.equal(calls[0].init.headers.Authorization, 'Bearer secret-op-token-xyz');
+  assert.equal(htmlRes.ok, true);
+  assert.equal(htmlRes.format, 'html');
+  assert.equal(htmlRes.mime, 'text/html;charset=utf-8');
+  assert.equal(htmlRes.filename, 'aegis-post-incident-AL-100.html');
+  assert.ok((await htmlRes.blob.text()).includes('Report AL-100'));
+
+  // CSV fetch preserves UTF-8 BOM bytes and honors Content-Disposition filename when exposed
+  const bomCsvBytes = new Uint8Array([0xef, 0xbb, 0xbf, ...Buffer.from('deviceCode,state\r\nDEV-1,ACK_USER\r\n', 'utf8')]);
+  const csvRes = await fetchPostIncidentReport({
+    bridgeBase: 'http://localhost:9445',
+    alertId: 'AL-100',
+    format: 'csv',
+    token: 'adm-tok-9',
+    fetchFn: async (url, init) => {
+      calls.push({ url, init });
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({
+          'Content-Type': 'text/csv; charset=utf-8',
+          'Content-Disposition': 'attachment; filename="post-incident-AL-100.csv"',
+        }),
+        blob: async () => new Blob([bomCsvBytes], { type: 'text/csv;charset=utf-8' }),
+      };
+    },
+  });
+  assert.equal(csvRes.format, 'csv');
+  assert.equal(csvRes.filename, 'post-incident-AL-100.csv');
+  const outBytes = new Uint8Array(await csvRes.blob.arrayBuffer());
+  assert.deepEqual([...outBytes.slice(0, 3)], [0xef, 0xbb, 0xbf], 'UTF-8 BOM must be preserved');
+
+  // HTTP 404 propagates status & detail cleanly
+  await assert.rejects(
+    () => fetchPostIncidentReport({
+      bridgeBase: 'http://localhost:9445',
+      alertId: 'AL-MISSING',
+      format: 'html',
+      token: 'tok-op',
+      fetchFn: async () => ({
+        ok: false,
+        status: 404,
+        text: async () => JSON.stringify({ ok: false, error: 'alert not found' }),
+      }),
+    }),
+    (err) => err.status === 404 && err.detail === 'alert not found',
+  );
+});
+
+test('P3-3: presentPostIncidentBlob opens HTML blob in new tab, handles popup block fallback, and downloads CSV', () => {
+  const revoked = [];
+  const createdUrls = [];
+  const mockUrl = {
+    createObjectURL: (blob) => {
+      const u = `blob:aegis/${createdUrls.length + 1}:${blob.type}`;
+      createdUrls.push(u);
+      return u;
+    },
+    revokeObjectURL: (u) => revoked.push(u),
+  };
+  const immediateRevoke = (fn) => fn();
+
+  // HTML -> opens new tab and clears opener
+  const openedTabs = [];
+  const tabObj = { opener: 'parent-window' };
+  const htmlBlob = new Blob(['<html></html>'], { type: 'text/html;charset=utf-8' });
+  const rTab = presentPostIncidentBlob({
+    blob: htmlBlob,
+    format: 'html',
+    filename: 'aegis-post-incident-AL-1.html',
+    win: {
+      open: (url, target) => {
+        openedTabs.push({ url, target });
+        return tabObj;
+      },
+    },
+    urlApi: mockUrl,
+    scheduleRevoke: immediateRevoke,
+  });
+  assert.equal(rTab.ok, true);
+  assert.equal(rTab.mode, 'tab');
+  assert.equal(openedTabs.length, 1);
+  assert.equal(openedTabs[0].target, '_blank');
+  assert.equal(tabObj.opener, null);
+  assert.equal(revoked.length, 1);
+
+  // HTML when popup is blocked -> falls back to anchor download
+  withMockDom(({ body }) => {
+    let clicked = 0;
+    const origCreate = document.createElement;
+    document.createElement = (tag) => {
+      const el = origCreate(tag);
+      if (tag === 'a') {
+        el.click = () => { clicked += 1; };
+      }
+      return el;
+    };
+    const rFallback = presentPostIncidentBlob({
+      blob: htmlBlob,
+      format: 'html',
+      filename: 'aegis-post-incident-AL-1.html',
+      doc: document,
+      win: { open: () => null },
+      urlApi: mockUrl,
+      scheduleRevoke: immediateRevoke,
+    });
+    assert.equal(rFallback.ok, true);
+    assert.equal(rFallback.mode, 'fallback-download');
+    assert.equal(clicked, 1);
+    assert.equal(body.children.length, 0);
+
+    // CSV -> anchor download with filename
+    const csvBlob = new Blob(['a,b\r\n1,2\r\n'], { type: 'text/csv;charset=utf-8' });
+    let capturedDownload = '';
+    document.createElement = (tag) => {
+      const el = origCreate(tag);
+      if (tag === 'a') {
+        el.click = () => { capturedDownload = el.download; };
+      }
+      return el;
+    };
+    const rCsv = presentPostIncidentBlob({
+      blob: csvBlob,
+      format: 'csv',
+      filename: 'aegis-post-incident-AL-1.csv',
+      doc: document,
+      win: { open: () => { throw new Error('CSV must not call window.open'); } },
+      urlApi: mockUrl,
+      scheduleRevoke: immediateRevoke,
+    });
+    assert.equal(rCsv.ok, true);
+    assert.equal(rCsv.mode, 'download');
+    assert.equal(capturedDownload, 'aegis-post-incident-AL-1.csv');
+  });
+});
+
+test('P3-4: classifySosSource identifies SENSOR_FIRE and SENSOR_GAS with exact VI/EN badges while preserving manual SOS', () => {
+  const prevLang = getLang();
+  try {
+    const fire = classifySosSource({ deviceCode: 'ESP32-F05-A', kind: 'SENSOR_FIRE' });
+    assert.equal(fire.isSensor, true);
+    assert.equal(fire.kind, 'SENSOR_FIRE');
+    assert.equal(fire.badgeKey, 'sos.badge.sensorFire');
+    assert.equal(fire.badgeClass, 'sos-badge-fire');
+    assert.equal(fire.suggestedCategory, 'FIRE');
+
+    const gas = classifySosSource({ deviceCode: 'ESP32-F05-A', kind: 'sensor_gas' });
+    assert.equal(gas.isSensor, true);
+    assert.equal(gas.kind, 'SENSOR_GAS');
+    assert.equal(gas.badgeKey, 'sos.badge.sensorGas');
+    assert.equal(gas.badgeClass, 'sos-badge-gas');
+    assert.equal(gas.suggestedCategory, 'GAS_LEAK');
+
+    // Category fallback when kind is omitted
+    const gasCat = classifySosSource({ deviceCode: 'ESP32-F05-A', category: 'SENSOR_GAS' });
+    assert.equal(gasCat.isSensor, true);
+    assert.equal(gasCat.kind, 'SENSOR_GAS');
+
+    // Manual SOS or missing kind stays non-sensor
+    const manual = classifySosSource({ deviceCode: 'DEV-F05-A-01', kind: 'SOS' });
+    assert.equal(manual.isSensor, false);
+    assert.equal(manual.badgeKey, null);
+    assert.equal(manual.suggestedCategory, 'FIRE');
+    assert.equal(classifySosSource({ deviceCode: 'DEV-F05-A-01' }).isSensor, false);
+    assert.equal(classifySosSource(null).isSensor, false);
+
+    // Exact bilingual badge text
+    setLang('vi');
+    assert.equal(t(fire.badgeKey), '🔥 Cảm biến lửa KY-026');
+    assert.equal(t(gas.badgeKey), '💨 Cảm biến khí/khói MQ-2');
+    setLang('en');
+    assert.equal(t(fire.badgeKey), '🔥 Flame Sensor KY-026');
+    assert.equal(t(gas.badgeKey), '💨 Gas/Smoke Sensor MQ-2');
+  } finally {
+    setLang(prevLang);
+  }
+});
+
+test('P3-5: index.html, panels.js, main.js, and styles.css wire Post-Incident exports and Sensor SOS badges cleanly', () => {
+  const html = readFileSync(fileURLToPath(new URL('../index.html', import.meta.url)), 'utf8');
+  const panelsSrc = readFileSync(fileURLToPath(new URL('../src/panels.js', import.meta.url)), 'utf8');
+  const mainSrc = readFileSync(fileURLToPath(new URL('../src/main.js', import.meta.url)), 'utf8');
+  const css = readFileSync(fileURLToPath(new URL('../src/styles.css', import.meta.url)), 'utf8');
+
+  assert.ok(html.includes('id="op-report-html"'), 'index.html must include #op-report-html button');
+  assert.ok(html.includes('id="op-report-csv"'), 'index.html must include #op-report-csv button');
+  assert.ok(html.includes('id="op-rc-feedback"'), 'index.html must include #op-rc-feedback element');
+
+  assert.ok(panelsSrc.includes('fetchPostIncidentReport('), 'panels.js must use fetchPostIncidentReport');
+  assert.ok(panelsSrc.includes('presentPostIncidentBlob('), 'panels.js must use presentPostIncidentBlob');
+  assert.ok(panelsSrc.includes("$('op-report-html')"), 'panels.js must wire #op-report-html');
+  assert.ok(panelsSrc.includes("$('op-report-csv')"), 'panels.js must wire #op-report-csv');
+  assert.ok(panelsSrc.includes('classifySosSource('), 'panels.js must classify sensor SOS category on escalate');
+
+  assert.ok(mainSrc.includes('classifySosSource('), 'main.js must classify SOS cards via classifySosSource');
+  assert.ok(mainSrc.includes('sos-sensor-badge'), 'main.js must render .sos-sensor-badge for sensor SOS');
+  assert.ok(mainSrc.includes('sos-escalate-btn'), 'main.js must preserve 1-click Escalate button');
+
+  assert.ok(css.includes('.sos-sensor-badge'), 'styles.css must style .sos-sensor-badge');
+  assert.ok(css.includes('.sos-badge-fire'), 'styles.css must style .sos-badge-fire');
+  assert.ok(css.includes('.sos-badge-gas'), 'styles.css must style .sos-badge-gas');
+  assert.ok(css.includes('.op-rc-feedback'), 'styles.css must style .op-rc-feedback');
+});
+
+test('Sensor Positive Alarm Sequence: applyDelta merges sensorPolicy & pendingSensorCountdowns and UI wires controls', () => {
+  const base = {
+    version: 1,
+    type: 'STATUS_SNAPSHOT',
+    buildingId: 'AEGIS-BLD-A',
+    ts: '2026-12-28T16:00:00Z',
+    floors: [],
+    activeAlerts: [],
+    sosReports: [],
+    facilityReports: [],
+    metrics: { connected: 1, p50: 10, p95: 20, p99: 30, retryCount: 0 },
+    sensorPolicy: { mode: 'MANUAL', countdownSec: 10, fireScope: 'BUILDING', gasScope: 'FLOOR' },
+    pendingSensorCountdowns: [],
+  };
+  const next = applyDelta(base, {
+    version: 1,
+    type: 'STATUS_DELTA',
+    buildingId: 'AEGIS-BLD-A',
+    ts: '2026-12-28T16:00:05Z',
+    sensorPolicy: { mode: 'COUNTDOWN', countdownSec: 15, fireScope: 'BUILDING', gasScope: 'FLOOR' },
+    pendingSensorCountdowns: [
+      {
+        reportId: 'rep-1',
+        deviceCode: 'DEV-A-F05-A-02',
+        category: 'SENSOR_FIRE',
+        floorNumber: 5,
+        zoneCode: 'F05-A',
+        remainingSeconds: 10,
+      },
+    ],
+  });
+  assert.equal(next.sensorPolicy.mode, 'COUNTDOWN');
+  assert.equal(next.sensorPolicy.countdownSec, 15);
+  assert.equal(next.pendingSensorCountdowns.length, 1);
+  assert.equal(next.pendingSensorCountdowns[0].reportId, 'rep-1');
+
+  const html = readFileSync(fileURLToPath(new URL('../index.html', import.meta.url)), 'utf8');
+  const panelsSrc = readFileSync(fileURLToPath(new URL('../src/panels.js', import.meta.url)), 'utf8');
+  assert.ok(html.includes('id="sensor-countdown-bar"'));
+  assert.ok(html.includes('id="op-sensor-mode"'));
+  assert.ok(html.includes('id="op-sensor-apply"'));
+  assert.ok(panelsSrc.includes('/api/sensor-policy'));
+  assert.ok(panelsSrc.includes('/api/sensor-countdown/dismiss'));
+  assert.ok(panelsSrc.includes('/api/sensor-countdown/fire'));
 });

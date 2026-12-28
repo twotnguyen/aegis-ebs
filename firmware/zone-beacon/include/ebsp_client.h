@@ -21,12 +21,15 @@ class EbspClient {
   // the server answers COMMAND_RESULT ok).
   void userAcknowledge(InboxAlert& a);
 
-  // SOS (button held 3 s): sent now if online, else as soon as the link is back; resent every
-  // 5 s until the server confirms (it dedups repeats into one report).
-  void requestSos();
+  // SOS (button held 3 s, or sensor trigger SENSOR_FIRE / SENSOR_GAS): sent now if online,
+  // else as soon as the link is back; resent every 5 s until the server confirms (it dedups
+  // repeats into one report).
+  void requestSos(const char* kind = "SOS", const char* note = "button held 3s");
   bool sosPending() const { return sosPending_; }
   // millis() when the server last confirmed an SOS (0 = never), for the LED confirmation.
   uint32_t sosConfirmedAt() const { return sosConfirmedAt_; }
+  // Monotonic counter incremented each time a genuinely new alert/revision is stored.
+  uint32_t alertSeq() const { return alertSeq_; }
 
   // Ask the server for anything we are missing (on connect, and when a multicast hint says so).
   bool requestSync();
@@ -74,7 +77,10 @@ class EbspClient {
   bool sosPending_ = false;
   uint32_t sosLastSent_ = 0;
   uint32_t sosConfirmedAt_ = 0;
+  uint32_t alertSeq_ = 0;
   String sosMsgId_;
+  String sosKind_ = "SOS";
+  String sosNote_ = "button held 3s";
   void sendSos();
 
   // incremental frame reader state

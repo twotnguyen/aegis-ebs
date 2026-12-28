@@ -344,6 +344,7 @@ void EbspClient::handleAlert(JsonVariantConst p, const char* pushMsgId) {
     if (cur && !cur->cancelled) sendAckReceived(*cur);
     return;
   }
+  alertSeq_++;
   Serial.printf("[alert] NEW %s rev %ld [%s/%s] \"%s\" - %s\n", a.alertId.c_str(), a.revision,
                 a.priority.c_str(), a.category.c_str(), a.title.c_str(), a.instruction.c_str());
   sendAckReceived(a);                               // 2) then tell the server
@@ -418,16 +419,21 @@ void EbspClient::resendPending() {
 
 // ---------------------------------------------------------------- SOS
 
-void EbspClient::requestSos() {
+void EbspClient::requestSos(const char* kind, const char* note) {
+  sosKind_ = (kind && kind[0]) ? String(kind) : String("SOS");
+  sosNote_ = (note && note[0]) ? String(note) : String("button held 3s");
   sosPending_ = true;
-  Serial.printf("[sos] SOS requested%s\n", online_ ? "" : " (offline: will send on reconnect)");
+  Serial.printf("[sos] SOS requested [%s]: %s%s\n", sosKind_.c_str(), sosNote_.c_str(),
+                online_ ? "" : " (offline: will send on reconnect)");
   if (online_) sendSos();
 }
 
 void EbspClient::sendSos() {
   JsonDocument p;
   p["deviceId"] = deviceId_;
-  p["note"] = "button held 3s";
+  p["reportType"] = "SOS";
+  p["kind"] = sosKind_.length() ? sosKind_ : String("SOS");
+  p["note"] = sosNote_.length() ? sosNote_ : String("button held 3s");
   sosLastSent_ = millis();
   if (!sendFrame("DEVICE_SOS", nullptr, p, &sosMsgId_)) sosMsgId_ = "";
 }

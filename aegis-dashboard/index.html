@@ -34,10 +34,16 @@
         </div>
       </header>
 
+      <div id="sensor-countdown-bar" class="sensor-countdown-bar" hidden></div>
+
       <aside id="hud-side">
         <section id="sos-panel" class="panel panel-sos" hidden>
           <h2><span data-i18n="sos.title">SOS from devices</span> <span id="sos-count" class="pill pill-sos">0</span></h2>
           <ul id="sos-list" class="alerts"></ul>
+        </section>
+        <section id="facility-panel" class="panel panel-facility" hidden>
+          <h2><span data-i18n="facility.title">Facility reports</span> <span id="facility-count" class="pill pill-facility">0</span></h2>
+          <ul id="facility-list" class="alerts"></ul>
         </section>
         <section class="panel">
           <h2 data-i18n="metrics.title">Metrics</h2>
@@ -253,7 +259,54 @@
             <p class="hint" data-i18n-html="operator.hint">Fleet start dùng <code>count</code> từ ô Count và <code>silentFloor=1</code> (1 device im lặng). Override bridge: <code>?bridge=http://host:port</code>.</p>
           </div>
           <div class="panel">
-            <h2><span id="op-rc-title" data-i18n="operator.rollcallTitle">Điểm danh an toàn (ai chưa xác nhận)</span> <span id="op-rc-summary" class="pill">–</span></h2>
+            <div class="panel-head">
+              <h2 data-i18n="sensor.policy.title">Chính sách tự động cảm biến (KY-026 &amp; MQ-2)</h2>
+              <span id="op-sensor-policy-pill" class="pill">COUNTDOWN · 10s</span>
+            </div>
+            <p class="hint" data-i18n="sensor.policy.hint">Positive Alarm Sequence: Thủ công (HITL), Đếm ngược tự phát (chặn báo giả kịp thời nhưng vẫn tự báo động nếu không có người trực), hoặc Tự phát ngay 0s.</p>
+            <div class="op-grid">
+              <label class="op-wide"><span data-i18n="sensor.policy.mode">Chế độ cảm biến</span>
+                <select id="op-sensor-mode">
+                  <option value="COUNTDOWN" data-i18n="sensor.policy.mode.COUNTDOWN">Đếm ngược tự phát (Positive Alarm Sequence)</option>
+                  <option value="INSTANT" data-i18n="sensor.policy.mode.INSTANT">Tự phát ngay lập tức (0 giây)</option>
+                  <option value="MANUAL" data-i18n="sensor.policy.mode.MANUAL">Thủ công (HITL — Chờ trực ban duyệt)</option>
+                </select>
+              </label>
+              <label><span data-i18n="sensor.policy.countdownSec">Đếm ngược (giây)</span>
+                <select id="op-sensor-countdown">
+                  <option value="5">5s</option>
+                  <option value="10" selected>10s</option>
+                  <option value="15">15s</option>
+                  <option value="20">20s</option>
+                  <option value="30">30s</option>
+                </select>
+              </label>
+              <label><span data-i18n="sensor.policy.fireScope">Phạm vi Lửa (KY-026)</span>
+                <select id="op-sensor-fire-scope">
+                  <option value="BUILDING" data-i18n="sensor.policy.scope.BUILDING">Toàn tòa nhà</option>
+                  <option value="FLOOR" data-i18n="sensor.policy.scope.FLOOR">Tầng cảm biến</option>
+                </select>
+              </label>
+              <label><span data-i18n="sensor.policy.gasScope">Phạm vi Gas (MQ-2)</span>
+                <select id="op-sensor-gas-scope">
+                  <option value="FLOOR" data-i18n="sensor.policy.scope.FLOOR">Tầng cảm biến</option>
+                  <option value="BUILDING" data-i18n="sensor.policy.scope.BUILDING">Toàn tòa nhà</option>
+                </select>
+              </label>
+            </div>
+            <div class="row">
+              <button id="op-sensor-apply" type="button" data-i18n="sensor.policy.apply">Áp dụng chế độ cảm biến</button>
+            </div>
+          </div>
+          <div class="panel">
+            <div class="panel-head">
+              <h2><span id="op-rc-title" data-i18n="operator.rollcallTitle">Điểm danh an toàn (ai chưa xác nhận)</span> <span id="op-rc-summary" class="pill">–</span></h2>
+              <div class="row op-rc-actions">
+                <button id="op-report-html" type="button" data-i18n="operator.reportHtml" data-i18n-title="operator.reportHtmlTitle" title="Open printable HTML/PDF post-incident report in a new tab">Biên bản Hậu kiểm (HTML/PDF)</button>
+                <button id="op-report-csv" type="button" data-i18n="operator.reportCsv" data-i18n-title="operator.reportCsvTitle" title="Download post-incident roll-call CSV file (UTF-8 for Excel)">Xuất CSV Roll-Call</button>
+              </div>
+            </div>
+            <div id="op-rc-feedback" class="op-rc-feedback" hidden></div>
             <table class="tbl" id="op-rollcall-table">
               <thead><tr><th data-i18n="operator.rc.device">Thiết bị</th><th data-i18n="operator.rc.room">Phòng / Khu vực</th><th data-i18n="operator.rc.state">Trạng thái</th><th data-i18n="operator.rc.received">Máy nhận</th><th data-i18n="operator.rc.attempts">Lần gửi</th></tr></thead>
               <tbody><tr><td colspan="5" class="hint" data-i18n="operator.rc.empty">Phát cảnh báo hoặc bấm Điểm danh để xem thiết bị chưa xác nhận.</td></tr></tbody>

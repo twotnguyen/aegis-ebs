@@ -23,3 +23,10 @@ constexpr int PIN_TFT_DC = 9;
 constexpr int PIN_TFT_RST = 8;
 constexpr int PIN_TOUCH_CS = 16;
 constexpr int PIN_TOUCH_IRQ = 17;
+
+// Cảm biến tùy chọn (an toàn khi rút dây — ADR-0006):
+// KY-026 lửa: DO (mức LOW khi có lửa, INPUT_PULLUP), AO (ADC cường độ IR).
+// MQ-2 khí/khói: AO (ADC, tự hiệu chuẩn nền 15 giây đầu).
+constexpr int PIN_KY026_DO = 14;
+constexpr int PIN_KY026_AO = 2;
+constexpr int PIN_MQ2_AO = 1;

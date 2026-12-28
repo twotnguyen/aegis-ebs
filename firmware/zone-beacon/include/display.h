@@ -16,6 +16,11 @@ struct DisplayState {
   int otherUnacked = 0;      // số cảnh báo khác còn chờ xác nhận
   int sosMode = 0;           // 0 không, 1 đang gửi, 2 đã được server xác nhận
   uint32_t sosHoldMs = 0;    // thời gian đang giữ nút SOS (0 = không giữ)
+  bool preAlarm = false;          // Local Pre-Alarm từ cảm biến KY-026 / MQ-2 (ADR-0006)
+  bool preAlarmSilenced = false;  // người tại chỗ đã nhấn/chạm ACK để tắt còi cục bộ
+  String preAlarmKind;            // "SENSOR_FIRE" hoặc "SENSOR_GAS"
+  String preAlarmDetail;          // dòng thông số cảm biến hiển thị trên màn hình
+  String sensorStatus;            // tóm tắt trạng thái cảm biến cho màn hình chờ
 };
 
 void displayBegin();

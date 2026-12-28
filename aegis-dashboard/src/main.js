@@ -44,6 +44,7 @@ import {
   readEcoGpuPref,
   writeEcoGpuPref,
   extractHealthBadges,
+  classifySosSource,
 } from './logic.js';
 
 // --- 3D modules (foundation + 9 base modules + extras) -----------------------
@@ -74,12 +75,18 @@ const sosPanelEl = $('sos-panel');
 const sosListEl = $('sos-list');
 const sosCountEl = $('sos-count');
 const seenSos = new Set();
+const facilityPanelEl = $('facility-panel');
+const facilityListEl = $('facility-list');
+const facilityCountEl = $('facility-count');
 const tooltipEl = $('tooltip');
 const feedModeEl = $('feed-mode');
 const lastUpdateEl = $('last-update');
 const replayBadgeEl = $('replay-badge');
 const healthPillsEl = $('health-pills');
+const sensorCountdownBarEl = $('sensor-countdown-bar');
 let lastHealth = null;
+let pendingSensorCountdowns = [];
+let sensorCountdownTickTimer = null;
 
 // --- i18n: apply stored language before the first render --------------------
 setLang(getLang()); // sync <html lang> and storage with the resolved default
@@ -613,25 +620,113 @@ function renderHud(s = state) {
   }
   lastUpdateEl.textContent = t('footer.lastUpdate', { time: new Date(s.ts).toLocaleTimeString() });
   renderSos(s.sosReports ?? []);
+  renderFacilityReports(s.facilityReports ?? []);
+  renderSensorCountdowns(s.pendingSensorCountdowns ?? []);
+  if (s.sensorPolicy) panels?.syncSensorPolicyFromFeed?.(s.sensorPolicy);
 }
 
-// Device SOS (ESP32 button held 3 s or JavaFX workstation SOS): newest first; 1-click Escalate to Operator tab.
+function renderSensorCountdowns(list) {
+  pendingSensorCountdowns = Array.isArray(list) ? list : [];
+  if (!sensorCountdownBarEl) return;
+  if (pendingSensorCountdowns.length === 0) {
+    sensorCountdownBarEl.hidden = true;
+    sensorCountdownBarEl.replaceChildren();
+    if (sensorCountdownTickTimer !== null) {
+      clearInterval(sensorCountdownTickTimer);
+      sensorCountdownTickTimer = null;
+    }
+    return;
+  }
+  const paintBar = () => {
+    if (!pendingSensorCountdowns.length) return;
+    const nowMs = Date.now();
+    sensorCountdownBarEl.replaceChildren(
+      ...pendingSensorCountdowns.map((item) => {
+        const triggerMs = Date.parse(item.triggerAt ?? '');
+        const remSec = Number.isFinite(triggerMs)
+          ? Math.max(0, Math.ceil((triggerMs - nowMs) / 1000))
+          : Math.max(0, Number(item.remainingSeconds ?? 0));
+        const isFire = String(item.category ?? '').toUpperCase() === 'SENSOR_FIRE';
+        const row = document.createElement('div');
+        row.className = `sensor-cd-item ${isFire ? 'sensor-cd-fire' : 'sensor-cd-gas'}`;
+
+        const info = document.createElement('div');
+        info.className = 'sensor-cd-info';
+        const badge = document.createElement('strong');
+        badge.textContent = `${isFire ? t('sos.badge.sensorFire') : t('sos.badge.sensorGas')} · ${t('sensor.countdown.bannerTitle')}`;
+        const detail = document.createElement('div');
+        detail.className = 'sensor-cd-detail';
+        detail.textContent = t('sensor.countdown.autoText', {
+          priority: item.targetPriority ?? (isFire ? 'CRITICAL' : 'EMERGENCY'),
+          scope: item.targetScope === 'BUILDING'
+            ? t('sensor.policy.scope.BUILDING')
+            : t('sensor.policy.scope.FLOOR'),
+          sec: remSec,
+          device: item.deviceCode ?? 'ESP32',
+          floor: item.floorNumber ?? '–',
+          zone: item.zoneLabel || item.zoneCode || '–',
+        });
+        info.append(badge, detail);
+
+        const actions = document.createElement('div');
+        actions.className = 'sensor-cd-actions';
+        const timerPill = document.createElement('span');
+        timerPill.className = 'sensor-cd-timer';
+        timerPill.textContent = `${remSec}s`;
+
+        const fireBtn = document.createElement('button');
+        fireBtn.type = 'button';
+        fireBtn.className = 'btn-danger';
+        fireBtn.textContent = t('sensor.countdown.fireNow');
+        fireBtn.addEventListener('click', () => panels?.sensorCountdownAction?.('fire', item.reportId));
+
+        const dismissBtn = document.createElement('button');
+        dismissBtn.type = 'button';
+        dismissBtn.className = 'btn-allclear';
+        dismissBtn.textContent = t('sensor.countdown.dismiss');
+        dismissBtn.addEventListener('click', () => panels?.sensorCountdownAction?.('dismiss', item.reportId));
+
+        actions.append(timerPill, fireBtn, dismissBtn);
+        row.append(info, actions);
+        return row;
+      }),
+    );
+    sensorCountdownBarEl.hidden = false;
+  };
+  paintBar();
+  if (sensorCountdownTickTimer === null) {
+    sensorCountdownTickTimer = setInterval(paintBar, 250);
+  }
+}
+
+// Device SOS (ESP32 button held 3 s, KY-026/MQ-2 sensor pre-alarm, or workstation SOS): newest first; 1-click Escalate to Operator tab.
 function renderSos(reports) {
   sosPanelEl.hidden = reports.length === 0;
   sosCountEl.textContent = String(reports.length);
   sosListEl.replaceChildren(
     ...reports.map((r) => {
+      const src = classifySosSource(r);
       const li = document.createElement('li');
-      li.className = 'alert alert-critical alert-sos';
+      li.className = `alert alert-critical alert-sos${src.cardClass ? ` ${src.cardClass}` : ''}`;
       li.title = t('sos.locate');
+      const headRow = document.createElement('div');
+      headRow.className = 'sos-head';
       const head = document.createElement('strong');
       head.textContent = `SOS ${r.deviceCode}`;
+      headRow.append(head);
+      if (src.isSensor && src.badgeKey) {
+        const badge = document.createElement('span');
+        badge.className = `sos-sensor-badge ${src.badgeClass}`;
+        badge.dataset.sosKind = src.kind;
+        badge.textContent = t(src.badgeKey);
+        headRow.append(badge);
+      }
       const where = document.createElement('div');
       const room = r.zoneLabel ? ` · ${r.zoneLabel}` : '';
       where.textContent = t('sos.item', {
         floor: r.floorNumber, zone: `${r.zoneCode ?? '–'}${room}`, time: new Date(r.at).toLocaleTimeString(),
       });
-      li.append(head, where);
+      li.append(headRow, where);
       if (r.note) {
         const note = document.createElement('div');
         note.className = 'sos-note';
@@ -652,10 +747,56 @@ function renderSos(reports) {
     }),
   );
   for (const r of reports) {
-    if (seenSos.has(r.sosId)) continue;
-    seenSos.add(r.sosId);
+    const id = r.sosId ?? r.reportId;
+    if (!id || seenSos.has(id)) continue;
+    seenSos.add(id);
     if (r.zoneCode) highlightZone(r.zoneCode);
   }
+}
+
+// Operational Facility Reports (network/power/water/hardware): shown separately from life-safety SOS.
+function renderFacilityReports(reports) {
+  if (!facilityPanelEl || !facilityListEl || !facilityCountEl) return;
+  const openCount = reports.filter((r) => (r.status ?? 'OPEN') !== 'RESOLVED').length;
+  facilityPanelEl.hidden = reports.length === 0;
+  facilityCountEl.textContent = String(openCount || reports.length);
+  facilityListEl.replaceChildren(
+    ...reports.slice(0, 8).map((r) => {
+      const li = document.createElement('li');
+      const st = String(r.status ?? 'OPEN').toUpperCase();
+      li.className = `alert alert-facility ${st === 'RESOLVED' ? 'alert-facility-resolved' : 'alert-warning'}`;
+      li.title = t('facility.locate');
+      const head = document.createElement('strong');
+      head.textContent = `[${st}] ${r.category ?? r.kind ?? 'FACILITY'}`;
+      const where = document.createElement('div');
+      const targetZone = r.affectedZone ?? r.zoneCode ?? '–';
+      const targetLabel = r.affectedZoneLabel ? ` · ${r.affectedZoneLabel}` : (r.zoneLabel ? ` · ${r.zoneLabel}` : '');
+      where.textContent = t('facility.item', {
+        floor: r.affectedFloor ?? r.floorNumber ?? '–',
+        zone: `${targetZone}${targetLabel}`,
+        device: r.deviceCode ?? '–',
+        time: new Date(r.at).toLocaleTimeString(),
+      });
+      li.append(head, where);
+      if (r.affectedAsset) {
+        const asset = document.createElement('div');
+        asset.className = 'facility-meta';
+        asset.textContent = t('facility.asset', { asset: r.affectedAsset });
+        li.append(asset);
+      }
+      if (r.note) {
+        const note = document.createElement('div');
+        note.className = 'sos-note';
+        note.textContent = r.note;
+        li.append(note);
+      }
+      li.addEventListener('click', () => {
+        const z = r.affectedZone ?? r.zoneCode;
+        if (z) highlightZone(z);
+      });
+      return li;
+    }),
+  );
 }
 
 const BADGE = {
