@@ -632,14 +632,23 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
                 children: [
                   Row(
                     children: [
-                      Container(
-                        padding: const EdgeInsets.all(10),
-                        decoration: BoxDecoration(
-                          color: AegisColors.info.withValues(alpha: 0.14),
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: AegisColors.info.withValues(alpha: 0.35)),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(12),
+                        child: Image.asset(
+                          'assets/icons/app_logo_mark.png',
+                          width: 46,
+                          height: 46,
+                          filterQuality: FilterQuality.medium,
+                          errorBuilder: (_, _, _) => Container(
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: AegisColors.info.withValues(alpha: 0.14),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(color: AegisColors.info.withValues(alpha: 0.35)),
+                            ),
+                            child: const Icon(Icons.admin_panel_settings, color: AegisColors.info, size: 26),
+                          ),
                         ),
-                        child: const Icon(Icons.admin_panel_settings, color: AegisColors.info, size: 26),
                       ),
                       const SizedBox(width: 12),
                       Expanded(

@@ -335,15 +335,24 @@ class _AppShellState extends State<AppShell> {
         ),
         title: Row(
           children: [
-            Container(
-              width: 30,
-              height: 30,
-              decoration: BoxDecoration(
-                color: AegisColors.info.withValues(alpha: 0.14),
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: AegisColors.info.withValues(alpha: 0.4)),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: Image.asset(
+                'assets/icons/app_logo_mark.png',
+                width: 32,
+                height: 32,
+                filterQuality: FilterQuality.medium,
+                errorBuilder: (_, _, _) => Container(
+                  width: 32,
+                  height: 32,
+                  decoration: BoxDecoration(
+                    color: AegisColors.info.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: AegisColors.info.withValues(alpha: 0.4)),
+                  ),
+                  child: const Icon(Icons.shield_rounded, color: AegisColors.info, size: 18),
+                ),
               ),
-              child: const Icon(Icons.shield_rounded, color: AegisColors.info, size: 18),
             ),
             const SizedBox(width: 9),
             Text(

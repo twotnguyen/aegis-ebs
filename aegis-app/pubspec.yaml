@@ -1,7 +1,7 @@
 name: aegis_app
 description: AEGIS-EBS unified Desktop & Mobile native client (EBSP/2.0 TLS + UDP Discovery/Multicast + Mac Host Server Launcher).
 publish_to: 'none'
-version: 2.2.0+2
+version: 2.2.1+3
 
 environment:
   sdk: ^3.11.0
@@ -33,6 +33,8 @@ flutter:
   uses-material-design: true
   assets:
     - assets/certs/aegis-ca.crt
+    - assets/icons/app_logo.png
+    - assets/icons/app_logo_mark.png
     - assets/icons/tray_online.png
     - assets/icons/tray_alert.png
     - assets/icons/tray_offline.png
