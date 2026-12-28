@@ -189,8 +189,8 @@ void main() {
             ..statusCode = HttpStatus.ok
             ..headers.contentType = ContentType.json
             ..write(jsonEncode({
-              'version': '2.2.0',
-              'buildNumber': 2,
+              'version': '9.9.0',
+              'buildNumber': 99,
               'notes': 'LAN OTA Test Release',
               'platforms': {
                 'macos': {

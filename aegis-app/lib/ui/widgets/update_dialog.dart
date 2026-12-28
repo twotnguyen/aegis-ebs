@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
@@ -117,9 +118,9 @@ class _UpdateDialogState extends State<UpdateDialog> {
   Widget build(BuildContext context) {
     final res = _result;
     final hasUpdate = res != null && res.hasUpdate;
+    final dialogW = math.min(520.0, math.max(280.0, MediaQuery.sizeOf(context).width - 48));
 
     return AlertDialog(
-      backgroundColor: AegisColors.surface,
       title: Row(
         children: [
           Icon(
@@ -130,13 +131,13 @@ class _UpdateDialogState extends State<UpdateDialog> {
           const Expanded(
             child: Text(
               'Cập nhật ứng dụng AEGIS-EBS',
-              style: TextStyle(fontWeight: FontWeight.w800, fontSize: 17),
+              style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16.5),
             ),
           ),
         ],
       ),
       content: SizedBox(
-        width: 520,
+        width: dialogW,
         child: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -203,19 +204,19 @@ class _UpdateDialogState extends State<UpdateDialog> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Row(
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
-                            const Icon(Icons.new_releases, color: AegisColors.ok, size: 20),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                'Có phiên bản mới: v${res.latestVersion}'
-                                '${res.latestBuild > 0 ? '+${res.latestBuild}' : ''}',
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.w800,
-                                  fontSize: 14.5,
-                                  color: AegisColors.ok,
-                                ),
+                            const Icon(Icons.new_releases, color: AegisColors.ok, size: 19),
+                            Text(
+                              'Có phiên bản mới: v${res.latestVersion}'
+                              '${res.latestBuild > 0 ? '+${res.latestBuild}' : ''}',
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w800,
+                                fontSize: 14,
+                                color: AegisColors.ok,
                               ),
                             ),
                             Container(

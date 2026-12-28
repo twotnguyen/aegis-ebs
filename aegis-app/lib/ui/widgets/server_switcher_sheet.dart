@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -150,9 +151,6 @@ class _ServerSwitcherDialogState extends State<ServerSwitcherDialog> {
       _testing = false;
       _testResult = res;
       _steps = res.steps;
-      if (res.ok && draft.autoDiscover && res.resolvedHost.isNotEmpty) {
-        // Keep autoDiscover flag intact, show resolved IP in banner
-      }
     });
   }
 
@@ -161,7 +159,6 @@ class _ServerSwitcherDialogState extends State<ServerSwitcherDialog> {
     final raw = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: AegisColors.surface,
         title: const Text('Dán chuỗi QR hoặc IP:Port'),
         content: TextField(
           controller: ctrl,
@@ -212,16 +209,82 @@ class _ServerSwitcherDialogState extends State<ServerSwitcherDialog> {
   @override
   Widget build(BuildContext context) {
     final draft = _currentDraft();
+    final screenW = MediaQuery.sizeOf(context).width;
+    final dialogW = math.min(680.0, math.max(280.0, screenW - 48));
+    final isNarrow = dialogW < 480;
+
+    final nameField = TextField(
+      controller: _nameCtrl,
+      decoration: const InputDecoration(labelText: 'Tên hồ sơ mạng'),
+      onChanged: (_) => _saveDraftIntoList(),
+    );
+    final hostField = TextField(
+      controller: _hostCtrl,
+      enabled: !_autoDiscover,
+      decoration: const InputDecoration(
+        labelText: 'Địa chỉ IP / Host Server',
+        hintText: 'VD: 192.168.1.145 hoặc 172.20.10.2',
+      ),
+      onChanged: (_) => _saveDraftIntoList(),
+    );
+    final portField = TextField(
+      controller: _portCtrl,
+      keyboardType: TextInputType.number,
+      decoration: const InputDecoration(labelText: 'Cổng TLS'),
+      onChanged: (_) => _saveDraftIntoList(),
+    );
+
+    final scanButton = OutlinedButton.icon(
+      onPressed: _scanning ? null : _scanLan,
+      icon: _scanning
+          ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+          : const Icon(Icons.radar, size: 17),
+      label: Text(_scanning ? 'Đang quét LAN...' : 'Quét tìm LAN ngay'),
+    );
+
+    final testButton = FilledButton.tonalIcon(
+      onPressed: _testing ? null : _runTest,
+      icon: _testing
+          ? const SizedBox(width: 15, height: 15, child: CircularProgressIndicator(strokeWidth: 2))
+          : const Icon(Icons.network_check),
+      label: Text(_testing ? 'Đang kiểm tra 4 bước...' : 'Kiểm tra kết nối (4 bước)'),
+    );
+
+    final resultBanner = _testResult == null
+        ? null
+        : Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+            decoration: BoxDecoration(
+              color: (_testResult!.ok ? AegisColors.ok : AegisColors.critical).withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                color: _testResult!.ok ? AegisColors.ok : AegisColors.critical,
+              ),
+            ),
+            child: Text(
+              _testResult!.ok
+                  ? '✓ KẾT NỐI TỐT tới ${_testResult!.serverId} (${_testResult!.resolvedHost}:${_testResult!.port} · ${_testResult!.rttMs ?? 0} ms)'
+                  : '✕ Kết nối chưa thông — xem chi tiết từng bước bên dưới',
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+                color: _testResult!.ok ? AegisColors.ok : AegisColors.critical,
+              ),
+            ),
+          );
+
     return AlertDialog(
-      backgroundColor: AegisColors.surface,
+      titlePadding: EdgeInsets.fromLTRB(isNarrow ? 16 : 22, 18, isNarrow ? 12 : 18, 8),
+      contentPadding: EdgeInsets.fromLTRB(isNarrow ? 16 : 22, 8, isNarrow ? 16 : 22, 12),
       title: Row(
         children: [
-          const Icon(Icons.router, color: AegisColors.info),
-          const SizedBox(width: 10),
-          const Expanded(
+          const Icon(Icons.router, color: AegisColors.info, size: 22),
+          const SizedBox(width: 9),
+          Expanded(
             child: Text(
               'Đổi IP Server & Kiểm tra kết nối đa mạng',
-              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+              style: TextStyle(fontSize: isNarrow ? 15.5 : 17.5, fontWeight: FontWeight.w800),
             ),
           ),
           IconButton(
@@ -232,14 +295,14 @@ class _ServerSwitcherDialogState extends State<ServerSwitcherDialog> {
         ],
       ),
       content: SizedBox(
-        width: 680,
+        width: dialogW,
         child: SingleChildScrollView(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               const Text(
                 'Chọn nhanh hồ sơ mạng (Ở nhà / Hotspot lên trường / Localhost) hoặc nhập IP mới của máy Mac chạy server:',
-                style: TextStyle(color: AegisColors.muted, fontSize: 12.5),
+                style: TextStyle(color: AegisColors.muted, fontSize: 12.5, height: 1.35),
               ),
               const SizedBox(height: 10),
               Wrap(
@@ -248,7 +311,10 @@ class _ServerSwitcherDialogState extends State<ServerSwitcherDialog> {
                 children: [
                   for (final p in _profiles)
                     ChoiceChip(
-                      label: Text('${p.name} (${p.autoDiscover ? 'AUTO' : p.host})'),
+                      label: Text(
+                        '${p.name} (${p.autoDiscover ? 'AUTO' : p.host})',
+                        overflow: TextOverflow.ellipsis,
+                      ),
                       selected: p.id == _selectedId,
                       onSelected: (_) => _selectProfile(p),
                     ),
@@ -260,74 +326,69 @@ class _ServerSwitcherDialogState extends State<ServerSwitcherDialog> {
                 ],
               ),
               const SizedBox(height: 14),
-              Row(
-                children: [
-                  Expanded(
-                    flex: 2,
-                    child: TextField(
-                      controller: _nameCtrl,
-                      decoration: const InputDecoration(labelText: 'Tên hồ sơ mạng'),
-                      onChanged: (_) => _saveDraftIntoList(),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    flex: 2,
-                    child: TextField(
-                      controller: _hostCtrl,
-                      enabled: !_autoDiscover,
-                      decoration: const InputDecoration(
-                        labelText: 'Địa chỉ IP / Host Server',
-                        hintText: 'VD: 192.168.1.145 hoặc 172.20.10.2',
-                      ),
-                      onChanged: (_) => _saveDraftIntoList(),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  SizedBox(
-                    width: 96,
-                    child: TextField(
-                      controller: _portCtrl,
-                      keyboardType: TextInputType.number,
-                      decoration: const InputDecoration(labelText: 'Cổng TLS'),
-                      onChanged: (_) => _saveDraftIntoList(),
-                    ),
-                  ),
-                ],
-              ),
+              if (isNarrow) ...[
+                nameField,
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(child: hostField),
+                    const SizedBox(width: 8),
+                    SizedBox(width: 88, child: portField),
+                  ],
+                ),
+              ] else
+                Row(
+                  children: [
+                    Expanded(flex: 2, child: nameField),
+                    const SizedBox(width: 10),
+                    Expanded(flex: 2, child: hostField),
+                    const SizedBox(width: 10),
+                    SizedBox(width: 96, child: portField),
+                  ],
+                ),
               const SizedBox(height: 10),
-              Row(
-                children: [
-                  Expanded(
-                    child: SwitchListTile(
-                      dense: true,
-                      contentPadding: EdgeInsets.zero,
-                      title: const Text('Tự quét Server trên LAN (UDP :9999)', style: TextStyle(fontSize: 13)),
-                      value: _autoDiscover,
-                      onChanged: (v) {
-                        setState(() {
-                          _autoDiscover = v;
-                          if (v) _hostCtrl.text = 'auto';
-                        });
-                        _saveDraftIntoList();
-                      },
+              if (isNarrow) ...[
+                SwitchListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Tự quét Server trên LAN (UDP :9999)', style: TextStyle(fontSize: 13)),
+                  value: _autoDiscover,
+                  onChanged: (v) {
+                    setState(() {
+                      _autoDiscover = v;
+                      if (v) _hostCtrl.text = 'auto';
+                    });
+                    _saveDraftIntoList();
+                  },
+                ),
+                SizedBox(width: double.infinity, child: scanButton),
+              ] else
+                Row(
+                  children: [
+                    Expanded(
+                      child: SwitchListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('Tự quét Server trên LAN (UDP :9999)', style: TextStyle(fontSize: 13)),
+                        value: _autoDiscover,
+                        onChanged: (v) {
+                          setState(() {
+                            _autoDiscover = v;
+                            if (v) _hostCtrl.text = 'auto';
+                          });
+                          _saveDraftIntoList();
+                        },
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  OutlinedButton.icon(
-                    onPressed: _scanning ? null : _scanLan,
-                    icon: _scanning
-                        ? const SizedBox(
-                            width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
-                        : const Icon(Icons.radar, size: 17),
-                    label: Text(_scanning ? 'Đang quét LAN...' : 'Quét tìm LAN ngay'),
-                  ),
-                ],
-              ),
+                    const SizedBox(width: 8),
+                    scanButton,
+                  ],
+                ),
               if (_discovered.isNotEmpty) ...[
-                const SizedBox(height: 6),
+                const SizedBox(height: 8),
                 Wrap(
                   spacing: 8,
+                  runSpacing: 6,
                   children: _discovered
                       .map((d) => ActionChip(
                             avatar: const Icon(Icons.check_circle, color: AegisColors.ok, size: 16),
@@ -344,43 +405,23 @@ class _ServerSwitcherDialogState extends State<ServerSwitcherDialog> {
                       .toList(),
                 ),
               ],
-              const SizedBox(height: 14),
-              Row(
-                children: [
-                  FilledButton.tonalIcon(
-                    onPressed: _testing ? null : _runTest,
-                    icon: _testing
-                        ? const SizedBox(
-                            width: 15, height: 15, child: CircularProgressIndicator(strokeWidth: 2))
-                        : const Icon(Icons.network_check),
-                    label: Text(_testing ? 'Đang kiểm tra 4 bước...' : 'Kiểm tra kết nối (4 bước)'),
-                  ),
-                  const SizedBox(width: 12),
-                  if (_testResult != null)
-                    Expanded(
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                        decoration: BoxDecoration(
-                          color: (_testResult!.ok ? AegisColors.ok : AegisColors.critical).withValues(alpha: 0.14),
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(
-                            color: _testResult!.ok ? AegisColors.ok : AegisColors.critical,
-                          ),
-                        ),
-                        child: Text(
-                          _testResult!.ok
-                              ? '✓ KẾT NỐI TỐT tới ${_testResult!.serverId} (${_testResult!.resolvedHost}:${_testResult!.port} · ${_testResult!.rttMs ?? 0} ms)'
-                              : '✕ Kết nối chưa thông — xem chi tiết từng bước bên dưới',
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w600,
-                            color: _testResult!.ok ? AegisColors.ok : AegisColors.critical,
-                          ),
-                        ),
-                      ),
-                    ),
+              const SizedBox(height: 12),
+              if (isNarrow) ...[
+                SizedBox(width: double.infinity, child: testButton),
+                if (resultBanner != null) ...[
+                  const SizedBox(height: 8),
+                  resultBanner,
                 ],
-              ),
+              ] else
+                Row(
+                  children: [
+                    testButton,
+                    if (resultBanner != null) ...[
+                      const SizedBox(width: 12),
+                      Expanded(child: resultBanner),
+                    ],
+                  ],
+                ),
               if (_steps.isNotEmpty) ...[
                 const SizedBox(height: 12),
                 Container(

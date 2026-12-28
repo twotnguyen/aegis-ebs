@@ -3,15 +3,21 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:aegis_app/core/audio/alarm_sound_service.dart';
+import 'package:aegis_app/core/models/alert_item.dart';
 import 'package:aegis_app/core/models/building_topology.dart';
 import 'package:aegis_app/core/models/field_report.dart';
 import 'package:aegis_app/core/models/server_profile.dart';
 import 'package:aegis_app/core/services/app_update_service.dart';
 import 'package:aegis_app/core/services/host_server_controller.dart';
 import 'package:aegis_app/core/services/operator_engine.dart';
+import 'package:aegis_app/core/services/workstation_engine.dart';
 import 'package:aegis_app/ui/screens/command_console_screen.dart';
 import 'package:aegis_app/ui/screens/host_server_screen.dart';
+import 'package:aegis_app/ui/screens/onboarding_screen.dart';
+import 'package:aegis_app/ui/screens/workstation_screen.dart';
 import 'package:aegis_app/ui/theme/aegis_theme.dart';
+import 'package:aegis_app/ui/widgets/alert_overlay_manager.dart';
 import 'package:aegis_app/ui/widgets/facility_report_dialog.dart';
 import 'package:aegis_app/ui/widgets/server_switcher_sheet.dart';
 import 'package:aegis_app/ui/widgets/update_dialog.dart';
@@ -184,10 +190,10 @@ void main() {
           lanServerHost: '192.168.1.50',
           initialResult: UpdateCheckResult(
             hasUpdate: true,
-            currentVersion: '2.1.0',
-            currentBuild: 1,
-            latestVersion: '2.2.0',
-            latestBuild: 2,
+            currentVersion: '2.2.0',
+            currentBuild: 2,
+            latestVersion: '9.9.0',
+            latestBuild: 99,
             notes: 'Cải tiến Auto-Update LAN + sửa lỗi kết nối.',
             source: UpdateSource.lanServer,
             sourceLabel: 'LAN Server (http://192.168.1.50:9447)',
@@ -205,10 +211,10 @@ void main() {
 
     expect(find.text('Cập nhật ứng dụng AEGIS-EBS'), findsOneWidget);
     expect(find.text('LAN Offline :9447'), findsOneWidget);
-    expect(find.textContaining('v2.2.0+2'), findsOneWidget);
+    expect(find.textContaining('v9.9.0+99'), findsOneWidget);
     expect(find.textContaining('AEGIS-EBS-macOS.zip'), findsOneWidget);
     expect(find.textContaining('SHA-256:'), findsOneWidget);
-    expect(find.text('Tải & Cập nhật ngay (v2.2.0)'), findsOneWidget);
+    expect(find.text('Tải & Cập nhật ngay (v9.9.0)'), findsOneWidget);
   });
 
   testWidgets('SensorCountdownBanner renders KY-026 countdown and invokes fire/dismiss callbacks', (tester) async {
@@ -250,5 +256,166 @@ void main() {
     await tester.tap(find.text('Hủy (Báo giả)'));
     expect(firedId, 'rep-fire-1');
     expect(dismissedId, 'rep-fire-1');
+  });
+
+  testWidgets('Mobile 360x780 renders Workstation, Onboarding, Command login, and Dialogs with zero overflow',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 780);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final presets = ServerProfile.defaultPresets();
+    final alarm = AlarmSoundService()..enabled = false;
+    final ws = WorkstationEngine(caPemBytes: Uint8List(0), alarmSound: alarm);
+    final op = OperatorEngine(caPemBytes: Uint8List(0));
+    addTearDown(() {
+      ws.dispose();
+      op.dispose();
+      alarm.dispose();
+    });
+
+    // 1. Workstation mobile layout
+    await tester.pumpWidget(MaterialApp(
+      theme: buildAegisTheme(),
+      home: Scaffold(
+        body: WorkstationScreen(
+          engine: ws,
+          alarmSound: alarm,
+          savedDevices: const [DeviceProfile(deviceCode: 'DEV-A-F05-B-01', secret: 's')],
+          launchAtLogin: false,
+          onToggleLaunchAtLogin: (_) async {},
+          onOpenServerSwitcher: () {},
+          onOpenQuickSos: () {},
+          onOpenFacilityReport: () {},
+          onSwitchDevice: (_) async {},
+          onAddNewDevice: () {},
+          onAcknowledge: (_) async {},
+        ),
+      ),
+    ));
+    expect(tester.takeException(), isNull);
+    expect(find.text('BÁO KHẨN SOS'), findsOneWidget);
+    expect(find.text('Báo sự cố'), findsOneWidget);
+
+    // 2. Onboarding mobile layout
+    await tester.pumpWidget(MaterialApp(
+      theme: buildAegisTheme(),
+      home: Scaffold(
+        body: OnboardingScreen(
+          serverProfiles: presets,
+          activeServer: presets[1],
+          caPemBytes: Uint8List(0),
+          onServerUpdated: (_, _) async {},
+          onDeviceConfigured: (_) async {},
+          onJumpToCommandConsole: () {},
+        ),
+      ),
+    ));
+    expect(tester.takeException(), isNull);
+
+    // 3. Command Console login mobile layout
+    await tester.pumpWidget(MaterialApp(
+      theme: buildAegisTheme(),
+      home: Scaffold(
+        body: CommandConsoleScreen(
+          engine: op,
+          activeServer: presets[0],
+          lastUsername: 'admin',
+          onSaveUsername: (_) async {},
+          onOpenServerSwitcher: () {},
+        ),
+      ),
+    ));
+    expect(tester.takeException(), isNull);
+
+    // 4. ServerSwitcherDialog mobile layout
+    await tester.pumpWidget(MaterialApp(
+      theme: buildAegisTheme(),
+      home: Scaffold(
+        body: ServerSwitcherDialog(
+          profiles: presets,
+          activeProfile: presets[1],
+          caPemBytes: Uint8List(0),
+        ),
+      ),
+    ));
+    expect(tester.takeException(), isNull);
+
+    // 5. SensorCountdownBanner mobile layout
+    await tester.pumpWidget(MaterialApp(
+      theme: buildAegisTheme(),
+      home: Scaffold(
+        body: SensorCountdownBanner(
+          countdowns: [
+            PendingSensorCountdown(
+              reportId: 'rep-m1',
+              deviceCode: 'DEV-A-F05-A-02',
+              category: 'SENSOR_FIRE',
+              floorNumber: 5,
+              zoneCode: 'F05-A',
+              zoneLabel: 'Hành lang Tầng 5A',
+              note: 'KY-026 flame detected',
+              triggerAt: DateTime.now().toUtc().add(const Duration(seconds: 9)),
+              remainingSeconds: 9,
+              totalSeconds: 10,
+              targetPriority: 'CRITICAL',
+              targetScope: 'BUILDING',
+            ),
+          ],
+          onFireNow: (_) {},
+          onDismiss: (_) {},
+        ),
+      ),
+    ));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Desktop 1440x900 renders split Workstation cockpit cleanly with zero overflow', (tester) async {
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final alarm = AlarmSoundService()..enabled = false;
+    final ws = WorkstationEngine(caPemBytes: Uint8List(0), alarmSound: alarm);
+    addTearDown(() {
+      ws.dispose();
+      alarm.dispose();
+    });
+
+    await tester.pumpWidget(MaterialApp(
+      theme: buildAegisTheme(),
+      home: Scaffold(
+        body: Stack(
+          children: [
+            WorkstationScreen(
+              engine: ws,
+              alarmSound: alarm,
+              savedDevices: const [DeviceProfile(deviceCode: 'DEV-A-F05-C-01', secret: 's')],
+              launchAtLogin: true,
+              onToggleLaunchAtLogin: (_) async {},
+              onOpenServerSwitcher: () {},
+              onOpenQuickSos: () {},
+              onOpenFacilityReport: () {},
+              onSwitchDevice: (_) async {},
+              onAddNewDevice: () {},
+              onAcknowledge: (_) async {},
+            ),
+            AlertOverlayLayer(
+              engine: ws,
+              alarmSound: alarm,
+              onAcknowledge: (_) async {},
+            ),
+          ],
+        ),
+      ),
+    ));
+    expect(tester.takeException(), isNull);
+    expect(find.text('Báo cáo về Trung tâm chỉ huy'), findsOneWidget);
+    expect(find.text('BÁO KHẨN SOS'), findsOneWidget);
+    expect(find.text('Báo sự cố (Mất mạng / Điện / Nước...)'), findsOneWidget);
+    // Reference AlertPriority so import stays exercised cleanly
+    expect(AlertPriority.critical.wire, 'CRITICAL');
   });
 }

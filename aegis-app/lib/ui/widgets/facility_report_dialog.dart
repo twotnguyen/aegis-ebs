@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import '../../core/models/building_topology.dart';
@@ -60,17 +62,24 @@ class _SosReportDialogState extends State<SosReportDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final screenW = MediaQuery.sizeOf(context).width;
+    final dialogW = math.min(480.0, math.max(280.0, screenW - 48));
+
     return AlertDialog(
-      backgroundColor: AegisColors.surface,
       title: const Row(
         children: [
-          Icon(Icons.sos, color: AegisColors.critical, size: 28),
+          Icon(Icons.sos, color: AegisColors.critical, size: 26),
           SizedBox(width: 10),
-          Text('Gửi báo khẩn sinh mạng (SOS)', style: TextStyle(color: AegisColors.critical)),
+          Expanded(
+            child: Text(
+              'Gửi báo khẩn sinh mạng (SOS)',
+              style: TextStyle(color: AegisColors.critical, fontWeight: FontWeight.w800, fontSize: 17),
+            ),
+          ),
         ],
       ),
       content: SizedBox(
-        width: 480,
+        width: dialogW,
         child: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -83,10 +92,12 @@ class _SosReportDialogState extends State<SosReportDialog> {
               if (!widget.isOnline) ...[
                 const SizedBox(height: 8),
                 Container(
-                  padding: const EdgeInsets.all(8),
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(9),
                   decoration: BoxDecoration(
                     color: AegisColors.warning.withValues(alpha: 0.14),
                     borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: AegisColors.warning.withValues(alpha: 0.5)),
                   ),
                   child: const Text(
                     'Đang ngoại tuyến — SOS sẽ được xếp hàng đợi cục bộ và gửi ngay khi nối lại mạng.',
@@ -104,7 +115,7 @@ class _SosReportDialogState extends State<SosReportDialog> {
                     .map((k) => ChoiceChip(
                           label: Text(k.$2),
                           selected: _selectedKind == k.$1,
-                          selectedColor: AegisColors.critical.withValues(alpha: 0.35),
+                          selectedColor: AegisColors.critical.withValues(alpha: 0.32),
                           onSelected: (_) => setState(() => _selectedKind = k.$1),
                         ))
                     .toList(),
@@ -126,7 +137,10 @@ class _SosReportDialogState extends State<SosReportDialog> {
       actions: [
         TextButton(onPressed: () => Navigator.pop(context), child: const Text('Hủy')),
         FilledButton.icon(
-          style: FilledButton.styleFrom(backgroundColor: AegisColors.critical),
+          style: FilledButton.styleFrom(
+            backgroundColor: AegisColors.critical,
+            foregroundColor: Colors.white,
+          ),
           onPressed: () {
             final label = _kinds.firstWhere((e) => e.$1 == _selectedKind).$2;
             final extra = _noteCtrl.text.trim();
@@ -142,7 +156,7 @@ class _SosReportDialogState extends State<SosReportDialog> {
               ),
             );
           },
-          icon: const Icon(Icons.campaign),
+          icon: const Icon(Icons.campaign, size: 18),
           label: const Text('GỬI SOS NGAY'),
         ),
       ],
@@ -200,6 +214,10 @@ class _FacilityReportDialogState extends State<FacilityReportDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final screenW = MediaQuery.sizeOf(context).width;
+    final dialogW = math.min(540.0, math.max(280.0, screenW - 48));
+    final isNarrow = dialogW < 420;
+
     final floorNumbers = widget.floors.isNotEmpty
         ? widget.floors.map((f) => f.floorNumber).toList()
         : List<int>.generate(10, (i) => i + 1);
@@ -208,17 +226,63 @@ class _FacilityReportDialogState extends State<FacilityReportDialog> {
       _affectedZone = floorZones.first.zoneCode;
     }
 
+    final floorField = DropdownButtonFormField<int>(
+      isExpanded: true,
+      initialValue: floorNumbers.contains(_affectedFloor) ? _affectedFloor : floorNumbers.first,
+      decoration: const InputDecoration(isDense: true, labelText: 'Tầng'),
+      items: floorNumbers
+          .map((n) => DropdownMenuItem(value: n, child: Text('Tầng $n', overflow: TextOverflow.ellipsis)))
+          .toList(),
+      onChanged: (v) {
+        if (v == null) return;
+        setState(() {
+          _affectedFloor = v;
+          final zs = widget.zones.where((z) => z.floorNumber == v).toList();
+          _affectedZone = zs.isNotEmpty ? zs.first.zoneCode : 'F${v.toString().padLeft(2, '0')}-A';
+        });
+      },
+    );
+
+    final zoneField = floorZones.isNotEmpty
+        ? DropdownButtonFormField<String>(
+            isExpanded: true,
+            initialValue: _affectedZone,
+            decoration: const InputDecoration(isDense: true, labelText: 'Phòng / Khu vực'),
+            items: floorZones
+                .map((z) => DropdownMenuItem(
+                    value: z.zoneCode, child: Text(z.display, overflow: TextOverflow.ellipsis)))
+                .toList(),
+            onChanged: (v) {
+              if (v != null) setState(() => _affectedZone = v);
+            },
+          )
+        : TextFormField(
+            initialValue: _affectedZone,
+            decoration: const InputDecoration(
+              isDense: true,
+              labelText: 'Mã phòng / khu vực',
+              hintText: 'VD: F05-B',
+            ),
+            onChanged: (v) => _affectedZone = v.trim(),
+          );
+
     return AlertDialog(
-      backgroundColor: AegisColors.surface,
-      title: const Row(
+      titlePadding: EdgeInsets.fromLTRB(isNarrow ? 16 : 22, 18, isNarrow ? 16 : 22, 8),
+      contentPadding: EdgeInsets.fromLTRB(isNarrow ? 16 : 22, 8, isNarrow ? 16 : 22, 12),
+      title: Row(
         children: [
-          Icon(Icons.build_circle_outlined, color: AegisColors.warning, size: 26),
-          SizedBox(width: 10),
-          Expanded(child: Text('Báo cáo sự cố vận hành (Facility Report)')),
+          const Icon(Icons.build_circle_outlined, color: AegisColors.warning, size: 24),
+          const SizedBox(width: 9),
+          Expanded(
+            child: Text(
+              'Báo cáo sự cố vận hành (Facility Report)',
+              style: TextStyle(fontSize: isNarrow ? 15.5 : 17.5, fontWeight: FontWeight.w800),
+            ),
+          ),
         ],
       ),
       content: SizedBox(
-        width: 540,
+        width: dialogW,
         child: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -231,6 +295,7 @@ class _FacilityReportDialogState extends State<FacilityReportDialog> {
               if (!widget.isOnline) ...[
                 const SizedBox(height: 8),
                 Container(
+                  width: double.infinity,
                   padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
                     color: const Color(0xFFA855F7).withValues(alpha: 0.14),
@@ -263,53 +328,18 @@ class _FacilityReportDialogState extends State<FacilityReportDialog> {
                 style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
               ),
               const SizedBox(height: 8),
-              Row(
-                children: [
-                  SizedBox(
-                    width: 148,
-                    child: DropdownButtonFormField<int>(
-                      isExpanded: true,
-                      initialValue: floorNumbers.contains(_affectedFloor) ? _affectedFloor : floorNumbers.first,
-                      decoration: const InputDecoration(labelText: 'Tầng'),
-                      items: floorNumbers
-                          .map((n) => DropdownMenuItem(value: n, child: Text('Tầng $n', overflow: TextOverflow.ellipsis)))
-                          .toList(),
-                      onChanged: (v) {
-                        if (v == null) return;
-                        setState(() {
-                          _affectedFloor = v;
-                          final zs = widget.zones.where((z) => z.floorNumber == v).toList();
-                          _affectedZone = zs.isNotEmpty ? zs.first.zoneCode : 'F${v.toString().padLeft(2, '0')}-A';
-                        });
-                      },
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: floorZones.isNotEmpty
-                        ? DropdownButtonFormField<String>(
-                            isExpanded: true,
-                            initialValue: _affectedZone,
-                            decoration: const InputDecoration(labelText: 'Phòng / Khu vực'),
-                            items: floorZones
-                                .map((z) => DropdownMenuItem(
-                                    value: z.zoneCode, child: Text(z.display, overflow: TextOverflow.ellipsis)))
-                                .toList(),
-                            onChanged: (v) {
-                              if (v != null) setState(() => _affectedZone = v);
-                            },
-                          )
-                        : TextFormField(
-                            initialValue: _affectedZone,
-                            decoration: const InputDecoration(
-                              labelText: 'Mã phòng / khu vực',
-                              hintText: 'VD: F05-B',
-                            ),
-                            onChanged: (v) => _affectedZone = v.trim(),
-                          ),
-                  ),
-                ],
-              ),
+              if (isNarrow) ...[
+                floorField,
+                const SizedBox(height: 10),
+                zoneField,
+              ] else
+                Row(
+                  children: [
+                    SizedBox(width: 138, child: floorField),
+                    const SizedBox(width: 10),
+                    Expanded(child: zoneField),
+                  ],
+                ),
               const SizedBox(height: 12),
               TextField(
                 controller: _assetCtrl,
@@ -350,7 +380,7 @@ class _FacilityReportDialogState extends State<FacilityReportDialog> {
               ),
             );
           },
-          icon: const Icon(Icons.send),
+          icon: const Icon(Icons.send, size: 17),
           label: Text(widget.isOnline ? 'Gửi về Trung tâm / Admin' : 'Lưu hàng đợi gửi tự động'),
         ),
       ],

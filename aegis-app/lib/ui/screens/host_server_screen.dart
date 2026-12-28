@@ -174,11 +174,14 @@ class _HostServerScreenState extends State<HostServerScreen> {
         }
         final sanOk = ctrl.allLanIpsInCertSan;
 
-        return SingleChildScrollView(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
+        return Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 1380),
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(18),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
               // 1. Host Server Launcher & Controls Card
               Card(
                 child: Padding(
@@ -518,7 +521,9 @@ class _HostServerScreenState extends State<HostServerScreen> {
               ),
             ],
           ),
-        );
+        ),
+      ),
+    );
       },
     );
   }

@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:qr_flutter/qr_flutter.dart';
@@ -20,11 +22,11 @@ class QrShareDialog extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final dialogW = math.min(380.0, math.max(260.0, MediaQuery.sizeOf(context).width - 48));
     return AlertDialog(
-      backgroundColor: AegisColors.surface,
-      title: Text(title, style: const TextStyle(fontWeight: FontWeight.w700)),
+      title: Text(title, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 17)),
       content: SizedBox(
-        width: 380,
+        width: dialogW,
         child: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,

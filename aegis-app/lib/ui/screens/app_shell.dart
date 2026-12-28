@@ -316,19 +316,46 @@ class _AppShellState extends State<AppShell> {
 
   @override
   Widget build(BuildContext context) {
-    final isWide = MediaQuery.of(context).size.width >= 760;
+    final screenW = MediaQuery.sizeOf(context).width;
+    final isWide = screenW >= 760;
+    final isCompactMobile = screenW < 420;
+    final serverLabel = _activeServer.autoDiscover
+        ? 'AUTO :${_activeServer.port}'
+        : '${_activeServer.host}:${_activeServer.port}';
+
     return Scaffold(
       appBar: AppBar(
         backgroundColor: AegisColors.surface,
         elevation: 0,
-        titleSpacing: 14,
+        toolbarHeight: isWide ? 58 : 54,
+        titleSpacing: isWide ? 16 : 12,
+        bottom: const PreferredSize(
+          preferredSize: Size.fromHeight(1),
+          child: Divider(height: 1, thickness: 1, color: AegisColors.border),
+        ),
         title: Row(
           children: [
-            const Icon(Icons.shield, color: AegisColors.info),
-            const SizedBox(width: 8),
-            const Text('AEGIS-EBS', style: TextStyle(fontWeight: FontWeight.w900, letterSpacing: 0.6)),
+            Container(
+              width: 30,
+              height: 30,
+              decoration: BoxDecoration(
+                color: AegisColors.info.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: AegisColors.info.withValues(alpha: 0.4)),
+              ),
+              child: const Icon(Icons.shield_rounded, color: AegisColors.info, size: 18),
+            ),
+            const SizedBox(width: 9),
+            Text(
+              'AEGIS-EBS',
+              style: TextStyle(
+                fontWeight: FontWeight.w900,
+                fontSize: isCompactMobile ? 16 : 18,
+                letterSpacing: 0.4,
+              ),
+            ),
             if (isWide) ...[
-              const SizedBox(width: 14),
+              const SizedBox(width: 18),
               SegmentedButton<AppMode>(
                 showSelectedIcon: false,
                 segments: [
@@ -360,51 +387,112 @@ class _AppShellState extends State<AppShell> {
             tooltip: _availableUpdate != null && _availableUpdate!.hasUpdate
                 ? 'Có bản cập nhật mới v${_availableUpdate!.latestVersion} — bấm để xem'
                 : 'Kiểm tra cập nhật ứng dụng (${AppVersion.display})',
+            visualDensity: isCompactMobile ? VisualDensity.compact : VisualDensity.standard,
             onPressed: _openUpdateDialog,
             icon: Badge(
               isLabelVisible: _availableUpdate != null && _availableUpdate!.hasUpdate,
               backgroundColor: AegisColors.ok,
-              smallSize: 9,
+              smallSize: 8,
               child: Icon(
                 Icons.system_update_alt,
-                size: 20,
+                size: 19,
                 color: _availableUpdate != null && _availableUpdate!.hasUpdate
                     ? AegisColors.ok
                     : AegisColors.muted,
               ),
             ),
           ),
-          Padding(
-            padding: const EdgeInsets.only(right: 12),
-            child: ActionChip(
-              avatar: Icon(
-                Icons.router,
-                size: 16,
-                color: _workstation.isOnline ? AegisColors.ok : AegisColors.warning,
-              ),
-              label: Text(
-                _activeServer.autoDiscover
-                    ? 'AUTO LAN :${_activeServer.port}'
-                    : '${_activeServer.host}:${_activeServer.port}',
-                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-              ),
-              tooltip: 'Bấm để đổi IP Server (Ở nhà ↔ Hotspot Trường) & Test kết nối 4 bước',
-              onPressed: _openServerSwitcher,
-            ),
+          ListenableBuilder(
+            listenable: Listenable.merge([_workstation, _operator]),
+            builder: (_, _) {
+              final online = _workstation.isOnline || _operator.connected;
+              final dotColor = online ? AegisColors.ok : AegisColors.warning;
+              return Padding(
+                padding: EdgeInsets.only(right: isWide ? 14 : 10, left: 2),
+                child: Tooltip(
+                  message: 'Bấm để đổi IP Server (Ở nhà ↔ Hotspot Trường) & Test kết nối 4 bước',
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(10),
+                    onTap: _openServerSwitcher,
+                    child: Container(
+                      constraints: BoxConstraints(maxWidth: isCompactMobile ? 168 : 240),
+                      padding: EdgeInsets.symmetric(
+                        horizontal: isCompactMobile ? 8 : 10,
+                        vertical: 6,
+                      ),
+                      decoration: BoxDecoration(
+                        color: AegisColors.bg,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: online
+                              ? AegisColors.ok.withValues(alpha: 0.45)
+                              : AegisColors.borderStrong,
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            width: 8,
+                            height: 8,
+                            decoration: BoxDecoration(
+                              color: dotColor,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                          const SizedBox(width: 7),
+                          Flexible(
+                            child: Text(
+                              serverLabel,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: isCompactMobile ? 11.5 : 12,
+                                fontWeight: FontWeight.w700,
+                                fontFeatures: const [FontFeature.tabularFigures()],
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          const Icon(Icons.unfold_more, size: 14, color: AegisColors.muted),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            },
           ),
         ],
       ),
       bottomNavigationBar: isWide
           ? null
-          : NavigationBar(
-              selectedIndex: _mode.index,
-              onDestinationSelected: (i) => setState(() => _mode = AppMode.values[i]),
-              destinations: [
-                const NavigationDestination(icon: Icon(Icons.phone_android), label: 'Máy trạm'),
-                const NavigationDestination(icon: Icon(Icons.admin_panel_settings), label: 'Điều hành'),
-                if (_canHostServer)
-                  const NavigationDestination(icon: Icon(Icons.dns), label: 'Máy chủ'),
-              ],
+          : Container(
+              decoration: const BoxDecoration(
+                border: Border(top: BorderSide(color: AegisColors.border)),
+              ),
+              child: NavigationBar(
+                selectedIndex: _mode.index,
+                onDestinationSelected: (i) => setState(() => _mode = AppMode.values[i]),
+                destinations: [
+                  const NavigationDestination(
+                    icon: Icon(Icons.phone_android_outlined),
+                    selectedIcon: Icon(Icons.phone_android),
+                    label: 'Máy trạm',
+                  ),
+                  const NavigationDestination(
+                    icon: Icon(Icons.admin_panel_settings_outlined),
+                    selectedIcon: Icon(Icons.admin_panel_settings),
+                    label: 'Điều hành',
+                  ),
+                  if (_canHostServer)
+                    const NavigationDestination(
+                      icon: Icon(Icons.dns_outlined),
+                      selectedIcon: Icon(Icons.dns),
+                      label: 'Máy chủ',
+                    ),
+                ],
+              ),
             ),
       body: Stack(
         children: [

@@ -38,9 +38,9 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   bool _submitting = false;
 
   static const _demoPresets = [
-    ('DEV-A-F05-B-01', 'device-demo-secret', 'Tầng 5 · Văn phòng Kinh doanh (Demo chuẩn)'),
-    ('DEV-A-F05-A-01', 'device-demo-secret', 'Tầng 5 · Phòng họp A'),
-    ('DEV-A-F07-A-01', 'device-demo-secret', 'Tầng 7 · Kỹ thuật (Kiểm thử RBAC floor7)'),
+    ('DEV-A-F05-B-01', 'device-demo-secret', 'Tầng 5 · Kinh doanh'),
+    ('DEV-A-F05-C-01', 'device-demo-secret', 'Tầng 5 · Phòng họp 5C'),
+    ('DEV-A-F07-A-01', 'device-demo-secret', 'Tầng 7 · Kỹ thuật (RBAC)'),
     ('DEV-A-F01-A-01', 'device-demo-secret', 'Tầng 1 · Sảnh lễ tân'),
   ];
 
@@ -73,7 +73,6 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     final raw = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: AegisColors.surface,
         title: const Text('Nhập chuỗi QR từ Admin / Host Server'),
         content: TextField(
           controller: ctrl,
@@ -139,76 +138,116 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   @override
   Widget build(BuildContext context) {
     final srv = widget.activeServer;
+    final isNarrow = MediaQuery.sizeOf(context).width < 540;
+
     return Center(
       child: SingleChildScrollView(
-        padding: const EdgeInsets.all(24),
+        padding: EdgeInsets.all(isNarrow ? 14 : 24),
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 640),
+          constraints: const BoxConstraints(maxWidth: 620),
           child: Card(
             child: Padding(
-              padding: const EdgeInsets.all(24),
+              padding: EdgeInsets.all(isNarrow ? 16 : 24),
               child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  const Row(
+                  Row(
                     children: [
-                      Icon(Icons.shield_outlined, color: AegisColors.info, size: 32),
-                      SizedBox(width: 12),
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: AegisColors.info.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: AegisColors.info.withValues(alpha: 0.35)),
+                        ),
+                        child: const Icon(Icons.shield_outlined, color: AegisColors.info, size: 26),
+                      ),
+                      const SizedBox(width: 12),
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              'Thiết lập Máy trạm nhân viên AEGIS-EBS',
-                              style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
+                              'Thiết lập Máy trạm AEGIS-EBS',
+                              style: TextStyle(
+                                fontSize: isNarrow ? 17 : 20,
+                                fontWeight: FontWeight.w800,
+                              ),
                             ),
-                            Text(
-                              'Nhúng sẵn Internal Root CA (aegis-ca.crt) · Kết nối trực tiếp EBSP/2.0 TLS :9443',
-                              style: TextStyle(color: AegisColors.muted, fontSize: 12.5),
+                            const SizedBox(height: 2),
+                            const Text(
+                              'Internal Root CA nhúng sẵn · Kết nối trực tiếp TLS 1.3 :9443',
+                              style: TextStyle(color: AegisColors.muted, fontSize: 12),
                             ),
                           ],
                         ),
                       ),
                     ],
                   ),
-                  const SizedBox(height: 18),
+                  const SizedBox(height: 16),
+
+                  // Server target card — stacks cleanly on narrow phones
                   Container(
-                    padding: const EdgeInsets.all(14),
+                    padding: const EdgeInsets.all(13),
                     decoration: BoxDecoration(
                       color: AegisColors.bg,
                       borderRadius: BorderRadius.circular(12),
                       border: Border.all(color: AegisColors.border),
                     ),
-                    child: Row(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Icon(Icons.dns_outlined, color: AegisColors.ok),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                'Server đang chọn: ${srv.name}',
-                                style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
+                        Row(
+                          children: [
+                            const Icon(Icons.dns_outlined, color: AegisColors.ok, size: 20),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    srv.name,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
+                                  ),
+                                  Text(
+                                    srv.autoDiscover
+                                        ? 'Tự động quét LAN UDP :9999 → TLS :${srv.port}'
+                                        : '${srv.host}:${srv.port} (TLS 1.3)',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(color: AegisColors.muted, fontSize: 12),
+                                  ),
+                                ],
                               ),
-                              Text(
-                                srv.autoDiscover
-                                    ? 'Tự động quét LAN qua UDP :9999 → TLS :${srv.port}'
-                                    : '${srv.host}:${srv.port} (TLS 1.3)',
-                                style: const TextStyle(color: AegisColors.muted, fontSize: 12),
+                            ),
+                            if (!isNarrow) ...[
+                              const SizedBox(width: 10),
+                              OutlinedButton.icon(
+                                onPressed: _openServerSwitcher,
+                                icon: const Icon(Icons.tune, size: 16),
+                                label: const Text('Đổi IP & Test'),
                               ),
                             ],
+                          ],
+                        ),
+                        if (isNarrow) ...[
+                          const SizedBox(height: 10),
+                          SizedBox(
+                            width: double.infinity,
+                            child: OutlinedButton.icon(
+                              onPressed: _openServerSwitcher,
+                              icon: const Icon(Icons.tune, size: 16),
+                              label: const Text('Đổi IP Server & Test 4 bước'),
+                            ),
                           ),
-                        ),
-                        OutlinedButton.icon(
-                          onPressed: _openServerSwitcher,
-                          icon: const Icon(Icons.tune, size: 16),
-                          label: const Text('Đổi IP & Test'),
-                        ),
+                        ],
                       ],
                     ),
                   ),
-                  const SizedBox(height: 18),
+                  const SizedBox(height: 16),
+
                   TextField(
                     controller: _codeCtrl,
                     decoration: const InputDecoration(
@@ -222,7 +261,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                     controller: _secretCtrl,
                     obscureText: _obscure,
                     decoration: InputDecoration(
-                      labelText: 'Mã bí mật thiết bị (One-time Secret / Credential)',
+                      labelText: 'Mã bí mật thiết bị (Secret)',
                       prefixIcon: const Icon(Icons.vpn_key_outlined),
                       suffixIcon: IconButton(
                         icon: Icon(_obscure ? Icons.visibility : Icons.visibility_off),
@@ -238,68 +277,100 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                       prefixIcon: Icon(Icons.label_outline),
                     ),
                   ),
-                  const SizedBox(height: 16),
-                  ExpansionTile(
-                    tilePadding: EdgeInsets.zero,
-                    title: const Text(
-                      'Chọn nhanh thiết bị Demo (Lab / Bảo vệ đồ án)',
-                      style: TextStyle(fontSize: 13, color: AegisColors.info, fontWeight: FontWeight.w600),
-                    ),
-                    children: [
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: _demoPresets
-                            .map((d) => ActionChip(
-                                  label: Text('${d.$1} (${d.$3})'),
-                                  onPressed: () {
-                                    setState(() {
-                                      _codeCtrl.text = d.$1;
-                                      _secretCtrl.text = d.$2;
-                                      _labelCtrl.text = d.$3;
-                                    });
-                                  },
-                                ))
-                            .toList(),
+                  const SizedBox(height: 12),
+
+                  Theme(
+                    data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+                    child: ExpansionTile(
+                      tilePadding: EdgeInsets.zero,
+                      childrenPadding: const EdgeInsets.only(bottom: 6),
+                      title: const Text(
+                        'Chọn nhanh thiết bị Demo (Lab / Bảo vệ)',
+                        style: TextStyle(fontSize: 13, color: AegisColors.info, fontWeight: FontWeight.w600),
                       ),
-                      const SizedBox(height: 8),
-                    ],
-                  ),
-                  const SizedBox(height: 16),
-                  Wrap(
-                    spacing: 10,
-                    runSpacing: 10,
-                    children: [
-                      FilledButton.icon(
-                        style: FilledButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 14),
+                      children: [
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: _demoPresets
+                                .map((d) => ActionChip(
+                                      label: Text('${d.$1} · ${d.$3}'),
+                                      onPressed: () {
+                                        setState(() {
+                                          _codeCtrl.text = d.$1;
+                                          _secretCtrl.text = d.$2;
+                                          _labelCtrl.text = d.$3;
+                                        });
+                                      },
+                                    ))
+                                .toList(),
+                          ),
                         ),
-                        onPressed: _submitting ? null : _connect,
-                        icon: const Icon(Icons.power_settings_new),
-                        label: const Text('Lưu & Kết nối chạy nền ngay'),
-                      ),
-                      OutlinedButton.icon(
-                        onPressed: _pasteQr,
-                        icon: const Icon(Icons.qr_code_scanner),
-                        label: const Text('Nạp từ chuỗi QR'),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
-                  const Divider(height: 28),
+                  const SizedBox(height: 14),
+
+                  if (isNarrow) ...[
+                    FilledButton.icon(
+                      style: FilledButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(vertical: 14),
+                      ),
+                      onPressed: _submitting ? null : _connect,
+                      icon: const Icon(Icons.power_settings_new),
+                      label: const Text('Lưu & Kết nối chạy nền ngay'),
+                    ),
+                    const SizedBox(height: 8),
+                    OutlinedButton.icon(
+                      onPressed: _pasteQr,
+                      icon: const Icon(Icons.qr_code_scanner),
+                      label: const Text('Nạp từ chuỗi QR'),
+                    ),
+                  ] else
+                    Row(
+                      children: [
+                        Expanded(
+                          flex: 3,
+                          child: FilledButton.icon(
+                            style: FilledButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(vertical: 14),
+                            ),
+                            onPressed: _submitting ? null : _connect,
+                            icon: const Icon(Icons.power_settings_new),
+                            label: const Text('Lưu & Kết nối chạy nền ngay'),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          flex: 2,
+                          child: OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(vertical: 14),
+                            ),
+                            onPressed: _pasteQr,
+                            icon: const Icon(Icons.qr_code_scanner, size: 18),
+                            label: const Text('Nạp từ QR'),
+                          ),
+                        ),
+                      ],
+                    ),
+                  const Divider(height: 26),
                   Wrap(
-                    spacing: 10,
-                    runSpacing: 8,
+                    spacing: 8,
+                    runSpacing: 4,
                     children: [
                       TextButton.icon(
                         onPressed: widget.onJumpToCommandConsole,
                         icon: const Icon(Icons.admin_panel_settings_outlined, size: 18),
-                        label: const Text('Chuyển sang Điều hành / Quản trị (Operator)'),
+                        label: const Text('Đăng nhập Điều hành / Admin'),
                       ),
                       if (widget.onJumpToHostServer != null)
                         TextButton.icon(
                           onPressed: widget.onJumpToHostServer,
                           icon: const Icon(Icons.developer_board, size: 18),
-                          label: const Text('Khởi chạy Máy chủ Mac (Server Launcher)'),
+                          label: const Text('Khởi chạy Máy chủ Mac'),
                         ),
                     ],
                   ),
