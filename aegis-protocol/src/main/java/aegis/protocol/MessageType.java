@@ -18,5 +18,11 @@ public enum MessageType {
   /** SYSTEM_ADMIN enables or disables a device immediately. Additive, still EBSP/2.0. */
   ADMIN_DEVICE_TOGGLE,
   /** SYSTEM_ADMIN enables or disables an operator account immediately. Additive, still EBSP/2.0. */
-  ADMIN_USER_TOGGLE
+  ADMIN_USER_TOGGLE,
+  /** Lists SOS and Facility Reports (scoped for Operator/Admin, own reports for Device). Additive, still EBSP/2.0. */
+  REPORT_LIST,
+  /** Operator/Admin updates status of a field report (OPEN->ACKNOWLEDGED->IN_PROGRESS->RESOLVED/ESCALATED). Additive, still EBSP/2.0. */
+  REPORT_STATUS_UPDATE,
+  /** Server pushes live status updates of a field report back to the submitting Device. Additive, still EBSP/2.0. */
+  REPORT_UPDATE
 }

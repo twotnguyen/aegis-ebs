@@ -1543,66 +1543,134 @@ public final class ServerStore {
   }
 
   /**
-   * Recent non-duplicate DEVICE_SOS reports reconstructed from {@code audit_events}
-   * (no schema change — newest first, bounded by {@code limit}, filtered by {@code since}).
+   * Recent non-duplicate DEVICE_SOS reports (reportType == SOS) reconstructed from
+   * {@code audit_events} (no schema change — newest first, bounded by {@code limit}, filtered by {@code since}).
    */
   public List<com.fasterxml.jackson.databind.node.ObjectNode> recentSosReports(Instant since, int limit)
       throws SQLException {
+    List<com.fasterxml.jackson.databind.node.ObjectNode> all = recentFieldReports(since, Math.max(limit * 4, 200));
     List<com.fasterxml.jackson.databind.node.ObjectNode> out = new ArrayList<>();
-    int capped = Math.max(0, limit);
-    if (capped == 0) return out;
-    String sinceTs = Json.ts(since);
-    Set<String> seenSosIds = new LinkedHashSet<>();
-    try (Connection c = db.open();
-         PreparedStatement ps = c.prepareStatement(
-             "SELECT id, occurred_at, actor_id, scope, payload_json FROM audit_events "
-                 + "WHERE action = 'DEVICE_SOS' AND outcome = 'OK' AND occurred_at >= ? "
-                 + "ORDER BY occurred_at DESC, COALESCE(seq_no, 0) DESC, id DESC LIMIT ?")) {
-      ps.setString(1, sinceTs);
-      ps.setInt(2, capped);
-      try (ResultSet rs = ps.executeQuery()) {
-        while (rs.next()) {
-          String auditId = rs.getString(1);
-          String occurredAt = rs.getString(2);
-          String actorId = rs.getString(3);
-          String scope = rs.getString(4);
-          String payloadJson = rs.getString(5);
-          com.fasterxml.jackson.databind.node.ObjectNode parsed = parseObject(payloadJson);
-          String sosId = parsed.path("sosId").asText("");
-          if (sosId.isBlank()) sosId = auditId;
-          if (!seenSosIds.add(sosId)) continue;
-          String deviceId = parsed.path("deviceId").asText("");
-          if (deviceId.isBlank() && actorId != null) deviceId = actorId;
-          String at = parsed.path("at").asText("");
-          if (at.isBlank()) at = occurredAt;
-          try {
-            if (Instant.parse(at).isBefore(since)) continue;
-          } catch (RuntimeException ignored) {
-            at = occurredAt;
-          }
-          com.fasterxml.jackson.databind.node.ObjectNode report = Json.obj();
-          report.put("sosId", sosId);
-          report.put("deviceId", deviceId);
-          String deviceCode = parsed.path("deviceCode").asText("");
-          if (!deviceCode.isBlank()) report.put("deviceCode", deviceCode);
-          if (parsed.path("floorNumber").isIntegralNumber()) {
-            report.put("floorNumber", parsed.get("floorNumber").asInt());
-          }
-          String zoneCode = parsed.path("zoneCode").asText("");
-          if (zoneCode.isBlank() && scope != null && !scope.isBlank()) zoneCode = scope;
-          if (!zoneCode.isBlank()) report.put("zoneCode", zoneCode);
-          String zoneLabel = parsed.path("zoneLabel").asText("");
-          if (!zoneLabel.isBlank()) report.put("zoneLabel", zoneLabel);
-          String kind = parsed.path("kind").asText("");
-          if (!kind.isBlank()) report.put("kind", kind);
-          String note = parsed.path("note").asText("");
-          if (!note.isBlank()) report.put("note", note);
-          report.put("at", at);
-          out.add(report);
-        }
+    for (com.fasterxml.jackson.databind.node.ObjectNode r : all) {
+      if (!"FACILITY".equalsIgnoreCase(r.path("reportType").asText("SOS"))) {
+        out.add(r);
+        if (out.size() >= limit) break;
       }
     }
     return out;
+  }
+
+  /**
+   * Reconstructs both SOS and Facility reports along with their latest status transitions
+   * ({@code REPORT_STATUS_UPDATE}) from append-only {@code audit_events}. Keeps the schema
+   * strictly at 26 tables on both SQLite WAL and PostgreSQL 18.3 (ADR-0005).
+   */
+  public List<com.fasterxml.jackson.databind.node.ObjectNode> recentFieldReports(Instant since, int limit)
+      throws SQLException {
+    int capped = Math.max(0, limit);
+    if (capped == 0) return List.of();
+    String sinceTs = Json.ts(since);
+    Map<String, com.fasterxml.jackson.databind.node.ObjectNode> byId = new LinkedHashMap<>();
+    try (Connection c = db.open()) {
+      try (PreparedStatement ps = c.prepareStatement(
+          "SELECT id, occurred_at, actor_id, scope, payload_json FROM audit_events "
+              + "WHERE action = 'DEVICE_SOS' AND outcome = 'OK' AND occurred_at >= ? "
+              + "ORDER BY occurred_at DESC, COALESCE(seq_no, 0) DESC, id DESC LIMIT ?")) {
+        ps.setString(1, sinceTs);
+        ps.setInt(2, capped);
+        try (ResultSet rs = ps.executeQuery()) {
+          while (rs.next()) {
+            String auditId = rs.getString(1);
+            String occurredAt = rs.getString(2);
+            String actorId = rs.getString(3);
+            String scope = rs.getString(4);
+            String payloadJson = rs.getString(5);
+            com.fasterxml.jackson.databind.node.ObjectNode parsed = parseObject(payloadJson);
+            String reportId = parsed.path("reportId").asText("");
+            if (reportId.isBlank()) reportId = parsed.path("sosId").asText("");
+            if (reportId.isBlank()) reportId = auditId;
+            if (byId.containsKey(reportId)) continue;
+            String deviceId = parsed.path("deviceId").asText("");
+            if (deviceId.isBlank() && actorId != null) deviceId = actorId;
+            String at = parsed.path("at").asText("");
+            if (at.isBlank()) at = occurredAt;
+            try {
+              if (Instant.parse(at).isBefore(since)) continue;
+            } catch (RuntimeException ignored) {
+              at = occurredAt;
+            }
+            String reportType = parsed.path("reportType").asText("SOS").trim().toUpperCase();
+            if (!"FACILITY".equals(reportType)) reportType = "SOS";
+            com.fasterxml.jackson.databind.node.ObjectNode report = Json.obj();
+            report.put("reportId", reportId);
+            report.put("sosId", reportId);
+            report.put("reportType", reportType);
+            report.put("status", parsed.path("status").asText("OPEN"));
+            report.put("deviceId", deviceId);
+            String deviceCode = parsed.path("deviceCode").asText("");
+            if (!deviceCode.isBlank()) report.put("deviceCode", deviceCode);
+            if (parsed.path("floorNumber").isIntegralNumber()) {
+              report.put("floorNumber", parsed.get("floorNumber").asInt());
+            }
+            String zoneCode = parsed.path("zoneCode").asText("");
+            if (zoneCode.isBlank() && scope != null && !scope.isBlank()) zoneCode = scope;
+            if (!zoneCode.isBlank()) report.put("zoneCode", zoneCode);
+            String zoneLabel = parsed.path("zoneLabel").asText("");
+            if (!zoneLabel.isBlank()) report.put("zoneLabel", zoneLabel);
+            if (parsed.path("affectedFloor").isIntegralNumber()) {
+              report.put("affectedFloor", parsed.get("affectedFloor").asInt());
+            } else if (report.has("floorNumber")) {
+              report.put("affectedFloor", report.get("floorNumber").asInt());
+            }
+            String affectedZone = parsed.path("affectedZone").asText("");
+            if (affectedZone.isBlank() && !zoneCode.isBlank()) affectedZone = zoneCode;
+            if (!affectedZone.isBlank()) report.put("affectedZone", affectedZone);
+            String affectedZoneLabel = parsed.path("affectedZoneLabel").asText("");
+            if (!affectedZoneLabel.isBlank()) report.put("affectedZoneLabel", affectedZoneLabel);
+            String affectedAsset = parsed.path("affectedAsset").asText("");
+            if (!affectedAsset.isBlank()) report.put("affectedAsset", affectedAsset);
+            String kind = parsed.path("kind").asText("");
+            if (!kind.isBlank()) report.put("kind", kind);
+            String category = parsed.path("category").asText("");
+            if (!category.isBlank()) report.put("category", category);
+            else if (!kind.isBlank()) report.put("category", kind);
+            String note = parsed.path("note").asText("");
+            if (!note.isBlank()) report.put("note", note);
+            report.put("at", at);
+            report.put("updatedAt", parsed.path("updatedAt").asText(at));
+            byId.put(reportId, report);
+          }
+        }
+      }
+      if (!byId.isEmpty()) {
+        try (PreparedStatement ps = c.prepareStatement(
+            "SELECT occurred_at, payload_json FROM audit_events "
+                + "WHERE action = 'REPORT_STATUS_UPDATE' AND outcome = 'OK' AND occurred_at >= ? "
+                + "ORDER BY occurred_at ASC, COALESCE(seq_no, 0) ASC, id ASC")) {
+          ps.setString(1, sinceTs);
+          try (ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) {
+              String occurredAt = rs.getString(1);
+              com.fasterxml.jackson.databind.node.ObjectNode upd = parseObject(rs.getString(2));
+              String reportId = upd.path("reportId").asText("");
+              com.fasterxml.jackson.databind.node.ObjectNode target = byId.get(reportId);
+              if (target == null) continue;
+              String status = upd.path("status").asText("");
+              if (!status.isBlank()) target.put("status", status);
+              target.put("updatedAt", upd.path("updatedAt").asText(occurredAt));
+              String updatedBy = upd.path("updatedBy").asText("");
+              if (!updatedBy.isBlank()) target.put("updatedBy", updatedBy);
+              if (upd.has("operatorNote") && !upd.get("operatorNote").isNull()) {
+                String opNote = upd.get("operatorNote").asText("");
+                if (!opNote.isBlank()) target.put("operatorNote", opNote);
+              }
+              String escalatedId = upd.path("escalatedAlertId").asText("");
+              if (!escalatedId.isBlank()) target.put("escalatedAlertId", escalatedId);
+            }
+          }
+        }
+      }
+    }
+    return new ArrayList<>(byId.values());
   }
 
   private static com.fasterxml.jackson.databind.node.ObjectNode parseObject(String raw) {

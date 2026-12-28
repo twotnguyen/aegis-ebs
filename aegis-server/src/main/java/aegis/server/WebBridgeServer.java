@@ -64,6 +64,7 @@ final class WebBridgeServer {
   private final AuditRepo auditRepo;
   private final AlertService alertService;
   private final StatusFeedService status;
+  private final PostIncidentReportBuilder reportBuilder;
   private final Clock clock;
   private final Supplier<HaRole> roleSupplier;
   private final LongSupplier haEpochSupplier;
@@ -116,6 +117,7 @@ final class WebBridgeServer {
     this.auditRepo = new AuditRepo(db, clock);
     this.alertService = alertService;
     this.status = status;
+    this.reportBuilder = new PostIncidentReportBuilder(db, store, this.auditRepo, status, clock, config.buildingId());
     this.clock = clock;
     this.roleSupplier = roleSupplier == null ? config::haRole : roleSupplier;
     this.haEpochSupplier = haEpochSupplier == null ? () -> 1L : haEpochSupplier;
@@ -294,6 +296,9 @@ final class WebBridgeServer {
         o.set("zones", store.listZones(config.buildingId()));
         sendJson(ex, 200, o);
       }
+      case "/api/operator/reports" -> handleOperatorReports(ex, query);
+      case "/api/sensor-policy" -> handleSensorPolicyGet(ex);
+      case "/api/reports/post-incident" -> handlePostIncidentReport(ex, query);
       case "/api/admin/overview" -> {
         AdminSession s = requireAdmin(ex);
         if (s == null) return;
@@ -367,6 +372,10 @@ final class WebBridgeServer {
       }
       case "/api/operator/login" -> handleOperatorLogin(ex, body);
       case "/api/operator/logout" -> handleOperatorLogout(ex);
+      case "/api/operator/reports/status" -> handleOperatorReportStatus(ex, body);
+      case "/api/sensor-policy" -> handleSensorPolicySet(ex, body);
+      case "/api/sensor-countdown/dismiss" -> handleSensorCountdownAction(ex, body, "SENSOR_COUNTDOWN_DISMISS");
+      case "/api/sensor-countdown/fire" -> handleSensorCountdownAction(ex, body, "SENSOR_COUNTDOWN_FIRE");
       case "/api/admin/login" -> handleAdminLogin(ex, body);
       case "/api/admin/logout" -> handleAdminLogout(ex);
       case "/api/admin/grants/approve" -> forwardAdminCommand(ex, "ADMIN_GRANT_APPROVE", buildGrantApprove(body));
@@ -789,6 +798,124 @@ final class WebBridgeServer {
     sendJson(ex, 200, out);
   }
 
+  private void handleOperatorReports(HttpExchange ex, Map<String, String> query) throws Exception {
+    BearerHandle handle = requireOperatorOrAdminBearer(ex);
+    if (handle == null) return;
+    ObjectNode req = Json.obj().put("limit", parseInt(query.get("limit"), 100, 1, 200));
+    String type = query.get("type");
+    if (type == null || type.isBlank()) type = query.get("reportType");
+    if (type != null && !type.isBlank()) req.put("reportType", type.trim().toUpperCase());
+    String statusFilter = query.get("status");
+    if (statusFilter != null && !statusFilter.isBlank()) req.put("status", statusFilter.trim().toUpperCase());
+    Integer floorNumber = parseOptionalFloor(query.get("floorNumber") != null ? query.get("floorNumber") : query.get("floor"));
+    if (floorNumber != null) req.put("floorNumber", floorNumber);
+    Envelope rep = operatorRequest(ex, handle, "REPORT_LIST", req);
+    if (rep != null) forwardCommandReply(ex, rep);
+  }
+
+  private void handleSensorPolicyGet(HttpExchange ex) throws Exception {
+    BearerHandle handle = requireOperatorOrAdminBearer(ex);
+    if (handle == null) return;
+    Envelope rep = operatorRequest(ex, handle, "ADMIN_QUERY",
+        Json.obj().put("kind", "SENSOR_POLICY_GET"));
+    if (rep != null) forwardCommandReply(ex, rep);
+  }
+
+  private void handleSensorPolicySet(HttpExchange ex, JsonNode body) throws Exception {
+    BearerHandle handle = requireOperatorOrAdminBearer(ex);
+    if (handle == null) return;
+    ObjectNode req = Json.obj().put("kind", "SENSOR_POLICY_SET");
+    if (body.hasNonNull("mode")) req.put("mode", body.get("mode").asText());
+    if (body.hasNonNull("countdownSec")) req.put("countdownSec", body.get("countdownSec").asInt());
+    if (body.hasNonNull("cooldownSec")) req.put("cooldownSec", body.get("cooldownSec").asInt());
+    if (body.hasNonNull("fireScope")) req.put("fireScope", body.get("fireScope").asText());
+    if (body.hasNonNull("gasScope")) req.put("gasScope", body.get("gasScope").asText());
+    Envelope rep = operatorRequest(ex, handle, "ADMIN_QUERY", req);
+    if (rep != null) forwardCommandReply(ex, rep);
+  }
+
+  private void handleSensorCountdownAction(HttpExchange ex, JsonNode body, String kind) throws Exception {
+    BearerHandle handle = requireOperatorOrAdminBearer(ex);
+    if (handle == null) return;
+    ObjectNode req = Json.obj()
+        .put("kind", kind)
+        .put("reportId", reqText(body, "reportId"));
+    String note = optText(body, "operatorNote", null);
+    if (note != null && !note.isBlank()) req.put("operatorNote", note);
+    Envelope rep = operatorRequest(ex, handle, "ADMIN_QUERY", req);
+    if (rep != null) forwardCommandReply(ex, rep);
+  }
+
+  private void handlePostIncidentReport(HttpExchange ex, Map<String, String> query) throws Exception {
+    BearerHandle handle = requireOperatorOrAdminBearer(ex);
+    if (handle == null) return;
+    String alertId = query.get("alertId");
+    if (alertId == null || alertId.isBlank()) {
+      sendJson(ex, 400, Json.obj().put("ok", false).put("error", "alertId is required"));
+      return;
+    }
+    alertId = alertId.trim();
+    String format = query.get("format");
+    if (format == null || format.isBlank()) format = "html";
+    else format = format.trim().toLowerCase(java.util.Locale.ROOT);
+    if (!"html".equals(format) && !"csv".equals(format)) {
+      sendJson(ex, 400, Json.obj().put("ok", false).put("error", "format must be html or csv"));
+      return;
+    }
+    // Enforce wire-level RBAC & existence via loopback TLS ALERT_STATUS inside MessageRouter.
+    Envelope check = operatorRequest(ex, handle, "ALERT_STATUS", Json.obj().put("alertId", alertId));
+    if (check == null) return;
+    if ("ERROR".equals(check.type()) || !check.payload().path("ok").asBoolean(false)) {
+      forwardDenied(ex, check);
+      return;
+    }
+    var dataOpt = reportBuilder.load(alertId, handle.session().username(), handle.session().role());
+    if (dataOpt.isEmpty()) {
+      sendJson(ex, 404, Json.obj().put("ok", false).put("code", "NOT_FOUND").put("error", "unknown alert"));
+      return;
+    }
+    String safeId = alertId.replaceAll("[^A-Za-z0-9._-]", "_");
+    if ("csv".equals(format)) {
+      byte[] bytes = reportBuilder.renderCsvBytes(dataOpt.get());
+      ex.getResponseHeaders().set("Content-Type", "text/csv; charset=utf-8");
+      ex.getResponseHeaders().set("Content-Disposition",
+          "attachment; filename=\"aegis-post-incident-" + safeId + ".csv\"");
+      ex.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
+      ex.getResponseHeaders().set("Cache-Control", "no-store");
+      ex.sendResponseHeaders(200, bytes.length);
+      try (OutputStream os = ex.getResponseBody()) {
+        os.write(bytes);
+      }
+    } else {
+      byte[] bytes = reportBuilder.renderHtml(dataOpt.get()).getBytes(StandardCharsets.UTF_8);
+      ex.getResponseHeaders().set("Content-Type", "text/html; charset=utf-8");
+      ex.getResponseHeaders().set("Content-Disposition",
+          "inline; filename=\"aegis-post-incident-" + safeId + ".html\"");
+      ex.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
+      ex.getResponseHeaders().set("Cache-Control", "no-store");
+      ex.getResponseHeaders().set("Content-Security-Policy",
+          "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:");
+      ex.sendResponseHeaders(200, bytes.length);
+      try (OutputStream os = ex.getResponseBody()) {
+        os.write(bytes);
+      }
+    }
+  }
+
+  private void handleOperatorReportStatus(HttpExchange ex, JsonNode body) throws Exception {
+    BearerHandle handle = requireOperatorOrAdminBearer(ex);
+    if (handle == null) return;
+    ObjectNode req = Json.obj()
+        .put("reportId", reqText(body, "reportId"))
+        .put("status", reqText(body, "status").trim().toUpperCase());
+    String note = optText(body, "operatorNote", null);
+    if (note != null && !note.isBlank()) req.put("operatorNote", note.trim());
+    String alertId = optText(body, "escalatedAlertId", null);
+    if (alertId != null && !alertId.isBlank()) req.put("escalatedAlertId", alertId.trim());
+    Envelope rep = operatorRequest(ex, handle, "REPORT_STATUS_UPDATE", req);
+    if (rep != null) forwardCommandReply(ex, rep);
+  }
+
   private void handleAlertStatus(HttpExchange ex, JsonNode body) throws Exception {
     String alertId = reqText(body, "alertId");
     ObjectNode payload = Json.obj().put("alertId", alertId);
@@ -966,6 +1093,7 @@ final class WebBridgeServer {
     }
     ex.getResponseHeaders().set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
     ex.getResponseHeaders().set("Access-Control-Allow-Headers", "Content-Type, Authorization");
+    ex.getResponseHeaders().set("Access-Control-Expose-Headers", "Content-Disposition");
     ex.getResponseHeaders().set("Access-Control-Max-Age", "600");
   }
 

@@ -11,10 +11,13 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.Key;
 import java.security.KeyStore;
 import java.security.PrivateKey;
@@ -49,6 +52,8 @@ final class HttpApiServer {
 
   private static final Logger LOG = LoggerFactory.getLogger(HttpApiServer.class);
   private static final Pattern ALERT_PATH = Pattern.compile("/cap/([A-Za-z0-9-]{1,64})\\.xml");
+  private static final Pattern UPDATE_FILE_PATH = Pattern.compile("/updates/([A-Za-z0-9._-]{1,128})");
+  private static final long MAX_UPDATE_ASSET_BYTES = 256L * 1024 * 1024;
 
   private final ServerConfig config;
   private volatile AlertRepo alerts;
@@ -150,6 +155,7 @@ final class HttpApiServer {
       }
       String path = ex.getRequestURI().getPath();
       var m = ALERT_PATH.matcher(path);
+      var um = UPDATE_FILE_PATH.matcher(path);
       switch (path) {
         case "/healthz" -> health(ex);
         case "/metrics" -> send(ex, 200, "text/plain; version=0.0.4; charset=utf-8", prometheus());
@@ -167,6 +173,8 @@ final class HttpApiServer {
             } else {
               capAlert(ex, m.group(1));
             }
+          } else if (um.matches()) {
+            serveUpdateAsset(ex, um.group(1));
           } else {
             send(ex, 404, "text/plain", "not found\n");
           }
@@ -224,6 +232,69 @@ final class HttpApiServer {
         .orElse("localhost:" + port());
     return CapXml.atomFeed("urn:aegis:" + config.buildingId() + ":active", "http://" + host,
         clock.instant(), active, current);
+  }
+
+  private Path resolveUpdatesDir() {
+    String prop = System.getProperty("aegis.updates.dir");
+    if (prop != null && !prop.isBlank()) return Path.of(prop.trim()).toAbsolutePath().normalize();
+    String env = System.getenv("AEGIS_UPDATES_DIR");
+    if (env != null && !env.isBlank()) return Path.of(env.trim()).toAbsolutePath().normalize();
+    if (config.dbFile() != null) {
+      Path parent = config.dbFile().toAbsolutePath().normalize().getParent();
+      if (parent != null) return parent.resolve("updates").normalize();
+    }
+    return Path.of("updates").toAbsolutePath().normalize();
+  }
+
+  private void serveUpdateAsset(HttpExchange ex, String filename) throws IOException {
+    if (filename.contains("..") || filename.startsWith(".")) {
+      send(ex, 400, "text/plain", "invalid update filename\n");
+      return;
+    }
+    String lower = filename.toLowerCase(Locale.ROOT);
+    String contentType;
+    if (lower.equals("latest.json") || lower.endsWith(".json")) {
+      contentType = "application/json; charset=utf-8";
+    } else if (lower.endsWith(".apk")) {
+      contentType = "application/vnd.android.package-archive";
+    } else if (lower.endsWith(".zip")) {
+      contentType = "application/zip";
+    } else if (lower.endsWith(".dmg") || lower.endsWith(".exe")) {
+      contentType = "application/octet-stream";
+    } else if (lower.endsWith(".txt")) {
+      contentType = "text/plain; charset=utf-8";
+    } else {
+      send(ex, 404, "text/plain", "unsupported update file type\n");
+      return;
+    }
+    Path dir = resolveUpdatesDir();
+    Path file = dir.resolve(filename).normalize();
+    if (!file.startsWith(dir) || !Files.isRegularFile(file) || !Files.isReadable(file)) {
+      send(ex, 404, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"update asset not found\"}\n");
+      return;
+    }
+    long size = Files.size(file);
+    if (size <= 0 || size > MAX_UPDATE_ASSET_BYTES) {
+      send(ex, 404, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"invalid update asset size\"}\n");
+      return;
+    }
+    ex.getResponseHeaders().set("Content-Type", contentType);
+    ex.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
+    ex.getResponseHeaders().set("Cache-Control", "no-store");
+    if (!lower.endsWith(".json")) {
+      ex.getResponseHeaders().set("Content-Disposition", "attachment; filename=\"" + filename + "\"");
+    }
+    boolean head = "HEAD".equals(ex.getRequestMethod());
+    if (head) {
+      ex.getResponseHeaders().set("Content-Length", String.valueOf(size));
+      ex.sendResponseHeaders(200, -1);
+      return;
+    }
+    ex.sendResponseHeaders(200, size);
+    try (InputStream in = Files.newInputStream(file);
+         OutputStream os = ex.getResponseBody()) {
+      in.transferTo(os);
+    }
   }
 
   private void capAlert(HttpExchange ex, String alertId) throws SQLException, IOException {

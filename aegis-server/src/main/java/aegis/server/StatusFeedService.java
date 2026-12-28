@@ -67,7 +67,17 @@ public final class StatusFeedService implements StatusNotifier {
   /** Recent device SOS reports shown on the dashboard (newest first, bounded, time-limited). */
   static final int SOS_MAX = 10;
   static final java.time.Duration SOS_TTL = java.time.Duration.ofMinutes(30);
+  /** Operational Facility Reports (longer retention, separate from life-safety SOS — ADR-0005). */
+  static final int FACILITY_MAX = 50;
+  static final java.time.Duration FACILITY_TTL = java.time.Duration.ofDays(7);
+  private final Object reportLock = new Object();
   private final java.util.Deque<ObjectNode> sosReports = new java.util.concurrent.ConcurrentLinkedDeque<>();
+  private final java.util.Deque<ObjectNode> facilityReports = new java.util.concurrent.ConcurrentLinkedDeque<>();
+  private volatile SensorAutoEscalator sensorAutoEscalator;
+
+  public void setSensorAutoEscalator(SensorAutoEscalator escalator) {
+    this.sensorAutoEscalator = escalator;
+  }
 
   public StatusFeedService(String buildingId, ServerStore store, AlertRepo alerts,
                            SessionRegistry sessions, MetricsRegistry metrics, Clock clock) {
@@ -101,34 +111,58 @@ public final class StatusFeedService implements StatusNotifier {
     this.topology = new Topology(info, codes, totals, labels);
   }
 
-  /** Rebuilds in-memory sosReports from audit_events within SOS_TTL (30 min) after restart. */
+  /** Rebuilds in-memory sosReports and facilityReports from audit_events after restart. */
   private void restoreSosReports() throws SQLException {
-    sosReports.clear();
-    Instant cutoff = clock.instant().minus(SOS_TTL);
-    List<ObjectNode> recent = store.recentSosReports(cutoff, SOS_MAX);
-    Topology topo = this.topology;
-    for (ObjectNode raw : recent) {
-      ObjectNode r = raw.deepCopy();
-      String deviceId = r.path("deviceId").asText("");
-      ServerStore.DeviceInfo info = topo.deviceInfo().get(deviceId);
-      if (info != null && !buildingId.equals(info.buildingId())) continue;
-      if (!r.hasNonNull("deviceCode") || r.path("deviceCode").asText("").isBlank()) {
-        r.put("deviceCode", topo.deviceCodes().getOrDefault(deviceId, deviceId));
-      }
-      if (!r.hasNonNull("floorNumber") && info != null) {
-        r.put("floorNumber", info.floorNumber());
-      }
-      String zoneCode = r.path("zoneCode").asText("");
-      if (zoneCode.isBlank() && info != null && info.zoneCode() != null) {
-        zoneCode = info.zoneCode();
-        r.put("zoneCode", zoneCode);
-      }
-      if (!zoneCode.isBlank()
-          && (!r.hasNonNull("zoneLabel") || r.path("zoneLabel").asText("").isBlank())) {
-        r.put("zoneLabel", topo.zoneLabels().getOrDefault(zoneCode, zoneCode));
-      }
-      if (sosReports.size() < SOS_MAX) {
-        sosReports.addLast(r);
+    synchronized (reportLock) {
+      sosReports.clear();
+      facilityReports.clear();
+      Instant now = clock.instant();
+      Instant sosCutoff = now.minus(SOS_TTL);
+      Instant facCutoff = now.minus(FACILITY_TTL);
+      Instant earliest = facCutoff.isBefore(sosCutoff) ? facCutoff : sosCutoff;
+      List<ObjectNode> recent = store.recentFieldReports(earliest, SOS_MAX + FACILITY_MAX + 50);
+      Topology topo = this.topology;
+      for (ObjectNode raw : recent) {
+        ObjectNode r = raw.deepCopy();
+        String deviceId = r.path("deviceId").asText("");
+        ServerStore.DeviceInfo info = topo.deviceInfo().get(deviceId);
+        if (info != null && !buildingId.equals(info.buildingId())) continue;
+        if (!r.hasNonNull("deviceCode") || r.path("deviceCode").asText("").isBlank()) {
+          r.put("deviceCode", topo.deviceCodes().getOrDefault(deviceId, deviceId));
+        }
+        if (!r.hasNonNull("floorNumber") && info != null) {
+          r.put("floorNumber", info.floorNumber());
+        }
+        String zoneCode = r.path("zoneCode").asText("");
+        if (zoneCode.isBlank() && info != null && info.zoneCode() != null) {
+          zoneCode = info.zoneCode();
+          r.put("zoneCode", zoneCode);
+        }
+        if (!zoneCode.isBlank()
+            && (!r.hasNonNull("zoneLabel") || r.path("zoneLabel").asText("").isBlank())) {
+          r.put("zoneLabel", topo.zoneLabels().getOrDefault(zoneCode, zoneCode));
+        }
+        String affectedZone = r.path("affectedZone").asText("");
+        if (!affectedZone.isBlank()
+            && (!r.hasNonNull("affectedZoneLabel") || r.path("affectedZoneLabel").asText("").isBlank())) {
+          r.put("affectedZoneLabel", topo.zoneLabels().getOrDefault(affectedZone, affectedZone));
+        }
+        Instant at;
+        try {
+          at = Instant.parse(r.path("at").asText(""));
+        } catch (RuntimeException ignored) {
+          at = now;
+        }
+        boolean isFacility = "FACILITY".equalsIgnoreCase(r.path("reportType").asText("SOS"));
+        if (isFacility) {
+          if (!at.isBefore(facCutoff) && facilityReports.size() < FACILITY_MAX) {
+            facilityReports.addLast(r);
+          }
+        } else {
+          if (!at.isBefore(sosCutoff) && sosReports.size() < SOS_MAX) {
+            sosReports.addLast(r);
+          }
+        }
       }
     }
   }
@@ -206,18 +240,51 @@ public final class StatusFeedService implements StatusNotifier {
   /** Records an SOS report (with optional kind) and returns its canonical structured JSON. */
   public ObjectNode recordSos(String sosId, String deviceId, int floorNumber, String zoneCode,
                               String kind, String note, java.time.Instant at) {
-    ObjectNode r = formatSos(sosId, deviceId, floorNumber, zoneCode, kind, note, at);
-    sosReports.addFirst(r);
-    while (sosReports.size() > SOS_MAX) sosReports.pollLast();
-    return r.deepCopy();
+    return recordFieldReport(sosId, deviceId, floorNumber, zoneCode, "SOS", kind, kind,
+        floorNumber, zoneCode, null, note, at);
   }
 
   /** Formats the canonical SOS report JSON using current topology (never contains secrets). */
   public ObjectNode formatSos(String sosId, String deviceId, int floorNumber, String zoneCode,
                               String kind, String note, java.time.Instant at) {
+    return formatFieldReport(sosId, deviceId, floorNumber, zoneCode, "SOS", kind, kind,
+        floorNumber, zoneCode, null, note, at);
+  }
+
+  /** Records an SOS or Facility report and returns its canonical structured JSON. */
+  public ObjectNode recordFieldReport(String reportId, String deviceId, int floorNumber, String zoneCode,
+                                      String reportType, String category, String kind,
+                                      Integer affectedFloor, String affectedZone, String affectedAsset,
+                                      String note, java.time.Instant at) {
+    ObjectNode r = formatFieldReport(reportId, deviceId, floorNumber, zoneCode, reportType,
+        category, kind, affectedFloor, affectedZone, affectedAsset, note, at);
+    synchronized (reportLock) {
+      if ("FACILITY".equalsIgnoreCase(r.path("reportType").asText("SOS"))) {
+        facilityReports.removeIf(e -> reportId.equals(e.path("reportId").asText("")));
+        facilityReports.addFirst(r);
+        while (facilityReports.size() > FACILITY_MAX) facilityReports.pollLast();
+      } else {
+        sosReports.removeIf(e -> reportId.equals(e.path("reportId").asText("")));
+        sosReports.addFirst(r);
+        while (sosReports.size() > SOS_MAX) sosReports.pollLast();
+      }
+    }
+    return r.deepCopy();
+  }
+
+  /** Formats canonical SOS / Facility report JSON using current topology (never contains secrets). */
+  public ObjectNode formatFieldReport(String reportId, String deviceId, int floorNumber, String zoneCode,
+                                      String reportType, String category, String kind,
+                                      Integer affectedFloor, String affectedZone, String affectedAsset,
+                                      String note, java.time.Instant at) {
     Topology topo = this.topology;
+    String normType = "FACILITY".equalsIgnoreCase(reportType) ? "FACILITY" : "SOS";
+    String ts = Json.ts(at);
     ObjectNode r = Json.obj();
-    r.put("sosId", sosId);
+    r.put("reportId", reportId);
+    r.put("sosId", reportId);
+    r.put("reportType", normType);
+    r.put("status", "OPEN");
     r.put("deviceId", deviceId);
     r.put("deviceCode", topo.deviceCodes().getOrDefault(deviceId, deviceId));
     r.put("floorNumber", floorNumber);
@@ -225,17 +292,132 @@ public final class StatusFeedService implements StatusNotifier {
       r.put("zoneCode", zoneCode);
       r.put("zoneLabel", topo.zoneLabels().getOrDefault(zoneCode, zoneCode));
     }
+    int effFloor = (affectedFloor != null && affectedFloor > 0) ? affectedFloor : floorNumber;
+    r.put("affectedFloor", effFloor);
+    String effZone = (affectedZone != null && !affectedZone.isBlank()) ? affectedZone : zoneCode;
+    if (effZone != null && !effZone.isBlank()) {
+      r.put("affectedZone", effZone);
+      r.put("affectedZoneLabel", topo.zoneLabels().getOrDefault(effZone, effZone));
+    }
+    if (affectedAsset != null && !affectedAsset.isBlank()) {
+      r.put("affectedAsset", affectedAsset);
+    }
     if (kind != null && !kind.isBlank()) r.put("kind", kind);
+    String effCat = (category != null && !category.isBlank()) ? category : kind;
+    if (effCat != null && !effCat.isBlank()) r.put("category", effCat);
     if (note != null && !note.isBlank()) r.put("note", note);
-    r.put("at", Json.ts(at));
+    r.put("at", ts);
+    r.put("updatedAt", ts);
     return r;
   }
 
-  private ArrayNode sosNode() {
-    java.time.Instant cutoff = clock.instant().minus(SOS_TTL);
-    sosReports.removeIf(r -> java.time.Instant.parse(r.get("at").asText()).isBefore(cutoff));
+  /** Finds an active SOS or Facility report by id. */
+  public java.util.Optional<ObjectNode> findReport(String reportId) {
+    if (reportId == null || reportId.isBlank()) return java.util.Optional.empty();
+    synchronized (reportLock) {
+      pruneReportsLocked();
+      for (ObjectNode r : facilityReports) {
+        if (reportId.equals(r.path("reportId").asText(""))) return java.util.Optional.of(r.deepCopy());
+      }
+      for (ObjectNode r : sosReports) {
+        if (reportId.equals(r.path("reportId").asText(""))) return java.util.Optional.of(r.deepCopy());
+      }
+    }
+    return java.util.Optional.empty();
+  }
+
+  /** Updates lifecycle status of an SOS or Facility report in memory and returns the updated copy. */
+  public java.util.Optional<ObjectNode> updateReportStatus(String reportId, String status,
+                                                           String updatedBy, String operatorNote,
+                                                           String escalatedAlertId, Instant updatedAt) {
+    if (reportId == null || reportId.isBlank()) return java.util.Optional.empty();
+    synchronized (reportLock) {
+      pruneReportsLocked();
+      ObjectNode target = null;
+      for (ObjectNode r : facilityReports) {
+        if (reportId.equals(r.path("reportId").asText(""))) { target = r; break; }
+      }
+      if (target == null) {
+        for (ObjectNode r : sosReports) {
+          if (reportId.equals(r.path("reportId").asText(""))) { target = r; break; }
+        }
+      }
+      if (target == null) return java.util.Optional.empty();
+      target.put("status", status);
+      target.put("updatedAt", Json.ts(updatedAt));
+      if (updatedBy != null && !updatedBy.isBlank()) target.put("updatedBy", updatedBy);
+      if (operatorNote != null && !operatorNote.isBlank()) target.put("operatorNote", operatorNote);
+      if (escalatedAlertId != null && !escalatedAlertId.isBlank()) target.put("escalatedAlertId", escalatedAlertId);
+      return java.util.Optional.of(target.deepCopy());
+    }
+  }
+
+  /** Returns filtered SOS + Facility reports sorted newest first. */
+  public ArrayNode listReports(String reportTypeFilter, String statusFilter, String deviceIdFilter,
+                               Integer floorFilter, java.util.Set<Integer> allowedFloors, int limit) {
+    List<ObjectNode> combined = new java.util.ArrayList<>();
+    synchronized (reportLock) {
+      pruneReportsLocked();
+      boolean wantSos = reportTypeFilter == null || reportTypeFilter.isBlank()
+          || "ALL".equalsIgnoreCase(reportTypeFilter) || "SOS".equalsIgnoreCase(reportTypeFilter);
+      boolean wantFac = reportTypeFilter == null || reportTypeFilter.isBlank()
+          || "ALL".equalsIgnoreCase(reportTypeFilter) || "FACILITY".equalsIgnoreCase(reportTypeFilter);
+      if (wantSos) {
+        for (ObjectNode r : sosReports) combined.add(r.deepCopy());
+      }
+      if (wantFac) {
+        for (ObjectNode r : facilityReports) combined.add(r.deepCopy());
+      }
+    }
+    combined.sort((a, b) -> b.path("at").asText("").compareTo(a.path("at").asText("")));
     ArrayNode out = Json.MAPPER.createArrayNode();
-    for (ObjectNode r : sosReports) out.add(r.deepCopy());
+    int cap = Math.max(1, Math.min(limit <= 0 ? 100 : limit, 200));
+    for (ObjectNode r : combined) {
+      if (deviceIdFilter != null && !deviceIdFilter.isBlank()
+          && !deviceIdFilter.equals(r.path("deviceId").asText(""))) continue;
+      if (statusFilter != null && !statusFilter.isBlank() && !"ALL".equalsIgnoreCase(statusFilter)
+          && !statusFilter.equalsIgnoreCase(r.path("status").asText("OPEN"))) continue;
+      int senderFloor = r.path("floorNumber").asInt(0);
+      int affectedFloor = r.path("affectedFloor").asInt(senderFloor);
+      if (floorFilter != null && floorFilter > 0
+          && senderFloor != floorFilter && affectedFloor != floorFilter) continue;
+      if (allowedFloors != null
+          && !allowedFloors.contains(senderFloor) && !allowedFloors.contains(affectedFloor)) continue;
+      out.add(r);
+      if (out.size() >= cap) break;
+    }
+    return out;
+  }
+
+  private void pruneReportsLocked() {
+    Instant now = clock.instant();
+    Instant sosCutoff = now.minus(SOS_TTL);
+    Instant facCutoff = now.minus(FACILITY_TTL);
+    sosReports.removeIf(r -> {
+      try { return Instant.parse(r.get("at").asText()).isBefore(sosCutoff); }
+      catch (RuntimeException e) { return false; }
+    });
+    facilityReports.removeIf(r -> {
+      try { return Instant.parse(r.get("at").asText()).isBefore(facCutoff); }
+      catch (RuntimeException e) { return false; }
+    });
+  }
+
+  private ArrayNode sosNode() {
+    ArrayNode out = Json.MAPPER.createArrayNode();
+    synchronized (reportLock) {
+      pruneReportsLocked();
+      for (ObjectNode r : sosReports) out.add(r.deepCopy());
+    }
+    return out;
+  }
+
+  private ArrayNode facilityNode() {
+    ArrayNode out = Json.MAPPER.createArrayNode();
+    synchronized (reportLock) {
+      pruneReportsLocked();
+      for (ObjectNode r : facilityReports) out.add(r.deepCopy());
+    }
     return out;
   }
 
@@ -252,6 +434,10 @@ public final class StatusFeedService implements StatusNotifier {
     root.set("activeAlerts", alertCache == null ? Json.MAPPER.createArrayNode() : alertCache.deepCopy());
     root.set("metrics", metricsNode());
     root.set("sosReports", sosNode());
+    root.set("facilityReports", facilityNode());
+    SensorAutoEscalator esc = this.sensorAutoEscalator;
+    root.set("sensorPolicy", esc != null ? esc.policyJson() : SensorAutoEscalator.Policy.manualDefault().toJson());
+    root.set("pendingSensorCountdowns", esc != null ? esc.pendingCountdownsJson() : Json.MAPPER.createArrayNode());
     return root;
   }
 
@@ -366,6 +552,18 @@ public final class StatusFeedService implements StatusNotifier {
     }
     if (!current.get("sosReports").equals(previous.get("sosReports"))) {
       delta.set("sosReports", current.get("sosReports")); // FULL replacement list, like activeAlerts
+      changed = true;
+    }
+    if (!current.get("facilityReports").equals(previous.get("facilityReports"))) {
+      delta.set("facilityReports", current.get("facilityReports")); // FULL replacement list
+      changed = true;
+    }
+    if (!current.get("sensorPolicy").equals(previous.get("sensorPolicy"))) {
+      delta.set("sensorPolicy", current.get("sensorPolicy"));
+      changed = true;
+    }
+    if (!current.get("pendingSensorCountdowns").equals(previous.get("pendingSensorCountdowns"))) {
+      delta.set("pendingSensorCountdowns", current.get("pendingSensorCountdowns"));
       changed = true;
     }
     lastBroadcast = current;

@@ -73,6 +73,9 @@ public final class ServerMain {
           ? "PostgreSQL (" + config.pgUrl() + ", pool=" + config.pgPoolSize() + ")"
           : config.dbFile().toAbsolutePath()));
       System.out.println("  fanout       : " + config.fanoutWorkers() + " sharded worker(s)");
+      System.out.println("  sensor policy: " + config.sensorPolicy().mode()
+          + " (countdown=" + config.sensorPolicy().countdownSec() + "s, fire="
+          + config.sensorPolicy().fireScope() + ", gas=" + config.sensorPolicy().gasScope() + ")");
       System.out.println("  multicast    : " + (config.multicastGroup() == null ? "off"
           : config.multicastGroup() + ":" + config.multicastPort() + " (ALERT_HINT, ttl=1)"));
       System.out.println("  discovery    : " + (server.discoveryPort() < 0 ? "off"
@@ -143,6 +146,12 @@ public final class ServerMain {
     int fanoutWorkers = 4;
     long operatorTtlMs = 28_800_000L;
     boolean uniqueDeviceSecrets = false;
+    // Live CLI defaults to COUNTDOWN 10s (Positive Alarm Sequence: blocks false alarms while auto-alerting unattended fires)
+    SensorAutoEscalator.Mode sensorMode = SensorAutoEscalator.Mode.COUNTDOWN;
+    int sensorCountdownSec = 10;
+    int sensorCooldownSec = 60;
+    SensorAutoEscalator.ScopeMode sensorFireScope = SensorAutoEscalator.ScopeMode.BUILDING;
+    SensorAutoEscalator.ScopeMode sensorGasScope = SensorAutoEscalator.ScopeMode.FLOOR;
 
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
@@ -218,6 +227,11 @@ public final class ServerMain {
         case "--fanout-workers" -> fanoutWorkers = Integer.parseInt(requireArg(args, ++i, "--fanout-workers"));
         case "--operator-ttl-ms" -> operatorTtlMs = Long.parseLong(requireArg(args, ++i, "--operator-ttl-ms"));
         case "--unique-device-secrets" -> uniqueDeviceSecrets = true;
+        case "--sensor-auto-mode" -> sensorMode = SensorAutoEscalator.Mode.parse(requireArg(args, ++i, "--sensor-auto-mode"));
+        case "--sensor-countdown-sec" -> sensorCountdownSec = Integer.parseInt(requireArg(args, ++i, "--sensor-countdown-sec"));
+        case "--sensor-cooldown-sec" -> sensorCooldownSec = Integer.parseInt(requireArg(args, ++i, "--sensor-cooldown-sec"));
+        case "--sensor-fire-scope" -> sensorFireScope = SensorAutoEscalator.ScopeMode.parse(requireArg(args, ++i, "--sensor-fire-scope"));
+        case "--sensor-gas-scope" -> sensorGasScope = SensorAutoEscalator.ScopeMode.parse(requireArg(args, ++i, "--sensor-gas-scope"));
         default -> throw new IllegalArgumentException("unknown option: " + args[i]);
       }
     }
@@ -255,7 +269,8 @@ public final class ServerMain {
         .truststore(truststore, trustpass)
         .fanoutWorkers(fanoutWorkers)
         .operatorSessionTtlMs(operatorTtlMs)
-        .uniqueDeviceSecrets(uniqueDeviceSecrets);
+        .uniqueDeviceSecrets(uniqueDeviceSecrets)
+        .sensorAutoPolicy(sensorMode, sensorCountdownSec, sensorCooldownSec, sensorFireScope, sensorGasScope);
 
     return builder.build();
   }

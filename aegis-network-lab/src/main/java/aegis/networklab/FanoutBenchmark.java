@@ -31,6 +31,7 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Stream;
 
@@ -232,26 +233,54 @@ public final class FanoutBenchmark {
     int n = cfg.subscribers(), m = cfg.messages();
     long[] sendNanos = new long[m + 1];
     long[][] recvNanos = new long[n][m + 1];
+    LabDatagramCodec hintCodec = new LabDatagramCodec(mapper);
+    AlertHint[] hints = new AlertHint[m + 1];
+    int[] hintByteLengths = new int[m + 1];
+    for (int seq = 1; seq <= m; seq++) {
+      hints[seq] = new AlertHint("bench-alert", seq, LabDefaults.SERVER_ID);
+      hintByteLengths[seq] = hintCodec.encode(hints[seq]).length;
+    }
+    AtomicInteger[] uniqueReceived = new AtomicInteger[n];
+    AtomicLong[] uniqueBytes = new AtomicLong[n];
+    for (int i = 0; i < n; i++) {
+      uniqueReceived[i] = new AtomicInteger();
+      uniqueBytes[i] = new AtomicLong();
+    }
     List<MulticastHintSubscriber> subs = new ArrayList<>(n);
     MulticastHintPublisher pub = new MulticastHintPublisher(cfg.mcast());
     try {
       for (int i = 0; i < n; i++) {
         final int idx = i;
         subs.add(new MulticastHintSubscriber(cfg.mcast(), hint -> {
+          if (!"bench-alert".equals(hint.alertId()) || !LabDefaults.SERVER_ID.equals(hint.serverId())) {
+            return;
+          }
           int seq = (int) hint.revision();
-          if (seq >= 1 && seq <= m && recvNanos[idx][seq] == 0) recvNanos[idx][seq] = System.nanoTime();
+          if (seq >= 1 && seq <= m && recvNanos[idx][seq] == 0) {
+            recvNanos[idx][seq] = System.nanoTime();
+            uniqueReceived[idx].incrementAndGet();
+            uniqueBytes[idx].addAndGet(hintByteLengths[seq]);
+          }
         }));
       }
       Thread.sleep(150); // let IGMP joins settle before the first datagram
       long t0 = System.nanoTime();
       for (int seq = 1; seq <= m; seq++) {
         sendNanos[seq] = System.nanoTime();
-        pub.publish(new AlertHint("bench-alert", seq, LabDefaults.SERVER_ID));
+        pub.publish(hints[seq]);
       }
       long wall = (System.nanoTime() - t0) / 1_000_000;
-      awaitHints(() -> { for (MulticastHintSubscriber s : subs) if (s.hintsReceived() < m) return false; return true; }, 15_000);
+      awaitHints(() -> {
+        for (int i = 0; i < n; i++) {
+          if (uniqueReceived[i].get() < m) return false;
+        }
+        return true;
+      }, 15_000);
       long copies = 0, bytes = 0;
-      for (MulticastHintSubscriber s : subs) { copies += s.hintsReceived(); bytes += s.bytesReceived(); }
+      for (int i = 0; i < n; i++) {
+        copies += uniqueReceived[i].get();
+        bytes += uniqueBytes[i].get();
+      }
       long[] stats = latencyStats(sendNanos, recvNanos, n, m);
       return new ModeResult(MODE_MCAST, pub.packetsSent(), pub.bytesSent(), copies, bytes,
           stats[0], stats[1], stats[2], stats[3], wall,

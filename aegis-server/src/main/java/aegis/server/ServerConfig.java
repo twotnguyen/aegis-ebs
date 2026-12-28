@@ -64,7 +64,33 @@ public record ServerConfig(
     String rmiToken,
     int fanoutWorkers,
     long operatorSessionTtlMs,
-    boolean uniqueDeviceSecrets) {
+    boolean uniqueDeviceSecrets,
+    SensorAutoEscalator.Policy sensorPolicy) {
+
+  /** Backward-compatible 50-arg constructor (MANUAL HITL sensor policy default). */
+  public ServerConfig(
+      int tlsPort, int wsPort, Path dbFile, Path keystore, String keystorePassword,
+      String buildingId, long heartbeatIntervalMs, int heartbeatMaxMissed, long retryBaseDelayMs,
+      int maxRetries, int writerQueueCapacity, long statusBatchMs, boolean seedDemo,
+      int devicesPerZone, int argon2Iterations, int argon2MemoryKib, int argon2Parallelism,
+      long preAuthTimeoutMs, int maxConnections, String multicastGroup, int multicastPort,
+      String multicastInterface, int discoveryPort, String advertiseHost, int rmiPort,
+      int httpPort, boolean lanStatus, int bridgePort, String bridgeOrigins, String tlsBindHost,
+      DbDialect dbDialect, String pgUrl, String pgUser, String pgPassword, int pgPoolSize,
+      HaRole haRole, int haPort, String haPrimaryHost, int haPrimaryPort, String haSecret,
+      long haFailoverMs, boolean wsTls, boolean requireMtls, Path truststore,
+      String truststorePassword, int archivePort, String rmiToken, int fanoutWorkers,
+      long operatorSessionTtlMs, boolean uniqueDeviceSecrets) {
+    this(tlsPort, wsPort, dbFile, keystore, keystorePassword, buildingId, heartbeatIntervalMs,
+        heartbeatMaxMissed, retryBaseDelayMs, maxRetries, writerQueueCapacity, statusBatchMs,
+        seedDemo, devicesPerZone, argon2Iterations, argon2MemoryKib, argon2Parallelism,
+        preAuthTimeoutMs, maxConnections, multicastGroup, multicastPort, multicastInterface,
+        discoveryPort, advertiseHost, rmiPort, httpPort, lanStatus, bridgePort, bridgeOrigins,
+        tlsBindHost, dbDialect, pgUrl, pgUser, pgPassword, pgPoolSize, haRole, haPort,
+        haPrimaryHost, haPrimaryPort, haSecret, haFailoverMs, wsTls, requireMtls, truststore,
+        truststorePassword, archivePort, rmiToken, fanoutWorkers, operatorSessionTtlMs,
+        uniqueDeviceSecrets, SensorAutoEscalator.Policy.manualDefault());
+  }
 
   /** Backward-compatible 29-arg constructor (wildcard TLS bind, SQLite standalone defaults). */
   public ServerConfig(
@@ -103,6 +129,7 @@ public record ServerConfig(
   public ServerConfig {
     dbDialect = dbDialect == null ? DbDialect.SQLITE : dbDialect;
     haRole = haRole == null ? HaRole.STANDALONE : haRole;
+    sensorPolicy = sensorPolicy == null ? SensorAutoEscalator.Policy.manualDefault() : sensorPolicy;
     if (dbDialect == DbDialect.SQLITE) {
       Objects.requireNonNull(dbFile, "dbFile");
     } else {
@@ -213,6 +240,7 @@ public record ServerConfig(
     private int fanoutWorkers = 4;
     private long operatorSessionTtlMs = 28_800_000L;
     private boolean uniqueDeviceSecrets = false;
+    private SensorAutoEscalator.Policy sensorPolicy = SensorAutoEscalator.Policy.manualDefault();
 
     private Builder(Path dbFile, Path keystore, String keystorePassword) {
       this.dbFile = dbFile;
@@ -301,6 +329,16 @@ public record ServerConfig(
     public Builder fanoutWorkers(int workers) { this.fanoutWorkers = workers; return this; }
     public Builder operatorSessionTtlMs(long ms) { this.operatorSessionTtlMs = ms; return this; }
     public Builder uniqueDeviceSecrets(boolean v) { this.uniqueDeviceSecrets = v; return this; }
+    public Builder sensorAutoPolicy(SensorAutoEscalator.Policy p) {
+      this.sensorPolicy = p == null ? SensorAutoEscalator.Policy.manualDefault() : p;
+      return this;
+    }
+    public Builder sensorAutoPolicy(SensorAutoEscalator.Mode mode, int countdownSec, int cooldownSec,
+                                    SensorAutoEscalator.ScopeMode fireScope,
+                                    SensorAutoEscalator.ScopeMode gasScope) {
+      this.sensorPolicy = new SensorAutoEscalator.Policy(mode, countdownSec, cooldownSec, fireScope, gasScope);
+      return this;
+    }
 
     public ServerConfig build() {
       return new ServerConfig(tlsPort, wsPort, dbFile, keystore, keystorePassword, buildingId,
@@ -312,7 +350,7 @@ public record ServerConfig(
           dbDialect, pgUrl, pgUser, pgPassword, pgPoolSize,
           haRole, haPort, haPrimaryHost, haPrimaryPort, haSecret, haFailoverMs,
           wsTls, requireMtls, truststore, truststorePassword, archivePort, rmiToken,
-          fanoutWorkers, operatorSessionTtlMs, uniqueDeviceSecrets);
+          fanoutWorkers, operatorSessionTtlMs, uniqueDeviceSecrets, sensorPolicy);
     }
   }
 }

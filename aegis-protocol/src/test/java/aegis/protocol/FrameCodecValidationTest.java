@@ -214,6 +214,14 @@ class FrameCodecValidationTest {
     ByteArrayOutputStreamHolder.writeAndRead(codec, e);
   }
 
+  @Test void facilityReportMessageTypesRoundTrip() throws Exception {
+    for (String type : new String[]{"REPORT_LIST", "REPORT_STATUS_UPDATE", "REPORT_UPDATE"}) {
+      Envelope e = new Envelope(Protocol.VERSION, type, "m-" + type, "c-" + type,
+          "2026-12-28T08:00:00Z", M.createObjectNode().put("reportType", "FACILITY"));
+      assertEquals(e, codec.decode(codec.encode(e)));
+    }
+  }
+
   @Test void rejectsMalformedSentAtOnDecodeAndEncode() throws Exception {
     byte[] wire = mutated(n -> n.put("sentAt", "not-a-timestamp"));
     assertThrows(FrameException.class, () -> codec.decode(wire));

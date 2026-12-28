@@ -101,13 +101,16 @@ class UdpChannelsIntegrationTest {
       assertTrue(HintSigner.verify(hint, hintKey, System.currentTimeMillis()),
           "signature verifies with the key from AUTH_RESULT (TLS)");
 
-      // Update preserves scope on rev 2 hint
+      // Update preserves scope on rev 2 hint (filter by alertId+revision: macOS multi-NIC can duplicate a multicast datagram)
       Envelope upd = op.request("ALERT_UPDATE", Json.obj()
           .put("requestId", "req-udp-upd-1").put("alertId", alertId)
           .put("title", "SIMULATION — updated hint test"), 15000);
       assertTrue(upd.payload().get("ok").asBoolean(), upd.payload().toString());
-      TestSupport.until("rev 2 multicast hint received", () -> got.size() >= 2, 5000);
-      AlertHint rev2 = got.get(1);
+      TestSupport.until("rev 2 multicast hint received",
+          () -> got.stream().anyMatch(h -> alertId.equals(h.alertId()) && h.revision() == 2), 5000);
+      AlertHint rev2 = got.stream()
+          .filter(h -> alertId.equals(h.alertId()) && h.revision() == 2)
+          .findFirst().orElseThrow();
       assertEquals(alertId, rev2.alertId());
       assertEquals(2, rev2.revision());
       assertEquals(1, rev2.floorNumber());
@@ -121,8 +124,12 @@ class UdpChannelsIntegrationTest {
           .put("title", "SIMULATION — wide").put("instruction", "SIMULATION")
           .put("simulation", true), 15000);
       assertTrue(wide.payload().get("ok").asBoolean(), wide.payload().toString());
-      TestSupport.until("building-wide hint received", () -> got.size() >= 3, 5000);
-      AlertHint wideHint = got.get(2);
+      String wideAlertId = wide.payload().get("alertId").asText();
+      TestSupport.until("building-wide hint received",
+          () -> got.stream().anyMatch(h -> wideAlertId.equals(h.alertId())), 5000);
+      AlertHint wideHint = got.stream()
+          .filter(h -> wideAlertId.equals(h.alertId()))
+          .findFirst().orElseThrow();
       assertEquals(null, wideHint.floorNumber());
       assertEquals(null, wideHint.zoneCode());
       assertTrue(wideHint.matchesScope(7, "F07-B"));

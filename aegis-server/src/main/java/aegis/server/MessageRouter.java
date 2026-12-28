@@ -64,6 +64,7 @@ public final class MessageRouter {
   private final AuthRateLimiter authLimiter;
   private final String hintPublicKey;
   private volatile Runnable stateChangeHook = () -> { };
+  private volatile SensorAutoEscalator sensorEscalator;
 
   public MessageRouter(ServerConfig config, AuthService auth, RbacService rbac,
                        AlertService alertService, IncidentService incidents, SyncService sync,
@@ -93,6 +94,10 @@ public final class MessageRouter {
 
   void setStateChangeHook(Runnable hook) {
     this.stateChangeHook = hook == null ? () -> { } : hook;
+  }
+
+  void setSensorAutoEscalator(SensorAutoEscalator escalator) {
+    this.sensorEscalator = escalator;
   }
 
   private void notifyStateChanged() {
@@ -148,6 +153,8 @@ public final class MessageRouter {
             case ADMIN_DEVICE_TOGGLE -> adminDeviceToggle(session, env);
             case ADMIN_USER_TOGGLE -> adminUserToggle(session, env);
             case DEVICE_SOS -> deviceSos(session, env);
+            case REPORT_LIST -> reportList(session, env);
+            case REPORT_STATUS_UPDATE -> reportStatusUpdate(session, env);
             default -> replyError(session, env, "UNSUPPORTED", "server does not accept " + type);
           }
         }
@@ -338,10 +345,15 @@ public final class MessageRouter {
   private final java.util.Map<String, java.time.Instant> lastSosAt = new java.util.concurrent.ConcurrentHashMap<>();
   private final java.util.Map<String, String> lastSosId = new java.util.concurrent.ConcurrentHashMap<>();
 
+  /** Valid lifecycle statuses for SOS / Facility Reports (ADR-0005). */
+  private static final java.util.Set<String> VALID_REPORT_STATUSES =
+      java.util.Set.of("OPEN", "ACKNOWLEDGED", "IN_PROGRESS", "RESOLVED", "ESCALATED");
+
   /**
-   * DEVICE_SOS {deviceId, note?}: a person on the floor asks for help from a physical beacon.
-   * Devices may only REPORT; broadcasting stays an operator command (RBAC). Location comes from
-   * the authenticated session, never from the payload, so a device cannot claim another zone.
+   * DEVICE_SOS {deviceId, reportType?, category?, kind?, affectedFloor?, affectedZone?,
+   * affectedAsset?, note?}: submits either an urgent life-safety SOS Report (default,
+   * backward compatible with ESP32-S3) or an operational Facility Report (ADR-0005).
+   * Reporter location is ALWAYS taken from the authenticated TLS session, never from payload.
    */
   private void deviceSos(ClientSession session, Envelope env) {
     requireDevice(session, env);
@@ -351,39 +363,224 @@ public final class MessageRouter {
       replyError(session, env, "FORBIDDEN", "SOS for another device");
       return;
     }
-    java.time.Instant now = clock.instant();
-    java.time.Instant prev = lastSosAt.get(deviceId);
-    boolean duplicate = prev != null && prev.plus(SOS_DEDUP_WINDOW).isAfter(now);
-    String sosId = duplicate ? lastSosId.get(deviceId) : Json.uuid();
-    String kind = Json.optText(p, "kind", "SOS").trim();
-    if (kind.isEmpty()) kind = "SOS";
+    String rawType = Json.optText(p, "reportType", "SOS").trim().toUpperCase();
+    String reportType = "FACILITY".equals(rawType) ? "FACILITY" : "SOS";
+    String category = Json.optText(p, "category", "").trim();
+    String kind = Json.optText(p, "kind", category.isEmpty() ? reportType : category).trim();
+    if (kind.isEmpty()) kind = reportType;
     if (kind.length() > 64) kind = kind.substring(0, 64);
+    if (category.isEmpty()) category = kind;
+    if (category.length() > 64) category = category.substring(0, 64);
     String note = Json.optText(p, "note", "");
-    if (note.length() > 200) note = note.substring(0, 200);
+    int maxNote = "FACILITY".equals(reportType) ? 300 : 200;
+    if (note.length() > maxNote) note = note.substring(0, maxNote);
+
+    int affectedFloor = session.floorNumber();
+    if (p.hasNonNull("affectedFloor") && p.get("affectedFloor").isIntegralNumber()) {
+      int af = p.get("affectedFloor").asInt();
+      if (af >= 1 && af <= 100) affectedFloor = af;
+    }
+    String affectedZone = Json.optText(p, "affectedZone", "").trim();
+    if (affectedZone.length() > 32) affectedZone = affectedZone.substring(0, 32);
+    if (affectedZone.isEmpty()) affectedZone = session.zoneCode();
+    String affectedAsset = Json.optText(p, "affectedAsset", "").trim();
+    if (affectedAsset.length() > 80) affectedAsset = affectedAsset.substring(0, 80);
+
+    String dedupKey = "FACILITY".equals(reportType)
+        ? deviceId + "|FACILITY|" + category + "|" + affectedFloor + "|"
+            + (affectedZone == null ? "" : affectedZone) + "|" + affectedAsset + "|" + note
+        : deviceId + "|SOS|" + category.toUpperCase(java.util.Locale.ROOT);
+    java.time.Instant now = clock.instant();
+    java.time.Instant prev = lastSosAt.get(dedupKey);
+    boolean duplicate = prev != null && prev.plus(SOS_DEDUP_WINDOW).isAfter(now);
+    String reportId = duplicate ? lastSosId.get(dedupKey) : Json.uuid();
+    final String fCategory = category;
+    final String fKind = kind;
+    final int fAffectedFloor = affectedFloor;
+    final String fAffectedZone = affectedZone;
+    final String fAffectedAsset = affectedAsset;
+    final String fNote = note;
     ObjectNode detail;
     if (!duplicate) {
-      lastSosAt.put(deviceId, now);
-      lastSosId.put(deviceId, sosId);
-      detail = status.recordSos(sosId, deviceId, session.floorNumber(), session.zoneCode(),
-          kind, note, now);
-      LOG.warn("SOS from device {} floor {} zone {} kind={} note={}", deviceId,
-          session.floorNumber(), session.zoneCode(), kind, note);
+      lastSosAt.put(dedupKey, now);
+      lastSosId.put(dedupKey, reportId);
+      detail = status.recordFieldReport(reportId, deviceId, session.floorNumber(), session.zoneCode(),
+          reportType, fCategory, fKind, fAffectedFloor, fAffectedZone, fAffectedAsset, fNote, now);
+      LOG.warn("{} from device {} floor {} zone {} affected={}/{} category={} note={}",
+          reportType, deviceId, session.floorNumber(), session.zoneCode(),
+          fAffectedFloor, fAffectedZone, fCategory, fNote);
     } else {
-      detail = status.formatSos(sosId, deviceId, session.floorNumber(), session.zoneCode(),
-          kind, note, now);
+      detail = status.findReport(reportId).orElseGet(() -> status.formatFieldReport(
+          reportId, deviceId, session.floorNumber(), session.zoneCode(),
+          reportType, fCategory, fKind, fAffectedFloor, fAffectedZone, fAffectedAsset, fNote, now));
     }
-    // Always store full structured fields in audit_events (no secrets) so restarts recover SOS intact
+    // Always store full structured fields in audit_events (no secrets) so restarts recover intact
     if (!detail.has("zoneCode")) detail.put("zoneCode", session.zoneCode() == null ? "" : session.zoneCode());
     if (!detail.has("zoneLabel")) detail.put("zoneLabel", "");
     if (!detail.has("note")) detail.put("note", note);
     audit.append(deviceId, "DEVICE_SOS", session.zoneCode(), duplicate ? "DUPLICATE" : "OK",
         env.messageId(), detail);
+    ObjectNode sensorOutcome = null;
+    SensorAutoEscalator esc = this.sensorEscalator;
+    if (!duplicate && esc != null) {
+      sensorOutcome = esc.onSensorSos(
+          reportId,
+          deviceId,
+          detail.path("deviceCode").asText(deviceId),
+          session.floorNumber(),
+          session.zoneCode(),
+          detail.path("zoneLabel").asText(""),
+          reportType,
+          fCategory,
+          fKind,
+          fNote);
+      // Refresh report detail in case INSTANT mode updated status to ESCALATED
+      detail = status.findReport(reportId).orElse(detail);
+    }
     if (!duplicate) notifyStateChanged();
     ObjectNode payload = Json.obj();
     payload.put("ok", true);
     payload.put("duplicate", duplicate);
-    payload.put("sosId", sosId);
+    payload.put("sosId", reportId);
+    payload.put("reportId", reportId);
+    payload.put("reportType", reportType);
+    payload.put("status", detail.path("status").asText("OPEN"));
+    if (sensorOutcome != null) {
+      sensorOutcome.fields().forEachRemaining(e -> payload.set(e.getKey(), e.getValue()));
+    }
+    payload.set("report", detail);
     reply(session, "COMMAND_RESULT", env.messageId(), payload);
+  }
+
+  /** Lists SOS and Facility Reports (scoped by RBAC for operators; own reports + optional topology for devices). */
+  private void reportList(ClientSession session, Envelope env) throws SQLException {
+    JsonNode p = env.payload();
+    String reportType = Json.optText(p, "reportType", null);
+    String statusFilter = Json.optText(p, "status", null);
+    int limit = Json.optInt(p, "limit", 100);
+    Integer floorFilter = null;
+    if (p.hasNonNull("floorNumber") && p.get("floorNumber").isIntegralNumber()) {
+      int fn = p.get("floorNumber").asInt();
+      if (fn > 0) floorFilter = fn;
+    }
+    ObjectNode extra = Json.obj();
+    if (session.kind() == ClientSession.Kind.DEVICE) {
+      ArrayNode own = status.listReports(reportType, statusFilter, session.deviceId(), floorFilter, null, limit);
+      boolean includeZones = Json.optBool(p, "includeZones", false);
+      if (includeZones) {
+        ArrayNode floors = store.listFloors(config.buildingId());
+        ArrayNode zones = store.listZones(config.buildingId());
+        extra.set("floors", floors);
+        extra.set("zones", zones);
+      }
+      fitArrayToFrameBudget(extra, "reports", own, remainingArrayBudget(env, extra, MAX_REPLY_ARRAY_BYTES));
+      replyOutcome(session, env, true, null, null, extra);
+      return;
+    }
+    requireOperator(session);
+    Role role = session.role();
+    String buildingId = config.buildingId();
+    Grants grants = freshGrants(session);
+    if (role == Role.EMPLOYEE || role == Role.DEVICE
+        || (role != Role.SYSTEM_ADMIN && !RbacService.hasAnyGrantInBuilding(grants, buildingId))) {
+      forbidden(session, env, buildingId, "REPORT_LIST");
+      return;
+    }
+    java.util.Set<Integer> allowedFloors = role == Role.FLOOR_MANAGER
+        ? grantedFloorNumbers(session, buildingId, grants) : null;
+    ArrayNode reports = status.listReports(reportType, statusFilter, null, floorFilter, allowedFloors, limit);
+    fitArrayToFrameBudget(extra, "reports", reports, remainingArrayBudget(env, extra, MAX_REPLY_ARRAY_BYTES));
+    replyOutcome(session, env, true, null, null, extra);
+  }
+
+  /** Operator/Admin updates lifecycle status of a field report, audits it, and pushes live update to device. */
+  private void reportStatusUpdate(ClientSession session, Envelope env) throws SQLException {
+    requireOperator(session);
+    Role role = session.role();
+    String buildingId = config.buildingId();
+    Grants grants = freshGrants(session);
+    if (role == Role.EMPLOYEE || role == Role.DEVICE
+        || (role != Role.SYSTEM_ADMIN && !RbacService.hasAnyGrantInBuilding(grants, buildingId))) {
+      forbidden(session, env, buildingId, "REPORT_STATUS_UPDATE");
+      return;
+    }
+    JsonNode p = env.payload();
+    String reportId = Json.text(p, "reportId").trim();
+    String newStatus = Json.text(p, "status").trim().toUpperCase();
+    if (!VALID_REPORT_STATUSES.contains(newStatus)) {
+      replyOutcome(session, env, false, "BAD_REQUEST", "invalid report status: " + newStatus, null);
+      return;
+    }
+    String operatorNote = Json.optText(p, "operatorNote", "").trim();
+    if (operatorNote.length() > 300) operatorNote = operatorNote.substring(0, 300);
+    String escalatedAlertId = Json.optText(p, "escalatedAlertId", "").trim();
+    if (escalatedAlertId.length() > 64) escalatedAlertId = escalatedAlertId.substring(0, 64);
+
+    Optional<ObjectNode> existingOpt = status.findReport(reportId);
+    if (existingOpt.isEmpty()) {
+      replyOutcome(session, env, false, "NOT_FOUND", "unknown report: " + reportId, null);
+      return;
+    }
+    ObjectNode existing = existingOpt.get();
+    if (role == Role.FLOOR_MANAGER) {
+      java.util.Set<Integer> allowedFloors = grantedFloorNumbers(session, buildingId, grants);
+      int senderFloor = existing.path("floorNumber").asInt(0);
+      int affectedFloor = existing.path("affectedFloor").asInt(senderFloor);
+      if (!allowedFloors.contains(senderFloor) && !allowedFloors.contains(affectedFloor)) {
+        forbidden(session, env, buildingId, "REPORT_STATUS_UPDATE");
+        return;
+      }
+    }
+    String updatedBy = users.findById(session.userId()).map(User::username).orElse(session.userId());
+    java.time.Instant now = clock.instant();
+    ObjectNode updated = status.updateReportStatus(reportId, newStatus, updatedBy,
+        operatorNote.isEmpty() ? null : operatorNote,
+        escalatedAlertId.isEmpty() ? null : escalatedAlertId, now).orElse(existing);
+    SensorAutoEscalator esc = this.sensorEscalator;
+    if (esc != null) {
+      esc.onReportStatusChangedExternally(reportId, newStatus);
+    }
+
+    ObjectNode auditDetail = Json.obj()
+        .put("reportId", reportId)
+        .put("reportType", updated.path("reportType").asText("SOS"))
+        .put("status", newStatus)
+        .put("updatedBy", updatedBy)
+        .put("updatedAt", Json.ts(now));
+    if (!operatorNote.isEmpty()) auditDetail.put("operatorNote", operatorNote);
+    if (!escalatedAlertId.isEmpty()) auditDetail.put("escalatedAlertId", escalatedAlertId);
+    audit.append(session.userId(), "REPORT_STATUS_UPDATE",
+        updated.path("affectedZone").asText(updated.path("zoneCode").asText(buildingId)),
+        "OK", env.messageId(), auditDetail);
+    notifyStateChanged();
+
+    // Push live status feedback to originating Device if currently online
+    String deviceId = updated.path("deviceId").asText("");
+    if (!deviceId.isBlank()) {
+      ClientSession devSession = sessions.deviceSession(deviceId);
+      if (devSession != null) {
+        ObjectNode pushPayload = Json.obj();
+        pushPayload.set("report", updated);
+        devSession.send(Priority.WARNING, new Envelope(Protocol.VERSION, "REPORT_UPDATE",
+            Json.uuid(), env.messageId(), Json.ts(now), pushPayload));
+      }
+    }
+    ObjectNode extra = Json.obj();
+    extra.set("report", updated);
+    replyOutcome(session, env, true, null, null, extra);
+  }
+
+  private java.util.Set<Integer> grantedFloorNumbers(ClientSession session, String buildingId,
+                                                     Grants grants) throws SQLException {
+    java.util.Set<Integer> allowed = new java.util.HashSet<>();
+    for (JsonNode f : store.listFloors(buildingId)) {
+      int floorNumber = f.path("floorNumber").asInt(0);
+      String floorId = f.path("floorId").asText(null);
+      if (floorId != null && rbac.canPublish(session.role(), grants, buildingId, floorId)) {
+        allowed.add(floorNumber);
+      }
+    }
+    return allowed;
   }
 
   private void ack(ClientSession session, Envelope env, AckKind kind) throws SQLException {
@@ -724,9 +921,29 @@ public final class MessageRouter {
     if (sos != null) {
       ArrayNode keptSos = Json.MAPPER.createArrayNode();
       for (JsonNode r : sos) {
-        if (allowedFloors.contains(r.path("floorNumber").asInt(0))) keptSos.add(r);
+        int sf = r.path("floorNumber").asInt(0);
+        int af = r.path("affectedFloor").asInt(sf);
+        if (allowedFloors.contains(sf) || allowedFloors.contains(af)) keptSos.add(r);
       }
       snapshot.set("sosReports", keptSos);
+    }
+    JsonNode fac = snapshot.get("facilityReports");
+    if (fac != null) {
+      ArrayNode keptFac = Json.MAPPER.createArrayNode();
+      for (JsonNode r : fac) {
+        int sf = r.path("floorNumber").asInt(0);
+        int af = r.path("affectedFloor").asInt(sf);
+        if (allowedFloors.contains(sf) || allowedFloors.contains(af)) keptFac.add(r);
+      }
+      snapshot.set("facilityReports", keptFac);
+    }
+    JsonNode pending = snapshot.get("pendingSensorCountdowns");
+    if (pending != null) {
+      ArrayNode keptPending = Json.MAPPER.createArrayNode();
+      for (JsonNode p : pending) {
+        if (allowedFloors.contains(p.path("floorNumber").asInt(0))) keptPending.add(p);
+      }
+      snapshot.set("pendingSensorCountdowns", keptPending);
     }
   }
 
@@ -772,15 +989,22 @@ public final class MessageRouter {
     replyOutcome(session, env, true, null, null, extra);
   }
 
-  /** SYSTEM_ADMIN read surface over TLS (used by both JavaFX OperatorApp and WebBridgeServer). */
+  /** SYSTEM_ADMIN read surface + Scoped-RBAC sensor auto-escalation controls over TLS. */
   private void adminQuery(ClientSession session, Envelope env) throws SQLException {
     requireOperator(session);
+    JsonNode p = env.payload();
+    String kind = Json.text(p, "kind").trim().toUpperCase();
+    if ("SENSOR_POLICY_GET".equals(kind)
+        || "SENSOR_POLICY_SET".equals(kind)
+        || "SENSOR_COUNTDOWN_DISMISS".equals(kind)
+        || "SENSOR_COUNTDOWN_FIRE".equals(kind)) {
+      handleSensorPolicyCommand(session, env, kind, p);
+      return;
+    }
     if (session.role() != Role.SYSTEM_ADMIN) {
       forbidden(session, env, config.buildingId(), "ADMIN_QUERY");
       return;
     }
-    JsonNode p = env.payload();
-    String kind = Json.text(p, "kind").trim().toUpperCase();
     ObjectNode extra = Json.obj();
     extra.put("kind", kind);
     switch (kind) {
@@ -847,6 +1071,108 @@ public final class MessageRouter {
       }
     }
     replyOutcome(session, env, true, null, null, extra);
+  }
+
+  private void handleSensorPolicyCommand(ClientSession session, Envelope env, String kind, JsonNode p)
+      throws SQLException {
+    Role role = session.role();
+    String buildingId = config.buildingId();
+    Grants grants = freshGrants(session);
+    SensorAutoEscalator esc = this.sensorEscalator;
+    if (esc == null) {
+      replyOutcome(session, env, false, "UNAVAILABLE", "sensor auto-escalator unavailable", null);
+      return;
+    }
+    String actorName = users.findById(session.userId()).map(User::username).orElse(session.userId());
+
+    switch (kind) {
+      case "SENSOR_POLICY_GET" -> {
+        if (role == Role.EMPLOYEE || role == Role.DEVICE
+            || (role != Role.SYSTEM_ADMIN && !RbacService.hasAnyGrantInBuilding(grants, buildingId))) {
+          forbidden(session, env, buildingId, kind);
+          return;
+        }
+        ObjectNode extra = Json.obj().put("kind", kind);
+        extra.set("sensorPolicy", esc.policyJson());
+        ArrayNode pending = esc.pendingCountdownsJson();
+        if (role == Role.FLOOR_MANAGER) {
+          java.util.Set<Integer> allowed = grantedFloorNumbers(session, buildingId, grants);
+          ArrayNode filtered = Json.MAPPER.createArrayNode();
+          for (JsonNode n : pending) {
+            if (allowed.contains(n.path("floorNumber").asInt(0))) filtered.add(n);
+          }
+          pending = filtered;
+        }
+        extra.set("pendingSensorCountdowns", pending);
+        replyOutcome(session, env, true, null, null, extra);
+      }
+      case "SENSOR_POLICY_SET" -> {
+        if (!rbac.canPublish(role, grants, buildingId, null)) {
+          forbidden(session, env, buildingId, kind);
+          return;
+        }
+        SensorAutoEscalator.Policy cur = esc.policy();
+        try {
+          SensorAutoEscalator.Mode mode = p.hasNonNull("mode")
+              ? SensorAutoEscalator.Mode.parse(p.get("mode").asText())
+              : cur.mode();
+          int countdownSec = p.hasNonNull("countdownSec")
+              ? p.get("countdownSec").asInt(cur.countdownSec())
+              : cur.countdownSec();
+          int cooldownSec = p.hasNonNull("cooldownSec")
+              ? p.get("cooldownSec").asInt(cur.cooldownSec())
+              : cur.cooldownSec();
+          SensorAutoEscalator.ScopeMode fireScope = p.hasNonNull("fireScope")
+              ? SensorAutoEscalator.ScopeMode.parse(p.get("fireScope").asText())
+              : cur.fireScope();
+          SensorAutoEscalator.ScopeMode gasScope = p.hasNonNull("gasScope")
+              ? SensorAutoEscalator.ScopeMode.parse(p.get("gasScope").asText())
+              : cur.gasScope();
+          SensorAutoEscalator.Policy next = new SensorAutoEscalator.Policy(
+              mode, countdownSec, cooldownSec, fireScope, gasScope);
+          esc.updatePolicy(next, session.userId(), actorName);
+          ObjectNode extra = Json.obj().put("kind", kind);
+          extra.set("sensorPolicy", next.toJson());
+          extra.set("pendingSensorCountdowns", esc.pendingCountdownsJson());
+          replyOutcome(session, env, true, null, null, extra);
+        } catch (IllegalArgumentException bad) {
+          replyOutcome(session, env, false, "BAD_REQUEST", bad.getMessage(), null);
+        }
+      }
+      case "SENSOR_COUNTDOWN_DISMISS", "SENSOR_COUNTDOWN_FIRE" -> {
+        if (role == Role.EMPLOYEE || role == Role.DEVICE
+            || (role != Role.SYSTEM_ADMIN && !RbacService.hasAnyGrantInBuilding(grants, buildingId))) {
+          forbidden(session, env, buildingId, kind);
+          return;
+        }
+        String reportId = Json.text(p, "reportId").trim();
+        Optional<SensorAutoEscalator.PendingCountdown> pendingOpt = esc.findPending(reportId);
+        if (pendingOpt.isEmpty()) {
+          replyOutcome(session, env, false, "NOT_FOUND", "no active countdown for report: " + reportId, null);
+          return;
+        }
+        if (role == Role.FLOOR_MANAGER) {
+          java.util.Set<Integer> allowed = grantedFloorNumbers(session, buildingId, grants);
+          if (!allowed.contains(pendingOpt.get().floorNumber())) {
+            forbidden(session, env, buildingId, kind);
+            return;
+          }
+        }
+        Optional<ObjectNode> resOpt = "SENSOR_COUNTDOWN_DISMISS".equals(kind)
+            ? esc.dismissCountdown(reportId, session.userId(), actorName, Json.optText(p, "operatorNote", ""))
+            : esc.fireCountdownNow(reportId, session.userId(), actorName);
+        if (resOpt.isEmpty()) {
+          replyOutcome(session, env, false, "NOT_FOUND", "countdown already completed", null);
+          return;
+        }
+        ObjectNode res = resOpt.get();
+        res.put("kind", kind);
+        boolean ok = res.path("ok").asBoolean(true);
+        replyOutcome(session, env, ok, ok ? null : res.path("code").asText("INTERNAL"),
+            ok ? null : res.path("message").asText(""), res);
+      }
+      default -> replyOutcome(session, env, false, "BAD_REQUEST", "unknown sensor command: " + kind, null);
+    }
   }
 
   /** Exact UTF-8 JSON byte length matching Jackson / {@code FrameCodecImpl.encode}. */

@@ -100,6 +100,7 @@ public final class AegisServer implements AutoCloseable {
   private volatile StatusFeedService status;
   private volatile FanoutEngine engine;
   private volatile AlertService alertService;
+  private volatile SensorAutoEscalator sensorEscalator;
   private volatile MessageRouter router;
   private volatile TlsGateway gateway;
   private volatile StatusFeedServer feedServer;
@@ -279,9 +280,16 @@ public final class AegisServer implements AutoCloseable {
       IncidentService incidents = new IncidentService(serverStore, auditSvc, sessions, clock, rbac);
       SyncService sync = new SyncService(serverStore, clock);
       AuthService auth = new AuthService(users, devices, hasher);
+      SensorAutoEscalator sensorAuto = new SensorAutoEscalator(
+          config.buildingId(), config.sensorPolicy(), alertSvc, users, statusSvc,
+          auditSvc, sessions, timers, clock);
+      sensorAuto.setStateChangeHook(this::notifyHaStateChanged);
+      statusSvc.setSensorAutoEscalator(sensorAuto);
+
       MessageRouter msgRouter = new MessageRouter(config, auth, rbac, alertSvc, incidents, sync,
           fanout, sessions, serverStore, alertRepo, deliveryRepo, users, auditSvc, statusSvc, clock,
           new AdminService(openedDb, clock, hasher), AuthRateLimiter.defaults(), hintSigner.publicKeyBase64());
+      msgRouter.setSensorAutoEscalator(sensorAuto);
       msgRouter.setStateChangeHook(this::notifyHaStateChanged);
 
       TlsGateway tlsGw = new TlsGateway(config, sessions, msgRouter, ioExecutor, clock, auditSvc, metrics, statusSvc);
@@ -300,6 +308,7 @@ public final class AegisServer implements AutoCloseable {
       this.status = statusSvc;
       this.engine = fanout;
       this.alertService = alertSvc;
+      this.sensorEscalator = sensorAuto;
       this.router = msgRouter;
       this.gateway = tlsGw;
       this.feedServer = wsSrv;
@@ -702,6 +711,10 @@ public final class AegisServer implements AutoCloseable {
   public ServerStore store() { return store; }
   public Db db() { return db; }
   public ServerConfig config() { return config; }
+  public SensorAutoEscalator sensorEscalator() { return sensorEscalator; }
+  AuditRepo.ChainVerification verifyAuditChain() throws SQLException {
+    return auditRepo.verifyChain();
+  }
   public boolean isStarted() { return started; }
 
   @Override
@@ -710,6 +723,7 @@ public final class AegisServer implements AutoCloseable {
     synchronized (lifecycleLock) {
       closing = true;
       started = false;
+      if (sensorEscalator != null) sensorEscalator.shutdown();
       if (haStandby != null) haStandby.stop();
       if (haServer != null) haServer.stop();
       if (gateway != null) gateway.stop();
