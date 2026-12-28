@@ -228,6 +228,64 @@ for i, (n, r, c, col) in enumerate(TFT_PINS):
     q = H("P", r, c)
     item(7, f"t-{n}", wire_svg(p, q, col, 2.6, curve=0.18 if i % 2 else -0.12))
 
+# ---- bước 8 (tùy chọn): cảm biến lửa KY-026, đặt rời trên bàn, nối 3 dây
+KY_X, KY_Y = X(33.5), Y(23)
+KY_PINS = [("VCC", 25, "#d22", H("P", "c", 22)), ("GND", 26, "#111", RL("P-", 26)), ("DO", 27, "#f1c40f", H("P", "c", 3)),
+           ("AO", 28, "#2980b9", H("T", "d", 18))]  # AO: GPIO 2 (không dùng GPIO 1, đã dành cho MQ-2)
+ky = [f'<rect x="{KY_X}" y="{KY_Y}" width="120" height="110" rx="6" fill="#2d6a4f" stroke="#1b4332"/>',
+      f'<circle cx="{KY_X+70}" cy="{KY_Y+34}" r="16" fill="#ff8a00" stroke="#7a3d00"/>',
+      f'<text x="{KY_X+70}" y="{KY_Y+68}" font-size="11" fill="#fff" text-anchor="middle">KY-026</text>',
+      f'<text x="{KY_X+70}" y="{KY_Y+82}" font-size="9" fill="#cfe" text-anchor="middle">cảm biến lửa</text>']
+for n, r, _, _ in KY_PINS:
+    py = Y(r)
+    ky.append(f'<circle cx="{KY_X}" cy="{py}" r="5" fill="#e8c400" stroke="#333"/>'
+              f'<text x="{KY_X-8}" y="{py+4}" font-size="10" fill="#333" text-anchor="end">{n}</text>')
+item(8, "ky026", "".join(ky))
+for n, r, col, src in KY_PINS:
+    item(8, f"ky-{n}", wire_svg(src, (KY_X, Y(r)), col, 2.6))
+
+# ---- bước 9 (tùy chọn): cảm biến khí MQ-2, nguồn 5V từ sạc cấp qua 1 thanh nguồn rời, AO chia áp 1K/1K
+BAR_M, BAR_P = 38, 39     # cột − và + của thanh nguồn rời (đơn vị bước lỗ)
+MQ_X, MQ_Y = X(43), Y(37)
+def res_h(p, q, label):
+    (x1, y1), (x2, y2) = p, q
+    mx, my = (x1 + x2) / 2, (y1 + y2) / 2
+    return (f'<line x1="{x1}" y1="{y1}" x2="{x2}" y2="{y2}" stroke="#777" stroke-width="2"/>'
+            f'<rect x="{mx-16}" y="{my-7}" width="32" height="14" rx="5" fill="#e9cfa0" stroke="#8a6d3b"/>'
+            f'<text x="{mx}" y="{my+4}" font-size="10" text-anchor="middle">{label}</text>'
+            f'<circle cx="{x1}" cy="{y1}" r="3" fill="#888"/><circle cx="{x2}" cy="{y2}" r="3" fill="#888"/>')
+bar = [f'<rect x="{X(BAR_M)-16}" y="{Y(33)-22}" width="{P+32}" height="{Y(60)-Y(33)+34}" rx="6" fill="#f6f6f1" stroke="#999"/>',
+       f'<text x="{(X(BAR_M)+X(BAR_P))/2}" y="{Y(33)-28}" font-size="11" text-anchor="middle">thanh nguồn rời</text>']
+for u, col, sign in ((BAR_M, "#1f5fbf", "−"), (BAR_P, "#d22", "+ 5V")):
+    bar.append(f'<line x1="{X(u)}" y1="{Y(33)}" x2="{X(u)}" y2="{Y(60)}" stroke="{col}" stroke-width="2"/>'
+               f'<text x="{X(u)}" y="{Y(33)-8}" font-size="11" font-weight="bold" fill="{col}" text-anchor="middle">{sign}</text>')
+    bar += [f'<rect x="{X(u)-3}" y="{Y(c)-3}" width="6" height="6" fill="#c4c4c4"/>' for c in range(34, 61)]
+item(9, "mq-bar", "".join(bar))
+mq = [f'<rect x="{MQ_X}" y="{MQ_Y}" width="120" height="100" rx="8" fill="#c9d6df" stroke="#556"/>',
+      f'<rect x="{MQ_X+30}" y="{MQ_Y+8}" width="60" height="22" rx="4" fill="#9aa9b3"/>',
+      f'<text x="{MQ_X+60}" y="{MQ_Y+80}" font-size="11" text-anchor="middle">MQ-2</text>',
+      f'<text x="{MQ_X+60}" y="{MQ_Y+94}" font-size="9" fill="#444" text-anchor="middle">khí gas, khói</text>']
+for n, r in (("VCC", 39), ("GND", 40), ("AO", 41)):
+    mq.append(f'<circle cx="{MQ_X}" cy="{Y(r)}" r="5" fill="#e8c400" stroke="#333"/>'
+              f'<text x="{MQ_X+9}" y="{Y(r)+4}" font-size="10" fill="#333">{n}</text>')
+item(9, "mq2", "".join(mq))
+item(9, "mq-VCC", wire_svg((X(BAR_P), Y(39)), (MQ_X, Y(39)), "#d22", 2.6))
+item(9, "mq-GND", wire_svg((X(BAR_M), Y(42)), (MQ_X, Y(40)), "#111", 2.6, curve=0.12))
+item(9, "mq-AO", wire_svg(H("P", "f", 10), (MQ_X, Y(41)), "#f1c40f", 2.6, curve=-0.12))
+item(9, "mq-cong", wire_svg(RL("P-", 34), (X(BAR_M), Y(34)), "#111", 2.6))
+CU_X, CU_Y = X(43), Y(52)
+item(9, "mq-nguon", f'<rect x="{CU_X}" y="{CU_Y}" width="120" height="80" rx="8" fill="#eee" stroke="#666"/>'
+     f'<text x="{CU_X+60}" y="{CU_Y+36}" font-size="11" text-anchor="middle">củ sạc 5V</text>'
+     f'<text x="{CU_X+60}" y="{CU_Y+52}" font-size="10" fill="#555" text-anchor="middle">dây USB-A đã cắt</text>')
+item(9, "mq-sac-trang", wire_svg((CU_X, Y(53)), (X(BAR_P), Y(53)), "#555", 4.6) + wire_svg((CU_X, Y(53)), (X(BAR_P), Y(53)), "#fff", 2.6)
+     + f'<text x="{X(BAR_P)+14}" y="{Y(53)-7}" font-size="11">trắng (+)</text>')
+item(9, "mq-sac-do", wire_svg((CU_X, Y(55)), (X(BAR_M), Y(56)), "#d22", 2.6)
+     + f'<text x="{X(BAR_P)+14}" y="{Y(56)+12}" font-size="11" fill="#d22">đỏ (−)</text>')
+item(9, "mq-R1", res_h(H("P", "g", 10), H("P", "g", 14), "1K"))
+item(9, "mq-R2", res_h(H("P", "h", 14), H("P", "h", 18), "1K"))
+item(9, "mq-J1", wire_svg(H("T", "d", 19), H("P", "j", 14), "#00a0a0"))
+item(9, "mq-J2", wire_svg(H("P", "j", 18), RL("P-", 18), "#111", 2.4))
+
 def res_place_svg(top, bot, letter, label):
     """Hình nhìn từ trên: 1 cột chữ, các số từ top..bot, điện trở nằm dọc."""
     n = bot - top + 1
@@ -569,6 +627,42 @@ STEPS = [
         "test": "Nạp <code>buoc7-man-hinh</code>: Serial in ID <code>93 41</code>, màn hình tô 5 màu, hiện chữ, rồi hiệu chỉnh cảm ứng 4 góc (ấn mạnh bằng móng tay).",
     },
     {
+        "title": "KY-026 cảm biến lửa (tùy chọn, thử riêng)",
+        "intro": "Mô-đun KY-026 đặt rời trên bàn, nối 4 dây vào breadboard. Không cần điện trở.",
+        "list": [
+            ("ky-VCC", "Dây <b>đỏ</b>: <code>P c22</code> (3V3) → chân <b>VCC</b> của KY-026. Chân 3V3 ở cột 22 hàng a."),
+            ("ky-GND", "Dây <b>đen</b>: vạch <b>−</b> ngang hàng 26 → chân <b>GND</b> của KY-026."),
+            ("ky-DO", "Dây <b>vàng</b>: <code>P c3</code> (GPIO 14) → chân <b>DO</b> của KY-026."),
+            ("ky-AO", "Dây <b>xanh dương</b>: <code>T d18</code> (GPIO 2) → chân <b>AO</b> của KY-026. AO là tín hiệu tương tự, đọc bằng ADC."),
+            ("ky026", "Mô-đun có mắt thu hồng ngoại và biến trở chỉnh độ nhạy. Chỉnh bằng tua vít nhỏ khi thử."),
+        ],
+        "tip": "Trên mô-đun, chân có thể ghi G / + / D / A. Đối chiếu đúng: G = GND, + = VCC, D = DO, A = AO.",
+        "test": "Nạp <code>buoc8-ky026</code>. Không lửa: <code>DO=1 AO=4095</code>. Đưa bật lửa cách 10–30 cm: <code>DO=0</code> và <code>AO</code> giảm mạnh (đã đo khoảng 40–200). Không để lửa chạm cảm biến hay dây.",
+    },
+    {
+        "title": "MQ-2 khí gas, khói (tùy chọn, nguồn 5V từ sạc)",
+        "intro": "MQ-2 lấy 5V từ dây sạc đã cắt, cấp qua <b>1 thanh nguồn rời</b> (dải nguồn dư), tách hẳn khỏi nguồn của ESP32. Hai mạch chỉ chung GND. AO qua chia áp 2 điện trở 1K để GPIO 1 không vượt 3,3V. <b>Rút cả sạc và USB</b> trước khi cắm.",
+        "list": [
+            (None, "Tìm cực dây sạc (không cần đồng hồ), ở 3 cột trống trên breadboard, X là số cột bất kỳ: dây trắng → <code>f X</code>, điện trở 220Ω <code>g X</code> ↔ <code>g X+4</code>, LED chân dài <code>h X+4</code>, chân ngắn <code>h X+5</code>, dây đỏ → <code>j X+5</code>. Cắm sạc: LED sáng thì <b>trắng = +5V, đỏ = GND</b> (cáp của bạn ngược màu thông thường). Không sáng thì rút sạc, đảo hai dây. Xong rút sạc và tháo mạch thử."),
+            ("mq-bar", "Đặt thanh nguồn rời cạnh board P. Dán băng keo ghi <b>5V</b>. Mặt sau phải còn lớp xốp dán, để lá kim loại không lộ."),
+            ("mq-cong", "<b>GND chung (bắt buộc):</b> hàng <b>−</b> thanh rời → vạch <b>−</b> board P."),
+            ("mq-R1", "Điện trở <b>1K</b> R1: <code>P g10</code> ↔ <code>P g14</code>."),
+            ("mq-R2", "Điện trở <b>1K</b> R2: <code>P h14</code> ↔ <code>P h18</code>."),
+            ("mq-J1", "Dây nối: <code>T d19</code> (GPIO 1) → <code>P j14</code> (điểm giữa chia áp)."),
+            ("mq-J2", "Dây nối: <code>P j18</code> → vạch <b>−</b> (GND cho R2)."),
+            ("mq-AO", "Dây đực–cái: <b>AO</b> của MQ-2 → <code>P f10</code>. Chân DO để trống."),
+            ("mq-GND", "Dây đực–cái: hàng <b>−</b> thanh rời → <b>GND</b> của MQ-2."),
+            ("mq-VCC", "Dây đực–cái: hàng <b>+</b> thanh rời → <b>VCC</b> của MQ-2."),
+            ("mq-sac-do", "Dây <b>ĐỎ</b> của sạc là cực <b>−</b> → hàng <b>−</b> thanh rời. Lõi mảnh: quấn chặt quanh chân một dây đực, dán băng keo."),
+            ("mq-sac-trang", "Dây <b>TRẮNG</b> của sạc là cực <b>+</b> → hàng <b>+</b> thanh rời, quấn và dán như trên."),
+            (None, "Kiểm tra bằng mắt: đỏ không chạm trắng, trắng (+) đang ở hàng +; hàng + thanh rời <b>không nối gì sang board ESP32</b>."),
+            ("mq-nguon", "Cấp điện: cắm <b>USB ESP32 trước, rồi cắm sạc</b>. Khi tắt thì rút sạc trước."),
+            ("mq2", "MQ-2 ấm lên là bình thường, chờ 1–2 phút cho số ổn định. Nóng rát hoặc có mùi khét thì rút sạc ngay."),
+        ],
+        "tip": "Cáp này ngược màu thông thường: <b>TRẮNG = + (5V), ĐỎ = − (GND)</b>. Điện trở không có chiều. R1 và R2 đều 1K (nâu-đen-đỏ). Không nối hai dây sạc chạm nhau, không nối dây sạc vào chân 5V hoặc 3V3 của ESP32.",
+        "test": "Nạp <code>buoc9-mq2</code>: Serial in <code>AO=… mV</code> (đo tại GPIO 1, bằng một nửa AO thật). Ghi số nền trong không khí sạch, rồi đưa khói nhang gần (không chạm) để số đo tăng.",
+    },
+    {
         "title": "Kiểm tra cuối và thử tổng hợp",
         "intro": "Rút USB, dò lại từng dây theo danh sách. Rê chuột lên từng dòng để thấy dây đó trên hình.",
         "list": [
@@ -585,6 +679,8 @@ STEPS = [
             ("w-c", "C → còi −: <code>T a42</code> → <code>T a60</code>"),
             ("w-3v3", "<b>3V3 → còi +</b>: <code>P c21</code> → <code>T j60</code>"),
             ("tft", "14 dây màn hình: xem bước 7"),
+            ("ky026", "KY-026 (tùy chọn): VCC → 3V3, GND → vạch −, DO → GPIO 14, AO → GPIO 2. Xem bước 8."),
+            ("mq2", "MQ-2 (tùy chọn): VCC → hàng + thanh rời (5V sạc), GND → hàng − thanh rời (chung GND với board P), AO → chia áp 1K/1K → GPIO 1. Xem bước 9."),
         ],
         "tip": "Không có dây nào nối 5V vào chân GPIO, và không có dây nào nối thẳng 3V3/5V xuống GND.",
         "test": "Nạp <code>tong-hop</code>: LED vàng nháy đều; nhấn XÁC NHẬN thì LED xanh sáng và còi bíp; giữ SOS 3 giây thì còi kêu 5 tiếng và màn hình hiện SOS!; chạm màn hình thì vẽ chấm.",

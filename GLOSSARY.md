@@ -17,16 +17,24 @@ _Avoid_: Level, story
 _Avoid_: Area, sector, channel, room-group
 
 **Zone Beacon** (Đèn còi khu vực):
-Thiết bị gắn cố định trong một **Zone** để phát tín hiệu âm thanh, ánh sáng, hiển thị cảnh báo và thu nhận xác nhận hoặc báo khẩn trực tiếp tại chỗ.
+Thiết bị phần cứng gắn cố định tại hành lang hoặc phòng (**Zone**) để hiển thị **Alert**, phát đèn–còi báo động, nhận **Human Acknowledgement**, cung cấp nút bấm **SOS Report** nhanh tại chỗ và có thể gắn kèm cảm biến lửa/khí kích hoạt **Local Pre-Alarm** đồng thời gửi **SOS Report** về trung tâm chỉ huy (không bao giờ tự phát quảng bá sang **Device** khác).
 _Avoid_: IoT node, board, sensor
 
 **Workstation Client** (Máy trạm nhân viên):
-Ứng dụng chạy trên máy tính tại bàn làm việc của một **Zone**, dùng để nhận **Alert**, xác nhận đã đọc và gửi **SOS Report** về trung tâm chỉ huy.
+Ứng dụng cài đặt trên máy tính công ty trong một **Zone**, tự chạy nền ở khay hệ thống khi khởi động để nhận **Alert** theo 4 mức hiển thị, gửi **Human Acknowledgement**, kích hoạt **SOS Report** và gửi **Facility Report** về trung tâm chỉ huy.
 _Avoid_: User app, receiver, agent
 
+**Mobile Client** (Ứng dụng di động nội bộ):
+Ứng dụng cài trên điện thoại trong mạng LAN của **Building**, cho phép nhân viên nhận **Alert** và gửi **SOS Report** hoặc **Facility Report**, đồng thời chuyển sang giao diện điều hành khi đăng nhập bằng tài khoản **Operator** hoặc **System Administrator**.
+_Avoid_: Companion app, remote webview
+
 **Device** (Thiết bị đầu cuối):
-Tên gọi chung cho cả **Zone Beacon** lẫn **Workstation Client** đã được cấp danh tính trong một **Zone** và là đối tượng đích của mỗi **Delivery**.
+Tên gọi chung cho **Zone Beacon**, **Workstation Client** và **Mobile Client** đã được cấp danh tính trong một **Zone** và là đối tượng đích của mỗi **Delivery**.
 _Avoid_: Endpoint, client, node
+
+**Server Launcher** (Trình khởi chạy máy chủ):
+Giao diện đồ họa trên máy chủ cục bộ của **Building** cho phép khởi động, dừng, theo dõi trạng thái dịch vụ và mở bảng điều khiển trực quan mà không cần nhập lệnh dòng lệnh.
+_Avoid_: CLI wrapper, daemon script
 
 **Operator** (Điều hành viên):
 Người được cấp **Scoped Grant** để phát, cập nhật, hủy **Alert**, thực hiện **Safety Roll-Call** và xử lý **SOS Report** trong phạm vi không gian của mình.
@@ -84,12 +92,20 @@ _Avoid_: Seen, click, auto-ACK
 Bức tranh trực tiếp cho một **Alert** chỉ rõ tổng số **Device** mục tiêu, số đã có **Receipt Acknowledgement**, số đã có **Human Acknowledgement** và danh sách đích danh các **Device** chưa xác nhận kèm tên **Zone**.
 _Avoid_: Checklist, attendance, ping list
 
-**SOS Report** (Báo khẩn từ hiện trường):
-Tín hiệu cầu cứu hai chiều do người tại **Zone** kích hoạt từ **Device** (như giữ nút khẩn trên **Zone Beacon** hoặc gửi mô tả ngắn từ **Workstation Client**) để thông báo sự cố lên trung tâm chỉ huy; thiết bị không tự phát quảng bá.
+**Local Pre-Alarm** (Báo động cục bộ tại chỗ):
+Trạng thái đèn–còi và thông báo khẩn cấp bật ngay tại một **Zone Beacon** khi cảm biến lửa hoặc khí/khói phát hiện bất thường, đồng thời gửi **SOS Report** về trung tâm chỉ huy chờ **Operator** xác minh và quyết định **Escalation**. Báo động này có thể tắt còi tại chỗ và không bao giờ tự phát **Alert** sang các **Device** khác.
+_Avoid_: Auto-broadcast, local alert, sensor broadcast
+
+**SOS Report** (Báo khẩn sinh mạng từ hiện trường):
+Tín hiệu cầu cứu khẩn cấp hai chiều do người tại **Zone** hoặc cảm biến gắn trên **Zone Beacon** kích hoạt từ **Zone Beacon**, **Workstation Client** hoặc **Mobile Client** khi gặp tình huống nguy hiểm (cháy, khí độc, an ninh, y tế) để trung tâm chỉ huy xác minh và xử lý ngay; thiết bị không tự phát quảng bá.
 _Avoid_: Panic alert, reverse broadcast, ticket
 
+**Facility Report** (Báo cáo sự cố vận hành):
+Báo cáo sự cố hạ tầng hoặc kỹ thuật hai chiều do nhân viên gửi từ **Workstation Client** hoặc **Mobile Client** (như mất mạng, mất điện, cúp/rò nước, hỏng máy), ghi nhận tách biệt **Zone** của **Device** gửi với **Zone** hoặc thiết bị bị ảnh hưởng, tự xếp hàng đợi khi ngoại tuyến và nhận lại cập nhật trạng thái xử lý từ **Operator** hoặc **System Administrator**.
+_Avoid_: Ticket, chat message, SOS, reverse alert
+
 **Escalation** (Nâng cấp thành cảnh báo toàn khu):
-Hành động có chủ đích của **Operator** biến một **SOS Report** đã xác minh thành một **Alert** chính thức phát tới **Zone**, **Floor** hoặc toàn **Building**.
+Hành động có chủ đích của **Operator** biến một **SOS Report** hoặc **Facility Report** đã xác minh thành một **Alert** chính thức phát tới **Zone**, **Floor** hoặc toàn **Building**.
 _Avoid_: Auto-forward, relay, promote
 
 ## Quản trị, Tin cậy & Diễn tập
@@ -113,6 +129,10 @@ _Avoid_: Fast broadcast, UDP alert, push notification
 **Drill** (Diễn tập):
 Đợt vận hành mô phỏng được gắn nhãn tường minh là diễn tập trên mọi giao diện và dữ liệu xuất ra, nhằm kiểm tra phản ứng của người dùng và **Device** mà không gây nhầm lẫn với sự cố thật.
 _Avoid_: Fake alarm, test fire, mock alert
+
+**Post-Incident Report** (Biên bản hậu kiểm sự cố):
+Hồ sơ tổng kết chính thức của một **Alert** hoặc đợt **Drill** sau khi kết thúc, tổng hợp tiến độ **Delivery**, kết quả **Safety Roll-Call**, các **SOS Report** và **Facility Report** liên quan cùng dấu chứng thực toàn vẹn của **Audit Trail** phục vụ bàn giao và đối soát.
+_Avoid_: Export log, summary dump, incident ticket
 
 ## Sẵn sàng cao, Lưu trữ Lai & Chuỗi tin cậy
 

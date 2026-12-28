@@ -1,0 +1,225 @@
+================================================================================
+AEGIS-EBS — INDEPENDENT END-TO-END VERIFICATION & EVIDENCE LOG (2026-12-28)
+================================================================================
+Verified-At-UTC : 2026-12-28T09:50:45Z
+Base-Commit-SHA : 7298bcbd23f5ec02d24c127e994c8899975a0aad (+ uncommitted Wave-1 working tree)
+Machine         : Darwin Macbook-Tinh 24.6.0 arm64 (Apple Silicon)
+Maven / JDK     : Apache Maven 3.10.1 · Homebrew OpenJDK 27.0.1.1 (release=24) · Runtime OpenJDK 25.0.5.1
+Node / Python   : Node v26.7.0 · Python 3.14.2
+Flutter / PIO   : Flutter 3.41.6 (stable) · PlatformIO Core 6.2.0
+Role            : Independent Verifier (zero source code edits, zero git commits)
+
+================================================================================
+EXECUTIVE SUMMARY — ALL CHECKS PASS (0 FAILURES / 0 ERRORS / 0 SKIPPED)
+================================================================================
+  Java Full Reactor (7 modules, Surefire XML) : 618 / 618 PASS (0 fail, 0 err, 0 skip)
+  Web 3D Dashboard (node --test + Vite build) :  68 /  68 PASS · Vite v8.3.8 OK (193ms)
+  Python Integration Tests (pytest)           :  25 /  25 PASS (24.45s)
+  Flutter App (analyze + unit/widget + live)  :  19 /  19 PASS (18 unit/widget + 1 live Dart<->Java TLS 1.3)
+  ------------------------------------------------------------------------------
+  TOTAL AUTOMATED TESTS                       : 730 / 730 PASS (0 failures, 0 errors, 0 skipped)
+  Audit Tamper Sandbox (./run demo tamper-check): PASS (1-byte flip detected; live aegis.db untouched & VALID)
+  Firmware PlatformIO Builds (pio run)        :   8 /   8 envs SUCCESS (zone-beacon + 7/7 hw-test)
+  macOS Release App Bundle & CA Pinning       : PASS (AEGIS-EBS.app SHA-256 matches certs/aegis-ca.crt)
+  Live Visual Evidence (Chrome Headless/CDP)  : PASS (2 fresh PNGs captured & visually verified; 0 console errors)
+
+================================================================================
+1. JAVA FULL REACTOR (`mvn -q verify`, counted from Surefire TEST-*.xml)
+================================================================================
+Command : mvn -q verify (duration 3m 02s, exit code 0)
+
+[aegis-protocol] (3 XML files)
+  aegis.protocol.FrameCodecFixtureTest                      : 20 tests, 0 fail, 0 err, 0 skip (0.153s)
+  aegis.protocol.FrameCodecStreamTest                       : 13 tests, 0 fail, 0 err, 0 skip (0.011s)
+  aegis.protocol.FrameCodecValidationTest                   : 25 tests, 0 fail, 0 err, 0 skip (0.033s)
+  => SUBTOTAL aegis-protocol                                : 58 / 58 PASS
+
+[aegis-core] (6 XML files)
+  aegis.core.AckLedgerTest                                  : 14 tests, 0 fail, 0 err, 0 skip (0.016s)
+  aegis.core.DedupIndexTest                                 :  9 tests, 0 fail, 0 err, 0 skip (0.009s)
+  aegis.core.PrioritySchedulerTest                          : 14 tests, 0 fail, 0 err, 0 skip (0.007s)
+  aegis.core.RetryPolicyTest                                : 11 tests, 0 fail, 0 err, 0 skip (0.006s)
+  aegis.core.ScopedRBACTest                                 : 13 tests, 0 fail, 0 err, 0 skip (0.005s)
+  aegis.core.TargetResolverTest                             : 15 tests, 0 fail, 0 err, 0 skip (0.030s)
+  => SUBTOTAL aegis-core                                    : 76 / 76 PASS
+
+[aegis-persistence] (21 XML files, including 5/5 native PostgreSQL IT)
+  aegis.persistence.AckInsertedContractTest                 :  3 tests, 0 fail, 0 err, 0 skip (0.037s)
+  aegis.persistence.AuditHashChainTest                      : 12 tests, 0 fail, 0 err, 0 skip (0.348s)
+  aegis.persistence.DbTest                                  :  4 tests, 0 fail, 0 err, 0 skip (0.422s)
+  aegis.persistence.DeliveryRankGuardTest                   : 10 tests, 0 fail, 0 err, 0 skip (0.142s)
+  aegis.persistence.MigrationRunnerTest                     :  4 tests, 0 fail, 0 err, 0 skip (0.024s)
+  aegis.persistence.PeerReviewFixesTest$ConcurrentFirstOpen :  1 tests, 0 fail, 0 err, 0 skip (0.219s)
+  aegis.persistence.PeerReviewFixesTest$CrossDeviceAckRejected : 4 tests, 0 fail, 0 err, 0 skip (0.045s)
+  aegis.persistence.PeerReviewFixesTest$DuplicateAckIsIdempotent : 2 tests, 0 fail, 0 err, 0 skip (0.031s)
+  aegis.persistence.PeerReviewFixesTest$MixedPrecisionTimestampOrdering : 4 tests, 0 fail, 0 err, 0 skip (0.055s)
+  aegis.persistence.PeerReviewFixesTest$PayloadHashCanonical:  3 tests, 0 fail, 0 err, 0 skip (0.044s)
+  aegis.persistence.PostgresHybridIntegrationTest           :  5 tests, 0 fail, 0 err, 0 skip (1.328s)
+  aegis.persistence.RecoveryScannerTest                     :  4 tests, 0 fail, 0 err, 0 skip (0.057s)
+  aegis.persistence.RepositoriesTest$Alerts                 :  3 tests, 0 fail, 0 err, 0 skip (0.034s)
+  aegis.persistence.RepositoriesTest$Audit                  :  1 tests, 0 fail, 0 err, 0 skip (0.012s)
+  aegis.persistence.RepositoriesTest$Deliveries             :  5 tests, 0 fail, 0 err, 0 skip (0.077s)
+  aegis.persistence.RepositoriesTest$Devices                :  3 tests, 0 fail, 0 err, 0 skip (0.029s)
+  aegis.persistence.RepositoriesTest$RoleGrants             :  3 tests, 0 fail, 0 err, 0 skip (0.027s)
+  aegis.persistence.RepositoriesTest$Users                  :  4 tests, 0 fail, 0 err, 0 skip (0.038s)
+  aegis.persistence.TransactionalPublisherTest              :  6 tests, 0 fail, 0 err, 0 skip (0.071s)
+  => SUBTOTAL aegis-persistence                             : 81 / 81 PASS
+
+[aegis-network-lab] (11 XML files — macOS dual-route loopback multicast dedup verified)
+  aegis.networklab.AlertArchiveTest                         : 10 tests, 0 fail, 0 err, 0 skip (1.932s)
+  aegis.networklab.AlertHintScopeTest                       :  3 tests, 0 fail, 0 err, 0 skip (0.200s)
+  aegis.networklab.DiscoveryNonceEchoTest                   :  7 tests, 0 fail, 0 err, 0 skip (0.820s)
+  aegis.networklab.DiscoveryTrustTest                       :  6 tests, 0 fail, 0 err, 0 skip (1.356s)
+  aegis.networklab.FanoutBenchmarkTest                      :  8 tests, 0 fail, 0 err, 0 skip (8.876s)
+  aegis.networklab.HintSignerTest                           :  9 tests, 0 fail, 0 err, 0 skip (0.026s)
+  aegis.networklab.InterfaceSelectionTest                   :  4 tests, 0 fail, 0 err, 0 skip (0.020s)
+  aegis.networklab.LabDatagramCodecTest                     : 15 tests, 0 fail, 0 err, 0 skip (0.105s)
+  aegis.networklab.MulticastLoopbackTest                    :  1 tests, 0 fail, 0 err, 0 skip (0.783s)
+  aegis.networklab.UnicastFallbackTest                      :  2 tests, 0 fail, 0 err, 0 skip (5.606s)
+  aegis.networklab.VerifiedAlertSubscriberTest              :  2 tests, 0 fail, 0 err, 0 skip (1.500s)
+  => SUBTOTAL aegis-network-lab                             : 67 / 67 PASS
+
+[aegis-server] (30 XML files — includes new PostIncidentReportTest 4/4 & FacilityReportProtocolTest 4/4)
+  aegis.server.AdminCommandsIntegrationTest                 :  5 tests, 0 fail, 0 err, 0 skip (0.359s)
+  aegis.server.AdminFrameBudgetTest                         :  7 tests, 0 fail, 0 err, 0 skip (1.444s)
+  aegis.server.Argon2idHasherTest                           :  5 tests, 0 fail, 0 err, 0 skip (0.015s)
+  aegis.server.AuthRateLimitIntegrationTest                 :  1 tests, 0 fail, 0 err, 0 skip (0.319s)
+  aegis.server.AuthRateLimiterTest                          :  4 tests, 0 fail, 0 err, 0 skip (0.006s)
+  aegis.server.BoundedWriterQueueTest                       :  6 tests, 0 fail, 0 err, 0 skip (0.109s)
+  aegis.server.CapXmlTest                                   : 10 tests, 0 fail, 0 err, 0 skip (0.491s)
+  aegis.server.CommandCenterProtocolTest                    :  5 tests, 0 fail, 0 err, 0 skip (1.776s)
+  aegis.server.CoreLimitsTest                               : 11 tests, 0 fail, 0 err, 0 skip (1.390s)
+  aegis.server.DefenseHardeningTest                         :  8 tests, 0 fail, 0 err, 0 skip (4.796s)
+  aegis.server.DefenseMicrofixesTest                        :  3 tests, 0 fail, 0 err, 0 skip (0.956s)
+  aegis.server.FacilityReportProtocolTest                   :  4 tests, 0 fail, 0 err, 0 skip (1.826s)
+  aegis.server.FanoutEngineTest                             : 14 tests, 0 fail, 0 err, 0 skip (9.498s)
+  aegis.server.HaActiveStandbyIntegrationTest               :  5 tests, 0 fail, 0 err, 0 skip (7.177s)
+  aegis.server.HttpApiIntegrationTest                       :  3 tests, 0 fail, 0 err, 0 skip (0.731s)
+  aegis.server.MetricsRegistryTest                          :  6 tests, 0 fail, 0 err, 0 skip (0.002s)
+  aegis.server.PostIncidentReportTest                       :  4 tests, 0 fail, 0 err, 0 skip (1.475s)
+  aegis.server.RbacServiceTest                              :  8 tests, 0 fail, 0 err, 0 skip (0.082s)
+  aegis.server.ReviewFixesTest                              :  5 tests, 0 fail, 0 err, 0 skip (16.401s)
+  aegis.server.RmiStatsIntegrationTest                      :  5 tests, 0 fail, 0 err, 0 skip (1.483s)
+  aegis.server.ServerPolishRegressionTest                   :  3 tests, 0 fail, 0 err, 0 skip (1.220s)
+  aegis.server.ServerPostgresIntegrationTest                :  2 tests, 0 fail, 0 err, 0 skip (3.234s)
+  aegis.server.ServerSecurityFixesTest                      : 15 tests, 0 fail, 0 err, 0 skip (8.074s)
+  aegis.server.SessionRegistryTest                          :  7 tests, 0 fail, 0 err, 0 skip (0.004s)
+  aegis.server.Tier1PolishTest                              : 13 tests, 0 fail, 0 err, 0 skip (4.200s)
+  aegis.server.Tier2SecurityAndFeaturesTest                 : 14 tests, 0 fail, 0 err, 0 skip (14.936s)
+  aegis.server.TlsLoopbackIntegrationTest                   : 11 tests, 0 fail, 0 err, 0 skip (7.140s)
+  aegis.server.UdpChannelsIntegrationTest                   :  2 tests, 0 fail, 0 err, 0 skip (0.370s)
+  aegis.server.WebBridgeServerTest                          : 13 tests, 0 fail, 0 err, 0 skip (6.399s)
+  aegis.server.ZoneStatusTest                               :  8 tests, 0 fail, 0 err, 0 skip (0.001s)
+  => SUBTOTAL aegis-server                                  : 207 / 207 PASS
+
+[aegis-client] (13 XML files)
+  aegis.client.AlertRecordTest                              :  7 tests, 0 fail, 0 err, 0 skip (0.083s)
+  aegis.client.ClientAppLogicTest                           : 11 tests, 0 fail, 0 err, 0 skip (0.014s)
+  aegis.client.ClientConfigTest                             :  5 tests, 0 fail, 0 err, 0 skip (0.004s)
+  aegis.client.ClientEngineTest                             : 27 tests, 0 fail, 0 err, 0 skip (5.402s)
+  aegis.client.ClientFailoverTest                           :  2 tests, 0 fail, 0 err, 0 skip (5.203s)
+  aegis.client.ClientMtlsAndDiscoveryTest                   : 10 tests, 0 fail, 0 err, 0 skip (7.214s)
+  aegis.client.ClientSosAndMetadataTest                     :  1 tests, 0 fail, 0 err, 0 skip (0.742s)
+  aegis.client.ClientTlsSmokeTest                           :  2 tests, 0 fail, 0 err, 0 skip (1.878s)
+  aegis.client.InboxStoreTest                               : 14 tests, 0 fail, 0 err, 0 skip (0.087s)
+  aegis.client.MulticastWakeupTest                          : 10 tests, 0 fail, 0 err, 0 skip (0.026s)
+  aegis.client.OperatorAppLogicTest                         :  9 tests, 0 fail, 0 err, 0 skip (0.025s)
+  aegis.client.OperatorCliTest                              :  5 tests, 0 fail, 0 err, 0 skip (0.700s)
+  aegis.client.OperatorSessionTest                          :  6 tests, 0 fail, 0 err, 0 skip (5.816s)
+  => SUBTOTAL aegis-client                                  : 109 / 109 PASS
+
+[aegis-simulator] (3 XML files)
+  aegis.simulator.FaultInjectorTest                         :  9 tests, 0 fail, 0 err, 0 skip (0.020s)
+  aegis.simulator.SimulatorConfigTest                       :  6 tests, 0 fail, 0 err, 0 skip (0.013s)
+  aegis.simulator.SimulatorSmokeTest                        :  5 tests, 0 fail, 0 err, 0 skip (29.530s)
+  => SUBTOTAL aegis-simulator                               : 20 / 20 PASS
+
+GRAND TOTAL JAVA (7 modules)                                : 618 / 618 PASS (0 fail, 0 err, 0 skip)
+
+================================================================================
+2. WEB 3D DASHBOARD (`cd aegis-dashboard && npm test && npm run build`)
+================================================================================
+- node --test test/logic.test.js test/i18n.test.js:
+    tests 68 · pass 68 · fail 0 · skipped 0 (463ms)
+    (i18n.test.js 11 PASS + logic.test.js 57 PASS, including Phase 3 Post-Incident & Sensor SOS badges + strict VI/EN parity)
+- vite build (Vite v8.3.8):
+    33 modules transformed · built in 193ms (0 errors)
+    dist/index.html 35.74 kB · dist/assets/index-NpAM62Am.css 18.71 kB · dist/assets/index-CQscosqf.js 1,028.38 kB
+
+================================================================================
+3. PYTHON INTEGRATION TESTS & AUDIT TAMPER SANDBOX
+================================================================================
+- pytest -q scripts/test-task2.py scripts/test-admin-bridge.py:
+    25 passed in 24.45s (0 failed)
+- ./run demo tamper-check:
+    aegis.db SHA-256 BEFORE : 4e248efa0a1e04fa4d55f04c7c9cda0b367a34d759803e3bcab8e4e7d57e763e
+    verify-audit BEFORE     : {"valid":true,"totalRows":10,"chainedRows":10,"legacyUnchainedRows":0,"headHash":"bb62b6fcd8468a7ce32877b1ea40460fde1d2520e606bc1dd5f20b408c96e83b"}
+    Tamper sandbox run      : Read-only copy -> AuditVerifyMain exit=0 VALID (10/10)
+                              -> Append-only trigger blocked direct UPDATE (trigger_blocked=True)
+                              -> Dropped trigger on temp copy ONLY, flipped 1 byte at seq=6 ('SUSPECT'->'SUSPECt')
+                              -> AuditVerifyMain exit=1 BROKEN (firstBrokenSeq=6, reason='entry_hash mismatch at seq 6')
+                              -> Temp sandbox deleted
+    aegis.db SHA-256 AFTER  : 4e248efa0a1e04fa4d55f04c7c9cda0b367a34d759803e3bcab8e4e7d57e763e (BYTE-IDENTICAL)
+    verify-audit AFTER      : {"valid":true,"totalRows":10,"chainedRows":10,"legacyUnchainedRows":0,"headHash":"bb62b6fcd8468a7ce32877b1ea40460fde1d2520e606bc1dd5f20b408c96e83b"}
+
+================================================================================
+4. FLUTTER APP (`aegis-app`) & LIVE DART <-> JAVA 24 TLS 1.3 INTEROP
+================================================================================
+- cd aegis-app && flutter analyze:
+    No issues found! (ran in 1.7s)
+- cd aegis-app && flutter test:
+    18 passed, 0 failed, 1 skipped (live_interop_test.dart skipped until AEGIS_LIVE_TLS_PORT is set)
+- Live Dart <-> Java 24 TLS 1.3 Interop (temporary ServerMain on --tls-port 19443 --ws-port 19444 --bridge-port 19445 --http-port 19447 --no-rmi --no-archive --no-discovery --no-multicast):
+    AEGIS_LIVE_TLS_PORT=19443 flutter test test/live_interop_test.dart -> +1: All tests passed! (1s)
+    Verified: 4-step ConnectionTester (pinned Internal Root CA), HELLO/AUTH_DEVICE/AUTH_OPERATOR,
+              ALERT_PUBLISH -> ALERT_PUSH -> ACK_RECEIVED & ACK_USER -> Roll-Call userAcked >= 1,
+              DEVICE_SOS Facility Report (NET_OUTAGE) -> REPORT_STATUS_UPDATE RESOLVED -> live REPORT_UPDATE push,
+              OnboardingQrPayload roundtrip.
+- Flutter Total: 19 / 19 PASS (18 unit/widget + 1 live TLS 1.3 interop)
+- macOS Release App Bundle & Root CA Pinning Check:
+    Bundle exists : aegis-app/build/macos/Build/Products/Release/AEGIS-EBS.app
+    SHA-256 match (all 3 identical):
+      50d228bc2ddbdeef8b531ec9d540dedac671f897d0e69c94a4f9ca0a6379634a  certs/aegis-ca.crt
+      50d228bc2ddbdeef8b531ec9d540dedac671f897d0e69c94a4f9ca0a6379634a  aegis-app/assets/certs/aegis-ca.crt
+      50d228bc2ddbdeef8b531ec9d540dedac671f897d0e69c94a4f9ca0a6379634a  aegis-app/build/macos/Build/Products/Release/AEGIS-EBS.app/Contents/Frameworks/App.framework/Resources/flutter_assets/assets/certs/aegis-ca.crt
+
+================================================================================
+5. FIRMWARE PLATFORMIO COMPILE CHECKS (`/opt/homebrew/bin/pio run`)
+================================================================================
+- firmware/zone-beacon (1/1 env):
+    zone-beacon   : SUCCESS (1.72s) — RAM 18.0% (58,988 / 327,680 B), Flash 21.0% (1,374,663 / 6,553,600 B)
+- firmware/hw-test (7/7 envs, 5.16s total, 0 errors):
+    buoc4-led     : SUCCESS — RAM  7.1% (23,260 B), Flash 4.8% (312,517 B)
+    buoc5-nut     : SUCCESS — RAM  7.1% (23,292 B), Flash 4.8% (313,221 B)
+    buoc6-coi     : SUCCESS — RAM  7.1% (23,260 B), Flash 4.8% (312,293 B)
+    buoc7-man-hinh: SUCCESS — RAM  7.8% (25,644 B), Flash 5.8% (381,403 B)
+    buoc8-ky026   : SUCCESS — RAM  7.1% (23,132 B), Flash 4.5% (295,597 B)
+    buoc9-mq2     : SUCCESS — RAM  7.0% (22,812 B), Flash 4.5% (295,473 B)
+    tong-hop      : SUCCESS — RAM  8.0% (26,124 B), Flash 6.2% (405,635 B)
+
+================================================================================
+6. LIVE VISUAL EVIDENCE CAPTURE (`docs/evidence/app-v2/`)
+================================================================================
+Temporary Server : aegis.server.ServerMain (--tls-port 19443 --ws-port 19444 --bridge-port 19445
+                   --http-port 19447 --devices-per-zone 2 --no-rmi --no-archive --no-discovery --no-multicast)
+Live Scenario    : 21 real EBSP/2.0 TLS devices connected across Floors 1–10;
+                   SENSOR_FIRE SOS from DEV-A-F05-B-01 (KY-026, DO=LOW 850ms, AO=412 mV);
+                   Facility Report NET_OUTAGE from DEV-A-F06-A-01 (affectedZone=F06-A, asset=SW-F06-01);
+                   CRITICAL FIRE_EVAC alert on Floor 5 (alertId=f746509d-3872-4779-a4b1-cdb890741e87, SIMULATION);
+                   Floor 5 Roll-Call: 5/8 ACK_RECEIVED, 4/8 ACK_USER, 0 FAILED;
+                   Audit Hash-Chain Seal: VALID 35/35 rows (headHash=22b07561676c0a314f7c427faa546f887207250b99f076d8196b18c50f29f9d6).
+API Verification :
+  - Unauthenticated GET /api/reports/post-incident?alertId=...&format=html -> HTTP 401 OK
+  - Bearer GET /api/reports/post-incident?alertId=...&format=html          -> HTTP 200 OK (15,809 bytes)
+  - Bearer GET /api/reports/post-incident?alertId=...&format=csv           -> HTTP 200 OK (2,807 bytes, UTF-8 BOM verified)
+Artifacts Captured (visually inspected, 0 browser console errors, 0 page errors):
+  - docs/evidence/app-v2/post-incident-report.png
+      Size   : 410,262 bytes (1440x1900)
+      SHA-256: d10dfcf8404f414885d3a333ade825f3c206a99ca4ea48ff159818ef618be31e
+  - docs/evidence/app-v2/web-3d-twin-v2.png
+      Size   : 873,374 bytes (1440x900, live Vite preview + WebSocket TRỰC TIẾP, 0 console/page errors)
+      SHA-256: be0fadfa21a70a587aefac26bd11cba303bdd5744cb8854510c485c6df5e582c
+Cleanup Verified : All temporary servers, Vite preview, Chrome headless processes, and temp files terminated (ports 19443, 19444, 19445, 19447, 15173 clean).
+================================================================================
+VERDICT: PASS (0 FAILURES)
+================================================================================

@@ -59,3 +59,17 @@ Hướng dẫn lắp ráp từng bước cho người mới (cắm lỗ nào, th
 - **Phần "Mô tả" trong từng file:** tóm tắt lại bằng lời mình, không chép nguyên văn trang shop. Bảng thông số lấy đúng số liệu shop ghi.
 - **Phần "Thông tin tham khảo thêm":** kiến thức chung (cách nối, chọn điện trở, thứ tự chân...), không phải lời shop.
 - **Ảnh:** tải từ trang sản phẩm của shop, nằm trong thư mục `hinh-anh/`. Các ảnh có chữ `tgic` trong tên file lấy từ thegioiic.com. Mỗi file linh kiện có mục "Bổ sung từ thegioiic.com" với ảnh, bản vẽ và bảng thông số của sản phẩm tương đương. thegioiic không có loại tương đương cho còi 2316 và anten FPC 20cm. Bản màn hình thegioiic bán là loại không cảm ứng, nhưng mạch in và thứ tự chân giống bản đang có.
+
+## Đợt 3 (dự kiến, chưa mua hết)
+
+Mua thử trước, rồi quyết định mua thêm theo kết quả.
+
+| Linh kiện | Giá | Trạng thái | Ghi chú |
+|---|---|---|---|
+| [KY-026 phát hiện lửa](https://dientutuyetnga.com/products/ky-026-cam-bien-phat-hien-lua) | 10.000₫ | Đã mua (2026-12-27), chờ thử | Nối 3V3, GND, DO → GPIO 14. Chưa rõ mức logic của DO khi có lửa; đo khi thử. Chưa thử thực tế. |
+| [DS18B20 đầu dò chống nước](https://dientutuyetnga.com/products/cam-bien-nhiet-do-ds18b20-dau-do-chong-nuoc) | 45.000₫ | Chờ kết quả KY-026 | Đo quá nhiệt. Cần điện trở kéo 4,7kΩ. |
+| [MQ-2](https://dientutuyetnga.com/products/cam-bien-khi-gas-mq-2) | 30.000₫ | Đã mua (2026-12-27), chờ thử | Đo khí gas và khói. Cần nguồn 5V, phân áp 10kΩ/10kΩ. |
+| Adapter 5V 3A | 60.000₫ | Chờ kết quả KY-026 | Cấp nguồn riêng cho MQ-2. |
+| Điện trở 4,7kΩ, 10kΩ | khoảng 36.000₫ (bộ) | Chờ kết quả KY-026 | Chưa xác nhận bộ có đủ hai trị số. |
+
+**Ghi chú:** KY-026 chỉ phát hiện lửa bằng hồng ngoại, không đo khói hay nhiệt độ. Nếu demo chỉ cần phát hiện lửa thì có thể dừng ở KY-026. Nếu cần thêm quá nhiệt hoặc khói, mua tiếp các món trong bảng.

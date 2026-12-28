@@ -1,0 +1,18 @@
+# Ứng dụng Flutter Native đa nền tảng nối thẳng EBSP/2.0 TLS/UDP trên nền Server Java 24
+
+*Bổ sung tiếp nối bộ quyết định kiến trúc [`0001`](0001-unified-tls-command-plane.md)–[`0003`](0003-tier2-ha-hybrid-trust-audit.md).*
+
+Để nâng cấp AEGIS-EBS thành phần mềm cài đặt thực thụ cho máy tính công ty (**Workstation Client** chạy nền lúc khởi động) và điện thoại (**Mobile Client**) mà không cần khởi chạy thủ công bằng lệnh dòng lệnh, chúng tôi **giữ nguyên toàn bộ `aegis-server` Java 24 (mặc định Edge SQLite WAL cục bộ, đúng 26 bảng, 9 dịch vụ mạng CMP180)** và module JavaFX **`aegis-client`** (bảo toàn 109 test hồi quy), đồng thời xây dựng **một ứng dụng Flutter Native thống nhất trong module mới `aegis-app/`** (Desktop macOS/Windows + Mobile Android/iOS) kết nối trực tiếp tới cổng **EBSP/2.0 TLS (`:9443`)**, **UDP Discovery (`:9999`)** và **Scoped Ed25519 Multicast (`:9998`)** bằng `dart:io` (`SecureSocket` ghim `certs/aegis-ca.crt` + `RawDatagramSocket`). Trên máy chủ macOS, **Server Launcher** được tích hợp trực tiếp thành chế độ **Host Server** ngay trong cùng ứng dụng `AEGIS-EBS.app`. Trình duyệt web tiếp tục dùng bản sao số 3D hiện có (`aegis-dashboard`, Vite + Three.js) thay vì build thêm Flutter Web; mạch phần cứng **ESP32-S3 (`Zone Beacon`)** giữ nguyên vai trò đèn–còi gắn tường hành lang/phòng có nút SOS nhanh.
+
+## Considered Options
+
+- **Viết lại máy chủ sang Dart/Node hoặc dựng thêm WebSocket/HTTP Device Gateway cho Flutter Web:** Viết lại server phá hủy nền tảng Java Socket chiếm **70% thang chấm CMP180** (9 bài học, TLS RMI, JEP 290 `AlertArchive`, `695` test). Thêm Flutter Web cho **Device** buộc mở một tầng truyền tải HTTP/WS thứ hai vì sandbox trình duyệt không mở được raw TCP/TLS Socket hay UDP Discovery/Multicast, đồng thời trùng lặp với `aegis-dashboard` (7 tab, 61 test, 0 console error).
+- **Chỉ đóng gói lại JavaFX `ClientApp` / `OperatorApp` bằng `jpackage`:** Không đáp ứng được nền tảng di động (**Mobile Client** Android/iOS), kém thuận tiện cho trải nghiệm khay hệ thống / tự khởi động đa hệ điều hành và thông báo góc màn hình phân cấp so với Flutter Native.
+- **Giữ Java 24 `aegis-server` (SQLite WAL) + 1 ứng dụng Flutter Native thống nhất (2 chế độ) nối thẳng EBSP/2.0 TLS/UDP + giữ `aegis-dashboard` cho Web (đã chọn):** Bảo toàn 100% lõi mạng Java CMP180, schema 26 bảng và firmware ESP32-S3 (`12/12` HW); ứng dụng Flutter dùng 1 codebase phục vụ cả Desktop chạy nền lẫn Mobile với 2 chế độ (**Workstation/Mobile Client** mặc định và **Command Console** cho **Operator** / **System Administrator**).
+
+## Consequences
+
+- **Tích cực:** Mọi kênh xác thực (Internal Root CA `aegis-ca.crt`, Argon2id `19 MiB`, `SERVER_HELLO` nonce/serverId, Scoped RBAC, SHA-256 Audit Hash-Chain, Active-Standby HA) tiếp tục đi qua đúng một `TlsGateway :9443` và `MessageRouter` phía Java.
+- **Tích cực:** Ứng dụng Desktop chạy nền thực thụ (ẩn xuống Menu Bar/System Tray, Launch at Login, hiển thị phân 4 tầng theo `Priority Tier` với nút tắt còi tạm thời 30 giây trên `CRITICAL` nhưng vẫn giữ khóa xác nhận `ACK_USER`), lưu hộp thư bền cục bộ SQLite và hàng đợi **Facility Report** khi ngoại tuyến.
+- **Đánh đổi:** Do vận hành **100% LAN offline** không phụ thuộc Cloud Push (FCM/APNs), Android duy trì kết nối nền bằng Foreground Service, còn iOS bị hệ điều hành tạm treo socket khi xuống nền và tự đồng bộ lại toàn bộ cảnh báo qua `SYNC_REQUEST` ngay khi mở ứng dụng.
+- **Đánh đổi:** Quá trình build macOS/iOS Flutter yêu cầu cài đặt CocoaPods (`brew install cocoapods`) trên máy chủ phát triển macOS để liên kết các plugin native (khay hệ thống, khởi động cùng máy, thông báo, âm thanh, Keychain).

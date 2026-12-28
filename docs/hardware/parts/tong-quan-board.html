@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>Tổng quan board Zone Beacon – ESP32-S3 và các cảm biến</title>
+<style>
+  body { font-family: Arial, sans-serif; margin: 24px auto; max-width: 900px; color: #222; line-height: 1.45; }
+  h1 { font-size: 22px; }
+  h2 { font-size: 18px; margin-top: 28px; border-bottom: 1px solid #ddd; padding-bottom: 4px; }
+  table { border-collapse: collapse; width: 100%; margin: 8px 0; font-size: 14px; }
+  th, td { border: 1px solid #ccc; padding: 6px 8px; text-align: left; vertical-align: top; }
+  th { background: #f4f4f4; }
+  .tag { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 12px; }
+  .done { background: #e6f4ea; color: #1e6b33; }
+  .todo { background: #fff4e5; color: #8a4b00; }
+  .plan { background: #eee; color: #555; }
+  .warn { background: #fff4e5; border-left: 4px solid #e67e22; padding: 8px 12px; margin: 12px 0; }
+  .note { color: #666; font-size: 13px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .box { border: 1px solid #ccc; border-radius: 6px; padding: 10px 12px; }
+  .box h3 { font-size: 15px; margin: 0 0 6px 0; }
+</style>
+</head>
+<body>
+
+<h1>Tổng quan board Zone Beacon</h1>
+<p class="note">ESP32-S3 N16R8 trên 2 breadboard MB-102. Chi tiết cắm từng bước xem <a href="huong-dan-lap-rap.html">huong-dan-lap-rap.html</a>. Sơ đồ chân gốc xem <a href="so-do-noi-day.md">so-do-noi-day.md</a>.</p>
+
+<h2>1. Nguồn</h2>
+<table>
+  <tr><th>Nguồn</th><th>Dùng cho</th><th>Ghi chú</th></tr>
+  <tr><td><b>3V3</b> (cột 21, 22 hàng a bên P)</td><td>Màn hình TFT (VCC và đèn nền), còi, KY-026 (VCC)</td><td>Nguồn chính của board.</td></tr>
+  <tr><td><b>5V</b></td><td>Chưa dùng</td><td>Thử bằng LED: không sáng. Sau đó shop đo thấy chân này có điện (chưa ghi số volt). Chưa rõ có đủ dòng cho MQ-2 hay không.</td></tr>
+  <tr><td><b>Sạc 5V riêng</b></td><td>MQ-2 (VCC)</td><td>Cáp cắt: dây trắng là +5V, dây đỏ là GND; dây đỏ nối chung vạch −. Không nối +5V của sạc vào chân 5V hay 3V3 của ESP32.</td></tr>
+  <tr><td><b>GND</b></td><td>Mọi linh kiện</td><td>Dải vạch − của board P, nối với GND của ESP32 qua <code>P e1</code>.</td></tr>
+</table>
+
+<h2>2. Bản đồ chân GPIO</h2>
+<table>
+  <tr><th>GPIO</th><th>Nối với</th><th>Kiểu</th><th>Trạng thái</th></tr>
+  <tr><td>4</td><td>LED đỏ (qua 220Ω)</td><td>Ra</td><td><span class="tag done">đã lắp</span></td></tr>
+  <tr><td>5</td><td>LED vàng (qua 220Ω)</td><td>Ra</td><td><span class="tag done">đã lắp</span></td></tr>
+  <tr><td>6</td><td>LED xanh (qua 220Ω)</td><td>Ra</td><td><span class="tag done">đã lắp</span></td></tr>
+  <tr><td>7</td><td>Nút XÁC NHẬN (xuống GND)</td><td>Vào</td><td><span class="tag done">đã lắp</span></td></tr>
+  <tr><td>18</td><td>Nút SOS (xuống GND)</td><td>Vào</td><td><span class="tag done">đã lắp</span></td></tr>
+  <tr><td>15</td><td>Còi qua 1K và S8050</td><td>Ra</td><td><span class="tag done">đã lắp</span></td></tr>
+  <tr><td>8, 9, 10, 11, 12, 13, 16, 17</td><td>TFT ILI9341 và cảm ứng XPT2046 (SPI chung)</td><td>Vào/ra</td><td><span class="tag done">đã lắp</span></td></tr>
+  <tr><td>14</td><td><b>KY-026 DO</b></td><td>Vào</td><td><span class="tag done">đã thử, nhận lửa</span></td></tr>
+  <tr><td>2</td><td><b>KY-026 AO</b></td><td>Vào (ADC)</td><td><span class="tag done">đã thử, đạt</span>: không lửa 4095, có lửa giảm mạnh</td></tr>
+  <tr><td>1</td><td><b>MQ-2 AO</b> (ADC)</td><td>Vào (ADC)</td><td><span class="tag done">đã thử, nhận gas</span>, AO qua phân áp 1K/1K (đã xác nhận có đủ)</td></tr>
+  <tr><td>21</td><td>DS18B20 (dự kiến)</td><td>Vào</td><td><span class="tag plan">chưa mua</span></td></tr>
+  <tr><td>0</td><td>Nút BOOT trên board</td><td>Vào</td><td>Dự phòng, không dùng</td></tr>
+  <tr><td>19, 20</td><td>USB native</td><td>—</td><td>Không dùng</td></tr>
+  <tr><td>3, 45, 46</td><td>Chân strapping</td><td>—</td><td>Tránh</td></tr>
+  <tr><td>33–37</td><td>PSRAM octal (N16R8)</td><td>—</td><td>Không dùng</td></tr>
+  <tr><td>38, 48</td><td>LED RGB trên board</td><td>Ra</td><td>Firmware chính dùng</td></tr>
+</table>
+
+<h2>3. Linh kiện theo khối</h2>
+<div class="grid">
+  <div class="box">
+    <h3>Giao diện người dùng</h3>
+    LED đỏ, vàng, xanh (GPIO 4, 5, 6)<br>
+    Nút XÁC NHẬN (7) và SOS (18)<br>
+    Còi 2316 qua S8050 (GPIO 15)<br>
+    Màn hình TFT 2.4" ILI9341 cảm ứng (SPI)
+  </div>
+  <div class="box">
+    <h3>Cảm biến</h3>
+    KY-026 phát hiện lửa (DO GPIO 14, AO GPIO 2)<br>
+    MQ-2 khí gas, khói (AO GPIO 1, VCC từ sạc 5V riêng)<br>
+    DS18B20 quá nhiệt (dự kiến, chưa mua)
+  </div>
+</div>
+
+<h2>4. Tình trạng hiện tại</h2>
+<table>
+  <tr><th>Mục</th><th>Trạng thái</th></tr>
+  <tr><td>Lắp LED, nút, còi, màn hình theo hướng dẫn</td><td>Đã lắp theo hướng dẫn. Chưa ghi nhận từng bước đã thử xong.</td></tr>
+  <tr><td>KY-026 DO</td><td>Đã nhận lửa (DO xuống 0 khi quẹt lửa).</td></tr>
+  <tr><td>KY-026 AO</td><td>Đạt (2026-12-28): không lửa đọc 4095 (bình thường), hơ lửa giảm xuống khoảng 70–150.</td></tr>
+  <tr><td>MQ-2</td><td>Module mới đạt (2026-12-28). Firmware thử: số AO tăng từ khoảng 315 mV lên gần 2000 mV khi có gas. Firmware chính: nền 188 mV, ngưỡng báo 538 mV, thử gas thì board báo tại chỗ. VCC lấy từ sạc 5V riêng.</td></tr>
+  <tr><td>Chân 5V</td><td>Chưa kết luận: thử bằng LED không sáng, shop đo thì có điện (chưa ghi số volt).</td></tr>
+  <tr><td>Firmware trên board</td><td>Đã nạp lại firmware chính <code>firmware/zone-beacon</code> (2026-12-28).</td></tr>
+  <tr><td>Wi-Fi và gửi SOS</td><td>Wi-Fi nhà (KudoMiner) đã kết nối. Gửi SOS chưa kiểm tra: board chưa tìm thấy server.</td></tr>
+</table>
+
+<div class="warn"><b>Phân áp AO của MQ-2 (bắt buộc khi cấp 5V):</b> AO → điện trở 1K → GPIO 1, và GPIO 1 → điện trở 1K → GND. Không nối thẳng AO vào GPIO 1, có thể hỏng chân. Số mV đọc được là một nửa điện áp thật ở AO. Rút USB và sạc trước khi sửa dây.</div>
+
+<div class="warn"><b>Trước khi demo:</b> kiểm tra việc gửi SOS lên server.</div>
+
+</body>
+</html>

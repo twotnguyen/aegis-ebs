@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>Nối MQ-2 bằng nguồn 5V từ dây sạc</title>
+<style>
+  body { font-family: Arial, sans-serif; margin: 24px auto; max-width: 860px; color: #222; line-height: 1.5; }
+  h1 { font-size: 22px; }
+  h2 { font-size: 18px; margin-top: 28px; border-bottom: 1px solid #ddd; padding-bottom: 4px; }
+  table { border-collapse: collapse; width: 100%; margin: 8px 0; font-size: 14px; }
+  th, td { border: 1px solid #ccc; padding: 6px 8px; text-align: left; vertical-align: top; }
+  th { background: #f4f4f4; }
+  .warn { background: #fff4e5; border-left: 4px solid #e67e22; padding: 8px 12px; margin: 12px 0; }
+  .ok { background: #e6f4ea; border-left: 4px solid #1e6b33; padding: 8px 12px; margin: 12px 0; }
+  .note { color: #666; font-size: 13px; }
+  svg { width: 100%; max-width: 760px; display: block; margin: 12px 0; }
+  code { background: #f4f4f4; padding: 1px 4px; border-radius: 3px; }
+</style>
+</head>
+<body>
+
+<h1>Nối MQ-2 bằng nguồn 5V từ dây sạc</h1>
+<p class="note">Rút USB khỏi ESP32 trước khi nối hoặc sửa bất kỳ dây nào. Chỉ cấp điện khi đã kiểm tra xong.</p>
+
+<h2>1. Chuẩn bị</h2>
+<table>
+  <tr><th>Đồ dùng</th><th>Số lượng</th></tr>
+  <tr><td>Dây sạc đã cắt, lấy dây trắng (+5V) và dây đỏ (GND)</td><td>1 đoạn</td></tr>
+  <tr><td>Điện trở 1K</td><td>2 cái</td></tr>
+  <tr><td>Dây đực–đực</td><td>3–4 sợi</td></tr>
+  <tr><td>MQ-2 (đã có)</td><td>1</td></tr>
+</table>
+<div class="warn"><b>Kiểm tra dây sạc trước:</b> cắm đầu sạc, đo bằng đồng hồ thang DC với que đỏ vào dây trắng, que đen vào dây đỏ. Phải ra khoảng <b>+5V</b>. Cáp này ngược màu thông thường: <b>TRẮNG = + (5V), ĐỎ = − (GND)</b>. Không có đồng hồ thì thử bằng LED + 220Ω. Nếu không ra 5V, không nối.</div>
+
+<h2>2. Sơ đồ nối</h2>
+<svg viewBox="0 0 760 340" xmlns="http://www.w3.org/2000/svg" font-family="Arial, sans-serif">
+  <!-- nguồn sạc -->
+  <rect x="20" y="20" width="170" height="90" rx="8" fill="#eee" stroke="#666"/>
+  <text x="105" y="48" font-size="13" text-anchor="middle">Dây sạc đã cắt</text>
+  <text x="105" y="72" font-size="12" text-anchor="middle">trắng = +5V</text>
+  <text x="105" y="94" font-size="12" fill="#d22" text-anchor="middle">đỏ = GND</text>
+  <!-- MQ-2 -->
+  <rect x="580" y="120" width="160" height="150" rx="10" fill="#c9d6df" stroke="#556"/>
+  <text x="660" y="150" font-size="14" text-anchor="middle">MQ-2</text>
+  <text x="596" y="182" font-size="12">VCC</text>
+  <text x="596" y="212" font-size="12">GND</text>
+  <text x="596" y="242" font-size="12">AO</text>
+  <text x="596" y="262" font-size="11" fill="#777">DO: để trống</text>
+  <!-- dây từ sạc đến MQ-2 -->
+  <line x1="190" y1="60" x2="580" y2="60" stroke="#555" stroke-width="5"/>
+  <line x1="190" y1="60" x2="580" y2="60" stroke="#fff" stroke-width="3"/>
+  <line x1="580" y1="60" x2="580" y2="176" stroke="#555" stroke-width="5"/>
+  <line x1="580" y1="60" x2="580" y2="176" stroke="#fff" stroke-width="3"/>
+  <line x1="580" y1="176" x2="596" y2="176" stroke="#555" stroke-width="5"/>
+  <line x1="580" y1="176" x2="596" y2="176" stroke="#fff" stroke-width="3"/>
+  <text x="380" y="52" font-size="12" text-anchor="middle">trắng +5V → VCC</text>
+  <line x1="190" y1="84" x2="520" y2="84" stroke="#d22" stroke-width="3"/>
+  <line x1="520" y1="84" x2="520" y2="300" stroke="#d22" stroke-width="3"/>
+  <line x1="520" y1="300" x2="60" y2="300" stroke="#d22" stroke-width="3"/>
+  <text x="380" y="78" font-size="12" fill="#d22" text-anchor="middle">đỏ = GND sạc</text>
+  <!-- GND MQ-2 -->
+  <line x1="580" y1="212" x2="560" y2="212" stroke="#111" stroke-width="3"/>
+  <line x1="560" y1="212" x2="560" y2="300" stroke="#111" stroke-width="3"/>
+  <!-- ESP32 -->
+  <rect x="20" y="170" width="150" height="110" rx="6" fill="#222"/>
+  <text x="95" y="196" font-size="13" fill="#fff" text-anchor="middle">ESP32-S3</text>
+  <text x="95" y="222" font-size="12" fill="#aaa" text-anchor="middle">GPIO 1</text>
+  <text x="95" y="250" font-size="12" fill="#aaa" text-anchor="middle">GND</text>
+  <!-- AO -> R1 -> nút -> R2 -->
+  <line x1="580" y1="242" x2="330" y2="242" stroke="#f1c40f" stroke-width="3"/>
+  <text x="450" y="236" font-size="11" fill="#a68a00" text-anchor="middle">AO</text>
+  <rect x="270" y="232" width="60" height="22" fill="#e9cfa0" stroke="#8a6d3b"/>
+  <text x="300" y="248" font-size="12" text-anchor="middle">R1 1K</text>
+  <line x1="270" y1="243" x2="200" y2="243" stroke="#333" stroke-width="2"/>
+  <circle cx="200" cy="243" r="4" fill="#333"/>
+  <text x="200" y="232" font-size="11" text-anchor="middle">nút GPIO 1</text>
+  <line x1="200" y1="243" x2="170" y2="222" stroke="#00a0a0" stroke-width="3"/>
+  <line x1="200" y1="243" x2="200" y2="280" stroke="#333" stroke-width="2"/>
+  <rect x="180" y="280" width="40" height="18" fill="#e9cfa0" stroke="#8a6d3b"/>
+  <text x="200" y="293" font-size="11" text-anchor="middle">R2 1K</text>
+  <line x1="200" y1="298" x2="200" y2="300" stroke="#333" stroke-width="2"/>
+  <!-- ghi chú -->
+  <text x="20" y="330" font-size="12" fill="#555">Điện áp GPIO 1 ≈ nửa AO, không vượt 3,3V. DO không nối.</text>
+</svg>
+
+<h2>3. Bảng nối dây</h2>
+<table>
+  <tr><th>Dây</th><th>Từ</th><th>Đến</th><th>Ghi chú</th></tr>
+  <tr><td>Trắng (+5V)</td><td>Dây trắng của sạc</td><td>VCC của MQ-2</td><td>Nối trực tiếp, không qua breadboard</td></tr>
+  <tr><td>Đỏ (GND)</td><td>Dây đỏ của sạc</td><td>Vạch − của breadboard</td><td>GND chung với ESP32</td></tr>
+  <tr><td>Đen</td><td>GND của MQ-2</td><td>Vạch −</td><td>Nối chung GND</td></tr>
+  <tr><td>Vàng</td><td>AO của MQ-2</td><td><code>P f10</code></td><td>Đầu vào mạch chia áp</td></tr>
+  <tr><td>Điện trở 1K (R1)</td><td><code>P g10</code></td><td><code>P g14</code></td><td>Giữa AO và nút GPIO 1</td></tr>
+  <tr><td>Dây nối</td><td><code>T d19</code> (GPIO 1)</td><td><code>P j14</code></td><td>Đưa tín hiệu sang nút chia áp</td></tr>
+  <tr><td>Điện trở 1K (R2)</td><td><code>P h14</code></td><td><code>P h18</code></td><td>Giữa nút GPIO 1 và GND</td></tr>
+  <tr><td>Dây nối</td><td><code>P j18</code></td><td>Vạch −</td><td>GND cho R2</td></tr>
+</table>
+
+<h2>4. Thứ tự làm</h2>
+<ol>
+  <li>Tháo dây 3V3 cũ khỏi VCC của MQ-2 và dây AO cũ nối trực tiếp vào <code>T d19</code>. Giữ lại dây GPIO 1 ở <code>T d19</code>.</li>
+  <li>Cắm R1 và R2 theo bảng.</li>
+  <li>Nối dây nối <code>T d19</code> → <code>P j14</code> và <code>P j18</code> → vạch −.</li>
+  <li>Nối AO → <code>P f10</code>, GND MQ-2 → vạch −.</li>
+  <li>Nối dây <b>trắng</b> sạc → VCC MQ-2, dây <b>đỏ</b> sạc → vạch −.</li>
+  <li>Kiểm tra lại bằng mắt: không có chỗ nào 5V chạm GND, không có dây nào nối vào chân 5V của ESP32.</li>
+  <li>Cắm sạc, cắm USB ESP32, chạy firmware <code>buoc9-mq2</code>.</li>
+</ol>
+
+<div class="warn"><b>Không nối:</b> DO của MQ-2; dây sạc vào chân 5V hoặc 3V3 của ESP32; AO trực tiếp vào GPIO 1 khi chưa có R1 và R2.</div>
+
+<h2>5. Kiểm tra số đo</h2>
+<table>
+  <tr><th>Tình huống</th><th>Kết quả mong đợi</th></tr>
+  <tr><td>Không khí sạch, sau khoảng 30 giây</td><td>Số nền ổn định</td></tr>
+  <tr><td>Khói nhang đưa gần, không chạm</td><td>Số đo tăng rõ</td></tr>
+  <tr><td>Gas từ bật lửa không cháy, thoáng gió</td><td>Số đo tăng rõ</td></tr>
+</table>
+<div class="ok">Sau khi xong, rút sạc và USB, tháo dây khi không dùng.</div>
+
+</body>
+</html>

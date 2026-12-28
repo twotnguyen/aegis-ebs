@@ -7,15 +7,17 @@
 Đồ án học phần **CMP180 — Lập trình mạng máy tính** · Đại học Công nghệ TP.HCM (**HUTECH**)
 
 [![CI](https://github.com/twotnguyen/aegis-ebs/actions/workflows/ci.yml/badge.svg)](https://github.com/twotnguyen/aegis-ebs/actions/workflows/ci.yml)
+[![Release Apps](https://github.com/twotnguyen/aegis-ebs/actions/workflows/release-apps.yml/badge.svg)](https://github.com/twotnguyen/aegis-ebs/actions/workflows/release-apps.yml)
 ![Java 24](https://img.shields.io/badge/Java-24%20(Maven%20Reactor)-ED8B00?logo=openjdk&logoColor=white)
-![Protocol](https://img.shields.io/badge/Protocol-EBSP%2F2.0%20TLS%20%2B%20Ed25519-0284c7)
-![Tests](https://img.shields.io/badge/Automated%20Tests-695%2F695%20PASS-16a34a)
-![Hardware](https://img.shields.io/badge/ESP32--S3-12%2F12%20HW%20%2B%20HA%203.63s-7c3aed)
+![Flutter](https://img.shields.io/badge/Flutter-Native%20Desktop%20%26%20Mobile-02569B?logo=flutter&logoColor=white)
+![Protocol](https://img.shields.io/badge/Protocol-EBSP%2F2.0%20(40%20Types)%20TLS%20%2B%20Ed25519-0284c7)
+![Tests](https://img.shields.io/badge/Automated%20Tests-748%2F748%20PASS-16a34a)
+![Hardware](https://img.shields.io/badge/ESP32--S3-8%2F8%20PIO%20%2B%2012%2F12%20HW%20%2B%20HA%203.63s-7c3aed)
 ![License](https://img.shields.io/badge/License-MIT-334155)
 
-🌐 **Tiếng Việt** (bản chính) · [English](README.en.md) · [Mục lục Tài liệu](docs/README.md) · [Cẩm nang A–Z & Demo 12 phút](docs/guides/MASTER-GUIDE-AND-DEMO.md)
+🌐 **Tiếng Việt** (bản chính) · [English](README.en.md) · [Mục lục Tài liệu](docs/README.md) · [Kịch bản Demo Hệ sinh thái 5+ Thiết bị](docs/guides/DEMO-DEFENSE-ECOSYSTEM.md) · [Hướng dẫn Flutter App](docs/guides/FLUTTER-APP-GUIDE.md)
 
-[Tổng quan](#1-tổng-quan--chỉ-số-kiểm-chứng) · [Giao diện](#2-giao-diện--thiết-bị-thực-tế) · [Đối chiếu CMP180](#3-đối-chiếu-đề-tài--thang-chấm-7030) · [Kiến trúc](#4-kiến-trúc-hệ-thống-4-mặt-phẳng--9-cổng-mạng) · [Tính năng](#5-tính-năng-cốt-lõi--nâng-cao) · [Khởi chạy nhanh](#6-khởi-chạy-nhanh-quickstart) · [Bảo mật](#7-bảo-mật-chiều-sâu-tier-2) · [Kiểm thử & Bằng chứng](#8-kiểm-thử--bằng-chứng-thực-đo) · [Tài liệu](#10-bản-đồ-tài-liệu)
+[Tổng quan](#1-tổng-quan--chỉ-số-kiểm-chứng) · [Giao diện](#2-giao-diện--bằng-chứng-thực-tế) · [Đối chiếu CMP180](#3-đối-chiếu-đề-tài--thang-chấm-7030) · [Kiến trúc](#4-kiến-trúc-hệ-thống-4-mặt-phẳng--5-đầu-cuối) · [Tính năng](#5-tính-năng-cốt-lõi--nâng-cao-thực-tế) · [Khởi chạy nhanh](#6-khởi-chạy-nhanh-quickstart) · [Bảo mật](#7-bảo-mật-chiều-sâu-tier-2) · [Kiểm thử & Bằng chứng](#8-kiểm-thử--bằng-chứng-thực-đo) · [Tài liệu](#10-bản-đồ-tài-liệu)
 
 </div>
 
@@ -26,32 +28,32 @@
 
 ## 1. Tổng quan & Chỉ số kiểm chứng
 
-**AEGIS-EBS** là trung tâm chỉ huy phát cảnh báo khẩn cấp nội bộ (**100% LAN offline**, không phụ thuộc Internet, cloud push hay message broker làm kênh chính) tới hàng trăm máy trạm và thiết bị đèn–còi thực tế, được xây dựng hoàn toàn bằng **Java Socket tự cài đặt giao thức ứng dụng EBSP/2.0** trên nền **TLS 1.3 / Internal Root CA**.
+**AEGIS-EBS** là trung tâm chỉ huy phát cảnh báo khẩn cấp và điều hành an toàn nội bộ (**100% LAN offline**, không phụ thuộc Internet, cloud push hay message broker làm kênh chính) cho **hệ sinh thái 5 đầu cuối đồng bộ** (**Mac Host Server `AEGIS-EBS.app`** · **Desktop Windows/macOS** · **Mobile Android/iOS** · **Web 3D Digital Twin** · **ESP32-S3 Zone Beacon tích hợp cảm biến lửa KY-026 & khí/khói MQ-2**), xây dựng trên lõi **Java 24 Socket tự cài đặt giao thức EBSP/2.0 (40 loại thông điệp)** và **TLS 1.3 / Internal Root CA**.
 
-Hệ thống triển khai theo kiến trúc **Tier-2 (`2A + Hybrid`)**: mặc định chạy cực gọn **không cần Docker** (Edge SQLite WAL + **Active-Standby HA 2 nút** qua Java TLS Socket `:9448`) để trình diễn mượt trên 1–2 máy tính, đồng thời hỗ trợ chuyển ngay sang **Enterprise Hybrid PostgreSQL 18.3 + HikariCP** (`--db-type postgres`) dùng chung **đúng 26 bảng**.
+Hệ thống triển khai theo kiến trúc **Tier-2 (`2A + Hybrid`)**: mặc định chạy cực gọn **không cần Docker** (Edge SQLite WAL + **Active-Standby HA 2 nút** qua Java TLS Socket `:9448`) để trình diễn mượt trên mạng LAN/Hotspot, đồng thời hỗ trợ chuyển ngay sang **Enterprise Hybrid PostgreSQL 18.3 + HikariCP** (`--db-type postgres`) dùng chung **đúng 26 bảng** (`db/001..004 == db/pg/001..004`).
 
-| Chỉ số thực đo | Kết quả kiểm chứng | Nguồn bằng chứng |
+| Chỉ số thực đo | Kết quả kiểm chứng (28/12/2026) | Nguồn bằng chứng |
 |---|---|---|
-| **Kiểm thử tự động** | **`695 / 695` PASS** (`609` Java · `61` Dashboard · `25` Python · CI GitHub Actions xanh) | [`verify-2026-12-25.log`](docs/evidence/verify/verify-2026-12-25.log) · PR #23–#24 |
+| **Kiểm thử tự động** | **`748 / 748` PASS** (`626` Java · `69` Dashboard · `25` Python · `28` Flutter incl. Live Dart↔Java TLS 1.3 · `0` lỗi) | [`verify-2026-12-28.log`](docs/evidence/verify/verify-2026-12-28.log) |
+| **Đóng gói & Auto-Update đa OS** | macOS **`AEGIS-EBS.app` (51,8 MB)** + CI [`.github/workflows/release-apps.yml`](.github/workflows/release-apps.yml) (`macOS` + `Windows x64` + `Android APK` + GitHub Release) + **Hybrid Auto-Update** (`LAN :9447/updates/` → GitHub, SHA-256) + `--reissue-server` Auto-SAN | [`verify-2026-12-28.log`](docs/evidence/verify/verify-2026-12-28.log) |
+| **Firmware & Phần cứng ESP32-S3** | **`8 / 8` env `pio run` PASS** (`zone-beacon` RAM `18,0%`, Flash `21,0%` với **KY-026 & MQ-2** + `hw-test` 7/7); mốc đo phần cứng thật **`12 / 12` `H01–H12` + HA `3,63 s`** *(cảm biến KY-026/MQ-2 sẵn sàng bench test vật lý trước giờ bảo vệ)* | [`verify-2026-12-28.log`](docs/evidence/verify/verify-2026-12-28.log) · [`2026-12-25-tier2-zone-beacon.md`](docs/evidence/hardware/2026-12-25-tier2-zone-beacon.md) |
 | **Chịu tải Sharded Fanout** | **`500 / 500` ACK (100%)** · `0` retry · publish `32,79 ms` · DB `p50=428,3 / p99=855,1 ms` | [`tier2-500client-bench.json`](docs/evidence/benchmark/tier2-500client-bench.json) |
-| **Active-Standby HA Failover** | **`1,99 s`** (chuẩn) · **`2,39 s`** (mTLS) · **`3,63 s`** (ESP32-S3 thật) · **`0` mất tin** | [`2026-12-25-tier2-zone-beacon.md`](docs/evidence/hardware/2026-12-25-tier2-zone-beacon.md) |
-| **Phần cứng ESP32-S3 thật** | **`12 / 12` PASS (`H01–H12`)** · `EMERGENCY` `232,4 ms` · `H10` LittleFS sống qua mất điện | [`ZONE-BEACON.md`](docs/hardware/ZONE-BEACON.md) |
-| **Độ phủ giáo trình CMP180** | **`9 / 9` bài học** (Bài 1 → Bài 9) ánh xạ trực tiếp tới class, test và lệnh demo | [`COURSE-MAP.md`](docs/report/COURSE-MAP.md) |
-| **Chất lượng 3D Web & Desktop** | **`0` Console Error · `0` Three.js Warning** · Eco GPU FPS · JavaFX 2 đầu Mac/Windows | [`tier2-hybrid-review.md`](docs/reviews/tier2-hybrid-review.md) |
+| **Active-Standby HA Failover** | **`1,99 s`** (chuẩn) · **`2,39 s`** (mTLS) · **`3,63 s`** (ESP32-S3 thật) · **`9,998 s`** (Mac→Win) · **`0` mất tin** | [`smoke-2026-12-25.log`](docs/evidence/verify/smoke-2026-12-25.log) · [`2026-12-25-tier2-zone-beacon.md`](docs/evidence/hardware/2026-12-25-tier2-zone-beacon.md) |
+| **Chống sửa Audit & Độ phủ CMP180** | `./run demo tamper-check` bắt sửa **1 byte (`seq=6`)** trên bản sao tạm (DB live bất biến `VALID`) · Phủ **`9 / 9` bài CMP180** | [`verify-2026-12-28.log`](docs/evidence/verify/verify-2026-12-28.log) · [`COURSE-MAP.md`](docs/report/COURSE-MAP.md) |
 
 ---
 
-## 2. Giao diện & Thiết bị thực tế
+## 2. Giao diện & Bằng chứng thực tế
 
-| Bản sao số 3D — Cảnh báo `CRITICAL` Tầng 5 & SOS trực tiếp | Bản sao số 3D — Ban đêm (`Night Sky Dome`) & `⚡ Eco GPU` |
+| Bản sao số 3D v2 — `CRITICAL` Tầng 5, `🔥 Cảm biến lửa KY-026` SOS & `Facility Report` (`NET_OUTAGE`) | Biên bản Hậu kiểm Sự cố & Roll-Call (HTML/PDF + Con dấu SHA-256 `VALID 35/35`) |
 | :---: | :---: |
-| ![3D Digital Twin Tầng 5 CRITICAL và thẻ SOS](docs/evidence/playbook/mac-06-twin-critical-f05.png) | ![3D Digital Twin Ban đêm Eco GPU](docs/evidence/playbook/mac-04-twin-night.png) |
-| **Tab Quản trị — Tìm kiếm 481 thiết bị & Kiểm tra Audit SHA-256 `VALID`** | **JavaFX `OperatorApp` — Điểm danh Roll-Call 2 tầng (`ACK_RECEIVED` ≠ `ACK_USER`)** |
-| ![Admin Console Tìm kiếm và Audit SHA-256](docs/evidence/playbook/mac-14-tab7-admin-audit.png) | ![Windows JavaFX OperatorApp Roll-Call](docs/evidence/playbook/win-07-operator-rollcall-before-ack.png) |
-| **JavaFX `ClientApp` — Multicast Fast Channel, SOS & HA Failover (`192.168.1.7`)** | **Mô phỏng ESP32-S3 Zone Beacon — Cảnh báo `CRITICAL`, LED & Còi** |
+| ![Web 3D Digital Twin v2 LIVE với SOS KY-026 và Facility Report](docs/evidence/app-v2/web-3d-twin-v2.png) | ![Biên bản Hậu kiểm Sự cố kèm Con dấu SHA-256](docs/evidence/app-v2/post-incident-report.png) |
+| **Bản sao số 3D — Ban đêm (`Night Sky Dome`) & `⚡ Eco GPU`** | **Tab Quản trị — Tìm kiếm 481 thiết bị & Kiểm tra Audit SHA-256 `VALID`** |
+| ![3D Digital Twin Ban đêm Eco GPU](docs/evidence/playbook/mac-04-twin-night.png) | ![Admin Console Tìm kiếm và Audit SHA-256](docs/evidence/playbook/mac-14-tab7-admin-audit.png) |
+| **Desktop Client — Multicast Fast Channel, SOS & HA Failover** | **Mô phỏng ESP32-S3 Zone Beacon — Cảnh báo `CRITICAL`, LED & Còi** |
 | ![Windows JavaFX ClientApp sau HA Failover](docs/evidence/playbook/win-12-client-post-failover.png) | ![ESP32-S3 Zone Beacon CRITICAL](docs/evidence/playbook/esp32-04-critical.png) |
 
-> 📖 **Xem trọn bộ 50 ảnh chụp thực tế đồng bộ 4 khung hình qua 10 bước cốt lõi (Mac 3D · Windows `OperatorApp` & `ClientApp` · ESP32-S3 · HA Failover · CLI/CAP/Audit):** [`docs/guides/VISUAL-DEMO-PLAYBOOK.md`](docs/guides/VISUAL-DEMO-PLAYBOOK.md) · **Trình mô phỏng ESP32-S3 tương tác:** [`docs/hardware/zone-beacon-simulator.html`](docs/hardware/zone-beacon-simulator.html) · **Video demo 12 phút:** [`docs/evidence/video/aegis-ebs-demo.mp4`](docs/evidence/video/aegis-ebs-demo.mp4).
+> 📖 **Xem thêm:** Kịch bản demo 5+ thiết bị mới nhất [`docs/guides/DEMO-DEFENSE-ECOSYSTEM.md`](docs/guides/DEMO-DEFENSE-ECOSYSTEM.md) · Hướng dẫn Flutter App [`docs/guides/FLUTTER-APP-GUIDE.md`](docs/guides/FLUTTER-APP-GUIDE.md) · Sổ tay 50 ảnh chụp 4 khung hình [`docs/guides/VISUAL-DEMO-PLAYBOOK.md`](docs/guides/VISUAL-DEMO-PLAYBOOK.md) · Trình mô phỏng ESP32-S3 [`docs/hardware/zone-beacon-simulator.html`](docs/hardware/zone-beacon-simulator.html).
 
 ---
 
@@ -64,60 +66,40 @@ Hệ thống triển khai theo kiến trúc **Tier-2 (`2A + Hybrid`)**: mặc đ
 
 | Yêu cầu | Hiện thực trong AEGIS-EBS | Tài liệu chi tiết |
 |---|---|---|
-| **Phát tới nhiều client trong mạng** | Sharded `FanoutEngine` (4 worker theo `deviceId`) phát qua TLS `:9443` theo Tòa nhà / Tầng / 40 phòng thật tới JavaFX, Simulator 500+ agent, Web 3D và ESP32-S3 thật | [`ARCHITECTURE.md`](docs/design/ARCHITECTURE.md) |
+| **Phát tới nhiều client trong mạng** | Sharded `FanoutEngine` (4 worker theo `deviceId`) phát qua TLS `:9443` theo Tòa nhà / Tầng / 40 phòng thật tới Flutter `.app`/`.exe`/`.apk`, JavaFX, Simulator 500+ agent, Web 3D và ESP32-S3 thật | [`ARCHITECTURE.md`](docs/design/ARCHITECTURE.md) |
 | **Mức độ ưu tiên** | 4 mức `CRITICAL > EMERGENCY > WARNING > INFO`, lập lịch chống bỏ đói (`MAX_BURST = 8`); đo thật `CRITICAL` `176,5 ms` vượt 10.000 `INFO` (`10,9 s`) | [`PROTOCOL.md`](docs/design/PROTOCOL.md) |
-| **Xác nhận đã nhận** | **ACK 2 tầng tách biệt:** `ACK_RECEIVED` (máy lưu bền vào SQLite/LittleFS) ≠ `ACK_USER` (người đọc bấm xác nhận) kèm bảng Điểm danh chưa xác nhận (`Roll-Call`) | [`TEST-PLAN.md`](docs/report/TEST-PLAN.md) |
-| **Gửi lại khi thất bại** | Backoff idempotent `3s / 6s / 12s + jitter` (tối đa 3 lần → `FAILED`), `deliveryId` ổn định, khử trùng lặp, tombstone hủy/hết hạn, `SYNC` khi nối lại & `RecoveryScanner` | [`CHAOS-DESIGN.md`](docs/design/CHAOS-DESIGN.md) |
-| **Ghi nhật ký truy vết** | `audit_events` append-only ghi chung transaction với lệnh, nối **chuỗi băm SHA-256** (`./run verify-audit` phát hiện sửa 1 byte), metrics p50/p95/p99 & Prometheus | [`SECURITY.md`](docs/design/SECURITY.md) |
-| **Phân quyền người phát** | **Scoped RBAC** theo Tòa nhà / Tầng (5 vai trò) kiểm trên server ở mỗi lệnh; duyệt/thu hồi quyền thực thi giao dịch trên server; khóa tài khoản cắt socket TLS trong `3,5 ms` | [`SECURITY.md`](docs/design/SECURITY.md) |
+| **Xác nhận đã nhận** | **ACK 2 tầng tách biệt:** `ACK_RECEIVED` (máy lưu bền vào SQLite/LittleFS) ≠ `ACK_USER` (người đọc bấm xác nhận) + bảng Điểm danh (`Safety Roll-Call`) + **Biên bản Hậu kiểm HTML/PDF & CSV** | [`TEST-PLAN.md`](docs/report/TEST-PLAN.md) |
+| **Gửi lại khi thất bại** | Backoff idempotent `3s / 6s / 12s + jitter` (tối đa 3 lần → `FAILED`), `deliveryId` ổn định, khử trùng lặp, tombstone hủy/hết hạn, `SYNC` (`0,27 s`) & Active-Standby HA (`1,99 s`) | [`CHAOS-DESIGN.md`](docs/design/CHAOS-DESIGN.md) |
+| **Ghi nhật ký truy vết** | `audit_events` append-only ghi chung transaction với lệnh, nối **chuỗi băm SHA-256** (`./run verify-audit` & `./run demo tamper-check` bắt sửa 1 byte), lưu luôn `Facility Report`, metrics p50/p95/p99 & Prometheus | [`SECURITY.md`](docs/design/SECURITY.md) |
+| **Phân quyền người phát** | **Scoped RBAC** theo Tòa nhà / Tầng (5 vai trò) kiểm trên server ở mỗi lệnh (gồm cả `REPORT_LIST` và `/api/reports/post-incident`); khóa tài khoản cắt socket TLS trong `3,5 ms` | [`SECURITY.md`](docs/design/SECURITY.md) |
 
 ### 2. Ánh xạ 2 mức chấm điểm (70% Nền tảng · 30% Hoàn thiện)
 
 | Trục đánh giá | Trọng số | Cách dự án đáp ứng |
 |---|---:|---|
-| **Nền tảng Lập trình mạng (CMP180)** | **70%** | Đủ **Bài 1 → Bài 9**: TCP/UDP, Java I/O `readFully()`, đa luồng & virtual threads, `InetAddress`, `SSLServerSocket`/`SSLSocket` với khung tự thiết kế `4B BE + JSON`, đa client & tuần tự hóa đối tượng qua TLS (JEP 290), `DatagramSocket` discovery, `MulticastSocket` ký Ed25519 kèm đánh đổi thực đo, và **TLS RMI** loopback. |
-| **Hoàn thiện, chuyên nghiệp & Thực tế** | **30%** | 4 đầu cuối đồng bộ (**Web 3D Digital Twin Eco GPU**, **JavaFX `OperatorApp`**, **JavaFX `ClientApp`**, **ESP32-S3 thật**); vòng ứng phó 2 chiều `SOS → Escalate → Roll-Call → Update → All-Clear`; **Active-Standby HA** (`1,99 s` / ESP32 `3,63 s`) + **Hybrid PostgreSQL 18.3**; **Internal Root CA + mTLS + `wss://`**; **OWASP Argon2id `19 MiB`**; **OASIS CAP 1.2 XML-DSig**; `695/695` test tự động & `12/12` phần cứng thật. |
-
-<details>
-<summary><b>📚 Xem bảng ánh xạ chi tiết Bài 1 → Bài 9 giáo trình CMP180</b></summary>
-
-<br>
-
-| Bài | Chủ đề giáo trình CMP180 | Hiện thực chính trong dự án | Lệnh / Demo minh họa |
-|---|---|---|---|
-| **Bài 1** | Tổng quan mạng, TCP/UDP, mô hình Client–Server | Kiến trúc 4 mặt phẳng phân rạch TCP/TLS uy quyền và UDP advisory | [`ARCHITECTURE.md`](docs/design/ARCHITECTURE.md) |
-| **Bài 2** | Quản lý luồng I/O nhị phân (`InputStream`/`OutputStream`) | `FrameCodec` (`4B Big-Endian length` + UTF-8 JSON, `readFully()`, chặn `> 64 KiB` trước cấp phát) | `mvn -pl aegis-protocol test` |
-| **Bài 3** | Lập trình đa luồng (`ExecutorService`, đồng bộ hóa) | Sharded `FanoutEngine` (4 worker theo `deviceId`), virtual threads, bounded writer queue 256 + slow-client eviction | `tier2-500client-bench.json` |
-| **Bài 4** | Quản lý địa chỉ mạng (`InetAddress`, `NetworkInterface`) | Lọc NIC LAN thật (loại VPN/loopback trên Windows/macOS), kiểm `HTTPS` SAN IP/DNS | `./run` + `--multicast-if` |
-| **Bài 5** | `Socket` / `ServerSocket` & giao thức ứng dụng | `TlsGateway` (`:9443`), `HaReplicationServer` (`:9448`), `StatusFeedServer` (`:9444` WS/WSS tự cài đặt), `EBSP/2.0` | `./run operator-ui auto` |
-| **Bài 6** | Xử lý đa client & Tuần tự hóa đối tượng | `SessionRegistry`, `AlertArchive` qua **TLS `:9449`** (`ObjectOutputStream` + JEP 290 `ObjectInputFilter` chặn gadget) | `./run archive` |
-| **Bài 7** | `DatagramSocket` / UDP | UDP Discovery `DISCOVER_EBS` (`:9999`) kèm chống giả mạo bằng `nonce` phản hồi trong `SERVER_HELLO` qua TLS | `./run client DEV-A-F05-B-01 auto` |
-| **Bài 8** | `MulticastSocket` | Phát 1 gói **Scoped `ALERT_HINT`** (`floorNumber`/`zoneCode`, ký Ed25519) tới `239.10.10.10:9998` + benchmark so sánh ngang phạm vi | `LabMain bench` |
-| **Bài 9** | Java RMI | `EbsStatsService` chỉ đọc qua **TLS RMI (`:9446`)**, loopback-only, JEP 290 cả server/registry/client, `--rmi-token` & mTLS | `./run rmi` |
-
-*(Xem đầy đủ bảng đối chiếu lớp, file test và kỹ thuật ngoài giáo trình tại [`docs/report/COURSE-MAP.md`](docs/report/COURSE-MAP.md).)*
-
-</details>
+| **Nền tảng Lập trình mạng (CMP180)** | **70%** | Đủ **Bài 1 → Bài 9**: 9 cổng mạng phân tầng, `FrameCodec` `4B BE + JSON` (`40` loại thông điệp, interop Java↔Dart↔C++), Sharded Fanout & virtual threads, lọc NIC LAN, `SSLServerSocket`/`SSLSocket` + Active-Standby HA `:9448`, TLS `AlertArchive :9449` (JEP 290), UDP Discovery `:9999`, Scoped Ed25519 Multicast `:9998` (**67/67** sau fix dedup macOS 2 tuyến) và **TLS RMI `:9446`** (JEP 290). |
+| **Hoàn thiện, chuyên nghiệp & Thực tế** | **30%** | **Hệ sinh thái 5 đầu cuối:** ứng dụng cài đặt chạy nền Flutter Native `AEGIS-EBS.app` (51,5 MB) / `.exe` / `.apk` (`Mute 30s`, Pre-Flight 6 đèn xanh, đổi mạng Nhà↔Hotspot `--reissue-server` giữ nguyên Root CA), **Web 3D Digital Twin Eco GPU** (`68` test, `0` error), **JavaFX** (`109` test), **ESP32-S3 + cảm biến lửa KY-026 & khí/khói MQ-2** (Local Pre-Alarm + HITL 1-click Escalate), **`Facility Report` 2 chiều giữ đúng 26 bảng**, **Biên bản Hậu kiểm HTML/CSV Con dấu SHA-256**, và **`730/730` test PASS**. |
 
 ---
 
-## 4. Kiến trúc hệ thống (4 Mặt phẳng · 9 Cổng mạng)
+## 4. Kiến trúc hệ thống (4 Mặt phẳng · 5 Đầu cuối · 9 Cổng mạng)
 
 ```mermaid
 flowchart TB
-  subgraph P1["1. Command Plane (Điều hành & Quản trị)"]
-    OP_FX["Desktop JavaFX OperatorApp<br/>(TLS/mTLS :9443 · HTTPS SAN · 3 Tabs)"]
-    WEB_UI["Web Command Center + 3D Twin<br/>(Vite :5173 · Eco GPU · 7 Tabs · VI/EN)"]
-    BRIDGE["Java WebBridgeServer<br/>(127.0.0.1:9445 · RAM-only Bearer · Loopback TLS)"]
+  subgraph P1["1. Command Plane (Điều hành, Quản trị & Host Server)"]
+    MAC_APP["AEGIS-EBS.app (51,5 MB · Tab Máy chủ Mac)<br/>Pre-Flight 6 Đèn xanh · Auto-SAN --reissue-server · QR IP"]
+    OP_CLI["Flutter Command Console (.app/.exe/.apk) & JavaFX OperatorApp<br/>TLS/mTLS :9443 · 9 SOP · Facility Reports · Biên bản HTML/CSV"]
+    WEB_UI["Web Command Center + 3D Twin (:5173 · 7 Tabs · Eco GPU)<br/>SOS (KY-026/MQ-2) + Facility Reports + Post-Incident HTML/CSV"]
+    BRIDGE["Java WebBridgeServer (127.0.0.1:9445 · RAM-only Bearer 8h)<br/>Loopback TLS :9443 · /api/reports/post-incident · /api/admin/audit/verify"]
     WEB_UI -->|HTTP Loopback + Origin Check| BRIDGE
   end
 
   subgraph CORE["3. Core, Active-Standby HA & Hybrid Persistence (Java 24 · Internal Root CA)"]
-    GW["TlsGateway :9443 (TLS/mTLS)<br/>EBSP/2.0 (4B BE + UTF-8 JSON ≤ 64 KiB)"]
+    GW["TlsGateway :9443 (TLS 1.3 / mTLS)<br/>EBSP/2.0 (40 loại · ≤64 KiB · ADMIN_QUERY/REPORT_LIST ≤50 KiB)"]
     RTR["MessageRouter · AuthRateLimiter · ScopedRBAC (8h TTL)"]
-    ENG["AlertService · PriorityScheduler · Sharded FanoutEngine (4 workers) · AdminService"]
+    ENG["AlertService · PriorityScheduler · Sharded FanoutEngine (4 workers) · PostIncidentReportBuilder"]
     HA["Active-Standby HA TLS :9448<br/>VACUUM INTO + haEpoch (1→2→3) + PG Advisory Lock"]
-    DB[("Hybrid 26 bảng (001..004)<br/>Edge: SQLite WAL  |  Enterprise: PostgreSQL 18.3 HikariCP<br/>Outbox + SHA-256 Audit Hash-Chain")]
+    DB[("Hybrid đúng 26 bảng (001..004)<br/>Edge: SQLite WAL  |  Enterprise: PostgreSQL 18.3 HikariCP<br/>Outbox + SHA-256 Audit Hash-Chain (gồm Facility Reports)")]
     OBS["WS/WSS :9444 · TLS RMI :9446 (JEP 290) · HTTP CAP XML-DSig/Metrics :9447 · TLS Archive :9449"]
     GW --> RTR --> ENG --> DB
     ENG --> OBS
@@ -125,23 +107,22 @@ flowchart TB
   end
 
   subgraph P2["2. Delivery Plane (Đầu cuối nhận cảnh báo)"]
-    CL_FX["Desktop JavaFX ClientApp<br/>(SQLite Inbox · ACK 2 tầng · HA Failover · SOS)"]
-    ESP["ESP32-S3 Zone Beacon (Phần cứng thật)<br/>(Pin aegis-ca.crt · LittleFS · TFT/LED/Còi · HA 3,63 s)"]
-    SIM["Java Fleet Simulator<br/>(1–1.000 Agent · 500/500 ACK · Chaos Seed)"]
+    FLUTTER["Flutter Workstation & Mobile Client (.app / .exe / .apk)<br/>dart:io SecureSocket · Chạy nền Tray · 4 tầng + Mute 30s · Hàng đợi Offline"]
+    CL_FX["Desktop JavaFX ClientApp (109 tests)"]
+    ESP["ESP32-S3 Zone Beacon (Phần cứng thật)<br/>Pin aegis-ca.crt · LittleFS · KY-026 (lửa) & MQ-2 (khí/khói) · Local Pre-Alarm"]
+    SIM["Java Fleet Simulator (500/500 ACK · 0 retry · Chaos Seed)"]
   end
 
   subgraph P4["4. Discovery & Advisory Plane (UDP — Không tin cậy)"]
     UDP["UDP Discovery :9999 (discoverTrusted + SERVER_HELLO nonce)<br/>Scoped Multicast 239.10.10.10:9998 (Ed25519 floor/zone)"]
   end
 
-  OP_FX <-->|TLS/mTLS :9443| GW
+  MAC_APP --> GW
+  OP_CLI <-->|TLS/mTLS :9443| GW
   BRIDGE <-->|Loopback TLS :9443| GW
-  GW <-->|TLS/mTLS :9443 + ACK 2 tầng| CL_FX
-  GW <-->|TLS :9443 + ACK 2 tầng| ESP
-  GW <-->|TLS :9443| SIM
+  GW <-->|TLS/mTLS :9443 + ACK 2 tầng| FLUTTER & CL_FX & ESP & SIM
   ENG -.->|Ký Ed25519 + scope| UDP
-  UDP -.->|Lọc phạm vi → SYNC qua TLS| CL_FX
-  UDP -.->|Lọc phạm vi → SYNC qua TLS| ESP
+  UDP -.->|Lọc phạm vi → SYNC qua TLS| FLUTTER & CL_FX & ESP
   OBS -->|WS/WSS status/1| WEB_UI
 ```
 
@@ -149,67 +130,56 @@ flowchart TB
 
 | Cổng | Giao thức | Bind mặc định | Vai trò & Lớp bảo vệ |
 |---:|---|---|---|
-| **`9443`** | TCP / **TLS 1.3** (tùy chọn **mTLS**) | `0.0.0.0` | **Cổng EBSP/2.0 uy quyền duy nhất** (Operator, Client, ESP32-S3, Simulator) · `AuthRateLimiter` · khung `<= 64 KiB` |
-| **`9444`** | TCP / **WS** hoặc **`wss://`** (`--ws-tls`) | `127.0.0.1` (`--lan-status`) | Luồng `status/1` thời gian thực cho 3D Digital Twin · kiểm `Origin` chặt (`403` nguồn lạ) |
-| **`9445`** | HTTP Loopback | `127.0.0.1` | Cầu nối Java `WebBridgeServer` cho tab Vận hành & Quản trị Web · `/api/health` (`haRole`/`haEpoch`/`dbDialect`/`wsTls`/`mtlsRequired`/`auditHeadHash`), RAM-only Bearer (TTL 8h), `POST /api/admin/logout`, `GET /api/admin/audit/verify` · loopback TLS tới `:9443` |
+| **`9443`** | TCP / **TLS 1.3** (tùy chọn **mTLS**) | `0.0.0.0` | **Cổng EBSP/2.0 (40 loại) uy quyền duy nhất** (Flutter `.app`/`.exe`/`.apk`, JavaFX, ESP32-S3, Simulator) · `AuthRateLimiter` · khung `<= 64 KiB` |
+| **`9444`** | TCP / **WS** hoặc **`wss://`** (`--ws-tls`) | `127.0.0.1` (`--lan-status`) | Luồng `status/1` thời gian thực cho 3D Digital Twin (gồm `SOS` + `facilityReports[]`) · kiểm `Origin` chặt (`403` nguồn lạ) |
+| **`9445`** | HTTP Loopback | `127.0.0.1` | Cầu nối Java `WebBridgeServer`: `/api/health`, RAM-only Bearer (TTL 8h), `GET /api/reports/post-incident?alertId=...&format=html\|csv`, `POST /api/admin/logout`, `GET /api/admin/audit/verify` · loopback TLS tới `:9443` |
 | **`9446`** | **TLS RMI** (`rmi+tls://`) | `127.0.0.1` | `EbsStatsService` chỉ đọc (Bài 9) · JEP 290 `ObjectInputFilter` cả 3 phía + `--rmi-token` + mTLS |
-| **`9447`** | HTTP | `127.0.0.1` | `/healthz` (`status`/`role`/`db`/`haEpoch`), `/metrics` (Prometheus), `/cap/{id}.xml` (**CAP 1.2 XML-DSig**) |
+| **`9447`** | HTTP | `127.0.0.1` (`--lan-status`) | `/healthz` (`status`/`role`/`db`/`haEpoch`), `/metrics` (Prometheus), `/cap/{id}.xml` (**CAP 1.2 XML-DSig**), **`/updates/<file>`** (LAN Auto-Update đọc-chỉ chống path-traversal) |
 | **`9448`** | TCP / **TLS** (tùy chọn **mTLS**) | `0.0.0.0` (khi HA) | Kênh nhân bản **Active-Standby HA** (`VACUUM INTO` snapshot + SHA-256 + `haEpoch` + heartbeat không chặn) |
 | **`9449`** | TCP / **TLS** (tùy chọn **mTLS**) | `127.0.0.1` | `AlertArchive` tuần tự hóa đối tượng (Bài 6) · `Semaphore(16)` + JEP 290 `ObjectInputFilter` |
 | **`9999`** | UDP Broadcast | `0.0.0.0` | `DISCOVER_EBS` (Bài 7) — chỉ là gợi ý địa chỉ; `nonce` + `serverId` bắt buộc xác thực qua `SERVER_HELLO` trên TLS |
 | **`9998`** | UDP Multicast (`239.10.10.10`) | LAN NIC (TTL=1) | `ALERT_HINT` ký **Ed25519** kèm phạm vi `floorNumber`/`zoneCode` (Bài 8) — lọc bỏ ngoài phạm vi trước khi `SYNC` |
 | **`5173`** | HTTP (Dev UI) | `localhost` | Vite + Three.js **3D Digital Twin Dashboard** (7 tab song ngữ VI/EN) |
 
-### Cấu trúc các module chính
+### Cấu trúc các module chính (`748 / 748` PASS)
 
 | Module | Công nghệ & Vai trò | Kiểm thử |
 |---|---|---:|
-| [`aegis-protocol`](aegis-protocol) | EBSP/2.0: `FrameCodec` (`4B BE + JSON`), DTO, enum `Role`/`Priority`, validation bất biến | **57** |
+| [`aegis-protocol`](aegis-protocol) | EBSP/2.0 (**40** loại thông điệp, thêm `REPORT_LIST`, `REPORT_STATUS_UPDATE`, `REPORT_UPDATE`): `FrameCodec` (`4B BE + JSON`), DTO, enum `Role`/`Priority`, validation bất biến | **58** |
 | [`aegis-core`](aegis-core) | `AckLedger`, `RetryPolicy`, `DedupIndex`, `ScopedRbac`, `TargetResolver`, `PriorityScheduler` | **76** |
-| [`aegis-persistence`](aegis-persistence) | Dual `DbDialect` (SQLite WAL + PostgreSQL 18.3 HikariCP, **26 bảng** `001..004`), `AuditRepo` SHA-256 Hash-Chain, atomic `recordAttemptAndMarkSent`, `RecoveryScanner` *(gồm 5/5 native PG IT)* | **81** |
-| [`aegis-server`](aegis-server) | `TlsGateway`, `MessageRouter` (budget khung `<= 50 KiB` + DB device search/count), `FanoutEngine` 4 shard, `HaReplicationServer`/`HaStandbyAgent` (`haEpoch` + `pg_try_advisory_lock`), `WebBridgeServer`, `StatusFeedServer`, `CapXmlSigner`, TLS RMI, TLS `AlertArchive`, `AuditVerifyMain`, Argon2id `19 MiB` *(gồm 2/2 native PG IT)* | **199** |
-| [`aegis-client`](aegis-client) | JavaFX `OperatorApp` (3 tab + tìm kiếm thiết bị) & `ClientApp` (`PopupActionController` tái sử dụng đa chu kỳ, không deadlock AWT, âm thanh `javax.sound.sampled`, SOS, HA rediscovery), `OperatorCli`, `TlsSupport` (`HTTPS` SAN + mTLS) | **109** |
-| [`aegis-simulator`](aegis-simulator) | Headless simulator `1–1.000` agent + 6 kịch bản fault injection tái lập bằng seed (`clean`, `lossy`, `delayed`, `duplicate`, `flaky`, `mixed`) | **20** |
-| [`aegis-network-lab`](aegis-network-lab) | `TrustedDiscovery`, `Ed25519` Scoped Multicast, `AlertArchive` TLS (JEP 290), `FanoutBenchmark` (`TCP_SCOPED_FANOUT` vs `MULTICAST_HINT_PLUS_TLS_SYNC`) | **67** |
-| [`aegis-dashboard`](aegis-dashboard) | Web Vite + Three.js **3D Digital Twin** (Eco GPU `0/2/10/30/60` FPS, 40 phòng tương tác, Night Sky Dome, 7 tab: Twin · Sự cố · Chaos · Báo cáo · Phễu · Vận hành · Quản trị có Search/Logout/Audit Verify, 100% VI/EN) | **61** |
-| [`firmware/zone-beacon`](firmware/zone-beacon) | C++/PlatformIO cho **ESP32-S3** (RAM `17,9%`, Flash `20,7%`): pin `aegis-ca.crt`, kiểm chặt `SERVER_HELLO` `nonce`/`serverId`, UTC offline, LittleFS inbox bền qua mất điện, HA rediscovery nhanh, TFT + 3 LED + còi + ACK/SOS | **12/12 HW** |
-| [`scripts/`](scripts) | `demo-web.sh`, `gen-server-cert.sh` (Internal Root CA + mTLS), `ebsp.py`, bộ test tích hợp Python (`test-task2.py` + `test-admin-bridge.py`) | **25** |
+| [`aegis-persistence`](aegis-persistence) | Dual `DbDialect` (SQLite WAL + PostgreSQL 18.3 HikariCP, **đúng 26 bảng** `001..004`), `AuditRepo` SHA-256 Hash-Chain, atomic `recordAttemptAndMarkSent`, `RecoveryScanner` *(gồm 5/5 native PG IT)* | **81** |
+| [`aegis-network-lab`](aegis-network-lab) | `TrustedDiscovery`, `Ed25519` Scoped Multicast, `AlertArchive` TLS (JEP 290), `FanoutBenchmark` (đã khử trùng lặp `(subscriber, seq)` trên macOS 2 tuyến) | **67** |
+| [`aegis-server`](aegis-server) | `TlsGateway`, `MessageRouter` (`ADMIN_QUERY`/`REPORT_LIST <= 50 KiB`), `FanoutEngine` 4 shard, `SensorAutoEscalator` (3 chế độ `MANUAL`/`COUNTDOWN`/`INSTANT`), `HaReplicationServer`/`HaStandbyAgent` (`haEpoch` + `pg_try_advisory_lock`), `PostIncidentReportBuilder`, `WebBridgeServer`, `StatusFeedServer`, `HttpApiServer` (`/updates/` LAN OTA), `CapXmlSigner`, TLS RMI, TLS `AlertArchive`, `AuditVerifyMain`, Argon2id `19 MiB` *(gồm `SensorAutoEscalatorTest` 5/5, `AppUpdateHttpTest` 3/3, `PostIncidentReportTest` 4/4, `FacilityReportProtocolTest` 4/4, PG 2/2, HA 5/5)* | **215** |
+| [`aegis-client`](aegis-client) | Desktop JavaFX `OperatorApp` & `ClientApp`, `OperatorCli`, `TlsSupport` (`HTTPS` SAN + mTLS) | **109** |
+| [`aegis-simulator`](aegis-simulator) | Headless simulator `1–1.000` agent + 6 kịch bản fault injection tái lập bằng seed (`500/500 ACK`) | **20** |
+| [`aegis-dashboard`](aegis-dashboard) | Web Vite 8.3.8 + Three.js **3D Digital Twin** (Eco GPU, Night Sky Dome, 7 tab, huy hiệu & thanh đếm ngược cảm biến KY-026/MQ-2 3 chế độ, bảng `Facility Reports`, nút xuất Biên bản HTML/CSV, 100% VI/EN, `0` console error) | **69** |
+| [`aegis-app`](aegis-app) | **Ứng dụng Flutter Native đa nền tảng** (macOS `AEGIS-EBS.app` **51,8 MB** / Windows `.zip` / Android `.apk` / iOS) nối thẳng **EBSP/2.0 TLS `:9443` + UDP `:9999/:9998`**: chạy nền Tray + Launch at Login, 4 tầng cảnh báo (`Mute 30s`), **Hybrid Auto-Update** (`LAN :9447` → GitHub + SHA-256), Đổi IP + Test 4 bước, `SOS`/`Facility Report` hàng đợi offline, `Command Console` (thanh đếm ngược cảm biến 3 chế độ + Biên bản HTML/CSV LAN), Tab **Máy chủ Mac** (**Pre-Flight 6 đèn xanh** + `--reissue-server` + Audit Tamper Sandbox) *(27 unit/widget + 1 LIVE Dart↔Java TLS 1.3 interop, `flutter analyze` 0 issues)* | **28** |
+| [`scripts/`](scripts) | `demo_audit_tamper.py` (`./run demo tamper-check`), `gen-server-cert.sh` (`--reissue-server` giữ Root CA), `build-windows-app.ps1`, bộ test tích hợp Python (`test-task2.py` 14 + `test-admin-bridge.py` 11) | **25** |
+| [`firmware/`](firmware) | `zone-beacon` (ESP32-S3: RAM `18,0%` `58.988 B`, Flash `21,0%` `1.374.663 B`, tích hợp **KY-026** `GPIO 14/2` & **MQ-2** `GPIO 1` Local Pre-Alarm + HITL SOS) + `hw-test` (7 env) | **8/8 PIO + 12/12 HW** |
 
 ---
 
-## 5. Tính năng cốt lõi & Nâng cao
+## 5. Tính năng cốt lõi & Nâng cao thực tế
 
-### 1. Bốn mức ưu tiên gắn với 9 mẫu kịch bản thực tế tòa nhà (SOP VI + EN)
-
-| Mức ưu tiên | Tình huống tòa nhà thực tế (`ServerStore` SOP) | Phản hồi trên `ClientApp` (PC) & `ESP32-S3` (Phần cứng) |
-|---|---|---|
-| **`CRITICAL`** | Cháy / khói sơ tán khẩn cấp (`FIRE_EVAC`) | Chiếm hàng đợi ưu tiên ngay lập tức · Thẻ đỏ + popup · 3D nhấp nháy đỏ + beacon · Đèn đỏ nháy nhanh + còi 5 nhịp/3s tới khi có `ACK_USER` |
-| **`EMERGENCY`** | Rò rỉ khí/hóa chất (`HAZMAT_LEAK`), An ninh (`SECURITY_LOCKDOWN`), Y tế (`MEDICAL_HELP`) | Ưu tiên cao · Thẻ cam đỏ · Đèn đỏ nháy + còi 3 nhịp/3s *(đã kiểm chứng trên ESP32-S3 thật `232,4 ms`)* |
-| **`WARNING`** | Cúp điện đột xuất (`POWER_OUTAGE`), Sự cố LAN (`NET_OUTAGE`), Rò rỉ nước (`WATER_LEAK`) | Thẻ vàng · Đèn vàng + 2 tiếng bíp chậm mỗi 8s, tránh gây hoảng loạn |
-| **`INFO`** | Bảo trì định kỳ (`PLANNED_MAINT`), **Báo an toàn (`ALL_CLEAR`)** | Thẻ xanh dương / **màn hình xanh lá `ALL_CLEAR`** (tự hết hạn 10 phút) · Tắt còi & đóng popup ngay · Xuất **CAP 1.2 `<responseType>AllClear</responseType>`** có chữ ký XML-DSig |
-
-### 2. Vòng ứng phó khép kín 2 chiều (End-to-End Incident Lifecycle)
-
-1. **Báo sự cố từ hiện trường (`DEVICE_SOS`):** Nhân viên bấm nút SOS trên `ClientApp` hoặc giữ nút SOS 3 giây trên **ESP32-S3** → Server xác thực vị trí phòng/tầng từ phiên TLS và lưu bền 30 phút qua restart.
-2. **Nâng cấp 1 chạm (`Escalate`):** Trực ban kiểm tra trên `OperatorApp` hoặc Web Command Center rồi bấm **1 chạm Escalate** (chống báo động giả), phát cảnh báo xuống đúng tầng/toàn tòa nhà.
-3. **Điểm danh an toàn (`Safety Roll-Call`):** Tách bạch rõ `ACK_RECEIVED` (máy đã lưu) và `ACK_USER` (người đã bấm), liệt kê đích danh từng thiết bị & phòng chưa xác nhận.
-4. **Cập nhật & Báo an toàn (`UPDATE rev 2` → `ALL_CLEAR`):** Phát bản cập nhật hướng dẫn mới (tăng `revision`, không hồi sinh bản cũ khi `SYNC`), và kết thúc sự cố bằng lệnh kép **All-Clear** (ADR-0002) chuyển xanh đồng loạt trên 3D Twin, PC và ESP32-S3.
-
-### 3. Sẵn sàng cao Active-Standby HA & Hybrid Persistence
-
-- **Chế độ Edge mặc định (Zero-Docker):** 2 nút Java (`./run ha-primary` và `./run ha-standby <ip>:9448`) sao lưu nguyên tử SQLite bằng `VACUUM INTO` + SHA-256 qua TLS. Khi Primary sập (`kill -9`), Standby tự thăng cấp với **`haEpoch` đơn điệu (`1 → 2 → 3`)** (chặn nút cũ tái xuất gây split-brain); cả Windows `ClientApp` lẫn **ESP32-S3 thật** tự phát hiện Standby và nối lại mà **không mất bất kỳ cảnh báo nào**.
-- **Chế độ Enterprise Hybrid (PostgreSQL 18.3 + HikariCP):** Chỉ cần chuyển `--db-type postgres` (`./run postgres` hoặc `docker-compose.yml` tùy chọn), dùng **cùng 26 bảng** (`db/pg/001..004`), tự động khóa lãnh đạo phân tán bằng **`pg_try_advisory_lock`** ngăn 2 Primary cùng hoạt động.
+1. **Bốn mức ưu tiên & 9 mẫu SOP tòa nhà (VI + EN):** Từ vận hành hằng ngày (`INFO` bảo trì, `WARNING` cúp điện/mất mạng/rò nước) tới khẩn cấp (`EMERGENCY` rò khí/an ninh/y tế, `CRITICAL` cháy sơ tán) và **Báo an toàn (`ALL-CLEAR`, ADR-0002)** chuyển xanh lá đồng loạt, xuất CAP 1.2 XML-DSig.
+2. **Phần mềm cài đặt thực thụ chạy nền đa OS (`ADR-0004`):** `AEGIS-EBS.app` (macOS), `AEGIS-EBS-Windows-x64.zip`, `AEGIS-EBS-Android.apk` ẩn xuống khay hệ thống, bung toàn màn hình đỏ `CRITICAL` kèm **Mute 30s** giữ khóa `ACK_USER`; **Pre-Flight 6 đèn xanh** & đổi mạng Nhà↔Hotspot (`--reissue-server`) không làm mất Internal Root CA.
+3. **Báo cáo 2 chiều `Facility Report` giữ đúng 26 bảng (`ADR-0005`):** Tách phòng gửi (lấy cứng từ phiên TLS) khỏi phòng/thiết bị bị ảnh hưởng (báo hộ phòng mất mạng), có hàng đợi SQLite offline, cập nhật `OPEN → IN_PROGRESS → RESOLVED` đẩy **`REPORT_UPDATE`** trực tiếp về máy nhân viên & Web 3D, niêm phong trong SHA-256 Audit Chain.
+4. **Cảm biến lửa `KY-026` & khí/khói `MQ-2` trên ESP32-S3 (`ADR-0006`):** An toàn khi rút dây (`INPUT_PULLUP`, tự hiệu chuẩn nền 15 giây `>= 80 mV`), bật **Local Pre-Alarm** tức thì tại phòng (tắt còi cục bộ bằng ACK) + gửi `SENSOR_FIRE`/`SENSOR_GAS` SOS để Operator xác minh bấm **1-chạm `Escalate`** — không bao giờ tự broadcast gây báo giả.
+5. **Biên bản Hậu kiểm Sự cố (HTML/PDF + UTF-8 BOM CSV + Con dấu SHA-256):** Xuất từ Web 3D (`GET /api/reports/post-incident`) hoặc trực tiếp từ Flutter `Command Console` trên bất kỳ laptop nào trong LAN.
+6. **Active-Standby HA (`:9448`) & Hybrid PostgreSQL 18.3:** Failover `1,99 s` chuẩn / `2,39 s` mTLS / `3,63 s` ESP32-S3 thật / `9,998 s` Mac→Win với `haEpoch` đơn điệu & `pg_try_advisory_lock`.
 
 ---
 
 ## 6. Khởi chạy nhanh (Quickstart)
 
-### Yêu cầu môi trường
-- **JDK 24+** (Zulu / Temurin / Homebrew) & **Maven 3.9+**
-- **Node.js 20+** & **npm** (cho Web 3D Dashboard)
-- *(Tùy chọn)* **PostgreSQL 18** hoặc **Docker** (chỉ khi thử chế độ Enterprise Hybrid `--db-type postgres`), **PlatformIO** (chỉ khi nạp lại ESP32-S3).
+### Cách 1 — Mở ngay `AEGIS-EBS.app` trên macOS (Zero-CLI · Khuyến nghị)
 
-### Cách 1 — Chạy thử nhanh 1 máy (1 lệnh duy nhất, không cần Docker)
+```bash
+./run app            # Mở AEGIS-EBS.app (thêm --build nếu muốn rebuild Release)
+```
+Trong `AEGIS-EBS.app`, chọn tab **Máy chủ Mac** → bấm **Khởi động Server (SQLite WAL)** (tự cập nhật SAN bằng `--reissue-server` nếu vừa đổi mạng Wi-Fi/Hotspot mà vẫn giữ nguyên Root CA) → bấm **Kiểm tra sẵn sàng (Pre-Flight 6 đèn xanh)** → **Mở Web 3D Digital Twin (:5173)**.
+
+### Cách 2 — Chạy nhanh 1 lệnh trên terminal (macOS / Linux / Windows)
 
 ```bash
 # macOS / Linux / Git Bash:
@@ -218,44 +188,30 @@ flowchart TB
 # Windows PowerShell:
 .\run.cmd
 ```
+Mở **`http://localhost:5173`**, đăng nhập tab **Vận hành** (`admin` / `admin-demo-secret`), thử phát SOP, xem Roll-Call, bấm **Xuất Biên bản Hậu kiểm (HTML/PDF)** & **CSV**, hoặc kiểm tra **Demo sửa 1 byte Audit an toàn**:
+```bash
+./run demo tamper-check
+```
 
-1. Mở **`http://localhost:5173`** → đợi huy hiệu góc phải chuyển **`TRỰC TIẾP`**.
-2. Chuyển sang tab **Vận hành** (`Operator`) → đăng nhập `admin` / `admin-demo-secret`.
-3. Bấm **Khởi động đội máy (20)** → chọn kịch bản **Cháy/Khói F05** → quan sát tòa nhà 3D chuyển đỏ nhấp nháy, xem bảng Điểm danh, thử **Demo Retry** (3s/6s/12s → `FAILED`) và kết thúc bằng **Báo an toàn (All-Clear)**.
-4. Chuyển sang tab **Quản trị** (`Admin`) để thử tìm kiếm trong 480 thiết bị, cấp/khóa thiết bị mới, duyệt/thu hồi quyền và bấm **Kiểm tra chuỗi Audit (SHA-256)**.
-5. Nhấn `Ctrl+C` ở terminal để dừng gọn toàn bộ dịch vụ.
+### Cách 3 — Demo bảo vệ Hệ sinh thái 5+ Thiết bị (1 MacBook + 2–3 Windows + 1–2 Mobile + ESP32-S3)
 
-### Cách 2 — Demo bảo vệ 2 máy vật lý + ESP32-S3 (Khuyến nghị lúc bảo vệ)
-
-> 📖 Xem kịch bản chi tiết 4 cảnh tại [`docs/guides/DEMO-DEFENSE-2MACHINES.md`](docs/guides/DEMO-DEFENSE-2MACHINES.md) và cẩm nang A–Z tại [`docs/guides/MASTER-GUIDE-AND-DEMO.md`](docs/guides/MASTER-GUIDE-AND-DEMO.md).
-
-1. **Máy 1 (MacBook — Server Primary + Web 3D Twin):**
-   ```bash
-   ./run demo reset DEV-A-F05-A-02 DEV-A-F05-B-01 && ./run
-   ```
-   *(Reset sạch về 2 thiết bị thật để bảng Điểm danh Roll-Call hiển thị gọn **`2/2`**, 0 `FAILED`; chạy 100% Java runtime + Vite.)*
-2. **Đồng bộ chứng chỉ công khai:** Chép `certs/aegis-truststore.p12` (chỉ chứa Root CA công khai, không chứa khóa bí mật) từ Máy 1 sang cùng vị trí trên Máy 2.
-3. **Máy 2 (Laptop Windows — 2 cửa sổ PowerShell riêng biệt):**
-   ```powershell
-   # Cửa sổ 1 — Trung tâm Điều hành Desktop JavaFX (Operator & Admin Console):
-   .\run.cmd operator-ui auto
-
-   # Cửa sổ 2 — Máy trạm nhân viên JavaFX (Tầng 5 · Văn phòng Kinh doanh):
-   .\run.cmd client DEV-A-F05-B-01 auto
-   ```
-4. **Cắm nguồn ESP32-S3 (`DEV-A-F05-A-02`):** Thiết bị tự vào Wi-Fi 2,4 GHz → UDP Discovery → TLS Internal CA → lên `ONLINE` cùng phòng Tầng 5.
+> 📖 Xem sổ tay chi tiết từng phút tại [`docs/guides/DEMO-DEFENSE-ECOSYSTEM.md`](docs/guides/DEMO-DEFENSE-ECOSYSTEM.md).
+- Tải sẵn **`AEGIS-EBS-Windows-x64.zip`** và **`AEGIS-EBS-Android.apk`** từ GitHub Actions [**Release Apps**](.github/workflows/release-apps.yml) *(hoặc build cục bộ trên Windows bằng `powershell -ExecutionPolicy Bypass -File scripts\build-windows-app.ps1`)*.
+- Cả Windows, Mobile & ESP32-S3 đều nối vào cùng Hotspot 2,4 GHz của MacBook; khi MacBook đổi mạng, `--reissue-server` giữ nguyên Internal Root CA `certs/aegis-ca.crt` nên không cần cài lại app hay nạp lại ESP32-S3.
 
 ### Bảng lệnh nhanh `./run` (`run.cmd` trên Windows)
 
 | Lệnh | Tác dụng |
 |---|---|
+| `./run app [--build]` | Mở ứng dụng đóng gói Flutter **`AEGIS-EBS.app`** (macOS; tự build Release nếu chưa có hoặc truyền `--build`) |
+| `./run publish-update [flags...]` | Đóng gói `AEGIS-EBS-macOS.zip` / gom `.zip` Windows & `.apk` Android, tính SHA-256 và xuất `updates/latest.json` cho LAN Auto-Update (`:9447/updates/`) |
 | `./run` | Khởi động Edge Server (SQLite WAL) + WebBridge + Web 3D Dashboard (`:5173`) |
+| `./run demo tamper-check` | Chạy **Sandbox sửa 1 byte `audit_events`** trên bản sao tạm → chứng minh `AuditVerifyMain` báo `BROKEN` (exit 1) trong khi giữ `aegis.db` live bất biến & `VALID` |
 | `./run --ws-tls --require-mtls` | Chạy chế độ tăng cường bảo mật toàn phần (`wss://` + bắt buộc mTLS chứng chỉ client) |
-| `./run operator-ui auto` | Mở ứng dụng Desktop JavaFX **Operator & Admin Console** (tự tìm server qua LAN) |
-| `./run client DEV-A-F05-B-01 auto` | Mở ứng dụng Desktop JavaFX **Workstation Client** cho thiết bị cụ thể |
+| `./run operator-ui auto` / `./run client <ID> auto` | Mở ứng dụng Desktop JavaFX **Operator & Admin Console** / **Workstation Client** |
 | `./run operator publish\|status\|cancel` | Công cụ dòng lệnh Operator 100% Java qua TLS `:9443` |
 | `./run ha-primary` / `./run ha-standby <ip>:9448` | Khởi động cụm **Active-Standby HA 2 nút** (sao lưu TLS `:9448`, tự thăng cấp khi `kill -9`) |
-| `./run postgres` | Chạy chế độ **Enterprise Hybrid** dùng PostgreSQL + HikariCP (`AEGIS_PG_URL`) |
+| `./run postgres` | Chạy chế độ **Enterprise Hybrid** dùng PostgreSQL 18.3 + HikariCP (`AEGIS_PG_URL`) |
 | `./run verify-audit [--db ...] [--json]` | Kiểm định toàn vẹn chuỗi băm **SHA-256 Audit Hash-Chain** |
 | `./run rmi` / `./run archive` | Truy vấn thống kê **TLS RMI `:9446`** (Bài 9) & kiểm tra **TLS `AlertArchive` `:9449`** (Bài 6) |
 | `./run --help` | In đầy đủ danh sách lệnh và biến môi trường hỗ trợ |
@@ -266,90 +222,34 @@ flowchart TB
 |---|---|---|---|
 | `admin` | `admin-demo-secret` | `SYSTEM_ADMIN` | Toàn hệ thống, quản trị user/grant/device, kiểm định Audit |
 | `secops` | `secops-demo-secret` | `SECURITY_OPERATOR` | Phát/cập nhật/hủy cảnh báo toàn tòa nhà `AEGIS-BLD-A` |
-| `floor7` | `floor7-demo-secret` | `FLOOR_MANAGER` | Chỉ được phát cảnh báo trong **Tầng 7** (phát sang Tầng 5 → bị chặn `FORBIDDEN`) |
-| `employee` | `employee-demo-secret` | `EMPLOYEE` | Chỉ nhận cảnh báo & xác nhận `ACK_USER`, không có quyền phát |
-| `DEV-A-F{01..10}-{A..D}-{01..12}` | `device-demo-secret` | `DEVICE` | 480 thiết bị mẫu (dùng `--unique-device-secrets` để cấp khóa riêng từng thiết bị) |
-
-<details>
-<summary><b>🔧 Hướng dẫn thủ công & Nâng cao (Build, Test, PKI Internal CA, Simulator, Multicast Benchmark, ESP32-S3)</b></summary>
-
-#### Build & Chạy toàn bộ bộ test tự động
-```bash
-bash scripts/dev.sh            # mvn -DskipTests package
-bash scripts/test.sh           # chạy toàn bộ test Java (609 tests)
-cd aegis-dashboard && npm test && npm run build   # 61 tests + Vite build
-```
-
-#### Tạo chứng chỉ PKI 2 tầng (Internal Root CA + Node + Client mTLS)
-```bash
-bash scripts/gen-server-cert.sh certs aegis-demo --force \
-  --extra-san ip:192.168.1.9 --extra-san ip:192.168.1.7
-bash scripts/gen-server-cert.sh certs aegis-demo --node standby --force \
-  --extra-san ip:192.168.1.9 --extra-san ip:192.168.1.7
-bash scripts/gen-server-cert.sh certs aegis-demo --client-cert dev01 --force
-```
-
-#### Chạy Simulator chịu tải (100–500 agent + fault injection)
-```bash
-mvn -pl aegis-simulator org.codehaus.mojo:exec-maven-plugin:3.2.0:exec \
-  -Dexec.executable=java -Dexec.args="-classpath %classpath aegis.simulator.SimulatorMain \
-  --agents 150 --scenario mixed --seed 42 --host localhost --port 9443 \
-  --device-prefix SIM-DEV --device-secret device-demo-secret \
-  --truststore ../certs/aegis-truststore.p12 --truststore-password aegis-demo --duration 30"
-```
-*(Lưu ý: fleet `SIM-DEV-*` cần đăng ký trước vào bảng `devices` — xem hướng dẫn tại [`docs/guides/BUILD.md`](docs/guides/BUILD.md).)*
-
-#### Chạy thí nghiệm Multicast & Benchmark (Bài 8)
-```bash
-mvn -q -pl aegis-network-lab compile exec:java \
-  -Dexec.mainClass=aegis.networklab.LabMain \
-  -Dexec.args="bench --subscribers 16 --messages 100"
-```
-
-#### Nạp firmware cho mạch thật ESP32-S3 (`firmware/zone-beacon`)
-```bash
-cd firmware/zone-beacon
-cp include/secrets.example.h include/secrets.h        # điền Wi-Fi 2,4 GHz + mã thiết bị
-python3 tools/gen_server_cert_h.py ../../certs/aegis-ca.crt
-pio run -t upload --upload-port /dev/cu.usbmodem5D330671011
-```
-
-#### Chế độ dataset offline (`seed_demo.sql` — tách riêng DB demo thật)
-```bash
-bash scripts/initdb.sh demo-offline.db
-sqlite3 demo-offline.db < aegis-persistence/src/main/resources/db/seed_demo.sql
-sqlite3 demo-offline.db 'PRAGMA foreign_key_check;'
-```
-
-</details>
+| `floor7` | `floor7-demo-secret` | `FLOOR_MANAGER` | Chỉ được phát cảnh báo & xử lý báo cáo trong **Tầng 7** (Tầng 5 → `FORBIDDEN`) |
+| `employee` | `employee-demo-secret` | `EMPLOYEE` | Chỉ nhận cảnh báo & xác nhận `ACK_USER` |
+| `DEV-A-F{01..10}-{A..D}-{01..12}` | `device-demo-secret` | `DEVICE` | 480 thiết bị mẫu (`--unique-device-secrets` để cấp khóa riêng từng thiết bị) |
 
 ---
 
 ## 7. Bảo mật chiều sâu (Tier-2)
 
-- **PKI 2 tầng (Internal Root CA) & Xác thực mạnh:** `certs/aegis-ca.crt`/`.p12` ký chứng chỉ riêng cho Primary, Standby (`EKU=serverAuth,clientAuth`) và client (`EKU=clientAuth`). Bắt buộc xác minh `HTTPS` SAN và kiểm khớp `SERVER_HELLO` `nonce`/`serverId` trên cả Java lẫn ESP32-S3; hỗ trợ bật `--require-mtls` và `--ws-tls` (`wss://` kèm kiểm `Origin` nghiêm ngặt).
-- **Mật khẩu & Phiên làm việc:** **OWASP Argon2id `19 MiB`** (`19.456 KiB`), tùy chọn `--unique-device-secrets` (`chmod 0600`), Operator Bearer lưu hoàn toàn trong RAM trình duyệt với **TTL tuyệt đối 8 giờ** (`SESSION_TTL_EXPIRED`), nút đăng xuất Admin thu hồi phiên tức thì.
-- **Toàn vẹn kiểm toán & Chuẩn mở:** **SHA-256 Audit Hash-Chain** mã hóa độ dài tường minh (`004_audit_hash_chain.sql`), kiểm định bằng `./run verify-audit` và nút Verify trên tab Admin; tệp **OASIS CAP 1.2 XML** ký bằng **W3C Enveloped XML-DSig (`RSA-SHA256`)** hợp lệ XSD `CAP-v1.2.xsd`.
-- **Phòng thủ tầng mạng & Deserialization:** `AuthRateLimiter` trên cả `:9443` và HA `:9448`; giới hạn khung `64 KiB`; hàng đợi ghi giới hạn 256 phần tử + loại client chậm (`aegis_slow_client_drops_total`); chữ ký **Ed25519** cho gói multicast hint; **JEP 290 `ObjectInputFilter`** bảo vệ đồng thời cả **TLS RMI (`:9446`)** và **TLS `AlertArchive` (`:9449`)**.
-
-> [!NOTE]
-> **Giới hạn trung thực (Phạm vi đồ án):** Chứng chỉ sử dụng Internal Root CA tự quản lý trong phòng lab (chưa tích hợp OCSP/CRL hoặc CA công cộng), có sẵn tài khoản mật khẩu demo phục vụ chấm bài, và neo `headHash` ra kho bất biến ngoài DB (WORM/S3) là bước nâng cấp tiếp theo cho môi trường sản xuất. Chi tiết mô hình đe dọa xem [`docs/design/SECURITY.md`](docs/design/SECURITY.md) và [`docs/adr/0003-tier2-ha-hybrid-trust-audit.md`](docs/adr/0003-tier2-ha-hybrid-trust-audit.md).
+- **PKI 2 tầng (Internal Root CA) & `--reissue-server`:** `certs/aegis-ca.crt`/`.p12` ký chứng chỉ riêng cho Primary, Standby (`EKU=serverAuth,clientAuth`) và client (`EKU=clientAuth`). `scripts/gen-server-cert.sh --reissue-server` cập nhật IP SAN khi đổi mạng mà **giữ nguyên Root CA**; bắt buộc xác minh `HTTPS` SAN và `SERVER_HELLO` `nonce`/`serverId` trên Java, Flutter & ESP32-S3; hỗ trợ `--require-mtls` và `--ws-tls` (`wss://`).
+- **Mật khẩu & Phiên làm việc:** **OWASP Argon2id `19 MiB`** (`19.456 KiB`), `--unique-device-secrets` (`chmod 0600`), Operator Bearer lưu RAM thuần (**TTL tuyệt đối 8 giờ**), nút đăng xuất Admin thu hồi phiên tức thì, khóa tài khoản đóng socket TLS trong **`3,5 ms`**.
+- **Toàn vẹn kiểm toán & Chuẩn mở:** **SHA-256 Audit Hash-Chain** (`004`, kiểm chứng sống bằng `./run demo tamper-check`), **Biên bản Hậu kiểm** có Con dấu SHA-256 & bảo vệ RBAC `401/403`, tệp **OASIS CAP 1.2 XML** ký **W3C Enveloped XML-DSig (`RSA-SHA256`)** hợp lệ XSD `CAP-v1.2.xsd`.
+- **Phòng thủ tầng mạng & Deserialization:** `AuthRateLimiter` trên `:9443` & `:9448`; trần khung `64 KiB` (`ADMIN_QUERY`/`REPORT_LIST <= 50 KiB`); hàng đợi ghi 256 + loại client chậm; chữ ký **Ed25519** cho Scoped Multicast; **JEP 290 `ObjectInputFilter`** bảo vệ cả **TLS RMI (`:9446`)** và **TLS `AlertArchive` (`:9449`)**.
 
 ---
 
 ## 8. Kiểm thử & Bằng chứng thực đo
 
-> Mọi con số dưới đây đều trích trực tiếp từ log thực thi thật kèm `runId`, commit SHA và cấu hình máy đo trong [`docs/evidence/`](docs/evidence/).
+> Mọi con số dưới đây trích trực tiếp từ log thực thi thật trong [`docs/evidence/`](docs/evidence/).
 
 | Hạng mục kiểm chứng | Kết quả thực đo | Tệp bằng chứng |
 |---|---|---|
-| **Toàn bộ Test Suite tự động (`main`, PR #23–#24)** | **`695 / 695` PASS** (`609` Java + `61` Dashboard + `25` Python; baseline `663` + `32` test hồi quy PR #23–#24) | [`verify-2026-12-25.log`](docs/evidence/verify/verify-2026-12-25.log) · GitHub CI |
-| **Chịu tải 500 Client TLS (Sharded Fanout)** | `500/500` ACK (`100%`), `0` retry, publish `32,79 ms`, DB `p50=428,30 ms / p95=828,97 ms / p99=855,13 ms`, audit `1.003/1.003 VALID` | [`tier2-500client-bench.json`](docs/evidence/benchmark/tier2-500client-bench.json) |
-| **Active-Standby HA Failover (`kill -9`)** | 2 tiến trình: **`1,99 s`** (chuẩn) · **`2,39 s`** (mTLS) · ESP32-S3 thật: **`3,63 s`** (`282 ms` TLS cert Standby, `14/14` audit `VALID`) · Xuyên máy Mac→Windows: `9,998 s` (`402/402 VALID`), `0` mất tin | [`smoke-2026-12-25.log`](docs/evidence/verify/smoke-2026-12-25.log) · [`2026-12-25-tier2-zone-beacon.md`](docs/evidence/hardware/2026-12-25-tier2-zone-beacon.md) |
-| **Phần cứng thật ESP32-S3 (`H01–H12`)** | **`12/12` PASS**: `EMERGENCY` `232,4 ms`, `Auto-Expiry` 15s TTL → `ACK_CANCEL` `200,5 ms`, `H10` hard-reset offline nạp 15 tin LittleFS trong `3,26 s` trước Wi-Fi | [`2026-12-25-tier2-zone-beacon.md`](docs/evidence/hardware/2026-12-25-tier2-zone-beacon.md) |
+| **Toàn bộ Test Suite tự động (28/12/2026)** | **`730 / 730` PASS** (`618` Java + `68` Dashboard + `25` Python + `19` Flutter incl. Live Dart↔Java TLS 1.3; `0` fail/err/skip) | [`verify-2026-12-28.log`](docs/evidence/verify/verify-2026-12-28.log) |
+| **Audit Tamper Sandbox (`./run demo tamper-check`)** | 1-byte flip `seq=6` (`'SUSPECT'→'SUSPECt'`) bị bắt `exit 1 BROKEN`; `aegis.db` live bất biến SHA-256 & `VALID 10/10` | [`verify-2026-12-28.log`](docs/evidence/verify/verify-2026-12-28.log) |
+| **Firmware ESP32-S3 + KY-026 / MQ-2 & Phần cứng thật** | **`8/8` env `pio run` PASS** (`zone-beacon` RAM `18,0%`, Flash `21,0%` + `hw-test` `7/7`); mốc đo phần cứng thật **`12/12` `H01–H12` + HA `3,63 s`** (`H10` LittleFS 15 tin `3,26 s` offline) | [`verify-2026-12-28.log`](docs/evidence/verify/verify-2026-12-28.log) · [`2026-12-25-tier2-zone-beacon.md`](docs/evidence/hardware/2026-12-25-tier2-zone-beacon.md) |
+| **Chịu tải 500 Client TLS (Sharded Fanout)** | `500/500` ACK (`100%`), `0` retry, publish `32,79 ms`, DB `p50=428,30 / p95=828,97 / p99=855,13 ms`, audit `1.003/1.003 VALID` | [`tier2-500client-bench.json`](docs/evidence/benchmark/tier2-500client-bench.json) |
+| **Active-Standby HA Failover (`kill -9`)** | **`1,99 s`** (chuẩn) · **`2,39 s`** (mTLS) · **`3,63 s`** (ESP32-S3 thật, `14/14 VALID`) · **`9,998 s`** (Mac→Win, `402/402 VALID`), `0` mất tin | [`smoke-2026-12-25.log`](docs/evidence/verify/smoke-2026-12-25.log) · [`2026-12-25-tier2-zone-beacon.md`](docs/evidence/hardware/2026-12-25-tier2-zone-beacon.md) |
 | **Ưu tiên `CRITICAL` & Khôi phục `SYNC`** | E1: `CRITICAL` **`176,5 ms`** vượt 10.000 `INFO` (`10,9 s`); E5: Reconnect `SYNC` **`0,27 s`**; Thu hồi quyền cắt TLS **`3,5 ms`** | [`cdc4c40107b1.json`](docs/evidence/core/cdc4c40107b1.json) |
-| **Multicast + TLS SYNC (Đánh đổi trung thực)** | 16 sub × 100 msg × 512 B trên `239.10.10.10`: **Scoped 10%** (`500` frame / `163.901 B`) **giảm `−84,8%` frame / `−85,5%` byte** so với Full 100% pull (`3.300` frame / `1.134.238 B`), nhưng tốn hơn `TCP_SCOPED_FANOUT` (`200` frame / `102.762 B`, `+150,0%` frame / `+59,5%` byte) — khẳng định trung thực multicast là kênh đánh thức phụ trợ | [`fanout-tier2-scoped10.json`](docs/evidence/benchmark/fanout-tier2-scoped10.json) · [`fanout-tier2-full100.json`](docs/evidence/benchmark/fanout-tier2-full100.json) |
-| **Peer-Review độc lập & Hội đồng thẩm định** | Peer-review Tier-2 **`PASS`** (`0` lỗi mở) · Thẩm định mù hội đồng đạt **`10,00 / 10,00`** (`7,00` LTM + `3,00` Hoàn thiện) | [`tier2-hybrid-review.md`](docs/reviews/tier2-hybrid-review.md) · [`final-council-verdict.md`](docs/reviews/final-council-verdict.md) |
+| **Multicast + TLS SYNC (Đánh đổi trung thực)** | 16 sub × 100 msg × 512 B trên `239.10.10.10`: **Scoped 10%** (`500` frame / `163.901 B`) **giảm `−84,8%` frame / `−85,5%` byte** so với Full 100% pull (`3.300` / `1.134.238 B`), và `+150,0%` / `+59,5%` so với `TCP_SCOPED_FANOUT` (`200` / `102.762 B`); đã sửa dedup macOS 2 tuyến (`67/67`) | [`fanout-tier2-scoped10.json`](docs/evidence/benchmark/fanout-tier2-scoped10.json) · [`fanout-tier2-full100.json`](docs/evidence/benchmark/fanout-tier2-full100.json) |
 
 ---
 
@@ -358,20 +258,21 @@ sqlite3 demo-offline.db 'PRAGMA foreign_key_check;'
 ```text
 aegis-ebs/
 ├── pom.xml                        # Maven multi-module reactor (7 module Java)
-├── run  /  run.cmd                # Bộ khởi chạy thống nhất (macOS / Linux / Windows)
+├── run  /  run.cmd                # Bộ khởi chạy thống nhất (./run app, ./run demo tamper-check, ...)
 ├── docker-compose.yml             # PostgreSQL 18 tùy chọn cho chế độ Enterprise Hybrid
-├── aegis-protocol/                # Giao thức EBSP/2.0: framing, DTO, validation
+├── aegis-protocol/                # Giao thức EBSP/2.0 (40 loại): framing, DTO, validation
 ├── aegis-core/                    # Lõi nghiệp vụ: ACK, Retry, Dedup, RBAC, PriorityScheduler
-├── aegis-persistence/             # Hybrid SQLite WAL + PostgreSQL 18.3 (26 bảng, Audit Hash-Chain)
-├── aegis-server/                  # TLS Gateway, Sharded Fanout, Active-Standby HA, WebBridge, CAP, RMI
+├── aegis-persistence/             # Hybrid SQLite WAL + PostgreSQL 18.3 (đúng 26 bảng, Audit Hash-Chain)
+├── aegis-server/                  # TLS Gateway, Sharded Fanout, HA, PostIncidentReportBuilder, WebBridge, CAP, RMI
 ├── aegis-client/                  # Desktop JavaFX OperatorApp & ClientApp + OperatorCli
 ├── aegis-simulator/               # Fleet simulator 1–1.000 agent + Chaos fault injection
 ├── aegis-network-lab/             # UDP Discovery, Scoped Ed25519 Multicast, TLS AlertArchive, Benchmark
 ├── aegis-dashboard/               # Web Vite + Three.js 3D Digital Twin (Eco GPU, 7 Tabs, VI/EN)
-├── firmware/                      # zone-beacon (ESP32-S3 thật) + hw-test (bài thử lắp ráp)
-├── scripts/                       # dev.sh, test.sh, gen-server-cert.sh, demo-web.sh, ebsp.py
-├── docs/                          # Toàn bộ tài liệu thiết kế, báo cáo, slide, phần cứng, bằng chứng
-└── .github/workflows/ci.yml       # GitHub Actions CI (Java 24 + PostgreSQL + Dashboard + Python)
+├── aegis-app/                     # Ứng dụng Flutter Native Desktop (macOS/Windows) & Mobile (Android/iOS)
+├── firmware/                      # zone-beacon (ESP32-S3 + KY-026/MQ-2) + hw-test (7 env)
+├── scripts/                       # demo_audit_tamper.py, gen-server-cert.sh, build-windows-app.ps1, tests
+├── docs/                          # Thiết kế, ADR 0001–0006, Báo cáo, Slide, Phần cứng, Bằng chứng
+└── .github/workflows/             # ci.yml (Java/PG/Web/Py) + release-apps.yml (macOS/Win/Android + GitHub Release)
 ```
 
 ---
@@ -380,11 +281,11 @@ aegis-ebs/
 
 | Nhóm | Tài liệu tiêu biểu | Nội dung chính |
 |---|---|---|
-| **Bắt đầu & Demo** | [`VISUAL-DEMO-PLAYBOOK.md`](docs/guides/VISUAL-DEMO-PLAYBOOK.md) · [`MASTER-GUIDE-AND-DEMO.md`](docs/guides/MASTER-GUIDE-AND-DEMO.md) · [`DEMO-DEFENSE-2MACHINES.md`](docs/guides/DEMO-DEFENSE-2MACHINES.md) · [`BUILD.md`](docs/guides/BUILD.md) | Sổ tay thực hành trực quan 50 ảnh chụp thực tế (đồng bộ 4 màn hình qua 10 bước cốt lõi), cẩm nang sử dụng A–Z, kịch bản demo bảo vệ 2 máy + ESP32-S3, build tái lập < 30 phút |
-| **Báo cáo & Bảo vệ** | [`PRESENTATION-BRIEF.md`](docs/report/PRESENTATION-BRIEF.md) · [`BAO-CAO.md`](docs/report/BAO-CAO.md) · [`SLIDES.md`](docs/report/SLIDES.md) · [`COURSE-MAP.md`](docs/report/COURSE-MAP.md) · [`DEFENSE-QA.md`](docs/report/DEFENSE-QA.md) | Hồ sơ trả lời 4 câu hỏi giảng viên, Báo cáo mẫu HUTECH (`BAO-CAO.docx`), Slide (`SLIDES.pptx`), 29 câu Q&A bảo vệ |
-| **Kiến trúc & Bảo mật** | [`ARCHITECTURE.md`](docs/design/ARCHITECTURE.md) · [`PROTOCOL.md`](docs/design/PROTOCOL.md) · [`ERD.md`](docs/design/ERD.md) · [`SECURITY.md`](docs/design/SECURITY.md) · [`GLOSSARY.md`](GLOSSARY.md) · [`docs/adr/`](docs/adr/) | Kiến trúc 4 mặt phẳng, đặc tả EBSP/2.0, ERD 26 bảng, Threat Model, Từ điển nghiệp vụ, ADR 0001–0003 |
-| **Phần cứng ESP32-S3** | [`ZONE-BEACON.md`](docs/hardware/ZONE-BEACON.md) · [`docs/hardware/parts/`](docs/hardware/parts/INDEX.md) · [`2026-12-25-tier2-zone-beacon.md`](docs/evidence/hardware/2026-12-25-tier2-zone-beacon.md) | Linh kiện, sơ đồ nối dây, hướng dẫn lắp breadboard tương tác, kết quả đo `12/12` + HA `3,63 s` |
-| **Kiểm thử & Quy trình** | [`TEST-PLAN.md`](docs/report/TEST-PLAN.md) · [`docs/evidence/`](docs/evidence/) · [`docs/reviews/`](docs/reviews/) · [`Agents.md`](Agents.md) | 30 acceptance test + 16 chaos scenario (`C01–C16`), toàn bộ bằng chứng đo đạc, báo cáo peer-review & quy trình đa agent |
+| **Bắt đầu & Demo** | [`DEMO-DEFENSE-ECOSYSTEM.md`](docs/guides/DEMO-DEFENSE-ECOSYSTEM.md) · [`FLUTTER-APP-GUIDE.md`](docs/guides/FLUTTER-APP-GUIDE.md) · [`VISUAL-DEMO-PLAYBOOK.md`](docs/guides/VISUAL-DEMO-PLAYBOOK.md) · [`MASTER-GUIDE-AND-DEMO.md`](docs/guides/MASTER-GUIDE-AND-DEMO.md) · [`BUILD.md`](docs/guides/BUILD.md) | Kịch bản demo 5+ thiết bị (4 cảnh 7 phút + Q&A HA), hướng dẫn `AEGIS-EBS.app` & đổi IP đa mạng, sổ tay 50 ảnh chụp, cẩm nang A–Z |
+| **Báo cáo & Bảo vệ** | [`PRESENTATION-BRIEF.md`](docs/report/PRESENTATION-BRIEF.md) · [`BAO-CAO.md`](docs/report/BAO-CAO.md) · [`SLIDES.md`](docs/report/SLIDES.md) · [`COURSE-MAP.md`](docs/report/COURSE-MAP.md) · [`DEFENSE-QA.md`](docs/report/DEFENSE-QA.md) | Hồ sơ trả lời 4 trụ cột giảng viên, Báo cáo mẫu HUTECH (`BAO-CAO.docx`), Slide (`SLIDES.pptx`), 37 câu Q&A bảo vệ |
+| **Kiến trúc & ADRs** | [`ARCHITECTURE.md`](docs/design/ARCHITECTURE.md) · [`PROTOCOL.md`](docs/design/PROTOCOL.md) · [`ERD.md`](docs/design/ERD.md) · [`SECURITY.md`](docs/design/SECURITY.md) · [`GLOSSARY.md`](GLOSSARY.md) · **ADRs [`0001`](docs/adr/0001-unified-tls-command-plane.md) · [`0002`](docs/adr/0002-all-clear-compound-pattern.md) · [`0003`](docs/adr/0003-tier2-ha-hybrid-trust-audit.md) · [`0004`](docs/adr/0004-flutter-native-client-over-ebsp-tls.md) · [`0005`](docs/adr/0005-facility-report-over-ebsp-and-audit-chain.md) · [`0006`](docs/adr/0006-sensor-local-prealarm-and-hitl-escalation.md)** | Kiến trúc 4 mặt phẳng, EBSP/2.0 (40 loại), ERD 26 bảng, Threat Model, Từ điển nghiệp vụ, bộ 6 ADR xuyên suốt |
+| **Phần cứng ESP32-S3** | [`ZONE-BEACON.md`](docs/hardware/ZONE-BEACON.md) · [`docs/hardware/parts/`](docs/hardware/parts/INDEX.md) · [`2026-12-25-tier2-zone-beacon.md`](docs/evidence/hardware/2026-12-25-tier2-zone-beacon.md) | Linh kiện (gồm KY-026 & MQ-2), sơ đồ nối dây, hướng dẫn lắp breadboard, bằng chứng đo `12/12` + HA `3,63 s` |
+| **Kiểm thử & Quy trình** | [`TEST-PLAN.md`](docs/report/TEST-PLAN.md) · [`verify-2026-12-28.log`](docs/evidence/verify/verify-2026-12-28.log) · [`docs/evidence/`](docs/evidence/) · [`docs/reviews/`](docs/reviews/) · [`Agents.md`](Agents.md) | 30 acceptance test + 16 chaos scenario, bằng chứng kiểm định `730/730 PASS`, báo cáo peer-review & quy trình đa agent |
 
 ---
 
@@ -393,5 +294,5 @@ aegis-ebs/
 - **Học phần:** CMP180 — Lập trình mạng máy tính · Đại học Công nghệ TP.HCM (**HUTECH**) · Năm học **2025–2026**
 - **Giảng viên hướng dẫn:** ThS. Nguyễn Văn Cẩn
 - **Nhóm thực hiện:** Nguyễn Ngọc Tình · Bùi Thanh Long Ẩn · Nguyễn Hoàng Tùng · Võ Thành Đông
-- **Tài liệu tham khảo:** Giáo trình CMP180 (Bài 1–9), OASIS CAP v1.2, W3C XML-DSig, RFC 8032 (Ed25519), RFC 6455 (WebSocket), RFC 8085 (UDP), OWASP Password Storage Cheat Sheet, SQLite WAL, Three.js.
+- **Tài liệu tham khảo:** Giáo trình CMP180 (Bài 1–9), OASIS CAP v1.2, W3C XML-DSig, RFC 8032 (Ed25519), RFC 6455 (WebSocket), RFC 8085 (UDP), OWASP Password Storage Cheat Sheet, SQLite WAL, Three.js, Flutter (`dart:io`).
 - **Giấy phép:** Mã nguồn và tài liệu do nhóm biên soạn phát hành theo giấy phép **[MIT](LICENSE)**. *Ngoại lệ:* thư mục [`docs/course/`](docs/course/README.md) thuộc bản quyền nhà trường/tác giả giáo trình và hình ảnh linh kiện trong `docs/hardware/parts/hinh-anh/` thuộc bên cung cấp.

@@ -261,6 +261,43 @@ Nút 12×12 có 4 chân. Hai bên **có chân** của nút phải nằm **hai b�
 | Tối hoặc chập chờn | Màn hình đã cấp 3V3 sẵn. Kiểm tra lại dây VCC ở P e21 và dây GND (chân 5V của board này không ra điện nên không dùng được) |
 | Chạm không ăn | T_CS, T_IRQ. Đây là cảm ứng điện trở, phải ấn mạnh |
 
+## 7a. Cảm biến lửa KY-026 (tùy chọn, thử riêng)
+
+Mô-đun đặt rời trên bàn, không cắm vào breadboard. Không cần điện trở.
+
+| Dây | Từ | Đến KY-026 |
+|---|---|---|
+| Đỏ | `P c22` (3V3) | VCC |
+| Đen | vạch − ngang hàng 26 | GND |
+| Vàng | `P c3` (GPIO 14) | DO |
+| Xanh dương | `T d18` (GPIO 2) | AO |
+
+- Trên mô-đun có thể ghi G / + / D / A: G = GND, + = VCC, D = DO, A = AO.
+- AO đọc bằng ADC, không dùng GPIO 1 vì GPIO 1 dành cho MQ-2.
+- Thử bằng đồng hồ: đo DO với GND, khi có và không có lửa. Chưa có firmware thử riêng.
+
+Sơ đồ có hình: [huong-dan-lap-rap.html](huong-dan-lap-rap.html), bước 8.
+
+## 7a2. Cảm biến khí MQ-2 (tùy chọn, nguồn 5V từ dây sạc)
+
+Mô-đun đặt rời trên bàn. MQ-2 lấy 5V từ dây sạc đã cắt, không lấy từ ESP32. AO qua mạch chia áp 2 điện trở 1K để GPIO 1 không vượt 3,3V.
+
+| Dây | Từ | Đến |
+|---|---|---|
+| Trắng (+5V sạc) | Dây **trắng** sạc | VCC MQ-2 |
+| Đỏ (GND sạc) | Dây **đỏ** sạc | Vạch − ngang hàng 12 |
+| Đen | GND MQ-2 | Vạch − ngang hàng 40 |
+| Vàng | AO MQ-2 | `P f10` |
+| Điện trở 1K R1 | `P g10` ↔ `P g14` | |
+| Điện trở 1K R2 | `P h14` ↔ `P h18` | |
+| Dây nối | `T d19` (GPIO 1) | `P j14` |
+| Dây nối | `P j18` | Vạch − |
+
+- Cáp này ngược màu thông thường: **trắng = + (5V), đỏ = − (GND)**. Kiểm tra lại bằng LED + 220Ω trước khi nối MQ-2.
+- Không nối DO vào ESP32.
+- Nạp `buoc9-mq2`, đọc Serial `AO=… mV`. Ghi số nền, rồi đưa khói nhang gần để số đo tăng.
+- Sơ đồ có hình: [huong-dan-lap-rap.html](huong-dan-lap-rap.html), bước 9.
+
 ## 7b. Thử tổng hợp
 
 Lắp xong cả 4 phần thì nạp `tong-hop`:
