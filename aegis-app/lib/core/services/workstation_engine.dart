@@ -1,0 +1,841 @@
+import 'dart:async';
+import 'dart:math';
+
+import 'package:flutter/foundation.dart';
+import 'package:uuid/uuid.dart';
+
+import '../audio/alarm_sound_service.dart';
+import '../models/alert_item.dart';
+import '../models/building_topology.dart';
+import '../models/field_report.dart';
+import '../models/server_profile.dart';
+import '../protocol/ebsp_envelope.dart';
+import '../protocol/ebsp_tls_client.dart';
+import '../protocol/multicast_hint_listener.dart';
+import '../protocol/udp_discovery.dart';
+import '../storage/local_inbox_db.dart';
+
+enum WorkstationLinkState {
+  unconfigured,
+  connecting,
+  online,
+  reconnecting,
+  authRejected,
+  stopped,
+}
+
+class IncomingToast {
+  const IncomingToast({
+    required this.id,
+    required this.title,
+    required this.body,
+    required this.isAllClear,
+    required this.isSuccess,
+    this.alertId,
+  });
+
+  final String id;
+  final String title;
+  final String body;
+  final bool isAllClear;
+  final bool isSuccess;
+  final String? alertId;
+}
+
+/// Core Workstation & Mobile Client engine over native EBSP/2.0 TLS (:9443) + UDP Discovery (:9999)
+/// + Ed25519 Scoped Multicast (:9998) + durable SQLite inbox & offline report outbox.
+class WorkstationEngine extends ChangeNotifier {
+  WorkstationEngine({
+    required this.caPemBytes,
+    required this.alarmSound,
+    this.onEmergencyWindowTrigger,
+    this.onNativeInfoNotification,
+    this.onTrayStateChanged,
+  });
+
+  final Uint8List caPemBytes;
+  final AlarmSoundService alarmSound;
+  final Future<void> Function(AlertItem alert)? onEmergencyWindowTrigger;
+  final Future<void> Function(String title, String body)? onNativeInfoNotification;
+  final Future<void> Function(WorkstationLinkState state, bool hasActiveCritical)? onTrayStateChanged;
+
+  final Uuid _uuid = const Uuid();
+  final MulticastHintListener _multicast = MulticastHintListener();
+
+  ServerProfile? _serverProfile;
+  DeviceProfile? _deviceProfile;
+  LocalInboxDb? _db;
+  EbspTlsClient? _client;
+  StreamSubscription<EbspEnvelope>? _frameSub;
+  StreamSubscription<String?>? _closeSub;
+  Timer? _heartbeatTimer;
+  Timer? _reconnectTimer;
+  int _generation = 0;
+  int _reconnectAttempt = 0;
+
+  WorkstationLinkState _state = WorkstationLinkState.unconfigured;
+  String _statusMessage = 'Chưa cấu hình máy trạm';
+  String _resolvedHost = '';
+  int _resolvedPort = 9443;
+  String _serverId = '';
+  String _authenticatedDeviceId = '';
+  int _floorNumber = 0;
+  String _zoneCode = '';
+  String _zoneLabel = '';
+  int _heartbeatIntervalMs = 10000;
+  DateTime? _lastSyncAt;
+
+  List<AlertItem> _alerts = const [];
+  List<FieldReport> _serverReports = const [];
+  List<QueuedFieldReport> _queuedReports = const [];
+  List<FloorInfo> _floors = const [];
+  List<ZoneInfo> _zones = const [];
+
+  AlertItem? _activeOverlayAlert;
+  IncomingToast? _cornerToast;
+  Timer? _toastTimer;
+
+  WorkstationLinkState get state => _state;
+  bool get isOnline => _state == WorkstationLinkState.online;
+  String get statusMessage => _statusMessage;
+  ServerProfile? get serverProfile => _serverProfile;
+  DeviceProfile? get deviceProfile => _deviceProfile;
+  String get resolvedHost => _resolvedHost;
+  int get resolvedPort => _resolvedPort;
+  String get serverId => _serverId;
+  String get authenticatedDeviceId => _authenticatedDeviceId;
+  int get floorNumber => _floorNumber;
+  String get zoneCode => _zoneCode;
+  String get zoneLabel => _zoneLabel;
+  DateTime? get lastSyncAt => _lastSyncAt;
+  int get multicastValidCount => _multicast.receivedValid;
+  int get multicastDroppedScope => _multicast.droppedOutOfScope;
+
+  List<AlertItem> get alerts => _alerts;
+  List<AlertItem> get activeAlerts => _alerts.where((a) => a.isActive).toList();
+  List<FloorInfo> get floors => _floors;
+  List<ZoneInfo> get zones => _zones;
+  AlertItem? get activeOverlayAlert => _activeOverlayAlert;
+  IncomingToast? get cornerToast => _cornerToast;
+  int get offlineReportQueueCount => _queuedReports.length;
+
+  /// Combined view of locally queued offline reports + server-tracked SOS/Facility reports.
+  List<FieldReport> get myReports {
+    final code = _deviceProfile?.deviceCode ?? '';
+    final queued = _queuedReports
+        .map((q) => q.toDisplayReport(
+              deviceId: _authenticatedDeviceId,
+              deviceCode: code,
+              senderFloor: _floorNumber,
+              senderZone: _zoneCode,
+              senderZoneLabel: _zoneLabel,
+            ))
+        .toList();
+    return [...queued, ..._serverReports];
+  }
+
+  bool get hasUnackedEmergency => _alerts.any((a) =>
+      a.isActive &&
+      !a.isUserAcked &&
+      !a.isAllClear &&
+      (a.priority == AlertPriority.critical || a.priority == AlertPriority.emergency));
+
+  String get locationDisplay {
+    if (_floorNumber > 0) {
+      final z = _zoneLabel.isNotEmpty && _zoneLabel != _zoneCode
+          ? '$_zoneCode · $_zoneLabel'
+          : _zoneCode;
+      return 'Tầng $_floorNumber · $z';
+    }
+    return _deviceProfile?.deviceCode ?? 'Chưa định vị';
+  }
+
+  /// Starts or hot-switches the active Server Profile & Device Profile (e.g. Home -> School Hotspot).
+  Future<void> configureAndConnect({
+    required ServerProfile server,
+    required DeviceProfile device,
+  }) async {
+    final prevDeviceCode = _deviceProfile?.deviceCode;
+    _serverProfile = server;
+    _deviceProfile = device;
+    _generation++;
+    final myGen = _generation;
+    _reconnectAttempt = 0;
+    await _disconnectTransport();
+
+    if (_db == null || prevDeviceCode != device.deviceCode) {
+      await _db?.close();
+      _db = await LocalInboxDb.openForDevice(device.deviceCode);
+    }
+    await _reloadLocalState();
+    await _multicast.start(onValidHint: (_) {
+      if (isOnline && myGen == _generation) {
+        unawaited(syncNow());
+      }
+    });
+
+    _setState(WorkstationLinkState.connecting, 'Đang kết nối tới ${server.name} (${server.host}:${server.port})...');
+    unawaited(_connectLoop(myGen));
+  }
+
+  Future<void> reconnectNow() async {
+    if (_serverProfile == null || _deviceProfile == null) return;
+    await configureAndConnect(server: _serverProfile!, device: _deviceProfile!);
+  }
+
+  Future<void> stop() async {
+    _generation++;
+    await _disconnectTransport();
+    await _multicast.stop();
+    alarmSound.stopLoop();
+    _setState(WorkstationLinkState.stopped, 'Đã ngắt kết nối máy trạm');
+  }
+
+  Future<void> _connectLoop(int gen) async {
+    while (gen == _generation) {
+      final server = _serverProfile;
+      final device = _deviceProfile;
+      if (server == null || device == null) return;
+
+      try {
+        var host = server.host.trim();
+        var port = server.port;
+        String? discoveryNonce;
+        String? expectedServerId;
+
+        if (server.autoDiscover || host.toLowerCase() == 'auto' || host.isEmpty) {
+          _setState(WorkstationLinkState.connecting, 'Đang quét tìm AEGIS-EBS Server trên LAN (UDP :9999)...');
+          final found = await UdpDiscoveryService.scanLan();
+          if (gen != _generation) return;
+          if (found.isEmpty) {
+            throw const EbspTlsException(
+              'Không tìm thấy Server qua UDP :9999 (thử chọn IP thủ công hoặc kiểm tra mạng LAN)',
+              code: 'DISCOVERY_EMPTY',
+            );
+          }
+          host = found.first.serverHost;
+          port = found.first.tlsPort;
+          discoveryNonce = found.first.nonce;
+          expectedServerId = found.first.serverId;
+        }
+
+        _resolvedHost = host;
+        _resolvedPort = port;
+        _setState(WorkstationLinkState.connecting, 'Đang bắt tay TLS tới $host:$port...');
+
+        final tls = await EbspTlsClient.connect(
+          host: host,
+          port: port,
+          caPemBytes: caPemBytes,
+        );
+        if (gen != _generation) {
+          await tls.close();
+          return;
+        }
+
+        final hello = await tls.hello(
+          clientType: 'DEVICE',
+          deviceId: device.deviceCode,
+          nonce: discoveryNonce,
+          expectedServerId: expectedServerId,
+        );
+        _serverId = (hello.payload['serverId'] ?? 'AEGIS-BLD-A').toString();
+        final hb = hello.payload['heartbeatIntervalMs'];
+        if (hb is num && hb.toInt() >= 1000) _heartbeatIntervalMs = hb.toInt();
+
+        final auth = await tls.request('AUTH_DEVICE', {
+          'deviceCode': device.deviceCode,
+          'credential': device.secret,
+          'deviceId': device.deviceCode,
+          'secret': device.secret,
+        });
+        if (gen != _generation) {
+          await tls.close();
+          return;
+        }
+        if (auth.payload['ok'] != true) {
+          final code = (auth.payload['code'] ?? 'AUTH_FAILED').toString();
+          await tls.close();
+          if (code == 'RATE_LIMITED') {
+            throw EbspTlsException('Bị giới hạn tốc độ đăng nhập ($code)', code: code);
+          }
+          _setState(
+            WorkstationLinkState.authRejected,
+            'Xác thực thiết bị ${device.deviceCode} bị từ chối ($code). Kiểm tra lại mã thiết bị hoặc mật khẩu.',
+          );
+          return;
+        }
+
+        _authenticatedDeviceId = (auth.payload['deviceId'] ?? device.deviceCode).toString();
+        _floorNumber = (auth.payload['floorNumber'] as num?)?.toInt() ?? 0;
+        _zoneCode = (auth.payload['zoneCode'] ?? '').toString();
+        _zoneLabel = (auth.payload['zoneLabel'] ?? _zoneCode).toString();
+        final hintKey = HintSignatureVerifier.decodeX509PublicKey(auth.payload['hintPublicKey']?.toString());
+        _multicast.updateSessionContext(
+          publicKey: hintKey,
+          floorNumber: _floorNumber,
+          zoneCode: _zoneCode,
+        );
+
+        _client = tls;
+        _reconnectAttempt = 0;
+        _frameSub = tls.unsolicitedFrames.listen((env) => _onUnsolicitedFrame(gen, env));
+        _closeSub = tls.onClosed.listen((reason) {
+          if (gen != _generation) return;
+          _onDisconnected(gen, reason);
+        });
+        _startHeartbeat(gen);
+
+        _setState(
+          WorkstationLinkState.online,
+          'Trực tuyến · $_serverId ($host:$port) · $locationDisplay',
+        );
+
+        // Sync missed alerts, flush pending durable ACK_USER, flush offline Facility Reports, load topology
+        await _postConnectSync(gen);
+        return; // Connected! Disconnect handler schedules reconnect if link drops.
+      } catch (e) {
+        if (gen != _generation) return;
+        _reconnectAttempt++;
+        final delaySec = min(15, 2 * _reconnectAttempt);
+        _setState(
+          WorkstationLinkState.reconnecting,
+          'Mất kết nối ($e) — tự thử lại sau ${delaySec}s (lần $_reconnectAttempt)...',
+        );
+        // After 2 failed attempts on a fixed IP, also try LAN rediscovery for HA failover!
+        if (_reconnectAttempt >= 2 && _serverProfile != null && !_serverProfile!.autoDiscover) {
+          final failover = await UdpDiscoveryService.scanLan(timeout: const Duration(milliseconds: 1200));
+          if (failover.isNotEmpty && gen == _generation) {
+            final ep = failover.first;
+            if (ep.serverHost != _resolvedHost || ep.tlsPort != _resolvedPort) {
+              _serverProfile = _serverProfile!.copyWith(host: ep.serverHost, port: ep.tlsPort);
+            }
+          }
+        }
+        await Future<void>.delayed(Duration(seconds: delaySec));
+      }
+    }
+  }
+
+  void _onDisconnected(int gen, String? reason) {
+    if (gen != _generation) return;
+    _heartbeatTimer?.cancel();
+    _heartbeatTimer = null;
+    _client = null;
+    _setState(
+      WorkstationLinkState.reconnecting,
+      'Đứt kết nối tới $_resolvedHost:$_resolvedPort — đang tự kết nối lại...',
+    );
+    _reconnectTimer?.cancel();
+    _reconnectTimer = Timer(const Duration(seconds: 2), () {
+      if (gen == _generation) unawaited(_connectLoop(gen));
+    });
+  }
+
+  void _startHeartbeat(int gen) {
+    _heartbeatTimer?.cancel();
+    _heartbeatTimer = Timer.periodic(Duration(milliseconds: _heartbeatIntervalMs), (_) {
+      if (gen != _generation || !isOnline || _client == null) return;
+      try {
+        _client!.send('HEARTBEAT', {
+          'deviceId': _authenticatedDeviceId,
+          'sentAt': EbspTlsClient.utcNowIso(),
+        });
+      } catch (_) {}
+    });
+  }
+
+  Future<void> _postConnectSync(int gen) async {
+    if (gen != _generation || _client == null) return;
+    await syncNow();
+    await _flushPendingUserAcks();
+    await _flushOfflineReports();
+    await refreshMyReports(includeZones: true);
+  }
+
+  Future<void> syncNow() async {
+    final cli = _client;
+    final db = _db;
+    if (cli == null || db == null || !isOnline) return;
+    try {
+      final known = await db.knownRevisions();
+      final res = await cli.request('SYNC_REQUEST', {
+        'deviceId': _authenticatedDeviceId,
+        'knownRevisions': known,
+      });
+      await _handleSyncPayload(res);
+      _lastSyncAt = DateTime.now();
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<void> _onUnsolicitedFrame(int gen, EbspEnvelope env) async {
+    if (gen != _generation) return;
+    switch (env.type) {
+      case 'HEARTBEAT':
+        try {
+          _client?.send(
+            'HEARTBEAT_ACK',
+            {'deviceId': _authenticatedDeviceId, 'receivedAt': EbspTlsClient.utcNowIso()},
+            correlationId: env.messageId,
+          );
+        } catch (_) {}
+        break;
+      case 'ALERT_PUSH':
+        final item = AlertItem.fromPushPayload(
+          env.payload,
+          messageId: env.messageId,
+          sentAt: env.sentAt,
+          receivedAt: EbspTlsClient.utcNowIso(),
+        );
+        await _handleIncomingAlert(item);
+        break;
+      case 'CANCEL_PUSH':
+        await _handleCancelPayload(env.payload, env.messageId);
+        break;
+      case 'SYNC_RESULT':
+        await _handleSyncPayload(env);
+        break;
+      case 'REPORT_UPDATE':
+        final raw = env.payload['report'];
+        if (raw is Map<String, dynamic>) {
+          final updated = FieldReport.fromJson(raw);
+          _upsertServerReport(updated);
+          _showCornerToast(IncomingToast(
+            id: _uuid.v4(),
+            title: 'Cập nhật báo cáo: ${updated.status.labelVi}',
+            body: updated.operatorNote?.isNotEmpty == true
+                ? '${updated.category} · ${updated.operatorNote}'
+                : '${updated.category} (${updated.affectedZone}) đã chuyển sang ${updated.status.labelVi}',
+            isAllClear: updated.status == FieldReportStatus.resolved,
+            isSuccess: true,
+          ));
+          unawaited(onNativeInfoNotification?.call(
+            'AEGIS-EBS · ${updated.status.labelVi}',
+            updated.operatorNote ?? updated.note,
+          ));
+          notifyListeners();
+        }
+        break;
+      default:
+        break;
+    }
+  }
+
+  Future<void> _handleSyncPayload(EbspEnvelope env) async {
+    final alertsRaw = env.payload['alerts'];
+    if (alertsRaw is List) {
+      for (final raw in alertsRaw) {
+        if (raw is Map<String, dynamic>) {
+          final item = AlertItem.fromPushPayload(
+            raw,
+            messageId: env.messageId,
+            sentAt: env.sentAt,
+            receivedAt: EbspTlsClient.utcNowIso(),
+          );
+          await _handleIncomingAlert(item);
+        }
+      }
+    }
+    for (final key in const ['tombstones', 'cancels']) {
+      final list = env.payload[key];
+      if (list is List) {
+        for (final raw in list) {
+          if (raw is Map<String, dynamic>) {
+            await _handleCancelPayload(raw, env.messageId);
+          }
+        }
+      }
+    }
+  }
+
+  /// Durable-first alert intake: store in SQLite BEFORE sending ACK_RECEIVED!
+  Future<void> _handleIncomingAlert(AlertItem item) async {
+    final db = _db;
+    if (db == null) return;
+    final outcome = await db.storeAlert(item);
+    await _reloadLocalState();
+
+    // Always acknowledge receipt once durably stored (idempotent ACK_RECEIVED)
+    if (outcome == StoreAlertOutcome.stored || outcome == StoreAlertOutcome.duplicate) {
+      try {
+        _client?.send(
+          'ACK_RECEIVED',
+          {
+            'alertId': item.alertId,
+            'revision': item.revision,
+            'deliveryId': item.deliveryId,
+            'deviceId': _authenticatedDeviceId,
+            'ackAt': EbspTlsClient.utcNowIso(),
+          },
+          correlationId: item.messageId,
+        );
+        await db.markAckReceivedSent(item.alertId, item.revision, EbspTlsClient.utcNowIso());
+      } catch (_) {}
+    }
+
+    if (outcome != StoreAlertOutcome.stored) {
+      return;
+    }
+
+    if (item.isAllClear) {
+      // ALL_CLEAR stops sirens, closes any critical/emergency overlay, shows green banner
+      alarmSound.stopLoop();
+      _activeOverlayAlert = null;
+      _showCornerToast(IncomingToast(
+        id: _uuid.v4(),
+        title: 'AN TOÀN (ALL-CLEAR) — ${item.title}',
+        body: item.instruction,
+        isAllClear: true,
+        isSuccess: true,
+        alertId: item.alertId,
+      ));
+      unawaited(alarmSound.playForAlert(item));
+      unawaited(onNativeInfoNotification?.call('AEGIS-EBS · ALL-CLEAR', item.title));
+      _notifyTray();
+      notifyListeners();
+      return;
+    }
+
+    // Tiered presentation according to Priority Tier
+    final mode = item.presentationMode;
+    if (mode == AlertPresentationMode.cornerInfo) {
+      _showCornerToast(IncomingToast(
+        id: _uuid.v4(),
+        title: '[INFO] ${item.title}',
+        body: item.instruction,
+        isAllClear: false,
+        isSuccess: false,
+        alertId: item.alertId,
+      ));
+      unawaited(alarmSound.playForAlert(item));
+      unawaited(onNativeInfoNotification?.call('AEGIS-EBS [INFO]', '${item.title} — ${item.instruction}'));
+    } else {
+      // Never let a lower-priority alert overwrite an active higher-priority overlay
+      final current = _activeOverlayAlert;
+      if (current == null ||
+          current.alertId == item.alertId ||
+          item.priority.rank >= current.priority.rank) {
+        _activeOverlayAlert = item;
+        unawaited(alarmSound.playForAlert(item));
+        if (mode == AlertPresentationMode.fullscreenCritical ||
+            mode == AlertPresentationMode.centerEmergency) {
+          unawaited(onEmergencyWindowTrigger?.call(item));
+        } else {
+          unawaited(onNativeInfoNotification?.call(
+            'AEGIS-EBS [${item.priority.wire}]',
+            '${item.title} — ${item.instruction}',
+          ));
+        }
+      }
+    }
+    _notifyTray();
+    notifyListeners();
+  }
+
+  Future<void> _handleCancelPayload(Map<String, dynamic> p, String pushMsgId) async {
+    final db = _db;
+    if (db == null) return;
+    final alertId = (p['alertId'] ?? '').toString();
+    final revRaw = p['revision'];
+    final revision = revRaw is num ? revRaw.toInt() : int.tryParse('$revRaw') ?? 0;
+    if (alertId.isEmpty || revision < 1) return;
+
+    final existing = await db.findAlert(alertId);
+    await db.applyCancel(
+      alertId: alertId,
+      revision: revision,
+      reason: p['reason']?.toString(),
+      nowIso: EbspTlsClient.utcNowIso(),
+    );
+    await _reloadLocalState();
+
+    if (_activeOverlayAlert?.alertId == alertId) {
+      _activeOverlayAlert = null;
+      if (!hasUnackedEmergency) {
+        alarmSound.stopLoop();
+      }
+    }
+
+    final deliveryId = p['deliveryId']?.toString() ?? existing?.deliveryId;
+    if (deliveryId != null && deliveryId.isNotEmpty) {
+      try {
+        final ack = <String, dynamic>{
+          'alertId': alertId,
+          'revision': revision,
+          'deliveryId': deliveryId,
+          'deviceId': _authenticatedDeviceId,
+          'ackAt': EbspTlsClient.utcNowIso(),
+        };
+        if (p['operationId'] != null) ack['operationId'] = p['operationId'];
+        _client?.send('ACK_CANCEL', ack, correlationId: pushMsgId);
+      } catch (_) {}
+    }
+    _notifyTray();
+    notifyListeners();
+  }
+
+  /// Human Acknowledgement (`ACK_USER`) — durable mark first, then TLS send & stop siren.
+  Future<bool> acknowledgeAlert(AlertItem alert) async {
+    final db = _db;
+    if (db == null) return false;
+    final now = EbspTlsClient.utcNowIso();
+    final by = _deviceProfile?.deviceCode ?? 'workstation';
+    final marked = await db.markUserAck(alert.alertId, alert.revision, by, now);
+    if (_activeOverlayAlert?.alertId == alert.alertId) {
+      _activeOverlayAlert = null;
+    }
+    await _reloadLocalState();
+    if (!hasUnackedEmergency) {
+      alarmSound.stopLoop();
+    }
+    _notifyTray();
+    notifyListeners();
+
+    if (!marked && alert.ackUserSentAt != null) return true;
+    await _sendUserAckOverTls(alert);
+    return true;
+  }
+
+  /// Dismisses non-CRITICAL overlays temporarily (CRITICAL remains locked until ACK_USER).
+  void deferNonCriticalOverlay() {
+    if (_activeOverlayAlert == null) return;
+    if (_activeOverlayAlert!.presentationMode == AlertPresentationMode.fullscreenCritical) {
+      return; // CRITICAL cannot be dismissed without ACK_USER or ALL_CLEAR/CANCEL
+    }
+    _activeOverlayAlert = null;
+    alarmSound.stopLoop();
+    notifyListeners();
+  }
+
+  void dismissToast() {
+    _toastTimer?.cancel();
+    _cornerToast = null;
+    notifyListeners();
+  }
+
+  Future<void> _sendUserAckOverTls(AlertItem alert) async {
+    final cli = _client;
+    final db = _db;
+    if (cli == null || db == null || !isOnline) return;
+    try {
+      final res = await cli.request('ACK_USER', {
+        'alertId': alert.alertId,
+        'revision': alert.revision,
+        'deliveryId': alert.deliveryId,
+        'deviceId': _authenticatedDeviceId,
+        'ackAt': EbspTlsClient.utcNowIso(),
+      });
+      if (res.type == 'COMMAND_RESULT' && res.payload['ok'] == true) {
+        await db.markUserAckSent(alert.alertId, alert.revision, EbspTlsClient.utcNowIso());
+        await _reloadLocalState();
+        notifyListeners();
+      }
+    } catch (_) {
+      // Durable mark remains pending in SQLite and flushes on reconnect
+    }
+  }
+
+  Future<void> _flushPendingUserAcks() async {
+    final db = _db;
+    if (db == null || !isOnline) return;
+    final pending = await db.pendingUserAcks();
+    for (final a in pending) {
+      await _sendUserAckOverTls(a);
+    }
+  }
+
+  // ---- Two-way SOS Report & Facility Report (+ Offline Queue) --------------
+
+  Future<String> submitFieldReport({
+    required String reportType, // 'SOS' | 'FACILITY'
+    required String category,
+    required String note,
+    int? affectedFloor,
+    String? affectedZone,
+    String? affectedAsset,
+  }) async {
+    final effFloor = affectedFloor ?? _floorNumber;
+    final effZone = (affectedZone != null && affectedZone.isNotEmpty) ? affectedZone : _zoneCode;
+    final effAsset = (affectedAsset ?? '').trim();
+
+    if (isOnline && _client != null && _authenticatedDeviceId.isNotEmpty) {
+      try {
+        final res = await _client!.request('DEVICE_SOS', {
+          'deviceId': _authenticatedDeviceId,
+          'reportType': reportType,
+          'category': category,
+          'kind': category,
+          'affectedFloor': effFloor,
+          'affectedZone': effZone,
+          if (effAsset.isNotEmpty) 'affectedAsset': effAsset,
+          'note': note.trim(),
+        });
+        if (res.type == 'COMMAND_RESULT' && res.payload['ok'] == true) {
+          final raw = res.payload['report'];
+          if (raw is Map<String, dynamic>) {
+            _upsertServerReport(FieldReport.fromJson(raw));
+          }
+          notifyListeners();
+          final dup = res.payload['duplicate'] == true;
+          return dup
+              ? 'Báo cáo trùng đã được ghi nhận trước đó (${res.payload['reportId']}).'
+              : 'Đã gửi thành công tới trung tâm chỉ huy (mã: ${res.payload['reportId']}).';
+        }
+        return 'Server từ chối: ${res.payload['message'] ?? res.payload['code'] ?? 'ERROR'}';
+      } catch (_) {
+        // Fall through to offline durable queue
+      }
+    }
+
+    // Offline durable outbox queue (solves "máy X mất mạng")
+    final db = _db;
+    if (db == null) return 'Chưa khởi tạo kho dữ liệu cục bộ.';
+    final queued = QueuedFieldReport(
+      localId: 'local-${_uuid.v4().substring(0, 8)}',
+      reportType: reportType,
+      category: category,
+      affectedFloor: effFloor,
+      affectedZone: effZone,
+      affectedAsset: effAsset,
+      note: note.trim(),
+      createdAt: EbspTlsClient.utcNowIso(),
+    );
+    await db.enqueueOfflineReport(queued);
+    await _reloadLocalState();
+    notifyListeners();
+    return 'Đang ngoại tuyến — đã lưu vào hàng đợi cục bộ và sẽ tự động gửi ngay khi có LAN lại.';
+  }
+
+  Future<void> _flushOfflineReports() async {
+    final db = _db;
+    final cli = _client;
+    if (db == null || cli == null || !isOnline || _authenticatedDeviceId.isEmpty) return;
+    final queued = await db.listOfflineReports();
+    var sentCount = 0;
+    for (final q in queued) {
+      try {
+        final res = await cli.request('DEVICE_SOS', {
+          'deviceId': _authenticatedDeviceId,
+          'reportType': q.reportType,
+          'category': q.category,
+          'kind': q.category,
+          'affectedFloor': q.affectedFloor > 0 ? q.affectedFloor : _floorNumber,
+          'affectedZone': q.affectedZone.isNotEmpty ? q.affectedZone : _zoneCode,
+          if (q.affectedAsset.isNotEmpty) 'affectedAsset': q.affectedAsset,
+          'note': q.note,
+        });
+        if (res.type == 'COMMAND_RESULT' && res.payload['ok'] == true) {
+          await db.removeOfflineReport(q.localId);
+          sentCount++;
+        }
+      } catch (_) {
+        break;
+      }
+    }
+    if (sentCount > 0) {
+      await _reloadLocalState();
+      _showCornerToast(IncomingToast(
+        id: _uuid.v4(),
+        title: 'Đã tự gửi $sentCount báo cáo ngoại tuyến',
+        body: 'Hàng đợi sự cố đã đồng bộ lên máy chủ ngay khi có mạng LAN.',
+        isAllClear: false,
+        isSuccess: true,
+      ));
+      notifyListeners();
+    }
+  }
+
+  Future<void> refreshMyReports({bool includeZones = false}) async {
+    final cli = _client;
+    if (cli == null || !isOnline) return;
+    try {
+      final res = await cli.request('REPORT_LIST', {
+        'includeZones': includeZones,
+        'limit': 50,
+      });
+      if (res.type != 'COMMAND_RESULT' || res.payload['ok'] != true) return;
+      final list = res.payload['reports'];
+      if (list is List) {
+        _serverReports = list
+            .whereType<Map<String, dynamic>>()
+            .map(FieldReport.fromJson)
+            .toList();
+      }
+      final fl = res.payload['floors'];
+      if (fl is List && fl.isNotEmpty) {
+        _floors = fl.whereType<Map<String, dynamic>>().map(FloorInfo.fromJson).toList();
+      }
+      final zn = res.payload['zones'];
+      if (zn is List && zn.isNotEmpty) {
+        _zones = zn.whereType<Map<String, dynamic>>().map(ZoneInfo.fromJson).toList();
+      }
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  void _upsertServerReport(FieldReport r) {
+    final next = List<FieldReport>.from(_serverReports);
+    final idx = next.indexWhere((e) => e.reportId == r.reportId);
+    if (idx >= 0) {
+      next[idx] = r;
+    } else {
+      next.insert(0, r);
+    }
+    _serverReports = next;
+  }
+
+  void _showCornerToast(IncomingToast toast) {
+    _toastTimer?.cancel();
+    _cornerToast = toast;
+    _toastTimer = Timer(const Duration(seconds: 9), () {
+      _cornerToast = null;
+      notifyListeners();
+    });
+  }
+
+  Future<void> _reloadLocalState() async {
+    final db = _db;
+    if (db == null) return;
+    _alerts = await db.listAlerts();
+    _queuedReports = await db.listOfflineReports();
+    notifyListeners();
+  }
+
+  void _setState(WorkstationLinkState next, String msg) {
+    _state = next;
+    _statusMessage = msg;
+    _notifyTray();
+    notifyListeners();
+  }
+
+  void _notifyTray() {
+    unawaited(onTrayStateChanged?.call(_state, hasUnackedEmergency));
+  }
+
+  Future<void> _disconnectTransport() async {
+    _heartbeatTimer?.cancel();
+    _heartbeatTimer = null;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
+    await _frameSub?.cancel();
+    _frameSub = null;
+    await _closeSub?.cancel();
+    _closeSub = null;
+    final old = _client;
+    _client = null;
+    if (old != null) {
+      await old.close();
+    }
+  }
+
+  @override
+  void dispose() {
+    _generation++;
+    _toastTimer?.cancel();
+    unawaited(_disconnectTransport());
+    unawaited(_multicast.stop());
+    unawaited(_db?.close());
+    super.dispose();
+  }
+}

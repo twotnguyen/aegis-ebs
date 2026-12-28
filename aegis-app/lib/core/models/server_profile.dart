@@ -1,0 +1,167 @@
+import 'dart:convert';
+
+/// Saved server endpoint preset (e.g. Home Wi-Fi, School Phone Hotspot, Localhost).
+class ServerProfile {
+  const ServerProfile({
+    required this.id,
+    required this.name,
+    required this.host,
+    this.port = 9443,
+    this.autoDiscover = false,
+  });
+
+  final String id;
+  final String name;
+  final String host;
+  final int port;
+  final bool autoDiscover;
+
+  ServerProfile copyWith({
+    String? name,
+    String? host,
+    int? port,
+    bool? autoDiscover,
+  }) {
+    return ServerProfile(
+      id: id,
+      name: name ?? this.name,
+      host: host ?? this.host,
+      port: port ?? this.port,
+      autoDiscover: autoDiscover ?? this.autoDiscover,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'host': host,
+        'port': port,
+        'autoDiscover': autoDiscover,
+      };
+
+  factory ServerProfile.fromJson(Map<String, dynamic> j) => ServerProfile(
+        id: (j['id'] ?? '').toString(),
+        name: (j['name'] ?? 'Server').toString(),
+        host: (j['host'] ?? '127.0.0.1').toString(),
+        port: (j['port'] as num?)?.toInt() ?? 9443,
+        autoDiscover: j['autoDiscover'] == true,
+      );
+
+  static List<ServerProfile> defaultPresets() => const [
+        ServerProfile(
+          id: 'auto-lan',
+          name: 'Tự tìm trên LAN (UDP :9999)',
+          host: 'auto',
+          port: 9443,
+          autoDiscover: true,
+        ),
+        ServerProfile(
+          id: 'localhost',
+          name: 'Máy cục bộ (Localhost Mac)',
+          host: '127.0.0.1',
+          port: 9443,
+        ),
+        ServerProfile(
+          id: 'home-wifi',
+          name: 'Mạng ở nhà (Wi-Fi)',
+          host: '192.168.1.100',
+          port: 9443,
+        ),
+        ServerProfile(
+          id: 'school-hotspot',
+          name: 'Lên trường (Hotspot điện thoại)',
+          host: '172.20.10.2',
+          port: 9443,
+        ),
+      ];
+}
+
+/// Saved Workstation / Mobile Device identity (supports Multi-Profile switching during demo).
+class DeviceProfile {
+  const DeviceProfile({
+    required this.deviceCode,
+    required this.secret,
+    this.label = '',
+  });
+
+  final String deviceCode;
+  final String secret;
+  final String label;
+
+  Map<String, dynamic> toJson() => {
+        'deviceCode': deviceCode,
+        'secret': secret,
+        'label': label,
+      };
+
+  factory DeviceProfile.fromJson(Map<String, dynamic> j) => DeviceProfile(
+        deviceCode: (j['deviceCode'] ?? '').toString(),
+        secret: (j['secret'] ?? '').toString(),
+        label: (j['label'] ?? '').toString(),
+      );
+}
+
+/// QR onboarding payload shared between Mac Host Server / Admin Enroll and Desktop/Mobile clients.
+class OnboardingQrPayload {
+  const OnboardingQrPayload({
+    required this.host,
+    this.port = 9443,
+    this.serverId = 'AEGIS-BLD-A',
+    this.deviceCode,
+    this.secret,
+    this.profileName,
+  });
+
+  final String host;
+  final int port;
+  final String serverId;
+  final String? deviceCode;
+  final String? secret;
+  final String? profileName;
+
+  String encode() {
+    final map = <String, dynamic>{
+      'v': 1,
+      'app': 'aegis-ebs',
+      'host': host,
+      'port': port,
+      'serverId': serverId,
+    };
+    if (deviceCode != null && deviceCode!.isNotEmpty) map['deviceCode'] = deviceCode;
+    if (secret != null && secret!.isNotEmpty) map['secret'] = secret;
+    if (profileName != null && profileName!.isNotEmpty) map['name'] = profileName;
+    return jsonEncode(map);
+  }
+
+  static OnboardingQrPayload? tryParse(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+    try {
+      final decoded = jsonDecode(trimmed);
+      if (decoded is! Map<String, dynamic>) return null;
+      final host = (decoded['host'] ?? '').toString().trim();
+      if (host.isEmpty) return null;
+      return OnboardingQrPayload(
+        host: host,
+        port: (decoded['port'] as num?)?.toInt() ?? 9443,
+        serverId: (decoded['serverId'] ?? 'AEGIS-BLD-A').toString(),
+        deviceCode: decoded['deviceCode']?.toString(),
+        secret: decoded['secret']?.toString(),
+        profileName: decoded['name']?.toString(),
+      );
+    } catch (_) {
+      // Also allow plain host:port or plain IP pasted directly
+      final parts = trimmed.split(':');
+      if (parts.length == 2) {
+        final p = int.tryParse(parts[1]);
+        if (p != null && p > 0 && p <= 65535) {
+          return OnboardingQrPayload(host: parts[0].trim(), port: p);
+        }
+      }
+      if (RegExp(r'^[A-Za-z0-9._-]+$').hasMatch(trimmed)) {
+        return OnboardingQrPayload(host: trimmed);
+      }
+      return null;
+    }
+  }
+}

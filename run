@@ -16,10 +16,12 @@ Commands:
   (no args) [flags...]         Start Edge server (SQLite WAL) + Web 3D Dashboard
                                Flags: --build, --ws-tls, --require-mtls, --lan-status,
                                       --unique-device-secrets, --db-type, --pg-*, --ha-*
+  app [--build]                Launch packaged Flutter AEGIS-EBS.app (macOS; builds if missing)
+  publish-update [flags...]    Package app installers & updates/latest.json for LAN OTA (:9447)
   client [args...]             JavaFX employee device client (scripts/demo-zone-client.sh)
   operator-ui [args...]        JavaFX desktop Operator & Admin Console (e.g. ./run operator-ui auto)
   operator <cmd> [args...]     Java CLI operator: publish | cancel | status
-  demo <cmd> [args...]         Demo helpers: reset | revoke | audit (scripts/demo_core.py)
+  demo <cmd> [args...]         Demo helpers: reset | revoke | audit | tamper-check
   rmi [args...]                Read-only RMI stats of running server (TLS truststore default)
   verify-audit [args...]       Verify SHA-256 tamper-evident audit hash-chain (AuditVerifyMain)
   archive [args...]            Fetch/inspect JEP 290 TLS serialized alert archive (AlertArchiveMain)
@@ -104,6 +106,18 @@ case "$CMD" in
     usage
     exit 0
     ;;
+  app)
+    shift
+    APP_BUNDLE="$DIR/aegis-app/build/macos/Build/Products/Release/AEGIS-EBS.app"
+    if [ "${1:-}" = "--build" ] || [ ! -d "$APP_BUNDLE" ]; then
+      (cd "$DIR/aegis-app" && LANG=en_US.UTF-8 PATH="/opt/homebrew/bin:$PATH" flutter build macos --release)
+    fi
+    exec open "$APP_BUNDLE"
+    ;;
+  publish-update)
+    shift
+    exec bash "$DIR/scripts/publish-lan-update.sh" "$@"
+    ;;
   client)
     shift
     exec bash "$DIR/scripts/demo-zone-client.sh" "$@"
@@ -125,6 +139,11 @@ case "$CMD" in
     ;;
   demo)
     shift
+    if [ "${1:-}" = "tamper-check" ]; then
+      shift
+      ensure_server_cp "aegis/server/AuditVerifyMain.class"
+      AEGIS_SERVER_CP="$SERVER_CP" exec python3 "$DIR/scripts/demo_audit_tamper.py" "$@"
+    fi
     exec python3 "$DIR/scripts/demo_core.py" "$@"
     ;;
   rmi)

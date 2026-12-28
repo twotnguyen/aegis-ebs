@@ -13,6 +13,7 @@
 #
 # Options:
 #   --force                   Regenerate existing keystore(s) (and CA in default mode)
+#   --reissue-server          Re-sign ONLY aegis-server.p12/.crt with current LAN IP(s) reusing existing Root CA
 #   --extra-san <entry>       Append extra SAN (repeatable), e.g. ip:192.168.1.7 or dns:aegis.local
 #   --node <alias>            Sign <dir>/aegis-<alias>.p12 (+ .crt) with existing CA (e.g. standby)
 #   --client-cert <name>      Sign <dir>/client-<name>.p12 (+ .crt) for mTLS (eku=clientAuth)
@@ -40,6 +41,7 @@ Defaults:
 
 Options:
   --force                 Regenerate target cert(s) (regenerates CA too in default mode)
+  --reissue-server        Re-sign ONLY aegis-server.p12/.crt for new LAN IP(s), preserving existing Root CA
   --extra-san <entry>     Add extra SAN entry (repeatable: ip:192.168.1.7, dns:aegis.local)
   --node <alias>          Sign <dir>/aegis-<alias>.p12 using existing CA (e.g. --node standby)
   --client-cert <name>    Sign <dir>/client-<name>.p12 using existing CA for mTLS
@@ -54,6 +56,7 @@ EOF
 }
 
 FORCE=0
+REISSUE_SERVER=0
 EXTRA_SANS=()
 NODE_ALIASES=()
 CLIENT_NAMES=()
@@ -67,6 +70,10 @@ while [ $# -gt 0 ]; do
       ;;
     --force)
       FORCE=1
+      shift
+      ;;
+    --reissue-server)
+      REISSUE_SERVER=1
       shift
       ;;
     --extra-san)
@@ -204,7 +211,7 @@ TRUST_P12_J="$(to_java_path "$TRUST_P12")"
 
 # ---- Step A: Internal Root CA ----------------------------------------------
 CA_CREATED=0
-if [ ! -f "$CA_P12" ] || { [ "$DO_SERVER" = "1" ] && [ "$FORCE" = "1" ]; }; then
+if [ ! -f "$CA_P12" ] || { [ "$DO_SERVER" = "1" ] && [ "$FORCE" = "1" ] && [ "$REISSUE_SERVER" != "1" ]; }; then
   rm -f "$CA_P12" "$CA_CRT"
   keytool -genkeypair \
     -alias aegis-ca \
@@ -350,7 +357,7 @@ sign_server_keystore() {
   csr_j="$(to_java_path "$TMP_WORK/${ks_alias}.csr")"
   signed_j="$(to_java_path "$TMP_WORK/${ks_alias}.signed.crt")"
 
-  if [ -f "$p12" ] && [ "$FORCE" != "1" ] && [ "$CA_CREATED" != "1" ]; then
+  if [ -f "$p12" ] && [ "$FORCE" != "1" ] && [ "$REISSUE_SERVER" != "1" ] && [ "$CA_CREATED" != "1" ]; then
     echo "EXISTS  $p12 (pass --force to regenerate)"
   else
     rm -f "$p12" "$crt"
@@ -408,7 +415,7 @@ sign_client_keystore() {
   csr_j="$(to_java_path "$TMP_WORK/${ks_alias}.csr")"
   signed_j="$(to_java_path "$TMP_WORK/${ks_alias}.signed.crt")"
 
-  if [ -f "$p12" ] && [ "$FORCE" != "1" ] && [ "$CA_CREATED" != "1" ]; then
+  if [ -f "$p12" ] && [ "$FORCE" != "1" ] && [ "$REISSUE_SERVER" != "1" ] && [ "$CA_CREATED" != "1" ]; then
     echo "EXISTS  $p12 (pass --force to regenerate)"
   else
     rm -f "$p12" "$crt"

@@ -1,0 +1,468 @@
+import 'dart:typed_data';
+
+import 'package:flutter/material.dart';
+import 'package:uuid/uuid.dart';
+
+import '../../core/models/server_profile.dart';
+import '../../core/protocol/connection_tester.dart';
+import '../../core/protocol/udp_discovery.dart';
+import '../theme/aegis_theme.dart';
+
+class ServerSwitcherResult {
+  const ServerSwitcherResult({
+    required this.profiles,
+    required this.selectedProfile,
+  });
+
+  final List<ServerProfile> profiles;
+  final ServerProfile selectedProfile;
+}
+
+/// Interactive Server IP Switcher + Saved Network Presets (Home / School Hotspot / Custom)
+/// + LAN UDP Auto-Scan + Paste QR + 4-Step Live Connection Tester (TCP -> TLS Root CA -> HELLO -> Auth).
+class ServerSwitcherDialog extends StatefulWidget {
+  const ServerSwitcherDialog({
+    super.key,
+    required this.profiles,
+    required this.activeProfile,
+    required this.caPemBytes,
+    this.deviceCode,
+    this.deviceSecret,
+  });
+
+  final List<ServerProfile> profiles;
+  final ServerProfile activeProfile;
+  final Uint8List caPemBytes;
+  final String? deviceCode;
+  final String? deviceSecret;
+
+  @override
+  State<ServerSwitcherDialog> createState() => _ServerSwitcherDialogState();
+}
+
+class _ServerSwitcherDialogState extends State<ServerSwitcherDialog> {
+  late List<ServerProfile> _profiles;
+  late String _selectedId;
+  late TextEditingController _nameCtrl;
+  late TextEditingController _hostCtrl;
+  late TextEditingController _portCtrl;
+  bool _autoDiscover = false;
+
+  bool _scanning = false;
+  List<DiscoveredServer> _discovered = const [];
+  bool _testing = false;
+  List<ConnectionCheckStep> _steps = const [];
+  ConnectionTestResult? _testResult;
+
+  @override
+  void initState() {
+    super.initState();
+    _profiles = List<ServerProfile>.from(widget.profiles);
+    _selectedId = widget.activeProfile.id;
+    _nameCtrl = TextEditingController(text: widget.activeProfile.name);
+    _hostCtrl = TextEditingController(text: widget.activeProfile.host);
+    _portCtrl = TextEditingController(text: '${widget.activeProfile.port}');
+    _autoDiscover = widget.activeProfile.autoDiscover;
+  }
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _hostCtrl.dispose();
+    _portCtrl.dispose();
+    super.dispose();
+  }
+
+  void _selectProfile(ServerProfile p) {
+    setState(() {
+      _selectedId = p.id;
+      _nameCtrl.text = p.name;
+      _hostCtrl.text = p.host;
+      _portCtrl.text = '${p.port}';
+      _autoDiscover = p.autoDiscover;
+      _steps = const [];
+      _testResult = null;
+    });
+  }
+
+  ServerProfile _currentDraft() {
+    final port = int.tryParse(_portCtrl.text.trim()) ?? 9443;
+    return ServerProfile(
+      id: _selectedId,
+      name: _nameCtrl.text.trim().isEmpty ? 'Server tùy chỉnh' : _nameCtrl.text.trim(),
+      host: _autoDiscover ? 'auto' : _hostCtrl.text.trim(),
+      port: port.clamp(1, 65535),
+      autoDiscover: _autoDiscover,
+    );
+  }
+
+  void _saveDraftIntoList() {
+    final draft = _currentDraft();
+    final idx = _profiles.indexWhere((e) => e.id == draft.id);
+    if (idx >= 0) {
+      _profiles[idx] = draft;
+    } else {
+      _profiles.add(draft);
+    }
+  }
+
+  Future<void> _scanLan() async {
+    setState(() {
+      _scanning = true;
+      _discovered = const [];
+    });
+    final found = await UdpDiscoveryService.scanLan();
+    if (!mounted) return;
+    setState(() {
+      _scanning = false;
+      _discovered = found;
+    });
+    if (found.isNotEmpty) {
+      final first = found.first;
+      setState(() {
+        _autoDiscover = false;
+        _hostCtrl.text = first.serverHost;
+        _portCtrl.text = '${first.tlsPort}';
+      });
+    }
+  }
+
+  Future<void> _runTest() async {
+    final draft = _currentDraft();
+    setState(() {
+      _testing = true;
+      _testResult = null;
+      _steps = const [];
+    });
+    final res = await ConnectionTester.run(
+      host: draft.host,
+      port: draft.port,
+      caPemBytes: widget.caPemBytes,
+      autoDiscover: draft.autoDiscover,
+      deviceCode: widget.deviceCode,
+      deviceSecret: widget.deviceSecret,
+      onProgress: (p) {
+        if (mounted) setState(() => _steps = p);
+      },
+    );
+    if (!mounted) return;
+    setState(() {
+      _testing = false;
+      _testResult = res;
+      _steps = res.steps;
+      if (res.ok && draft.autoDiscover && res.resolvedHost.isNotEmpty) {
+        // Keep autoDiscover flag intact, show resolved IP in banner
+      }
+    });
+  }
+
+  Future<void> _importQrText() async {
+    final ctrl = TextEditingController();
+    final raw = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AegisColors.surface,
+        title: const Text('Dán chuỗi QR hoặc IP:Port'),
+        content: TextField(
+          controller: ctrl,
+          maxLines: 3,
+          decoration: const InputDecoration(
+            hintText: 'Dán JSON từ nút QR trên máy Mac hoặc gõ 172.20.10.2:9443',
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Hủy')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, ctrl.text), child: const Text('Nạp')),
+        ],
+      ),
+    );
+    if (raw == null || raw.trim().isEmpty) return;
+    final parsed = OnboardingQrPayload.tryParse(raw);
+    if (parsed == null) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Không nhận diện được định dạng QR / IP hợp lệ.')),
+        );
+      }
+      return;
+    }
+    setState(() {
+      _autoDiscover = false;
+      _hostCtrl.text = parsed.host;
+      _portCtrl.text = '${parsed.port}';
+      if (parsed.profileName != null && parsed.profileName!.isNotEmpty) {
+        _nameCtrl.text = parsed.profileName!;
+      }
+    });
+  }
+
+  void _addCustomProfile() {
+    final p = ServerProfile(
+      id: 'custom-${const Uuid().v4().substring(0, 6)}',
+      name: 'Mạng mới (${_profiles.length + 1})',
+      host: '192.168.1.10',
+      port: 9443,
+    );
+    setState(() {
+      _profiles.add(p);
+    });
+    _selectProfile(p);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final draft = _currentDraft();
+    return AlertDialog(
+      backgroundColor: AegisColors.surface,
+      title: Row(
+        children: [
+          const Icon(Icons.router, color: AegisColors.info),
+          const SizedBox(width: 10),
+          const Expanded(
+            child: Text(
+              'Đổi IP Server & Kiểm tra kết nối đa mạng',
+              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+            ),
+          ),
+          IconButton(
+            tooltip: 'Dán QR / IP nhanh',
+            onPressed: _importQrText,
+            icon: const Icon(Icons.qr_code_2),
+          ),
+        ],
+      ),
+      content: SizedBox(
+        width: 680,
+        child: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Chọn nhanh hồ sơ mạng (Ở nhà / Hotspot lên trường / Localhost) hoặc nhập IP mới của máy Mac chạy server:',
+                style: TextStyle(color: AegisColors.muted, fontSize: 12.5),
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final p in _profiles)
+                    ChoiceChip(
+                      label: Text('${p.name} (${p.autoDiscover ? 'AUTO' : p.host})'),
+                      selected: p.id == _selectedId,
+                      onSelected: (_) => _selectProfile(p),
+                    ),
+                  ActionChip(
+                    avatar: const Icon(Icons.add, size: 16),
+                    label: const Text('Thêm mạng mới'),
+                    onPressed: _addCustomProfile,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  Expanded(
+                    flex: 2,
+                    child: TextField(
+                      controller: _nameCtrl,
+                      decoration: const InputDecoration(labelText: 'Tên hồ sơ mạng'),
+                      onChanged: (_) => _saveDraftIntoList(),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    flex: 2,
+                    child: TextField(
+                      controller: _hostCtrl,
+                      enabled: !_autoDiscover,
+                      decoration: const InputDecoration(
+                        labelText: 'Địa chỉ IP / Host Server',
+                        hintText: 'VD: 192.168.1.145 hoặc 172.20.10.2',
+                      ),
+                      onChanged: (_) => _saveDraftIntoList(),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  SizedBox(
+                    width: 96,
+                    child: TextField(
+                      controller: _portCtrl,
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(labelText: 'Cổng TLS'),
+                      onChanged: (_) => _saveDraftIntoList(),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: SwitchListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Tự quét Server trên LAN (UDP :9999)', style: TextStyle(fontSize: 13)),
+                      value: _autoDiscover,
+                      onChanged: (v) {
+                        setState(() {
+                          _autoDiscover = v;
+                          if (v) _hostCtrl.text = 'auto';
+                        });
+                        _saveDraftIntoList();
+                      },
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  OutlinedButton.icon(
+                    onPressed: _scanning ? null : _scanLan,
+                    icon: _scanning
+                        ? const SizedBox(
+                            width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+                        : const Icon(Icons.radar, size: 17),
+                    label: Text(_scanning ? 'Đang quét LAN...' : 'Quét tìm LAN ngay'),
+                  ),
+                ],
+              ),
+              if (_discovered.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 8,
+                  children: _discovered
+                      .map((d) => ActionChip(
+                            avatar: const Icon(Icons.check_circle, color: AegisColors.ok, size: 16),
+                            label: Text('Tìm thấy: ${d.serverId} (${d.serverHost}:${d.tlsPort})'),
+                            onPressed: () {
+                              setState(() {
+                                _autoDiscover = false;
+                                _hostCtrl.text = d.serverHost;
+                                _portCtrl.text = '${d.tlsPort}';
+                              });
+                              _saveDraftIntoList();
+                            },
+                          ))
+                      .toList(),
+                ),
+              ],
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  FilledButton.tonalIcon(
+                    onPressed: _testing ? null : _runTest,
+                    icon: _testing
+                        ? const SizedBox(
+                            width: 15, height: 15, child: CircularProgressIndicator(strokeWidth: 2))
+                        : const Icon(Icons.network_check),
+                    label: Text(_testing ? 'Đang kiểm tra 4 bước...' : 'Kiểm tra kết nối (4 bước)'),
+                  ),
+                  const SizedBox(width: 12),
+                  if (_testResult != null)
+                    Expanded(
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                        decoration: BoxDecoration(
+                          color: (_testResult!.ok ? AegisColors.ok : AegisColors.critical).withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(
+                            color: _testResult!.ok ? AegisColors.ok : AegisColors.critical,
+                          ),
+                        ),
+                        child: Text(
+                          _testResult!.ok
+                              ? '✓ KẾT NỐI TỐT tới ${_testResult!.serverId} (${_testResult!.resolvedHost}:${_testResult!.port} · ${_testResult!.rttMs ?? 0} ms)'
+                              : '✕ Kết nối chưa thông — xem chi tiết từng bước bên dưới',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            color: _testResult!.ok ? AegisColors.ok : AegisColors.critical,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              if (_steps.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: AegisColors.bg,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: AegisColors.border),
+                  ),
+                  child: Column(
+                    children: _steps.map(_buildStepRow).toList(),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Hủy'),
+        ),
+        FilledButton.icon(
+          onPressed: () {
+            _saveDraftIntoList();
+            Navigator.of(context).pop(ServerSwitcherResult(
+              profiles: _profiles,
+              selectedProfile: draft,
+            ));
+          },
+          icon: const Icon(Icons.save_alt, size: 18),
+          label: const Text('Lưu & Kết nối Server này'),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildStepRow(ConnectionCheckStep s) {
+    IconData icon;
+    Color color;
+    switch (s.status) {
+      case StepStatus.passed:
+        icon = Icons.check_circle;
+        color = AegisColors.ok;
+        break;
+      case StepStatus.failed:
+        icon = Icons.cancel;
+        color = AegisColors.critical;
+        break;
+      case StepStatus.running:
+        icon = Icons.hourglass_top;
+        color = AegisColors.info;
+        break;
+      case StepStatus.skipped:
+        icon = Icons.remove_circle_outline;
+        color = AegisColors.muted;
+        break;
+      case StepStatus.pending:
+        icon = Icons.radio_button_unchecked;
+        color = AegisColors.muted;
+        break;
+    }
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 5),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, color: color, size: 18),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(s.title, style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13, color: color)),
+                const SizedBox(height: 2),
+                Text(s.detail, style: const TextStyle(color: AegisColors.muted, fontSize: 12)),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

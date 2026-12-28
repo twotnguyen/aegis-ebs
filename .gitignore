@@ -22,3 +22,4 @@ cp.txt
 __pycache__/
 docs/evidence/bridge-inboxes/
 *.db.bak-*
+updates/
