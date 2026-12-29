@@ -15,6 +15,13 @@ struct HwTestRequest {
   uint32_t durationMs = 1500;
 };
 
+struct ReportUpdateEvent {
+  bool pending = false;
+  String reportId;
+  String status;        // RESOLVED | ESCALATED | ACKNOWLEDGED | IN_PROGRESS
+  String operatorNote;
+};
+
 class EbspClient {
  public:
   LinkResult connect(const String& host, uint16_t port, const String& expectedServerId = "",
@@ -33,16 +40,23 @@ class EbspClient {
   // else as soon as the link is back; resent every 5 s until the server confirms (it dedups
   // repeats into one report).
   void requestSos(const char* kind = "SOS", const char* note = "button held 3s");
+  void clearPendingSos();
   bool sosPending() const { return sosPending_; }
   // millis() when the server last confirmed an SOS (0 = never), for the LED confirmation.
   uint32_t sosConfirmedAt() const { return sosConfirmedAt_; }
   // Monotonic counter incremented each time a genuinely new alert/revision is stored.
   uint32_t alertSeq() const { return alertSeq_; }
+  // Monotonic counter incremented each time a CANCEL_PUSH hides an active alert.
+  uint32_t cancelSeq() const { return cancelSeq_; }
 
   // Ask the server for anything we are missing (on connect, and when a multicast hint says so).
   bool requestSync();
   // Take pending remote DEVICE_HW_TEST request (received via poll()), if any.
   bool takeHwTestRequest(HwTestRequest& out);
+  // Take server countdown arming seconds returned in DEVICE_SOS COMMAND_RESULT.
+  bool takeServerCountdownArmed(uint32_t& outRemSec);
+  // Take inbound REPORT_UPDATE (e.g. Admin clicked Dismiss False Alarm -> status=RESOLVED).
+  bool takeReportUpdate(ReportUpdateEvent& out);
   // Send DEVICE_HW_TEST_RESULT correlated to the original DEVICE_HW_TEST messageId.
   bool sendHwTestResult(const char* correlationId, JsonDocument& payload);
   // Ed25519 key that verifies multicast hints; nullptr until AUTH_RESULT delivered one.
@@ -90,6 +104,10 @@ class EbspClient {
   uint32_t sosLastSent_ = 0;
   uint32_t sosConfirmedAt_ = 0;
   uint32_t alertSeq_ = 0;
+  uint32_t cancelSeq_ = 0;
+  bool countdownArmedPending_ = false;
+  uint32_t countdownArmedSec_ = 10;
+  ReportUpdateEvent reportUpdate_;
   String sosMsgId_;
   String sosKind_ = "SOS";
   String sosNote_ = "button held 3s";

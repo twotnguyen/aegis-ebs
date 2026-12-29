@@ -25,6 +25,7 @@ static bool patternDone(const Pattern& p, uint32_t sinceMs) {
 
 static Pattern alertPat = {0, 0, 0, 0};
 static bool alertActive = false;
+static bool alertContinuous = false;
 static uint32_t alertStart = 0;
 static String alertKey;
 
@@ -39,25 +40,33 @@ void buzzerBegin() {
 
 void buzzerStop() {
   oneActive = false;
+  alertActive = false;
+  alertContinuous = false;
+  alertKey = "";
   digitalWrite(PIN_BUZZER, LOW);
 }
 
 void buzzerAlert(int rank, bool acked, const String& key, bool allClear) {
   if (rank <= 0 || acked) {
     alertActive = false;
+    alertContinuous = false;
     alertKey = "";
     return;
   }
   if (alertActive && key == alertKey) return;
   alertKey = key;
   alertActive = true;
+  alertContinuous = false;
   alertStart = millis();
   if (allClear) {
     alertPat = {2, 70, 90, 0};  // ALL_CLEAR: 2 tiếng bíp ngắn nhẹ báo bình an, không lặp
     return;
   }
   switch (rank) {
-    case 4: alertPat = {5, 120, 120, 3000}; break;  // CRITICAL: 5 tiếng nhanh, lặp mỗi 3 giây
+    case 4:
+      // CRITICAL: còi kêu liên tục không ngắt cho đến khi người dùng bấm ACK hoặc Admin tắt!
+      alertContinuous = true;
+      break;
     case 3: alertPat = {3, 220, 220, 3000}; break;  // EMERGENCY: 3 tiếng vừa
     case 2: alertPat = {2, 400, 400, 8000}; break;  // WARNING: 2 tiếng chậm, lặp thưa
     default: alertPat = {1, 150, 0, 0}; break;      // INFO: một tiếng, không lặp
@@ -78,6 +87,8 @@ void buzzerTick() {
     if (patternDone(onePat, since)) oneActive = false;
     else on = patternOn(onePat, since);
   }
-  if (!oneActive && alertActive) on = patternOn(alertPat, now - alertStart);
+  if (!oneActive && alertActive) {
+    on = alertContinuous ? true : patternOn(alertPat, now - alertStart);
+  }
   digitalWrite(PIN_BUZZER, on ? HIGH : LOW);
 }

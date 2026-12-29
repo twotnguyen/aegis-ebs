@@ -1,7 +1,7 @@
-// AEGIS Zone Beacon - Wi-Fi -> UDP discovery -> pinned TLS -> EBSP/2.0 device login
-// -> heartbeats -> alerts with two-tier ACK + SOS, plus signed multicast wake-up hints.
-// Output: onboard RGB LED (network/alert), 3 discrete LEDs, buzzer, TFT screen.
-// Input: ACK button (GPIO 7) or touch, SOS button (GPIO 18, hold 3 s), BOOT button as backup.
+// AEGIS Zone Beacon - Real IoT Fire/Gas Detector & Emergency Broadcast Device
+// - NVS Wi-Fi Captive Portal ("AEGIS-SETUP-xxxx" @ 192.168.4.1) + UDP Discovery / Static/Domain TLS
+// - 3-Stage Fire (KY-026) & Gas (MQ-2) Detection: 5s sustain verify -> 10s Admin confirm/dismiss -> CRITICAL continuous siren + red flashing LED
+// - Durable LittleFS alert inbox + Two-tier ACK + Manual SOS + Integrated 9-Component Self-Test
 #include <Arduino.h>
 #include <WiFi.h>
 #include "button.h"
@@ -15,15 +15,16 @@
 #include "hw_leds.h"
 #include "hw_selftest.h"
 #include "inbox.h"
+#include "net_config.h"
 #include "pins.h"
-#include "secrets.h"
 #include "sensors.h"
 #include "status_led.h"
 
 static const uint32_t WIFI_TIMEOUT_MS = 20000;
-static const uint32_t WIFI_RETRY_MS = 10000;
+static const uint32_t WIFI_RETRY_MS = 8000;
+static const int WIFI_FAILS_BEFORE_PORTAL = 3;
 static const uint32_t DISC_WAIT_MS = 1500;
-static const uint32_t NTP_WAIT_MS = 4500;  // quick NTP window before build-time UTC fallback for offline LAN
+static const uint32_t NTP_WAIT_MS = 4500;
 static const uint32_t BACKOFF_MAX_MS = 15000;
 static const int DISC_FAILS_BEFORE_FALLBACK = 3;
 static const int TLS_FAILS_BEFORE_REDISCOVER = 2;
@@ -32,13 +33,15 @@ static NetState state = NetState::Booting;
 static uint32_t stateSince = 0;
 static uint32_t nextAttemptAt = 0;
 static uint32_t backoffMs = 1000;
+static int wifiConsecFails = 0;
 static int discFails = 0;
 static int tlsFails = 0;
 static ServerInfo server;
 static EbspClient ebsp;
 static Button btnAck(PIN_BTN_ACK), btnSos(PIN_BTN_SOS);
-static bool sosFired = false;        // SOS button held >= 3 s in the current press
-static uint32_t preAlarmAlertSeq = 0;  // ebsp.alertSeq() snapshot when Local Pre-Alarm started
+static bool sosFired = false;
+static uint32_t preAlarmAlertSeq = 0;
+static uint32_t lastCancelSeq = 0;
 static bool comboActive = false;
 static bool comboTriggered = false;
 static uint32_t comboStartAt = 0;
@@ -54,7 +57,7 @@ static bool hasActiveUnackedAlert() {
 }
 
 static bool hasActiveEmergencyOrPreAlarm() {
-  if (sensors.preAlarmActive()) return true;
+  if (sensors.preAlarmActive() || sensors.isWaitingAdmin()) return true;
   for (int i = 0; i < inbox.count(); i++) {
     const InboxAlert& a = inbox.at(i);
     if (inbox.isActive(a) && !a.userAcked && !isAllClear(a) && priorityRank(a.priority) >= 3) {
@@ -72,7 +75,7 @@ static void resetButtonStates() {
   comboTriggered = comboActive;
   bool raw = digitalRead(PIN_BOOT_BTN);
   bootStable = bootLastRaw = raw;
-  bootLongFired = !raw;  // ignore release if BOOT was still held while exiting self-test
+  bootLongFired = !raw;
   bootChangedAt = bootPressedAt = millis();
 }
 
@@ -84,20 +87,31 @@ static void enter(NetState s) {
   ledSet(s);
 }
 
-static void startWifi() {
-  buzzerStop();  // never leave buzzer stuck HIGH during Wi-Fi reconnect
+static void enterPortal() {
+  buzzerStop();
   ebsp.close();
   hintStop();
-  Serial.printf("[wifi] connecting to \"%s\"...\n", WIFI_SSID);
+  netConfig.startPortal();
+  displayInvalidate();
+}
+
+static void startWifi() {
+  buzzerStop();
+  ebsp.close();
+  hintStop();
+  if (!netConfig.hasWifiCreds()) {
+    enterPortal();
+    return;
+  }
+  Serial.printf("[wifi] connecting to \"%s\"...\n", netConfig.wifiSsid().c_str());
   WiFi.disconnect(true);
   WiFi.mode(WIFI_STA);
-  WiFi.setSleep(false);  // modem sleep drops multicast frames; the beacon is mains/USB powered
+  WiFi.setSleep(false);
   WiFi.setAutoReconnect(true);
-  WiFi.begin(WIFI_SSID, WIFI_PASS);
+  WiFi.begin(netConfig.wifiSsid().c_str(), netConfig.wifiPass().c_str());
   enter(NetState::WifiConnecting);
 }
 
-// Exponential backoff with +-25% jitter so many beacons never retry in lockstep.
 static uint32_t jitter(uint32_t ms) { return ms * 3 / 4 + esp_random() % (ms / 2 + 1); }
 static void scheduleRetry(const char* what) {
   uint32_t wait = jitter(backoffMs);
@@ -115,12 +129,28 @@ static void startDiscovery() {
   enter(NetState::Discovering);
 }
 
-// BOOT button (GPIO0, active low). Short press = ACK_USER on the current alert.
-// Long press (>= 3 s) is reserved for SOS. 30 ms debounce.
+// BOOT button (GPIO 0, active low):
+//   - Short press: ACK_USER (or cancel Portal if in AP setup mode).
+//   - Hold >= 6 s while idle: open Wi-Fi Captive Portal ("AEGIS-SETUP-xxxx").
 static const uint32_t DEBOUNCE_MS = 30;
-static const uint32_t LONG_PRESS_MS = 3000;
+static const uint32_t LONG_PRESS_SOS_MS = 3000;
+static const uint32_t LONG_PRESS_PORTAL_MS = 6000;
 static const uint32_t SELFTEST_COMBO_MS = 2000;
+
 static void onShortPress(InboxAlert* cur) {
+  if (netConfig.portalActive()) {
+    if (netConfig.hasWifiCreds()) {
+      netConfig.stopPortal();
+      startWifi();
+    }
+    return;
+  }
+  // Q5 decision: during the 10s Admin confirmation window while online, local ACK is locked
+  // so only the Admin control room decides Fire Now / Dismiss False Alarm.
+  if (!cur && sensors.isWaitingAdmin()) {
+    Serial.println("[btn] ACK locked during 10s Admin confirmation window");
+    return;
+  }
   if (sensors.preAlarmActive()) {
     if (!sensors.preAlarmSilenced()) {
       ledFlashConfirm();
@@ -147,12 +177,14 @@ static void onShortPress(InboxAlert* cur) {
   buzzerBeep(80);
   ebsp.userAcknowledge(*cur);
 }
-static void onLongPress() {
+
+static void onSosHold() {
   ledFlashConfirm();
   buzzerBeep(120, 120, 5);
   ebsp.requestSos();
 }
-static void handleButton(InboxAlert* cur) {
+
+static void handleBootButton(InboxAlert* cur) {
   bool raw = digitalRead(PIN_BOOT_BTN);
   uint32_t now = millis();
   if (raw != bootLastRaw) { bootLastRaw = raw; bootChangedAt = now; }
@@ -161,25 +193,27 @@ static void handleButton(InboxAlert* cur) {
     bootStable = raw;
     if (!bootStable) { bootPressedAt = now; bootLongFired = false; }
     else if (!bootLongFired) onShortPress(cur);
-  } else if (!bootStable && !bootLongFired && now - bootPressedAt >= LONG_PRESS_MS) {
+  } else if (!bootStable && !bootLongFired && now - bootPressedAt >= LONG_PRESS_PORTAL_MS) {
     bootLongFired = true;
-    onLongPress();
+    if (!netConfig.portalActive() && !hasActiveEmergencyOrPreAlarm()) {
+      ledFlashConfirm();
+      buzzerBeep(90, 90, 2);
+      enterPortal();
+    }
   }
 }
 
-// Panel buttons: ACK (short press or touch the on-screen button), SOS (hold 3 s),
-// or hold ACK + SOS together for 2 s (or tap [TEST] pill) when idle to enter hardware self-test.
 static void handlePanel(InboxAlert* cur) {
   bool ackChanged = btnAck.update();
   bool sosChanged = btnSos.update();
-  bool idle = !sensors.preAlarmActive() && !hasActiveUnackedAlert();
+  bool idle = !netConfig.portalActive() && sensors.stage() == SensorStage::Idle && !hasActiveUnackedAlert();
 
   if (btnAck.pressed() && btnSos.pressed()) {
     if (!comboActive) {
       comboActive = true;
       comboTriggered = false;
       comboStartAt = millis();
-      sosFired = true;  // suppress SOS while holding ACK+SOS combo
+      sosFired = true;
     }
     if (idle && !comboTriggered && (millis() - comboStartAt >= SELFTEST_COMBO_MS)) {
       comboTriggered = true;
@@ -207,40 +241,56 @@ static void handlePanel(InboxAlert* cur) {
   }
 
   if (sosChanged && btnSos.pressed()) sosFired = false;
-  if (btnSos.pressed() && !sosFired && btnSos.heldMs() >= LONG_PRESS_MS) {
+  if (!netConfig.portalActive() && btnSos.pressed() && !sosFired && btnSos.heldMs() >= LONG_PRESS_SOS_MS) {
     sosFired = true;
-    onLongPress();
+    onSosHold();
   }
 }
 
 static void updateOutputs(InboxAlert* cur) {
   static uint32_t seenSosConfirm = 0;
-  bool preAlarm = sensors.preAlarmActive();
-  bool preSilenced = sensors.preAlarmSilenced();
-  int rank = preAlarm ? 4 : (cur ? priorityRank(cur->priority) : 0);
-  bool acked = preAlarm ? preSilenced : (cur ? cur->userAcked : false);
-  bool allClear = preAlarm ? false : (cur && isAllClear(*cur));
+  bool portal = netConfig.portalActive();
+  bool localCrit = sensors.preAlarmActive();
+  bool localSilenced = sensors.preAlarmSilenced();
+
+  int rank = localCrit ? 4 : (cur ? priorityRank(cur->priority) : 0);
+  bool acked = localCrit ? localSilenced : (cur ? cur->userAcked : false);
+  bool allClear = localCrit ? false : (cur && isAllClear(*cur));
+
+  int sensorVis = 0;
+  if (portal) {
+    sensorVis = 4;
+  } else if (!cur && !localCrit) {
+    if (sensors.isVerifying()) sensorVis = 1;
+    else if (sensors.isWaitingAdmin()) sensorVis = 2;
+    else if (sensors.isDismissed()) sensorVis = 3;
+  }
+
   uint32_t sosAt = ebsp.sosConfirmedAt();
   int sosMode = ebsp.sosPending() ? 1 : (sosAt && millis() - sosAt < 3000) ? 2 : 0;
-  if (sosAt && sosAt != seenSosConfirm) {  // server confirmed the SOS: one long beep
+  if (sosAt && sosAt != seenSosConfirm) {
     seenSosConfirm = sosAt;
-    if (!preAlarm) buzzerBeep(400);
+    // Play long SOS confirm beep only for manual SOS (sensor flow already plays 1 short notify beep)
+    if (!localCrit && !sensors.isWaitingAdmin()) buzzerBeep(400);
   }
+
   int holdState = (comboActive || !btnSos.pressed()) ? 0 : sosFired ? 2 : 1;
-  // During an active unsilenced Local Pre-Alarm, keep red LED flashing urgently instead of
-  // letting the 3s blue/solid SOS-confirm overlay mask the local warning.
-  int ledSosMode = (preAlarm && !preSilenced) ? 0 : sosMode;
-  String buzzerKey = preAlarm ? ("PREALARM:" + sensors.preAlarmKind() + ":" + String(sensors.preAlarmId()))
-                              : (cur ? cur->alertId + ":" + cur->revision + ":" + cur->category : String());
+  int ledSosMode = (localCrit || sensors.isWaitingAdmin() || sensors.isVerifying() || portal) ? 0 : sosMode;
+
+  String buzzerKey = localCrit
+      ? ("LOCALCRIT:" + sensors.preAlarmKind() + ":" + String(sensors.preAlarmId()))
+      : (cur ? cur->alertId + ":" + cur->revision + ":" + cur->category : String());
 
   ledAlert(rank, acked, allClear);
+  ledSensorStage(sensorVis);
   ledSos(ledSosMode);
-  hwLedsUpdate(state, rank, acked, ledSosMode, holdState, allClear);
+  hwLedsUpdate(state, rank, acked, ledSosMode, holdState, allClear, sensorVis == 4 ? 0 : sensorVis);
   buzzerAlert(rank, acked, buzzerKey, allClear);
   buzzerTick();
 
   DisplayState ds;
   ds.net = state;
+  ds.deviceCode = netConfig.deviceCode();
   ds.host = server.host;
   ds.ip = WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString() : String();
   ds.zoneCode = ebsp.zoneCode();
@@ -251,12 +301,21 @@ static void updateOutputs(InboxAlert* cur) {
     InboxAlert& a = inbox.at(i);
     if (&a != cur && inbox.isActive(a) && !a.userAcked) ds.otherUnacked++;
   }
-  ds.sosMode = sosMode;
+  ds.sosMode = (sensors.isWaitingAdmin() || sensors.isVerifying()) ? 0 : sosMode;
   ds.sosHoldMs = (!comboActive && btnSos.pressed()) ? max<uint32_t>(btnSos.heldMs(), 1) : 0;
-  ds.preAlarm = preAlarm;
-  ds.preAlarmSilenced = preSilenced;
-  ds.preAlarmKind = sensors.preAlarmKind();
-  ds.preAlarmDetail = sensors.preAlarmDetail();
+  ds.bootHoldMs = (!bootStable && !bootLongFired) ? (millis() - bootPressedAt) : 0;
+  ds.portalActive = portal;
+  ds.portalSsid = netConfig.apSsid();
+  ds.portalIp = netConfig.apIp();
+  ds.sensorStage = sensors.stage();
+  ds.preAlarm = localCrit;
+  ds.preAlarmSilenced = localSilenced;
+  ds.preAlarmKind = sensors.activeKind();
+  ds.preAlarmDetail = sensors.activeDetail();
+  ds.verifyElapsedMs = sensors.verifyElapsedMs();
+  ds.verifyTargetMs = sensors.verifyTargetMs();
+  ds.adminRemSec = sensors.adminRemainingSec();
+  ds.dismissNote = sensors.dismissNote();
   ds.sensorStatus = sensors.statusSummary();
   displayUpdate(ds);
 }
@@ -270,18 +329,40 @@ void setup() {
   buzzerBegin();
   btnAck.begin();
   btnSos.begin();
+  netConfig.begin();
   sensors.begin();
   displayBegin();
   buzzerBeep(100);
   inbox.begin();
   hwSelfTest.begin();
-  Serial.println("\n=== AEGIS Zone Beacon - stage 5 (alerts + KY-026/MQ-2 + Integrated HW Self-Test) ===");
-  Serial.printf("device %s (Serial CLI: type 'help')\n", AEGIS_DEVICE_CODE);
+  Serial.println("\n=== AEGIS Zone Beacon v2.3.0 (5s Verify -> 10s Admin -> CRITICAL Continuous + Captive Portal) ===");
+  Serial.printf("device %s (Serial CLI: type 'help')\n", netConfig.deviceCode().c_str());
   startWifi();
 }
 
 void loop() {
   if (!hwSelfTest.active()) ledTick();
+
+  // Wi-Fi Captive Portal mode (AP "AEGIS-SETUP-xxxx" @ 192.168.4.1)
+  if (netConfig.portalActive()) {
+    PortalTick pt = netConfig.pollPortal();
+    if (pt == PortalTick::SavedReboot) {
+      Serial.println("[portal] Saved new NVS config -> rebooting...");
+      Serial.flush();
+      ESP.restart();
+    } else if (pt == PortalTick::Cancelled || pt == PortalTick::RetryOldWifi) {
+      netConfig.stopPortal();
+      wifiConsecFails = 0;
+      startWifi();
+    }
+    hwSelfTest.pollSerial(ebsp, false);
+    InboxAlert* cur = inbox.current();
+    handleBootButton(cur);
+    updateOutputs(cur);
+    delay(5);
+    return;
+  }
+
   if (state != NetState::WifiConnecting && state != NetState::WifiFailed &&
       state != NetState::Booting && WiFi.status() != WL_CONNECTED) {
     Serial.println("[wifi] lost connection");
@@ -294,13 +375,20 @@ void loop() {
 
     case NetState::WifiConnecting:
       if (WiFi.status() == WL_CONNECTED) {
+        wifiConsecFails = 0;
         Serial.printf("[wifi] connected: ip %s, rssi %d dBm\n", WiFi.localIP().toString().c_str(),
                       (int)WiFi.RSSI());
         clockBegin();
         hintBegin();
         startDiscovery();
       } else if (millis() - stateSince > WIFI_TIMEOUT_MS) {
-        Serial.printf("[wifi] failed (status %d)\n", (int)WiFi.status());
+        wifiConsecFails++;
+        Serial.printf("[wifi] failed #%d (status %d)\n", wifiConsecFails, (int)WiFi.status());
+        if (wifiConsecFails >= WIFI_FAILS_BEFORE_PORTAL && !hasActiveEmergencyOrPreAlarm()) {
+          Serial.println("[wifi] 3 consecutive failures -> opening Captive Portal (auto-retry in 3 min)");
+          enterPortal();
+          return;
+        }
         enter(NetState::WifiFailed);
       }
       break;
@@ -310,9 +398,8 @@ void loop() {
       break;
 
     case NetState::Discovering:
-      // Defer blocking UDP discovery while a timed self-test step (e.g. buzzer/LEDs) is active.
       if (!due() || hwSelfTest.isTimedActionRunning()) break;
-      buzzerStop();  // V-P1-9: ensure PIN_BUZZER is LOW before blocking UDP discovery
+      buzzerStop();
       if (discoverOnce(server, DISC_WAIT_MS)) {
         Serial.printf("[disc] server %s at %s:%u\n", server.serverId.c_str(), server.host.c_str(),
                       server.tlsPort);
@@ -321,7 +408,7 @@ void loop() {
         nextAttemptAt = millis();
         enter(NetState::TlsConnecting);
       } else if (++discFails >= DISC_FAILS_BEFORE_FALLBACK && discoverFallback(server)) {
-        Serial.printf("[disc] UDP discovery failed %d times -> static fallback %s:%u\n",
+        Serial.printf("[disc] UDP discovery failed %d times -> static/domain fallback %s:%u\n",
                       discFails, server.host.c_str(), server.tlsPort);
         discFails = 0;
         backoffMs = 1000;
@@ -333,15 +420,12 @@ void loop() {
       break;
 
     case NetState::TlsConnecting: {
-      // Defer blocking TLS connect while a timed self-test step is actively running.
       if (!due() || hwSelfTest.isTimedActionRunning()) break;
-      // Wait briefly for Internet NTP; on an offline LAN seed build-time UTC so mbedTLS
-      // verifies the pinned server cert without setInsecure(), then SERVER_HELLO syncs exact UTC.
       if (!clockReadyForTls()) {
         if (clockWaitElapsedMs() < NTP_WAIT_MS) break;
         clockSeedFromBuild();
       }
-      buzzerStop();  // V-P1-9: ensure PIN_BUZZER is LOW before blocking TLS handshake
+      buzzerStop();
       switch (ebsp.connect(server.host, server.tlsPort, server.serverId, server.nonce)) {
         case LinkResult::Ok:
           backoffMs = 1000;
@@ -353,14 +437,13 @@ void loop() {
           enter(NetState::AuthFailed);
           break;
         case LinkResult::BadCert:
-          Serial.println("[net] server certificate/identity NOT trusted - refusing to connect (will re-check in 30 s)");
-          enter(NetState::AuthFailed);  // never downgrade to an unverified connection
+          Serial.println("[net] server certificate/identity NOT trusted - refusing to connect");
+          enter(NetState::AuthFailed);
           break;
         case LinkResult::RateLimited:
           nextAttemptAt = millis() + ebsp.retryAfterMs();
           break;
         case LinkResult::NetError:
-          // Server may have moved (new IP / restarted elsewhere): rediscover after a few failures.
           if (++tlsFails >= TLS_FAILS_BEFORE_REDISCOVER) startDiscovery();
           else scheduleRetry("tls");
           break;
@@ -378,13 +461,28 @@ void loop() {
 
     case NetState::AuthFailed:
       if (millis() - stateSince > 30000) startDiscovery();
-      break;  // LED blinks red fast; auto-recovers once enabled or the trusted server returns
+      break;
   }
 
-  hintPoll(ebsp);  // after poll(): a TLS push that already arrived wins over its hint
+  hintPoll(ebsp);
 
-  // Invariant #1 (Alert-Preempt): if ANY active unacked ALERT_PUSH arrives while in self-test,
-  // immediately abort self-test, force buzzer LOW, restore normal LEDs, and display the real alert.
+  // Sync server countdown seconds & inbound REPORT_UPDATE (Admin Dismiss False Alarm!)
+  uint32_t armedSec = 0;
+  if (ebsp.takeServerCountdownArmed(armedSec)) {
+    sensors.onServerCountdownArmed(armedSec);
+  }
+  ReportUpdateEvent ru;
+  if (ebsp.takeReportUpdate(ru)) {
+    if (ru.status.equalsIgnoreCase("RESOLVED")) {
+      ebsp.clearPendingSos();
+      sensors.onAdminDismissed(ru.operatorNote);
+      ledFlashConfirm();
+      hwLedsConfirm();
+      buzzerBeep(80);
+    }
+  }
+
+  // Alert-Preempt invariant for Self-Test
   if (hwSelfTest.active()) {
     bool newAlertArrived = (ebsp.alertSeq() != hwSelfTest.enterAlertSeq()) && hasActiveUnackedAlert();
     if (newAlertArrived || hasActiveEmergencyOrPreAlarm()) {
@@ -392,17 +490,17 @@ void loop() {
     }
   }
 
-  // Handle inbound remote EBSP/2.0 DEVICE_HW_TEST requests.
   HwTestRequest hwReq;
   if (ebsp.takeHwTestRequest(hwReq)) {
     hwSelfTest.handleRemoteRequest(hwReq, ebsp, hasActiveEmergencyOrPreAlarm());
   }
 
-  // Non-blocking USB Serial CLI (115200 baud).
   hwSelfTest.pollSerial(ebsp, hasActiveEmergencyOrPreAlarm());
+  if (hwSelfTest.consumeWifiSetupRequested()) {
+    enterPortal();
+    return;
+  }
 
-  // While self-test mode is active: skip sensors.poll() (Invariant #2: No Fake SOS),
-  // skip normal panel/output handlers, and let HwSelfTest exclusively own TFT/LEDs/Buzzer.
   if (hwSelfTest.active()) {
     hwSelfTest.tick(ebsp);
     if (hwSelfTest.active()) {
@@ -416,22 +514,29 @@ void loop() {
     ledTick();
   }
 
-  // If the server pushed a brand-new alert (e.g. Operator 1-click Escalate or All-Clear)
-  // after Local Pre-Alarm started, yield immediately so the official alert owns the display/ACK.
-  if (sensors.preAlarmActive() && ebsp.alertSeq() != preAlarmAlertSeq) {
+  // If the server pushed an official alert (Admin Fire Now / 10s Auto CRITICAL / All-Clear)
+  // OR cancelled an alert, clear the sensor WaitingAdmin/LocalCritical stage immediately!
+  if ((sensors.isWaitingAdmin() || sensors.preAlarmActive()) && ebsp.alertSeq() != preAlarmAlertSeq) {
     sensors.clearPreAlarm();
   }
+  if (ebsp.cancelSeq() != lastCancelSeq) {
+    lastCancelSeq = ebsp.cancelSeq();
+    if (sensors.preAlarmActive() || sensors.isWaitingAdmin()) {
+      sensors.clearPreAlarm();
+    }
+    buzzerStop();
+  }
 
-  // Optional KY-026 (flame) and MQ-2 (gas/smoke) sensors -> Local Pre-Alarm + DEVICE_SOS.
+  // KY-026 (flame) and MQ-2 (gas/smoke) 5s sustain -> 10s Admin window -> CRITICAL continuous
   SensorTrigger trig = sensors.poll();
   if (trig.fired) {
     preAlarmAlertSeq = ebsp.alertSeq();
+    buzzerBeep(150);  // Q5: 1 short notify beep when sending to Admin (no continuous siren yet)
     ebsp.requestSos(trig.kind, trig.note.c_str());
   }
 
-  // The most urgent active alert (or Local Pre-Alarm) drives every output.
   InboxAlert* cur = inbox.current();
-  handleButton(cur);
+  handleBootButton(cur);
   handlePanel(cur);
   if (!hwSelfTest.active()) {
     updateOutputs(cur);

@@ -1,6 +1,7 @@
 #pragma once
 #include <Arduino.h>
 #include "inbox.h"
+#include "sensors.h"
 #include "status_led.h"
 
 class LGFX;
@@ -13,6 +14,7 @@ struct DisplayState {
   NetState net = NetState::Booting;
   String host;               // địa chỉ máy chủ đã tìm thấy (rỗng nếu chưa)
   String ip;                 // IP của beacon (rỗng nếu chưa có)
+  String deviceCode;         // mã thiết bị từ NVS / secrets.h
   String zoneCode;           // mã khu vực từ AUTH_RESULT (vd. "F05-A")
   String zoneLabel;          // tên phòng/khu vực từ AUTH_RESULT
   int floorNumber = 0;       // số tầng từ AUTH_RESULT (0 = chưa rõ)
@@ -20,10 +22,19 @@ struct DisplayState {
   int otherUnacked = 0;      // số cảnh báo khác còn chờ xác nhận
   int sosMode = 0;           // 0 không, 1 đang gửi, 2 đã được server xác nhận
   uint32_t sosHoldMs = 0;    // thời gian đang giữ nút SOS (0 = không giữ)
-  bool preAlarm = false;          // Local Pre-Alarm từ cảm biến KY-026 / MQ-2 (ADR-0006)
+  uint32_t bootHoldMs = 0;   // thời gian đang giữ nút BOOT để mở cài đặt Wi-Fi (0 = không giữ)
+  bool portalActive = false; // đang mở Captive Portal Wi-Fi Setup
+  String portalSsid;         // AEGIS-SETUP-xxxx
+  String portalIp;           // 192.168.4.1
+  SensorStage sensorStage = SensorStage::Idle;
+  bool preAlarm = false;          // LocalCritical (offline fail-safe)
   bool preAlarmSilenced = false;  // người tại chỗ đã nhấn/chạm ACK để tắt còi cục bộ
   String preAlarmKind;            // "SENSOR_FIRE" hoặc "SENSOR_GAS"
   String preAlarmDetail;          // dòng thông số cảm biến hiển thị trên màn hình
+  uint32_t verifyElapsedMs = 0;   // tiến độ xác minh 0..5000 ms
+  uint32_t verifyTargetMs = 5000;
+  uint32_t adminRemSec = 0;       // đếm ngược 10..0 giây chờ Admin
+  String dismissNote;             // ghi chú khi Admin hủy báo giả
   String sensorStatus;            // tóm tắt trạng thái cảm biến cho màn hình chờ
 };
 

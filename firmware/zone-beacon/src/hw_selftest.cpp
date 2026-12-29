@@ -7,7 +7,9 @@
 #include "hw_leds.h"
 #include "inbox.h"
 #include "lcd.h"
+#include "net_config.h"
 #include "pins.h"
+#include "secrets.h"
 #include "sensors.h"
 #include "status_led.h"
 
@@ -64,6 +66,12 @@ bool HwSelfTest::consumeJustExited() {
   return v;
 }
 
+bool HwSelfTest::consumeWifiSetupRequested() {
+  bool v = wifiSetupRequested_;
+  wifiSetupRequested_ = false;
+  return v;
+}
+
 bool HwSelfTest::normalizeComponent(const String& raw, String& outCanonical) const {
   String s = raw;
   s.trim();
@@ -81,6 +89,11 @@ bool HwSelfTest::normalizeComponent(const String& raw, String& outCanonical) con
   if (s == "FLASH") { outCanonical = "FLASH"; return true; }
   if (s == "ALL") { outCanonical = "ALL"; return true; }
   if (s == "EXIT") { outCanonical = "EXIT"; return true; }
+  if (s == "REBOOT" || s == "RESTART") { outCanonical = "REBOOT"; return true; }
+  if (s == "CLEAR_INBOX" || s == "CLEAR-INBOX" || s == "CLEAR" || s == "WIPE") {
+    outCanonical = "CLEAR_INBOX";
+    return true;
+  }
   return false;
 }
 
@@ -220,6 +233,53 @@ void HwSelfTest::handleRemoteRequest(const HwTestRequest& req, EbspClient& ebsp,
   if (!normalizeComponent(req.component, comp)) {
     String msg = "Unknown component: " + req.component;
     sendImmediateRefusal(req, req.component, msg.c_str(), ebsp);
+    return;
+  }
+  // SYSTEM_ADMIN maintenance commands (CLEAR_INBOX, REBOOT) always succeed even if
+  // an unacked demo alert is currently stored in LittleFS so clean demo resets never stall.
+  if (comp == "CLEAR_INBOX") {
+    if (active_) exit(true);
+    buzzerStop();
+    digitalWrite(PIN_BUZZER, LOW);
+    sensors.clearPreAlarm();
+    int removed = inbox.clearAll();
+    displayInvalidate();
+
+    JsonDocument payload;
+    payload["testId"] = req.testId;
+    payload["component"] = "CLEAR_INBOX";
+    payload["ok"] = true;
+    payload["passed"] = true;
+    payload["summary"] = "Cleared " + String(removed) + " alert(s) from LittleFS inbox";
+    payload["durationMs"] = 10;
+    JsonObject details = payload["details"].to<JsonObject>();
+    populateTelemetryDetails(details, false);
+    details["clearedCount"] = removed;
+    ebsp.sendHwTestResult(req.messageId.c_str(), payload);
+    Serial.printf("[selftest] REMOTE CLEAR_INBOX OK (%d removed)\n", removed);
+    return;
+  }
+  if (comp == "REBOOT") {
+    if (active_) exit(true);
+    buzzerStop();
+    digitalWrite(PIN_BUZZER, LOW);
+
+    JsonDocument payload;
+    payload["testId"] = req.testId;
+    payload["component"] = "REBOOT";
+    payload["ok"] = true;
+    payload["passed"] = true;
+    payload["summary"] = "Rebooting ESP32-S3...";
+    payload["durationMs"] = 10;
+    JsonObject details = payload["details"].to<JsonObject>();
+    populateTelemetryDetails(details, false);
+    ebsp.sendHwTestResult(req.messageId.c_str(), payload);
+    Serial.println("[selftest] REMOTE REBOOT -> restarting ESP32-S3 in 350ms...");
+    Serial.flush();
+    delay(350);
+    ebsp.close();
+    delay(50);
+    ESP.restart();
     return;
   }
   if (blockedByEmergency) {
@@ -990,6 +1050,14 @@ void HwSelfTest::printSerialHelp() const {
   Serial.println("  test flash    - LittleFS R/W verify + Inbox + Wi-Fi RSSI + Heap/PSRAM");
   Serial.println("  test all      - Auto-Test All (~3s) + checklist + JSON report");
   Serial.println("  test exit     - exit self-test and restore normal beacon screen");
+  Serial.println("  status        - print JSON beacon status (Wi-Fi, IP, RSSI, inbox, sensors, heap)");
+  Serial.println("  clear-inbox   - wipe LittleFS alert inbox & seen history for clean demo");
+  Serial.println("  reboot        - safely restart ESP32-S3");
+  Serial.println("  sim fire      - simulate KY-026 flame through real 5s -> 10s Admin -> CRITICAL flow");
+  Serial.println("  sim gas       - simulate MQ-2 gas through real 5s -> 10s Admin -> CRITICAL flow");
+  Serial.println("  sim stop      - stop active sensor simulation (tests <5s false-alarm cancel)");
+  Serial.println("  wifi-setup    - open Wi-Fi Captive Portal (AEGIS-SETUP @ 192.168.4.1)");
+  Serial.println("  factory-cfg   - reset NVS Wi-Fi/Server config back to secrets.h defaults");
 }
 
 void HwSelfTest::handleCliLine(const String& rawLine, EbspClient& ebsp, bool blockedByEmergency) {
@@ -1003,6 +1071,76 @@ void HwSelfTest::handleCliLine(const String& rawLine, EbspClient& ebsp, bool blo
   if (lower == "help" || lower == "?") {
     printSerialHelp();
     if (active_) lastActivityAt_ = millis();
+    return;
+  }
+
+  if (lower == "status" || lower == "info") {
+    JsonDocument doc;
+    doc["deviceCode"] = netConfig.deviceCode();
+    doc["wifiSsid"] = netConfig.wifiSsid();
+    doc["wifiConnected"] = (WiFi.status() == WL_CONNECTED);
+    doc["ip"] = (WiFi.status() == WL_CONNECTED) ? WiFi.localIP().toString() : String("");
+    doc["rssiDbm"] = (WiFi.status() == WL_CONNECTED) ? (int)WiFi.RSSI() : 0;
+    doc["zoneCode"] = ebsp.zoneCode();
+    doc["floorNumber"] = ebsp.floorNumber();
+    doc["uptimeSec"] = (uint32_t)(millis() / 1000UL);
+    doc["sensorStage"] = sensors.stageName();
+    doc["portalActive"] = netConfig.portalActive();
+    doc["selfTestActive"] = active_;
+    JsonObject details = doc["details"].to<JsonObject>();
+    populateTelemetryDetails(details, false);
+    Serial.print("[status] ");
+    serializeJson(doc, Serial);
+    Serial.println();
+    return;
+  }
+
+  if (lower == "sim fire") {
+    if (active_) exit(true);
+    sensors.startSimulation("SENSOR_FIRE");
+    return;
+  }
+  if (lower == "sim gas") {
+    if (active_) exit(true);
+    sensors.startSimulation("SENSOR_GAS");
+    return;
+  }
+  if (lower == "sim stop" || lower == "sim clear") {
+    sensors.stopSimulation();
+    return;
+  }
+  if (lower == "wifi-setup" || lower == "portal") {
+    if (active_) exit(true);
+    wifiSetupRequested_ = true;
+    Serial.println("[selftest] Opening Wi-Fi Captive Portal...");
+    return;
+  }
+  if (lower == "factory-cfg") {
+    netConfig.factoryResetNvs();
+    Serial.println("[selftest] NVS network config reset to secrets.h defaults");
+    return;
+  }
+
+  if (lower == "clear-inbox" || lower == "clear" || lower == "clear_inbox") {
+    if (active_) exit(true);
+    buzzerStop();
+    digitalWrite(PIN_BUZZER, LOW);
+    sensors.clearPreAlarm();
+    int removed = inbox.clearAll();
+    displayInvalidate();
+    Serial.printf("[selftest] INBOX CLEARED (%d alert(s) removed)\n", removed);
+    return;
+  }
+
+  if (lower == "reboot" || lower == "restart") {
+    if (active_) exit(true);
+    buzzerStop();
+    digitalWrite(PIN_BUZZER, LOW);
+    Serial.println("[selftest] REBOOTING ESP32-S3...");
+    Serial.flush();
+    ebsp.close();
+    delay(150);
+    ESP.restart();
     return;
   }
 

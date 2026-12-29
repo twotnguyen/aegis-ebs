@@ -3,11 +3,7 @@
 #include <WiFi.h>
 #include <WiFiUdp.h>
 #include "config.h"
-#include "secrets.h"
-
-#ifndef AEGIS_FALLBACK_PORT
-#define AEGIS_FALLBACK_PORT 9443
-#endif
+#include "net_config.h"
 
 static String makeNonce() {
   static const char hex[] = "0123456789abcdef";
@@ -84,24 +80,17 @@ bool discoverOnce(ServerInfo& out, uint32_t timeoutMs) {
 }
 
 bool discoverFallback(ServerInfo& out) {
-#ifdef AEGIS_FALLBACK_HOST
-  const char* host = AEGIS_FALLBACK_HOST;
-  int port = AEGIS_FALLBACK_PORT;
-  if (port < 1 || port > 65535) port = 9443;
-  IPAddress ip;
-  if (host && host[0] != '\0' && validHost(host) && ip.fromString(host)) {
+  const String& host = netConfig.serverHost();
+  uint16_t port = netConfig.serverPort();
+  if (port == 0) port = 9443;
+  if (!host.isEmpty() && validHost(host.c_str())) {
     out.host = host;
-    out.tlsPort = (uint16_t)port;
+    out.tlsPort = port;
     out.serverId = "static-fallback";
     out.nonce = "";
-    out.repliedFrom = ip;
+    IPAddress ip;
+    if (ip.fromString(host)) out.repliedFrom = ip;
     return true;
   }
-  if (host && host[0] != '\0') {
-    Serial.printf("[disc] invalid AEGIS_FALLBACK_HOST '%s' ignored\n", host);
-  }
-#else
-  (void)out;
-#endif
   return false;
 }

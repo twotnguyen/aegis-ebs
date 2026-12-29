@@ -204,6 +204,24 @@ bool Inbox::markUserAckSent(const String& alertId) {
   return persist();
 }
 
+int Inbox::clearAll() {
+  int removed = n_;
+  n_ = 0;
+  for (int k = 0; k < CAPACITY; k++) items_[k] = InboxAlert();
+  for (int k = 0; k < SEEN; k++) seen_[k] = "";
+  seenNext_ = 0;
+  LittleFS.remove(PATH);
+  LittleFS.remove(TMP);
+  LittleFS.remove(SEEN_PATH);
+  Preferences prefs;
+  if (prefs.begin("aegis-inbox", false)) {
+    prefs.clear();
+  }
+  prefs.end();
+  Serial.printf("[inbox] cleared %d stored alert(s) and seen history\n", removed);
+  return removed;
+}
+
 void Inbox::knownRevisions(JsonObject out) const {
   for (int k = 0; k < n_; k++) out[items_[k].alertId] = items_[k].revision;
 }

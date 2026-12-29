@@ -45,6 +45,8 @@ class HwSelfTest {
 
   // Returns true once after exit()/abortForAlert() so main.cpp can re-sync button states.
   bool consumeJustExited();
+  // Returns true once when Serial CLI (`wifi-setup`) requests opening the Wi-Fi Captive Portal.
+  bool consumeWifiSetupRequested();
 
  private:
   enum class Screen {
@@ -110,6 +112,7 @@ class HwSelfTest {
 
   bool active_ = false;
   bool justExited_ = false;
+  bool wifiSetupRequested_ = false;
   Screen screen_ = Screen::Menu;
   uint32_t enterAlertSeq_ = 0;
   uint32_t lastActivityAt_ = 0;

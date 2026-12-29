@@ -32,6 +32,7 @@ class Inbox {
   bool applyCancel(const String& alertId, long revision);  // true if it hid an active alert
   bool markUserAcked(const String& alertId);
   bool markUserAckSent(const String& alertId);
+  int clearAll();  // removes all stored alerts & seen history from LittleFS/NVS for clean demo reset
   void knownRevisions(JsonObject out) const;
   InboxAlert* find(const String& alertId);
   // The alert the device should show: unacknowledged first, then by priority, newest last.

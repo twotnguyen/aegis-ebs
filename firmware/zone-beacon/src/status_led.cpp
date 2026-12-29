@@ -15,6 +15,8 @@ void ledAlert(int rank, bool acked, bool allClear) {
 void ledFlashConfirm() { confirmUntil = millis() + 300; }
 static int sosMode = 0;
 void ledSos(int mode) { sosMode = mode; }
+static int sensorStageLed = 0;
+void ledSensorStage(int stage) { sensorStageLed = stage; }
 
 static void rgb(uint8_t r, uint8_t g, uint8_t b) {
   rgbLedWrite(PIN_RGB_A, r, g, b);
@@ -42,8 +44,7 @@ void ledTick() {
   uint32_t t = millis();
   bool on;
   if ((int32_t)(confirmUntil - t) > 0) { rgb(60, 60, 60); return; }
-  if (sosMode == 1) { on = (t / 150) % 2; rgb(on ? 0 : 40, on ? 0 : 40, 60); return; }  // blue/white
-  if (sosMode == 2) { rgb(0, 0, 60); return; }                                          // solid blue
+  if (sensorStageLed == 4) { on = (t / 400) % 2; rgb(0, on ? 35 : 5, on ? 55 : 10); return; }  // Captive Portal cyan
   if (alertRank > 0) {
     if (alertAllClear) {
       rgb(0, alertAcked ? 18 : 55, 0);  // ALL_CLEAR: calm solid green
@@ -57,6 +58,11 @@ void ledTick() {
     rgb(on ? r : 0, on ? g : 0, 0);
     return;
   }
+  if (sensorStageLed == 1) { on = (t / 250) % 2; rgb(on ? 50 : 0, on ? 35 : 0, 0); return; }  // Verifying yellow
+  if (sensorStageLed == 2) { on = (t / 350) % 2; rgb(on ? 55 : 25, on ? 12 : 25, 0); return; } // WaitingAdmin orange/yellow
+  if (sensorStageLed == 3) { rgb(0, 50, 0); return; }                                          // Dismissed green
+  if (sosMode == 1) { on = (t / 150) % 2; rgb(on ? 0 : 40, on ? 0 : 40, 60); return; }  // blue/white
+  if (sosMode == 2) { rgb(0, 0, 60); return; }                                          // solid blue
   switch (state) {
     case NetState::Booting:        rgb(20, 20, 20); break;                       // white
     case NetState::WifiConnecting: on = (t / 250) % 2; rgb(0, 0, on ? 40 : 0); break;   // blue fast blink

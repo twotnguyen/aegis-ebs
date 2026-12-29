@@ -1,10 +1,14 @@
 #include "ebsp_client.h"
 #include <NetworkClientSecure.h>
+#include <WiFi.h>
 #include "clock_utc.h"
 #include "config.h"
 #include "hint_listener.h"
-#include "secrets.h"
+#include "net_config.h"
+#include "sensors.h"
 #include "server_cert.h"
+
+static constexpr const char* AEGIS_FW_VERSION = "2.3.0";
 
 static const uint32_t MAX_FRAME = 65536;       // EBSP/2.0 limit, checked BEFORE allocating
 static const uint32_t HANDSHAKE_TIMEOUT_MS = 8000;
@@ -30,8 +34,11 @@ LinkResult EbspClient::connect(const String& host, uint16_t port, const String& 
   // the CN/SAN written in the cert, and mbedTLS also checks signature + validity dates.
   IPAddress ip;
   if (!ip.fromString(host)) {
-    Serial.printf("[tls] server host '%s' is not an IP address\n", host.c_str());
-    return LinkResult::NetError;
+    if (!WiFi.hostByName(host.c_str(), ip)) {
+      Serial.printf("[tls] DNS lookup failed for '%s'\n", host.c_str());
+      return LinkResult::NetError;
+    }
+    Serial.printf("[tls] resolved '%s' -> %s\n", host.c_str(), ip.toString().c_str());
   }
   tls.setHandshakeTimeout(10);
   Serial.printf("[tls] connecting %s:%u (expect cert '%s') ...\n", host.c_str(), port, AEGIS_SERVER_CERT_NAME);
@@ -49,7 +56,7 @@ LinkResult EbspClient::connect(const String& host, uint16_t port, const String& 
 
   JsonDocument hello;
   hello["clientType"] = "DEVICE";
-  hello["deviceId"] = AEGIS_DEVICE_CODE;
+  hello["deviceId"] = netConfig.deviceCode();
   hello["supportedVersions"].add(AEGIS_PROTOCOL_VERSION);
   if (discoveryNonce.length() > 0) {
     hello["nonce"] = discoveryNonce;
@@ -101,8 +108,8 @@ LinkResult EbspClient::connect(const String& host, uint16_t port, const String& 
   }
 
   JsonDocument auth;
-  auth["deviceCode"] = AEGIS_DEVICE_CODE;
-  auth["credential"] = AEGIS_DEVICE_SECRET;
+  auth["deviceCode"] = netConfig.deviceCode();
+  auth["credential"] = netConfig.deviceSecret();
   if (!sendFrame("AUTH_DEVICE", nullptr, auth)) {
     close();
     return LinkResult::NetError;
@@ -129,8 +136,8 @@ LinkResult EbspClient::connect(const String& host, uint16_t port, const String& 
   // New key on every server start; it only ever arrives inside the verified TLS session.
   hasHintKey_ = hintDecodeKey(p["hintPublicKey"] | "", hintKey_);
   if (!hasHintKey_) Serial.println("[mcast] no usable hintPublicKey, multicast hints ignored");
-  deviceId_ = (const char*)(p["deviceId"] | AEGIS_DEVICE_CODE);
-  deviceCode_ = (const char*)(p["deviceCode"] | AEGIS_DEVICE_CODE);
+  deviceId_ = (const char*)(p["deviceId"] | netConfig.deviceCode().c_str());
+  deviceCode_ = (const char*)(p["deviceCode"] | netConfig.deviceCode().c_str());
   floorNumber_ = p["floorNumber"] | 0;
   zoneCode_ = (const char*)(p["zoneCode"] | "");
   zoneLabel_ = (const char*)(p["zoneLabel"] | "");
@@ -260,11 +267,21 @@ void EbspClient::dispatch(JsonDocument& env) {
     const char* corr = env["correlationId"] | "";
     if (sosMsgId_.length() && sosMsgId_ == corr) {
       bool ok = p["ok"] | false;
-      Serial.printf("[sos] server %s SOS (id %s%s)\n", ok ? "CONFIRMED" : "REJECTED",
-                    (const char*)(p["sosId"] | (const char*)(p["code"] | "?")), (p["duplicate"] | false) ? ", duplicate" : "");
+      const char* autoAct = p["sensorAutoAction"] | "";
+      uint32_t cdRem = p["countdownRemainingSec"] | 0;
+      Serial.printf("[sos] server %s SOS (id %s%s%s%s)\n", ok ? "CONFIRMED" : "REJECTED",
+                    (const char*)(p["sosId"] | (const char*)(p["code"] | "?")),
+                    (p["duplicate"] | false) ? ", duplicate" : "",
+                    autoAct[0] ? ", auto=" : "", autoAct);
       sosPending_ = false;
       sosMsgId_ = "";
-      if (ok) sosConfirmedAt_ = millis();
+      if (ok) {
+        sosConfirmedAt_ = millis();
+        if (strcmp(autoAct, "COUNTDOWN_ARMED") == 0 && cdRem > 0) {
+          countdownArmedPending_ = true;
+          countdownArmedSec_ = cdRem;
+        }
+      }
     }
     for (int k = 0; k < MAX_PENDING; k++) {
       if (pendingMsg_[k].length() && pendingMsg_[k] == corr) {
@@ -275,6 +292,15 @@ void EbspClient::dispatch(JsonDocument& env) {
         pendingMsg_[k] = "";
       }
     }
+  } else if (strcmp(type, "REPORT_UPDATE") == 0) {
+    JsonVariantConst rep = p["report"].is<JsonObjectConst>() ? p["report"] : p;
+    reportUpdate_.pending = true;
+    reportUpdate_.reportId = (const char*)(rep["reportId"] | "");
+    reportUpdate_.status = (const char*)(rep["status"] | "");
+    reportUpdate_.operatorNote = (const char*)(rep["operatorNote"] | "");
+    Serial.printf("[ebsp] <- REPORT_UPDATE %s status=%s note=%s\n",
+                  reportUpdate_.reportId.c_str(), reportUpdate_.status.c_str(),
+                  reportUpdate_.operatorNote.c_str());
   } else if (strcmp(type, "DEVICE_HW_TEST") == 0) {
     hwTestReq_.pending = true;
     hwTestReq_.messageId = (const char*)(env["messageId"] | "");
@@ -310,6 +336,19 @@ bool EbspClient::poll() {
     JsonDocument hb;
     hb["deviceId"] = deviceId_;
     hb["sentAt"] = isoNow();
+    JsonObject tel = hb["telemetry"].to<JsonObject>();
+    tel["ky026Do"] = (sensors.readKy026Do() == LOW) ? "LOW" : "HIGH";
+    tel["ky026AoMv"] = sensors.readKy026AoMv();
+    tel["mq2AoMv"] = sensors.readMq2AoMv();
+    tel["mq2BaselineMv"] = sensors.mq2BaselineMv();
+    tel["mq2Available"] = sensors.mq2Available();
+    tel["mq2Calibrated"] = sensors.mq2Calibrated();
+    tel["sensorStage"] = sensors.stageName();
+    tel["rssiDbm"] = (WiFi.status() == WL_CONNECTED) ? (int)WiFi.RSSI() : 0;
+    tel["uptimeSec"] = (uint32_t)(now / 1000UL);
+    tel["freeHeap"] = (uint32_t)ESP.getFreeHeap();
+    tel["inboxCount"] = inbox.count();
+    tel["firmwareVersion"] = AEGIS_FW_VERSION;
     if (!sendFrame("HEARTBEAT", nullptr, hb)) { close(); return false; }
   }
   // Same rule as the server: 3 missed heartbeat intervals of silence => link is suspect.
@@ -378,7 +417,10 @@ void EbspClient::handleCancel(JsonVariantConst p, const char* pushMsgId) {
   InboxAlert* known = inbox.find(alertId);
   String deliveryId = (const char*)(p["deliveryId"] | (known ? known->deliveryId.c_str() : ""));
   bool hid = inbox.applyCancel(alertId, revision);
-  if (hid) Serial.printf("[alert] CANCELLED %s (%s)\n", alertId.c_str(), (const char*)(p["reason"] | ""));
+  if (hid) {
+    cancelSeq_++;
+    Serial.printf("[alert] CANCELLED %s (%s)\n", alertId.c_str(), (const char*)(p["reason"] | ""));
+  }
   if (!pushMsgId) return;  // SYNC tombstones need no ACK_CANCEL
   JsonDocument ack;
   ack["alertId"] = alertId;
@@ -446,6 +488,25 @@ void EbspClient::sendSos() {
   p["note"] = sosNote_.length() ? sosNote_ : String("button held 3s");
   sosLastSent_ = millis();
   if (!sendFrame("DEVICE_SOS", nullptr, p, &sosMsgId_)) sosMsgId_ = "";
+}
+
+void EbspClient::clearPendingSos() {
+  sosPending_ = false;
+  sosMsgId_ = "";
+}
+
+bool EbspClient::takeServerCountdownArmed(uint32_t& outRemSec) {
+  if (!countdownArmedPending_) return false;
+  outRemSec = countdownArmedSec_;
+  countdownArmedPending_ = false;
+  return true;
+}
+
+bool EbspClient::takeReportUpdate(ReportUpdateEvent& out) {
+  if (!reportUpdate_.pending) return false;
+  out = reportUpdate_;
+  reportUpdate_.pending = false;
+  return true;
 }
 
 bool EbspClient::takeHwTestRequest(HwTestRequest& out) {

@@ -15,5 +15,7 @@ void ledAlert(int rank, bool acked, bool allClear = false);
 void ledFlashConfirm();
 // SOS feedback: 1 = waiting for the server (blue/white), 2 = confirmed (solid blue), 0 = off.
 void ledSos(int mode);
+// Sensor stage feedback when no official alert: 0=none, 1=Verifying (yellow), 2=WaitingAdmin (orange), 3=Dismissed (green), 4=Portal AP (cyan)
+void ledSensorStage(int stage);
 void ledTick();  // call often from loop(); drives the blink pattern
 const char* netStateName(NetState s);
