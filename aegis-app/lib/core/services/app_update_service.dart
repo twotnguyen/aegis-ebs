@@ -8,10 +8,10 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 /// Single source of truth for the running AEGIS-EBS Flutter app version
-/// (keep aligned with `aegis-app/pubspec.yaml` `version: 2.2.1+3`).
+/// (keep aligned with `aegis-app/pubspec.yaml` `version: 2.3.0+4`).
 abstract final class AppVersion {
-  static const String current = '2.2.1';
-  static const int buildNumber = 3;
+  static const String current = '2.3.0';
+  static const int buildNumber = 4;
   static const String githubRepo = 'twotnguyen/aegis-ebs';
 
   static String get display => 'v$current+$buildNumber';

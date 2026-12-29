@@ -20,6 +20,7 @@ class DesktopIntegration with WindowListener, TrayListener {
     required this.onOpenQuickSos,
     required this.onOpenFacilityReport,
     required this.onQuitApp,
+    this.onOpenControlCenter,
     this.onCheckUpdates,
   });
 
@@ -28,6 +29,7 @@ class DesktopIntegration with WindowListener, TrayListener {
   final VoidCallback onOpenQuickSos;
   final VoidCallback onOpenFacilityReport;
   final Future<void> Function() onQuitApp;
+  final VoidCallback? onOpenControlCenter;
   final VoidCallback? onCheckUpdates;
 
   static bool get isDesktop => Platform.isMacOS || Platform.isWindows || Platform.isLinux;
@@ -117,6 +119,8 @@ class DesktopIntegration with WindowListener, TrayListener {
         MenuItem(key: 'status', label: 'AEGIS-EBS: $statusLabel', disabled: true),
         MenuItem.separator(),
         MenuItem(key: 'open', label: 'Mở cửa sổ AEGIS-EBS'),
+        if (onOpenControlCenter != null)
+          MenuItem(key: 'control_center', label: 'Mở Trung tâm Điều khiển (Server & ESP32)'),
         MenuItem(key: 'switch_ip', label: 'Đổi IP Server / Kiểm tra mạng...'),
         MenuItem(key: 'check_update', label: 'Kiểm tra cập nhật ứng dụng...'),
         MenuItem.separator(),
@@ -212,6 +216,10 @@ class DesktopIntegration with WindowListener, TrayListener {
       case 'open':
         unawaited(showWindow());
         onOpenApp();
+        break;
+      case 'control_center':
+        unawaited(showWindow());
+        onOpenControlCenter?.call();
         break;
       case 'switch_ip':
         unawaited(showWindow());

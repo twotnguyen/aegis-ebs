@@ -11,6 +11,7 @@ import '../../core/models/server_profile.dart';
 import '../../core/services/operator_engine.dart';
 import '../../core/services/post_incident_exporter.dart';
 import '../theme/aegis_theme.dart';
+import '../widgets/admin_noc_dashboard.dart';
 import '../widgets/admin_ops_dialogs.dart';
 import '../widgets/qr_dialog.dart';
 
@@ -214,10 +215,11 @@ class _SensorCountdownBannerState extends State<SensorCountdownBanner> {
   }
 }
 
-/// Clean 3-tab Operator & SYSTEM_ADMIN Command Console over EBSP/2.0 TLS (:9443):
-/// 1. Điều hành (Broadcast Composer + Live Roll-Call + collapsible Sensor Policy)
-/// 2. Sự cố (Live SOS & Facility Reports Inbox)
-/// 3. Quản trị (KPI strip + Full Users/Devices lifecycle via Modals + collapsible Audit Hash)
+/// Clean 4-tab Operator & SYSTEM_ADMIN Command Console over EBSP/2.0 TLS (:9443):
+/// 1. Giám sát (NOC Dashboard: KPI, LIVE/DRILL, 2D Heatmap, ESP32 Telemetry, Live Event Timeline)
+/// 2. Điều hành (Broadcast Composer + Live Roll-Call + collapsible Sensor Policy)
+/// 3. Sự cố (Live SOS & Facility Reports Inbox)
+/// 4. Quản trị (KPI strip + Full Users/Devices lifecycle via Modals + collapsible Audit Hash)
 class CommandConsoleScreen extends StatefulWidget {
   const CommandConsoleScreen({
     super.key,
@@ -227,6 +229,7 @@ class CommandConsoleScreen extends StatefulWidget {
     required this.onSaveUsername,
     required this.onOpenServerSwitcher,
     this.auditHeadHashProvider,
+    this.onOpenWeb3dTwin,
   });
 
   final OperatorEngine engine;
@@ -235,6 +238,7 @@ class CommandConsoleScreen extends StatefulWidget {
   final Future<void> Function(String user) onSaveUsername;
   final VoidCallback onOpenServerSwitcher;
   final String? Function()? auditHeadHashProvider;
+  final VoidCallback? onOpenWeb3dTwin;
 
   @override
   State<CommandConsoleScreen> createState() => _CommandConsoleScreenState();
@@ -246,6 +250,7 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
   late final TextEditingController _userCtrl;
   final _passCtrl = TextEditingController();
   bool _obscurePass = true;
+  bool _usedDemoPassword = false;
 
   // Command form state
   SopTemplate? _selectedTpl;
@@ -270,16 +275,30 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
   int _sensorCountdownSec = 10;
   String _sensorFireScope = 'BUILDING';
   String _sensorGasScope = 'FLOOR';
+  final Set<String> _seenCountdownIds = {};
+
+  void _onEngineChanged() {
+    final currentIds = widget.engine.pendingSensorCountdowns.map((c) => c.reportId).toSet();
+    final hasBrandNew = currentIds.any((id) => !_seenCountdownIds.contains(id));
+    _seenCountdownIds
+      ..clear()
+      ..addAll(currentIds);
+    if (hasBrandNew) {
+      unawaited(SystemSound.play(SystemSoundType.alert));
+    }
+  }
 
   @override
   void initState() {
     super.initState();
-    _tabs = TabController(length: 3, vsync: this);
+    _tabs = TabController(length: 4, vsync: this);
     _userCtrl = TextEditingController(text: widget.lastUsername);
+    widget.engine.addListener(_onEngineChanged);
   }
 
   @override
   void dispose() {
+    widget.engine.removeListener(_onEngineChanged);
     _tabs.dispose();
     _userCtrl.dispose();
     _passCtrl.dispose();
@@ -340,7 +359,13 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
       username: user,
       password: pass,
     );
-    if (err != null && mounted) {
+    if (err == null && mounted) {
+      setState(() {
+        _usedDemoPassword = pass == 'admin-demo-secret' ||
+            pass == 'secops-demo-secret' ||
+            pass == 'floor7-demo-secret';
+      });
+    } else if (err != null && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(err)));
     }
   }
@@ -372,7 +397,7 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
                   : 'CẢNH BÁO SỰ CỐ ${r.category} — Tầng $_targetFloor'));
       _instrCtrl.text =
           'Ghi nhận từ ${r.deviceCode} (${r.affectedZone}${r.affectedAsset.isNotEmpty ? ' · ${r.affectedAsset}' : ''}): ${r.note}. (MÔ PHỎNG)';
-      _tabs.index = 0;
+      _tabs.index = 1;
     });
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
@@ -453,6 +478,37 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
         return Column(
           children: [
             _buildOperatorHeaderBar(context, eng, isCompact),
+            if (eng.isLiveMode && _usedDemoPassword)
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+                decoration: BoxDecoration(
+                  color: AegisColors.warning.withValues(alpha: p.isDark ? 0.18 : 0.12),
+                  border: Border(bottom: BorderSide(color: AegisColors.warning.withValues(alpha: 0.6))),
+                ),
+                child: Row(
+                  children: [
+                    Icon(Icons.gpp_maybe_outlined, size: 17, color: p.semanticText(AegisColors.warning)),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Cảnh báo bảo mật LIVE: Đang dùng mật khẩu mặc định. Hãy đổi mật khẩu trong tab Quản trị.',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: p.semanticText(AegisColors.warning),
+                        ),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: () => _tabs.animateTo(3),
+                      child: const Text('Đổi ngay'),
+                    ),
+                  ],
+                ),
+              ),
             SensorCountdownBanner(
               countdowns: eng.pendingSensorCountdowns,
               onFireNow: (reportId) async {
@@ -470,30 +526,79 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
               color: p.surface,
               child: TabBar(
                 controller: _tabs,
+                labelPadding: isCompact ? const EdgeInsets.symmetric(horizontal: 4) : null,
                 tabs: isCompact
                     ? [
                         Tab(
                           height: 44,
-                          child: Text(
-                            'Điều hành (${eng.activeAlerts.length})',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Flexible(
+                                child: Text(
+                                  'Giám sát',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(fontSize: 12.5),
+                                ),
+                              ),
+                              if (eng.healthAnomaliesCount > 0 ||
+                                  eng.pendingSensorCountdowns.isNotEmpty) ...[
+                                const SizedBox(width: 4),
+                                Container(
+                                  width: 7,
+                                  height: 7,
+                                  decoration: const BoxDecoration(
+                                    color: AegisColors.critical,
+                                    shape: BoxShape.circle,
+                                  ),
+                                ),
+                              ],
+                            ],
                           ),
                         ),
                         Tab(
                           height: 44,
                           child: Text(
-                            'Sự cố ($totalReports)',
+                            eng.activeAlerts.isNotEmpty
+                                ? 'Điều hành (${eng.activeAlerts.length})'
+                                : 'Điều hành',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 12.5),
+                          ),
+                        ),
+                        Tab(
+                          height: 44,
+                          child: Text(
+                            totalReports > 0 ? 'Sự cố ($totalReports)' : 'Sự cố',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 12.5),
                           ),
                         ),
                         const Tab(
                           height: 44,
-                          child: Text('Quản trị', maxLines: 1, overflow: TextOverflow.ellipsis),
+                          child: Text(
+                            'Quản trị',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 12.5),
+                          ),
                         ),
                       ]
                     : [
+                        Tab(
+                          height: 46,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(Icons.monitor_heart_outlined, size: 17),
+                              const SizedBox(width: 7),
+                              Text('Giám sát (${eng.deviceTelemetry.length} IoT)'),
+                            ],
+                          ),
+                        ),
                         Tab(
                           height: 46,
                           child: Row(
@@ -513,7 +618,7 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
                               const Icon(Icons.inbox_outlined, size: 17),
                               const SizedBox(width: 7),
                               Text(
-                                'Sự cố (${eng.sosReports.length} SOS · ${eng.facilityReports.length} vận hành)',
+                                'Sự cố (${eng.sosReports.length} SOS · ${eng.facilityReports.length})',
                               ),
                             ],
                           ),
@@ -536,6 +641,17 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
               child: TabBarView(
                 controller: _tabs,
                 children: [
+                  AdminNocDashboard(
+                    engine: eng,
+                    onJumpToBroadcastForZone: (floor, zone) {
+                      setState(() {
+                        _targetFloor = floor;
+                        _targetZone = zone;
+                        _tabs.index = 1;
+                      });
+                    },
+                    onOpenWeb3dTwin: widget.onOpenWeb3dTwin,
+                  ),
                   _buildCommandTab(context, eng, width),
                   _buildReportsTab(context, eng, width),
                   _buildAdminTab(context, eng, width),
@@ -751,7 +867,7 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
                       iconColor: p.muted,
                       collapsedIconColor: p.muted,
                       title: Text(
-                        'Chọn nhanh tài khoản Demo',
+                        'Tài khoản mẫu (Chỉ dùng khi Diễn tập)',
                         style: TextStyle(fontSize: 12.5, color: p.brand, fontWeight: FontWeight.w600),
                       ),
                       children: [
@@ -870,11 +986,12 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
     final activeRollCallCard = _buildActiveAlertsAndRollCallCard(context, eng, width < 640);
 
     if (isSplit) {
-      return Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 1440),
-          child: SingleChildScrollView(
-            padding: EdgeInsets.all(pad),
+      return SingleChildScrollView(
+        padding: EdgeInsets.all(pad),
+        child: Align(
+          alignment: Alignment.topCenter,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 1560),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -1089,6 +1206,7 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
                       instruction: _instrCtrl.text,
                       floorNumber: _targetFloor > 0 ? _targetFloor : null,
                       zoneCode: _targetZone.isNotEmpty ? _targetZone : null,
+                      simulation: !eng.isLiveMode,
                     );
                     if (mounted) {
                       messenger.showSnackBar(SnackBar(content: Text(msg)));
@@ -1538,11 +1656,12 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
     );
 
     if (isSplit) {
-      return Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 1440),
-          child: SingleChildScrollView(
-            padding: EdgeInsets.all(pad),
+      return SingleChildScrollView(
+        padding: EdgeInsets.all(pad),
+        child: Align(
+          alignment: Alignment.topCenter,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 1560),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -1735,23 +1854,26 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Wrap(
-              spacing: 10,
-              runSpacing: 8,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              alignment: WrapAlignment.spaceBetween,
-              children: [
-                Text(
-                  'Thiết bị (${eng.devices.length} / ${eng.devicesTotal}${eng.devicesTruncated ? ' · <=50KiB' : ''})',
-                  style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14.5, color: p.text),
-                ),
-                FilledButton.icon(
-                  style: FilledButton.styleFrom(visualDensity: VisualDensity.compact),
-                  onPressed: () => _openEnrollDeviceDialog(eng),
-                  icon: const Icon(Icons.add, size: 17),
-                  label: const Text('+ Đăng ký thiết bị'),
-                ),
-              ],
+            SizedBox(
+              width: double.infinity,
+              child: Wrap(
+                spacing: 10,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                alignment: WrapAlignment.spaceBetween,
+                children: [
+                  Text(
+                    'Thiết bị (${eng.devices.length} / ${eng.devicesTotal}${eng.devicesTruncated ? ' · <=50KiB' : ''})',
+                    style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14.5, color: p.text),
+                  ),
+                  FilledButton.icon(
+                    style: FilledButton.styleFrom(visualDensity: VisualDensity.compact),
+                    onPressed: () => _openEnrollDeviceDialog(eng),
+                    icon: const Icon(Icons.devices_outlined, size: 16),
+                    label: const Text('+ Đăng ký thiết bị'),
+                  ),
+                ],
+              ),
             ),
             const SizedBox(height: 12),
             LayoutBuilder(
@@ -1807,115 +1929,17 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
                   style: TextStyle(color: p.muted, fontSize: 13),
                 ),
               )
-            else
-              ...eng.devices.take(25).map((d) {
-                final enabled = d['enabled'] == true;
-                final online = d['online'] == true;
-                final deviceCode = (d['deviceCode'] ?? '').toString();
-                final deviceId = (d['deviceId'] ?? '').toString();
-                final floor = (d['floorNumber'] as num?)?.toInt() ?? 0;
-                final zone = (d['zoneCode'] ?? '').toString();
-
-                return Container(
-                  margin: const EdgeInsets.only(bottom: 6),
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                  decoration: BoxDecoration(
-                    color: p.bg,
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: p.border),
-                  ),
+            else if (isSplit)
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 540),
+                child: SingleChildScrollView(
                   child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Icon(
-                            Icons.circle,
-                            size: 9,
-                            color: online ? AegisColors.ok : p.muted,
-                          ),
-                          const SizedBox(width: 9),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  '$deviceCode · Tầng $floor · $zone',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontWeight: FontWeight.w700,
-                                    fontSize: 13,
-                                    color: enabled ? p.text : p.muted,
-                                    decoration: enabled ? null : TextDecoration.lineThrough,
-                                  ),
-                                ),
-                                Text(
-                                  '${d['zoneLabel'] ?? ''} · ${online ? 'ONLINE' : 'offline'}',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(fontSize: 11.5, color: p.muted),
-                                ),
-                              ],
-                            ),
-                          ),
-                          Tooltip(
-                            message: enabled ? 'Khóa thiết bị' : 'Mở khóa thiết bị',
-                            child: Switch(
-                              value: enabled,
-                              onChanged: (v) => eng.toggleDevice(deviceId, v),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 6),
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 6,
-                        children: [
-                          Tooltip(
-                            message: online
-                                ? 'Chạy tự kiểm tra linh kiện phần cứng từ xa'
-                                : 'Thiết bị đang offline',
-                            child: OutlinedButton.icon(
-                              style: OutlinedButton.styleFrom(
-                                visualDensity: VisualDensity.compact,
-                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                              ),
-                              onPressed: online
-                                  ? () => _openDeviceHwTestDialog(
-                                        eng,
-                                        deviceCode: deviceCode,
-                                        locationLabel: 'Tầng $floor · $zone',
-                                      )
-                                  : null,
-                              icon: const Icon(Icons.memory_outlined, size: 15),
-                              label: const Text('Test mạch', style: TextStyle(fontSize: 12)),
-                            ),
-                          ),
-                          Tooltip(
-                            message: 'Xoay secret thiết bị',
-                            child: OutlinedButton.icon(
-                              style: OutlinedButton.styleFrom(
-                                visualDensity: VisualDensity.compact,
-                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                              ),
-                              onPressed: () => _openRotateDeviceSecretDialog(
-                                eng,
-                                deviceCode: deviceCode,
-                                floorNumber: floor,
-                                zoneCode: zone,
-                              ),
-                              icon: Icon(Icons.key_outlined, size: 15, color: p.brand),
-                              label: const Text('Xoay secret', style: TextStyle(fontSize: 12)),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
+                    children: eng.devices.take(25).map((d) => _buildDeviceAdminRow(p, eng, d)).toList(),
                   ),
-                );
-              }),
+                ),
+              )
+            else
+              ...eng.devices.take(25).map((d) => _buildDeviceAdminRow(p, eng, d)),
           ],
         ),
       ),
@@ -1928,35 +1952,38 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              alignment: WrapAlignment.spaceBetween,
-              children: [
-                Text(
-                  'Tài khoản người dùng (${eng.users.length})',
-                  style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14.5, color: p.text),
-                ),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 6,
-                  children: [
-                    FilledButton.icon(
-                      style: FilledButton.styleFrom(visualDensity: VisualDensity.compact),
-                      onPressed: () => _openCreateUserDialog(eng),
-                      icon: const Icon(Icons.person_add_outlined, size: 16),
-                      label: const Text('+ Tạo tài khoản'),
-                    ),
-                    OutlinedButton.icon(
-                      style: OutlinedButton.styleFrom(visualDensity: VisualDensity.compact),
-                      onPressed: () => _openApproveGrantDialog(eng),
-                      icon: const Icon(Icons.add_moderator_outlined, size: 16),
-                      label: const Text('Cấp quyền phát'),
-                    ),
-                  ],
-                ),
-              ],
+            SizedBox(
+              width: double.infinity,
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                alignment: WrapAlignment.spaceBetween,
+                children: [
+                  Text(
+                    'Tài khoản người dùng (${eng.users.length})',
+                    style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14.5, color: p.text),
+                  ),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      FilledButton.icon(
+                        style: FilledButton.styleFrom(visualDensity: VisualDensity.compact),
+                        onPressed: () => _openCreateUserDialog(eng),
+                        icon: const Icon(Icons.person_add_outlined, size: 16),
+                        label: const Text('+ Tạo tài khoản'),
+                      ),
+                      OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(visualDensity: VisualDensity.compact),
+                        onPressed: () => _openApproveGrantDialog(eng),
+                        icon: const Icon(Icons.add_moderator_outlined, size: 16),
+                        label: const Text('Cấp quyền phát'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
             ),
             const SizedBox(height: 10),
             ...eng.users.map((u) {
@@ -2175,51 +2202,55 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
       ),
     );
 
-    return Center(
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 1440),
-        child: SingleChildScrollView(
-          padding: EdgeInsets.all(pad),
+    return SingleChildScrollView(
+      padding: EdgeInsets.all(pad),
+      child: Align(
+        alignment: Alignment.topCenter,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 1560),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               // Clean Admin Header Strip with danger-outlined Reset Database action
-              Wrap(
-                spacing: 10,
-                runSpacing: 8,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                alignment: WrapAlignment.spaceBetween,
-                children: [
-                  Text(
-                    'Quản trị hệ thống (SYSTEM_ADMIN)',
-                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: p.text),
-                  ),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 6,
-                    children: [
-                      OutlinedButton.icon(
-                        style: OutlinedButton.styleFrom(visualDensity: VisualDensity.compact),
-                        onPressed: () => eng.refreshAdminAll(
-                          deviceQuery: _devSearchCtrl.text,
-                          deviceFloor: _devFloorFilter > 0 ? _devFloorFilter : null,
+              SizedBox(
+                width: double.infinity,
+                child: Wrap(
+                  spacing: 10,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  alignment: WrapAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      'Quản trị hệ thống (SYSTEM_ADMIN)',
+                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: p.text),
+                    ),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(visualDensity: VisualDensity.compact),
+                          onPressed: () => eng.refreshAdminAll(
+                            deviceQuery: _devSearchCtrl.text,
+                            deviceFloor: _devFloorFilter > 0 ? _devFloorFilter : null,
+                          ),
+                          icon: const Icon(Icons.refresh, size: 16),
+                          label: const Text('Tải lại'),
                         ),
-                        icon: const Icon(Icons.refresh, size: 16),
-                        label: const Text('Tải lại'),
-                      ),
-                      OutlinedButton.icon(
-                        style: OutlinedButton.styleFrom(
-                          visualDensity: VisualDensity.compact,
-                          foregroundColor: critFg,
-                          side: BorderSide(color: AegisColors.critical.withValues(alpha: 0.55)),
+                        OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            foregroundColor: critFg,
+                            side: BorderSide(color: AegisColors.critical.withValues(alpha: 0.55)),
+                          ),
+                          onPressed: () => _openResetDatabaseDialog(eng),
+                          icon: const Icon(Icons.delete_sweep_outlined, size: 16),
+                          label: const Text('Xóa sạch DB'),
                         ),
-                        onPressed: () => _openResetDatabaseDialog(eng),
-                        icon: const Icon(Icons.delete_sweep_outlined, size: 16),
-                        label: const Text('Xóa sạch DB'),
-                      ),
-                    ],
-                  ),
-                ],
+                      ],
+                    ),
+                  ],
+                ),
               ),
               const SizedBox(height: 12),
               LayoutBuilder(
@@ -2268,6 +2299,115 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
             ],
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _buildDeviceAdminRow(AegisPalette p, OperatorEngine eng, Map<String, dynamic> d) {
+    final enabled = d['enabled'] == true;
+    final online = d['online'] == true;
+    final deviceCode = (d['deviceCode'] ?? '').toString();
+    final deviceId = (d['deviceId'] ?? '').toString();
+    final floor = (d['floorNumber'] as num?)?.toInt() ?? 0;
+    final zone = (d['zoneCode'] ?? '').toString();
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: p.bg,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: p.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                Icons.circle,
+                size: 9,
+                color: online ? AegisColors.ok : p.muted,
+              ),
+              const SizedBox(width: 9),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '$deviceCode · Tầng $floor · $zone',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontWeight: FontWeight.w700,
+                        fontSize: 13,
+                        color: enabled ? p.text : p.muted,
+                        decoration: enabled ? null : TextDecoration.lineThrough,
+                      ),
+                    ),
+                    Text(
+                      '${d['zoneLabel'] ?? ''} · ${online ? 'ONLINE' : 'offline'}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 11.5, color: p.muted),
+                    ),
+                  ],
+                ),
+              ),
+              Tooltip(
+                message: enabled ? 'Khóa thiết bị' : 'Mở khóa thiết bị',
+                child: Switch(
+                  value: enabled,
+                  onChanged: (v) => eng.toggleDevice(deviceId, v),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              Tooltip(
+                message: online
+                    ? 'Chạy tự kiểm tra linh kiện phần cứng từ xa'
+                    : 'Thiết bị đang offline',
+                child: OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  ),
+                  onPressed: online
+                      ? () => _openDeviceHwTestDialog(
+                            eng,
+                            deviceCode: deviceCode,
+                            locationLabel: 'Tầng $floor · $zone',
+                          )
+                      : null,
+                  icon: const Icon(Icons.memory_outlined, size: 15),
+                  label: const Text('Test mạch', style: TextStyle(fontSize: 12)),
+                ),
+              ),
+              Tooltip(
+                message: 'Xoay secret thiết bị',
+                child: OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  ),
+                  onPressed: () => _openRotateDeviceSecretDialog(
+                    eng,
+                    deviceCode: deviceCode,
+                    floorNumber: floor,
+                    zoneCode: zone,
+                  ),
+                  icon: Icon(Icons.key_outlined, size: 15, color: p.brand),
+                  label: const Text('Xoay secret', style: TextStyle(fontSize: 12)),
+                ),
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }

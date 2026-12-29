@@ -8,6 +8,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/server_profile.dart';
 
+/// Selected product role on this device (clean separation between End-User Workstation,
+/// Admin NOC Operator, and Desktop Host Server). Can be switched anytime from AppBar.
+enum AppPersona { unselected, workstation, admin, hostServer }
+
 /// Persists server network profiles (Home / School Hotspot / Custom), active endpoint,
 /// saved device credentials (stored in an owner-only 0600 file on Desktop to avoid unsigned
 /// macOS Keychain -34018 errors), and desktop preferences.
@@ -26,6 +30,7 @@ class AppSettingsStore {
   static const _kRepoPath = 'aegis_repo_path_v1';
   static const _kOperatorUser = 'aegis_last_operator_user_v1';
   static const _kThemeMode = 'aegis_theme_mode_v1';
+  static const _kAppPersona = 'aegis_app_persona_v1';
 
   static Future<AppSettingsStore> open() async {
     final prefs = await SharedPreferences.getInstance();
@@ -170,5 +175,28 @@ class AppSettingsStore {
       ThemeMode.light => 'light',
     };
     return _prefs.setString(_kThemeMode, wire);
+  }
+
+  AppPersona loadAppPersona() {
+    switch (_prefs.getString(_kAppPersona)) {
+      case 'workstation':
+        return AppPersona.workstation;
+      case 'admin':
+        return AppPersona.admin;
+      case 'hostServer':
+        return AppPersona.hostServer;
+      default:
+        return AppPersona.unselected;
+    }
+  }
+
+  Future<void> saveAppPersona(AppPersona persona) {
+    final wire = switch (persona) {
+      AppPersona.workstation => 'workstation',
+      AppPersona.admin => 'admin',
+      AppPersona.hostServer => 'hostServer',
+      AppPersona.unselected => 'unselected',
+    };
+    return _prefs.setString(_kAppPersona, wire);
   }
 }

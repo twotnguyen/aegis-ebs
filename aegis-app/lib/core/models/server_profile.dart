@@ -150,7 +150,27 @@ class OnboardingQrPayload {
         profileName: decoded['name']?.toString(),
       );
     } catch (_) {
-      // Also allow plain host:port or plain IP pasted directly
+      // Support Web Client Magic Link URLs: http(s)://host[:bridgePort]/client#device=...&secret=...
+      final uri = Uri.tryParse(trimmed);
+      if (uri != null &&
+          (uri.scheme == 'http' || uri.scheme == 'https') &&
+          uri.host.isNotEmpty) {
+        final fragParams = uri.fragment.isNotEmpty
+            ? Uri.splitQueryString(uri.fragment)
+            : <String, String>{};
+        final qParams = uri.queryParameters;
+        final dev = (fragParams['device'] ?? qParams['device'] ?? '').trim();
+        final sec = (fragParams['secret'] ?? qParams['secret'] ?? '').trim();
+        final tlsPort = int.tryParse(fragParams['tlsPort'] ?? qParams['tlsPort'] ?? '') ?? 9443;
+        return OnboardingQrPayload(
+          host: uri.host,
+          port: tlsPort.clamp(1, 65535),
+          deviceCode: dev.isEmpty ? null : dev,
+          secret: sec.isEmpty ? null : sec,
+          profileName: 'QR Server (${uri.host})',
+        );
+      }
+      // Also allow plain host:port or plain IP/domain pasted directly
       final parts = trimmed.split(':');
       if (parts.length == 2) {
         final p = int.tryParse(parts[1]);

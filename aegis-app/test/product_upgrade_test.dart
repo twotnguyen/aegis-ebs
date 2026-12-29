@@ -1,0 +1,320 @@
+import 'package:aegis_app/core/models/alert_item.dart';
+import 'package:aegis_app/core/models/noc_models.dart';
+import 'package:aegis_app/core/models/server_profile.dart';
+import 'package:aegis_app/core/protocol/ebsp_envelope.dart';
+import 'package:aegis_app/core/services/mobile_background_service.dart';
+import 'package:aegis_app/core/services/operator_engine.dart';
+import 'package:aegis_app/core/storage/app_settings_store.dart';
+import 'package:aegis_app/ui/screens/role_welcome_screen.dart';
+import 'package:aegis_app/ui/theme/aegis_theme.dart';
+import 'package:aegis_app/ui/widgets/admin_noc_dashboard.dart';
+import 'package:aegis_app/ui/widgets/qr_scanner_dialog.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  group('OnboardingQrPayload Magic Link & Domain parsing', () {
+    test('parses Web Client Magic Link URL with hash fragment', () {
+      final parsed = OnboardingQrPayload.tryParse(
+        'http://192.168.1.50:9445/client#device=DEV-A-F05-B-01&secret=my-otp-secret',
+      );
+      expect(parsed, isNotNull);
+      expect(parsed!.host, '192.168.1.50');
+      expect(parsed.port, 9443);
+      expect(parsed.deviceCode, 'DEV-A-F05-B-01');
+      expect(parsed.secret, 'my-otp-secret');
+    });
+
+    test('parses HTTPS domain Magic Link with custom tlsPort', () {
+      final parsed = OnboardingQrPayload.tryParse(
+        'https://aegis.company.vn/client#device=DEV-A-F01-A-01&secret=sec999&tlsPort=9444',
+      );
+      expect(parsed, isNotNull);
+      expect(parsed!.host, 'aegis.company.vn');
+      expect(parsed.port, 9444);
+      expect(parsed.deviceCode, 'DEV-A-F01-A-01');
+      expect(parsed.secret, 'sec999');
+    });
+
+    test('parses plain domain name directly', () {
+      final parsed = OnboardingQrPayload.tryParse('aegis.example.com');
+      expect(parsed, isNotNull);
+      expect(parsed!.host, 'aegis.example.com');
+      expect(parsed.port, 9443);
+    });
+  });
+
+  test('AppSettingsStore persists AppPersona cleanly', () async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final store = AppSettingsStore.fromPreferences(prefs);
+
+    expect(store.loadAppPersona(), AppPersona.unselected);
+    await store.saveAppPersona(AppPersona.admin);
+    expect(store.loadAppPersona(), AppPersona.admin);
+    await store.saveAppPersona(AppPersona.workstation);
+    expect(store.loadAppPersona(), AppPersona.workstation);
+    await store.saveAppPersona(AppPersona.hostServer);
+    expect(store.loadAppPersona(), AppPersona.hostServer);
+  });
+
+  test('MobileBackgroundService invokes Android MethodChannel methods and no-ops off-Android', () async {
+    const channel = MethodChannel('vn.edu.hutech.aegis/alerts_test');
+    final calls = <MethodCall>[];
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      return true;
+    });
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, null);
+    });
+
+    final desktopSvc = MobileBackgroundService(channel: channel, isAndroidOverride: false);
+    await desktopSvc.startOrUpdateService(title: 'T', body: 'B');
+    expect(calls, isEmpty);
+
+    final androidSvc = MobileBackgroundService(channel: channel, isAndroidOverride: true);
+    await androidSvc.requestNotificationPermission();
+    expect(await androidSvc.startOrUpdateService(title: 'AEGIS', body: 'Online'), isTrue);
+    expect(await androidSvc.startOrUpdateService(title: 'AEGIS', body: 'Updated'), isTrue);
+
+    final alert = AlertItem(
+      alertId: 'al-1',
+      revision: 1,
+      deliveryId: 'del-1',
+      messageId: 'm-1',
+      priority: AlertPriority.critical,
+      category: 'FIRE_EVAC',
+      title: 'CHÁY TẦNG 5',
+      instruction: 'Sơ tán ngay!',
+      simulation: false,
+      receivedAt: '2026-12-29T10:00:00Z',
+    );
+    await androidSvc.triggerUrgentAlert(alert);
+    await androidSvc.cancelUrgentAlert();
+    await androidSvc.stopService();
+
+    expect(
+      calls.map((c) => c.method).toList(),
+      [
+        'requestNotificationPermission',
+        'startForegroundService',
+        'updateServiceStatus',
+        'triggerUrgentNotification',
+        'cancelUrgentNotification',
+        'stopForegroundService',
+      ],
+    );
+    expect(calls[3].arguments, containsPair('priority', 'CRITICAL'));
+  });
+
+  test('OperatorEngine.setSystemMode sends SENSOR_POLICY_SET and toggles LIVE/DRILL', () async {
+    final sent = <Map<String, dynamic>>[];
+    final eng = OperatorEngine(caPemBytes: Uint8List(0))
+      ..attachTestSession(
+        username: 'admin',
+        role: 'SYSTEM_ADMIN',
+        onRequest: (type, payload) async {
+          sent.add({'type': type, ...payload});
+          return EbspEnvelope(
+            version: 2,
+            type: 'COMMAND_RESULT',
+            messageId: 'r-1',
+            sentAt: '2026-12-29T10:00:00Z',
+            payload: {'ok': true, 'systemMode': payload['systemMode']},
+          );
+        },
+      );
+
+    expect(eng.systemMode, 'DRILL');
+    final msg = await eng.setSystemMode('LIVE');
+    expect(msg, contains('LIVE'));
+    expect(eng.isLiveMode, isTrue);
+    expect(sent.single['type'], 'ADMIN_QUERY');
+    expect(sent.single['kind'], 'SENSOR_POLICY_SET');
+    expect(sent.single['systemMode'], 'LIVE');
+  });
+
+  testWidgets(
+    'AdminNocDashboard renders KPI, Heatmap, ESP32 Telemetry & Live Timeline with 0 overflow in Light & Dark',
+    (tester) async {
+      final eng = OperatorEngine(caPemBytes: Uint8List(0))
+        ..attachTestSession(
+          username: 'admin',
+          role: 'SYSTEM_ADMIN',
+          systemMode: 'LIVE',
+          metrics: const SystemMetricsInfo(connected: 6, p50: 14, p95: 38, retryCount: 0),
+          floorStatuses: const [
+            FloorStatusInfo(
+              floorNumber: 5,
+              zones: [
+                ZoneStatusInfo(
+                  floorNumber: 5,
+                  zoneCode: 'F05-A',
+                  zoneLabel: 'Hành lang 5A',
+                  devicesTotal: 2,
+                  online: 2,
+                  received: 2,
+                  acknowledged: 2,
+                  userAcknowledged: 1,
+                  failed: 0,
+                ),
+                ZoneStatusInfo(
+                  floorNumber: 5,
+                  zoneCode: 'F05-B',
+                  zoneLabel: 'Kinh doanh 5B',
+                  devicesTotal: 2,
+                  online: 1,
+                  received: 1,
+                  acknowledged: 1,
+                  userAcknowledged: 0,
+                  failed: 0,
+                ),
+              ],
+            ),
+          ],
+          deviceTelemetry: const [
+            DeviceTelemetryInfo(
+              deviceId: 'dev-1',
+              deviceCode: 'DEV-A-F05-A-02',
+              floorNumber: 5,
+              zoneCode: 'F05-A',
+              zoneLabel: 'Hành lang 5A',
+              online: true,
+              lastSeenAt: '2026-12-29T10:00:00Z',
+              sensorStage: 'VERIFYING',
+              ky026Do: 'LOW',
+              ky026AoMv: 410,
+              mq2AoMv: 820,
+              mq2BaselineMv: 500,
+              mq2Available: true,
+              mq2Calibrated: true,
+              rssiDbm: -56,
+              uptimeSec: 120,
+              inboxCount: 0,
+              firmwareVersion: '2.3.0',
+              healthFlags: ['SENSOR_VERIFYING'],
+            ),
+          ],
+          liveEvents: const [
+            LiveSystemEvent(
+              ts: '2026-12-29T10:00:01Z',
+              level: 'CRITICAL',
+              kind: 'SENSOR_ESCALATED',
+              source: 'DEV-A-F05-A-02',
+              message: 'Tự động phát cảnh báo CRITICAL từ cảm biến lửa KY-026',
+            ),
+            LiveSystemEvent(
+              ts: '2026-12-29T10:00:00Z',
+              level: 'INFO',
+              kind: 'DEVICE_ONLINE',
+              source: 'DEV-A-F05-A-02',
+              message: 'Thiết bị kết nối TLS',
+            ),
+          ],
+        );
+
+      int? jumpedFloor;
+      String? jumpedZone;
+
+      for (final size in const [Size(390, 844), Size(1280, 800)]) {
+        for (final theme in [buildAegisLightTheme(), buildAegisDarkTheme()]) {
+          await tester.binding.setSurfaceSize(size);
+          await tester.pumpWidget(MaterialApp(
+            theme: theme,
+            home: Scaffold(
+              body: AdminNocDashboard(
+                engine: eng,
+                onJumpToBroadcastForZone: (f, z) {
+                  jumpedFloor = f;
+                  jumpedZone = z;
+                },
+              ),
+            ),
+          ));
+          await tester.pumpAndSettle();
+          expect(find.text('DEV-A-F05-A-02'), findsOneWidget);
+          expect(find.text('F05-A'), findsOneWidget);
+          expect(find.textContaining('CHẾ ĐỘ VẬN HÀNH THẬT (LIVE)'), findsOneWidget);
+          expect(tester.takeException(), isNull);
+        }
+      }
+
+      // Tap zone tile -> open inspect dialog -> click broadcast jump
+      await tester.ensureVisible(find.text('F05-A'));
+      await tester.tap(find.text('F05-A'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Phát cảnh báo khu vực này'));
+      await tester.pumpAndSettle();
+      expect(jumpedFloor, 5);
+      expect(jumpedZone, 'F05-A');
+
+      await tester.binding.setSurfaceSize(null);
+    },
+  );
+
+  testWidgets('RoleWelcomeScreen & QrScannerDialog paste fallback work cleanly', (tester) async {
+    AppPersona? picked;
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    await tester.pumpWidget(MaterialApp(
+      theme: buildAegisLightTheme(),
+      home: Scaffold(
+        body: RoleWelcomeScreen(
+          canHostServer: true,
+          onSelectPersona: (p) => picked = p,
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('Chào mừng đến AEGIS-EBS'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await tester.ensureVisible(find.text('Đăng nhập Trung tâm Giám sát (NOC)'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Đăng nhập Trung tâm Giám sát (NOC)'));
+    await tester.pumpAndSettle();
+    expect(picked, AppPersona.admin);
+
+    // QrScannerDialog paste fallback decodes Web Client Magic Link
+    OnboardingQrPayload? result;
+    await tester.pumpWidget(MaterialApp(
+      theme: buildAegisLightTheme(),
+      home: Builder(
+        builder: (ctx) => Scaffold(
+          body: FilledButton(
+            onPressed: () async {
+              result = await showDialog<OnboardingQrPayload>(
+                context: ctx,
+                builder: (_) => const QrScannerDialog(enableCameraOverride: false),
+              );
+            },
+            child: const Text('Open QR'),
+          ),
+        ),
+      ),
+    ));
+    await tester.tap(find.text('Open QR'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(
+      find.byType(TextField),
+      'http://192.168.1.88:9445/client#device=DEV-A-F05-C-01&secret=qr-sec-88',
+    );
+    await tester.tap(find.text('Áp dụng chuỗi'));
+    await tester.pumpAndSettle();
+
+    expect(result, isNotNull);
+    expect(result!.host, '192.168.1.88');
+    expect(result!.deviceCode, 'DEV-A-F05-C-01');
+    expect(result!.secret, 'qr-sec-88');
+    expect(tester.takeException(), isNull);
+
+    await tester.binding.setSurfaceSize(null);
+  });
+}

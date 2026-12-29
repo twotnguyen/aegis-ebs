@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:aegis_app/core/models/server_profile.dart';
 import 'package:aegis_app/core/protocol/ebsp_envelope.dart';
 import 'package:aegis_app/core/protocol/ebsp_tls_client.dart';
+import 'package:aegis_app/core/services/esp32_control_service.dart';
 import 'package:aegis_app/core/services/host_server_controller.dart';
 import 'package:aegis_app/core/services/operator_engine.dart';
 import 'package:aegis_app/core/storage/app_settings_store.dart';
@@ -133,6 +134,82 @@ void main() {
         HostServerController.buildWipeArgs(repoPath: '/repo/aegis-ebs', historyOnly: true),
         ['/repo/aegis-ebs/run', 'demo', 'wipe', '--history-only'],
       );
+    });
+
+    test('builds cross-platform server args for PostgreSQL, HA Primary/Standby & Windows run.cmd', () {
+      expect(
+        HostServerController.buildStartServerArgs(
+          repoPath: '/repo/aegis-ebs',
+          startDashboard: true,
+          lanStatus: true,
+          wsTls: false,
+          requireMtls: false,
+          mode: ServerRunMode.postgres,
+          forceBuild: true,
+        ),
+        ['/repo/aegis-ebs/run', 'postgres', '--lan-status', '--build'],
+      );
+      expect(
+        HostServerController.buildStartServerArgs(
+          repoPath: '/repo/aegis-ebs',
+          startDashboard: true,
+          lanStatus: true,
+          wsTls: true,
+          requireMtls: false,
+          mode: ServerRunMode.haPrimary,
+        ),
+        ['/repo/aegis-ebs/run', 'ha-primary', '--lan-status', '--ws-tls'],
+      );
+      expect(
+        HostServerController.buildStartServerArgs(
+          repoPath: '/repo/aegis-ebs',
+          startDashboard: true,
+          lanStatus: true,
+          wsTls: false,
+          requireMtls: true,
+          mode: ServerRunMode.haStandby,
+          haPrimaryHost: '192.168.1.45:9448',
+        ),
+        ['/repo/aegis-ebs/run', 'ha-standby', '192.168.1.45:9448', '--lan-status', '--require-mtls'],
+      );
+      expect(
+        HostServerController.buildStartServerArgs(
+          repoPath: r'C:\aegis-ebs',
+          startDashboard: true,
+          lanStatus: true,
+          wsTls: false,
+          requireMtls: false,
+          isWindows: true,
+        ),
+        ['/c', r'C:\aegis-ebs/run.cmd', '--lan-status'],
+      );
+    });
+
+    test('Esp32ControlService parses ADB devices, ESP32 [status] JSON & serial command mapping', () {
+      expect(Esp32ControlService.serialCommandForComponent('REBOOT'), 'reboot');
+      expect(Esp32ControlService.serialCommandForComponent('CLEAR_INBOX'), 'clear-inbox');
+      expect(Esp32ControlService.serialCommandForComponent('ALL'), 'test all');
+      expect(Esp32ControlService.serialCommandForComponent('CAL'), 'test cal');
+      expect(OperatorEngine.hwTestComponents, containsAll(['CLEAR_INBOX', 'REBOOT']));
+
+      final adb = Esp32ControlService.parseAdbDevicesOutput(
+        'List of devices attached\n'
+        'gin7eyif4lkram9p       device usb:1-2 product:klein model:2404ARN45A device:klein\n'
+        'emulator-5554          offline\n',
+      );
+      expect(adb.length, 2);
+      expect(adb.first.serial, 'gin7eyif4lkram9p');
+      expect(adb.first.model, '2404ARN45A');
+      expect(adb.first.isReady, isTrue);
+      expect(adb[1].isReady, isFalse);
+
+      final parsed = Esp32ControlService.parseEsp32StatusLines([
+        '[net] ONLINE',
+        '[status] {"deviceCode":"DEV-A-F05-A-02","wifiConnected":true,"ip":"192.168.1.52","rssiDbm":-49,"uptimeSec":42}',
+      ]);
+      expect(parsed, isNotNull);
+      expect(parsed!['deviceCode'], 'DEV-A-F05-A-02');
+      expect(parsed['rssiDbm'], -49);
     });
   });
 
@@ -767,7 +844,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(sent, contains('ADMIN_DB_RESET'));
 
-      // HostServerScreen shows Xóa sạch Database (Demo mới) inside technical disclosure
+      // HostServerScreen shows Xóa sạch Database (Demo mới) cleanly in Dữ liệu & Demo sub-tab (Dark Theme)
       final hostCtrl = HostServerController();
       addTearDown(hostCtrl.dispose);
       await tester.pumpWidget(MaterialApp(
@@ -780,9 +857,17 @@ void main() {
           ),
         ),
       ));
-      await tester.tap(find.text('Chi tiết kỹ thuật & Nhật ký'));
+      await tester.tap(find.text('Dữ liệu & Demo'));
       await tester.pumpAndSettle();
       expect(find.text('Xóa sạch Database (Demo mới)'), findsOneWidget);
+      await tester.tap(find.text('Xóa sạch Database (Demo mới)'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Đồng thời xóa sạch bộ nhớ cảnh báo (Inbox) trên ESP32-S3'),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Hủy'));
+      await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
     });
   });

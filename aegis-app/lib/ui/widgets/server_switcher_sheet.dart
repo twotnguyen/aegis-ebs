@@ -8,6 +8,7 @@ import '../../core/models/server_profile.dart';
 import '../../core/protocol/connection_tester.dart';
 import '../../core/protocol/udp_discovery.dart';
 import '../theme/aegis_theme.dart';
+import 'qr_scanner_dialog.dart';
 
 class ServerSwitcherResult {
   const ServerSwitcherResult({
@@ -162,35 +163,11 @@ class _ServerSwitcherDialogState extends State<ServerSwitcherDialog> {
   }
 
   Future<void> _importQrText() async {
-    final ctrl = TextEditingController();
-    final raw = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Dán chuỗi QR hoặc IP:Port'),
-        content: TextField(
-          controller: ctrl,
-          maxLines: 3,
-          decoration: const InputDecoration(
-            hintText: 'Dán JSON từ nút QR trên máy Mac hoặc gõ 172.20.10.2:9443',
-          ),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Hủy')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, ctrl.text), child: const Text('Nạp')),
-        ],
-      ),
+    final parsed = await QrScannerDialog.show(
+      context,
+      title: 'Quét mã QR hoặc dán IP / Tên miền',
     );
-    ctrl.dispose();
-    if (raw == null || raw.trim().isEmpty) return;
-    final parsed = OnboardingQrPayload.tryParse(raw);
-    if (parsed == null) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Không nhận diện được định dạng QR / IP hợp lệ.')),
-        );
-      }
-      return;
-    }
+    if (parsed == null || !mounted) return;
     setState(() {
       _autoDiscover = false;
       _hostCtrl.text = parsed.host;
@@ -199,6 +176,7 @@ class _ServerSwitcherDialogState extends State<ServerSwitcherDialog> {
         _nameCtrl.text = parsed.profileName!;
       }
     });
+    _saveDraftIntoList();
   }
 
   void _addCustomProfile() {
@@ -231,8 +209,8 @@ class _ServerSwitcherDialogState extends State<ServerSwitcherDialog> {
       controller: _hostCtrl,
       enabled: !_autoDiscover,
       decoration: const InputDecoration(
-        labelText: 'Địa chỉ IP / Host Server',
-        hintText: 'VD: 192.168.1.145 hoặc 172.20.10.2',
+        labelText: 'Địa chỉ IP / Tên miền Server',
+        hintText: 'VD: 192.168.1.145 hoặc aegis.example.com',
       ),
       onChanged: (_) => _saveDraftIntoList(),
     );
@@ -297,9 +275,9 @@ class _ServerSwitcherDialogState extends State<ServerSwitcherDialog> {
             ),
           ),
           IconButton(
-            tooltip: 'Dán QR / IP nhanh',
+            tooltip: 'Quét mã QR / Dán IP nhanh',
             onPressed: _importQrText,
-            icon: Icon(Icons.qr_code_2, color: pal.muted),
+            icon: Icon(Icons.qr_code_scanner, color: pal.muted),
           ),
         ],
       ),
@@ -310,7 +288,7 @@ class _ServerSwitcherDialogState extends State<ServerSwitcherDialog> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'Chọn nhanh hồ sơ mạng (Ở nhà / Hotspot lên trường / Localhost) hoặc nhập IP mới của máy Mac chạy server:',
+                'Chọn nhanh hồ sơ mạng (Ở nhà / Hotspot / Localhost) hoặc nhập IP LAN / tên miền máy chủ:',
                 style: TextStyle(color: pal.muted, fontSize: 12.5, height: 1.35),
               ),
               const SizedBox(height: 10),

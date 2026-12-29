@@ -1,7 +1,16 @@
 package vn.edu.hutech.aegis.aegis_app
 
+import android.Manifest
+import android.app.KeyguardManager
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.view.WindowManager
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -11,10 +20,53 @@ import java.io.File
 class MainActivity : FlutterActivity() {
     companion object {
         private const val UPDATER_CHANNEL = "vn.edu.hutech.aegis/updater"
+        private const val ALERTS_CHANNEL = "vn.edu.hutech.aegis/alerts"
+        private const val REQ_POST_NOTIFICATIONS = 9441
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        applyLockScreenFlags()
+        AegisAlertService.ensureChannels(this)
+        handleEmergencyLaunchIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleEmergencyLaunchIntent(intent)
+    }
+
+    private fun applyLockScreenFlags() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        } else {
+            @Suppress("DEPRECATION")
+            window.addFlags(
+                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                    WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+            )
+        }
+    }
+
+    private fun handleEmergencyLaunchIntent(intent: Intent?) {
+        if (intent?.hasExtra(AegisAlertService.EXTRA_ALERT_ID) == true) {
+            applyLockScreenFlags()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                try {
+                    val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+                    if (km.isKeyguardLocked) {
+                        km.requestDismissKeyguard(this, null)
+                    }
+                } catch (_: Exception) {}
+            }
+        }
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, UPDATER_CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -59,6 +111,86 @@ class MainActivity : FlutterActivity() {
                         } catch (e: Exception) {
                             result.error("OPEN_URL_FAILED", e.message, null)
                         }
+                    }
+
+                    else -> result.notImplemented()
+                }
+            }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, ALERTS_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "requestNotificationPermission" -> {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            val granted = ContextCompat.checkSelfPermission(
+                                this,
+                                Manifest.permission.POST_NOTIFICATIONS
+                            ) == PackageManager.PERMISSION_GRANTED
+                            if (!granted) {
+                                ActivityCompat.requestPermissions(
+                                    this,
+                                    arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                                    REQ_POST_NOTIFICATIONS
+                                )
+                            }
+                        }
+                        result.success(true)
+                    }
+
+                    "startForegroundService", "updateServiceStatus" -> {
+                        val title = call.argument<String>("title") ?: "AEGIS-EBS đang trực cảnh báo"
+                        val body = call.argument<String>("body") ?: "Đang duy trì kết nối TLS :9443"
+                        if (call.method == "updateServiceStatus" && !AegisAlertService.isRunning) {
+                            result.success(false)
+                            return@setMethodCallHandler
+                        }
+                        try {
+                            val svcIntent = Intent(this, AegisAlertService::class.java).apply {
+                                action = AegisAlertService.ACTION_START_OR_UPDATE
+                                putExtra(AegisAlertService.EXTRA_TITLE, title)
+                                putExtra(AegisAlertService.EXTRA_BODY, body)
+                            }
+                            ContextCompat.startForegroundService(this, svcIntent)
+                            result.success(true)
+                        } catch (e: Exception) {
+                            result.error("FG_SERVICE_ERROR", e.message, null)
+                        }
+                    }
+
+                    "stopForegroundService" -> {
+                        try {
+                            val svcIntent = Intent(this, AegisAlertService::class.java).apply {
+                                action = AegisAlertService.ACTION_STOP
+                            }
+                            startService(svcIntent)
+                            result.success(true)
+                        } catch (_: Exception) {
+                            result.success(false)
+                        }
+                    }
+
+                    "triggerUrgentNotification" -> {
+                        val alertId = call.argument<String>("alertId") ?: "urgent"
+                        val priority = call.argument<String>("priority") ?: "CRITICAL"
+                        val title = call.argument<String>("title") ?: "CẢNH BÁO KHẨN CẤP"
+                        val body = call.argument<String>("body") ?: "Kiểm tra hướng dẫn sơ tán ngay lập tức."
+                        try {
+                            AegisAlertService.showUrgentFullScreenNotification(
+                                this,
+                                alertId,
+                                priority,
+                                title,
+                                body
+                            )
+                            result.success(true)
+                        } catch (e: Exception) {
+                            result.error("URGENT_NOTIF_ERROR", e.message, null)
+                        }
+                    }
+
+                    "cancelUrgentNotification" -> {
+                        AegisAlertService.cancelUrgentNotification(this)
+                        result.success(true)
                     }
 
                     else -> result.notImplemented()

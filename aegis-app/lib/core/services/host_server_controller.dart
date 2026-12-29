@@ -10,6 +10,28 @@ import '../protocol/udp_discovery.dart';
 /// Status of a single Pre-Flight 6-Green-Lights readiness check.
 enum PreFlightStatus { idle, checking, pass, warn, fail }
 
+/// Server execution topology selectable from the Desktop Control Center.
+enum ServerRunMode { sqliteEdge, postgres, haPrimary, haStandby }
+
+/// One item in the local machine Toolchain Doctor check.
+class ToolchainCheckItem {
+  const ToolchainCheckItem({
+    required this.id,
+    required this.name,
+    required this.available,
+    required this.required,
+    this.version = '',
+    this.hint = '',
+  });
+
+  final String id;
+  final String name;
+  final bool available;
+  final bool required;
+  final String version;
+  final String hint;
+}
+
 /// One item in the 6-Green-Lights Pre-Flight readiness checklist.
 class PreFlightCheckItem {
   const PreFlightCheckItem({
@@ -67,26 +89,43 @@ class _HttpReachProbe {
   final String body;
 }
 
-/// macOS Host Server Launcher controller:
-/// - Locates the local `aegis-ebs` Java 24 workspace.
-/// - Detects current Mac LAN IPs (Home Wi-Fi vs Phone Hotspot) & checks `certs/aegis-server.crt` SAN.
-/// - Re-signs ONLY `aegis-server.p12/.crt` with `--reissue-server` (preserving Internal Root CA `aegis-ca.crt`!).
-/// - Runs 6-Green-Lights Pre-Flight checks in parallel & Audit Tamper Sandbox demo (`./run demo tamper-check`).
-/// - Starts/stops `aegis-server` (Edge SQLite WAL + Web 3D Twin), runs Verify Audit & Demo Reset.
+/// Cross-platform Desktop Host Server & Project Control Center controller
+/// (macOS, Windows, Linux):
+/// - Locates the local `aegis-ebs` workspace & verifies local toolchain (Java/Maven/Node/Python/PIO/ADB).
+/// - Detects current machine LAN IPs & checks/reissues `certs/aegis-server.crt` SAN (preserving Root CA).
+/// - Detects both app-managed AND externally-running servers on `:9443/:9445/:5173`.
+/// - Starts/Restarts/Stops `aegis-server` (SQLite WAL, PostgreSQL, HA Primary, HA Standby).
+/// - Controls virtual Fleet simulator, Clean DB Wipe (`./run demo wipe`), Pre-Flight 6-Green-Lights,
+///   Audit Verify / Tamper Sandbox, RMI/Archive inspection, JavaFX launchers, and LAN OTA publishing.
 class HostServerController extends ChangeNotifier {
   HostServerController() : _preFlightItems = defaultIdlePreFlightItems();
 
   Process? _serverProcess;
   String _repoPath = '';
   bool _running = false;
+  bool _externalServerRunning = false;
   bool _busy = false;
   bool _preFlightRunning = false;
+  bool _toolchainRunning = false;
   bool _requireMtls = false;
   bool _wsTls = false;
   bool _startDashboard = true;
   bool _lanStatus = true;
+  bool _forceBuild = false;
+  ServerRunMode _serverMode = ServerRunMode.sqliteEdge;
+  String _haPrimaryHost = '127.0.0.1:9448';
+  String _pgUrl = 'jdbc:postgresql://127.0.0.1:5432/aegis';
+  String _pgUser = 'aegis';
+  String _pgPass = 'aegis';
   List<String> _lanIps = const [];
   List<String> _certSans = const [];
+  String _liveHaRole = '';
+  int? _liveHaEpoch;
+  String _liveDbDialect = '';
+  int? _liveOnlineDevices;
+  int _liveFleetCount = 0;
+  int _liveFleetSilentFloor = 0;
+  bool _liveWeb3dUp = false;
   String _auditStatus = '';
   String _auditHeadHash = '';
   String _tamperDemoResult = '';
@@ -95,20 +134,42 @@ class HostServerController extends ChangeNotifier {
   bool? _lanUpdateOk;
   String _dbWipeStatus = '';
   bool? _dbWipeOk;
+  String _fleetStatus = '';
+  bool? _fleetOk;
+  String _diagnosticOutput = '';
+  bool? _diagnosticOk;
   DateTime? _lastPreFlightAt;
   List<PreFlightCheckItem> _preFlightItems;
+  List<ToolchainCheckItem> _toolchainItems = const [];
   final List<String> _logs = [];
 
   String get repoPath => _repoPath;
   bool get running => _running;
+  bool get externalServerRunning => _externalServerRunning;
+  bool get isServerActive => _running || _externalServerRunning;
+  bool get isExternalServer => !_running && _externalServerRunning;
   bool get busy => _busy;
   bool get preFlightRunning => _preFlightRunning;
+  bool get toolchainRunning => _toolchainRunning;
   bool get requireMtls => _requireMtls;
   bool get wsTls => _wsTls;
   bool get startDashboard => _startDashboard;
   bool get lanStatus => _lanStatus;
+  bool get forceBuild => _forceBuild;
+  ServerRunMode get serverMode => _serverMode;
+  String get haPrimaryHost => _haPrimaryHost;
+  String get pgUrl => _pgUrl;
+  String get pgUser => _pgUser;
+  String get pgPass => _pgPass;
   List<String> get lanIps => _lanIps;
   List<String> get certSans => _certSans;
+  String get liveHaRole => _liveHaRole;
+  int? get liveHaEpoch => _liveHaEpoch;
+  String get liveDbDialect => _liveDbDialect;
+  int? get liveOnlineDevices => _liveOnlineDevices;
+  int get liveFleetCount => _liveFleetCount;
+  int get liveFleetSilentFloor => _liveFleetSilentFloor;
+  bool get liveWeb3dUp => _liveWeb3dUp;
   String get auditStatus => _auditStatus;
   String get auditHeadHash => _auditHeadHash;
   String get tamperDemoResult => _tamperDemoResult;
@@ -117,9 +178,15 @@ class HostServerController extends ChangeNotifier {
   bool? get lanUpdateOk => _lanUpdateOk;
   String get dbWipeStatus => _dbWipeStatus;
   bool? get dbWipeOk => _dbWipeOk;
+  String get fleetStatus => _fleetStatus;
+  bool? get fleetOk => _fleetOk;
+  String get diagnosticOutput => _diagnosticOutput;
+  bool? get diagnosticOk => _diagnosticOk;
   DateTime? get lastPreFlightAt => _lastPreFlightAt;
   List<PreFlightCheckItem> get preFlightItems => List.unmodifiable(_preFlightItems);
+  List<ToolchainCheckItem> get toolchainItems => List.unmodifiable(_toolchainItems);
   List<String> get logs => List.unmodifiable(_logs);
+  String get allLogsText => _logs.join('\n');
 
   int get preFlightPassCount =>
       _preFlightItems.where((item) => item.status == PreFlightStatus.pass).length;
@@ -189,12 +256,18 @@ class HostServerController extends ChangeNotifier {
 
   Future<void> initialize({String? savedRepoPath}) async {
     _repoPath = await _detectRepoPath(savedRepoPath);
-    await refreshNetworkAndCert();
+    await Future.wait([
+      refreshNetworkAndCert(),
+      refreshLiveStatus(),
+    ]);
   }
 
   Future<void> setRepoPath(String path) async {
     _repoPath = path.trim();
-    await refreshNetworkAndCert();
+    await Future.wait([
+      refreshNetworkAndCert(),
+      refreshLiveStatus(),
+    ]);
   }
 
   void setOptions({
@@ -202,17 +275,86 @@ class HostServerController extends ChangeNotifier {
     bool? wsTls,
     bool? startDashboard,
     bool? lanStatus,
+    bool? forceBuild,
+    ServerRunMode? serverMode,
+    String? haPrimaryHost,
+    String? pgUrl,
+    String? pgUser,
+    String? pgPass,
   }) {
     if (requireMtls != null) _requireMtls = requireMtls;
     if (wsTls != null) _wsTls = wsTls;
     if (startDashboard != null) _startDashboard = startDashboard;
     if (lanStatus != null) _lanStatus = lanStatus;
+    if (forceBuild != null) _forceBuild = forceBuild;
+    if (serverMode != null) _serverMode = serverMode;
+    if (haPrimaryHost != null) _haPrimaryHost = haPrimaryHost.trim();
+    if (pgUrl != null) _pgUrl = pgUrl.trim();
+    if (pgUser != null) _pgUser = pgUser.trim();
+    if (pgPass != null) _pgPass = pgPass;
     notifyListeners();
   }
+
+  void clearLogs() {
+    _logs.clear();
+    notifyListeners();
+  }
+
+  void appendExternalLog(String line) => _appendLog(line);
 
   Future<void> refreshNetworkAndCert() async {
     _lanIps = await UdpDiscoveryService.detectLocalLanIps();
     _certSans = await _readCertSanIps();
+    notifyListeners();
+  }
+
+  /// Probes local ports (`:9443`, `:9445/api/health`, `:9445/api/fleet/stats`, `:5173`, `:9447/metrics`)
+  /// so the Desktop Control Center detects externally started servers & live fleet state automatically.
+  Future<void> refreshLiveStatus() async {
+    final results = await Future.wait<Object?>([
+      _probeTcpPort('127.0.0.1', 9443), // 0
+      _probeBridgeHealth(), // 1
+      _httpGet('http://127.0.0.1:9445/api/fleet/stats'), // 2
+      _probeWeb3dDashboard(), // 3
+      _probePrometheusMetrics(), // 4
+    ]);
+    final tcp9443 = results[0]! as bool;
+    final bridge = results[1]! as _BridgeHealthProbe;
+    final fleetRes = results[2]! as _HttpReachProbe;
+    final web3d = results[3]! as _HttpReachProbe;
+    final metrics = results[4]! as _HttpReachProbe;
+
+    _externalServerRunning = !_running && (tcp9443 || bridge.ok);
+    _liveWeb3dUp = web3d.reachable && web3d.statusCode >= 200 && web3d.statusCode < 400;
+
+    if (bridge.ok) {
+      _liveHaRole = (bridge.payload['haRole'] ?? '').toString();
+      _liveHaEpoch = (bridge.payload['haEpoch'] as num?)?.toInt();
+      _liveDbDialect = (bridge.payload['dbDialect'] ?? '').toString();
+      final head = (bridge.payload['auditHeadHash'] ?? '').toString().trim();
+      if (head.isNotEmpty) _auditHeadHash = head;
+      _liveFleetCount = (bridge.payload['fleetCount'] as num?)?.toInt() ?? 0;
+    } else if (!tcp9443) {
+      _liveHaRole = '';
+      _liveHaEpoch = null;
+      _liveDbDialect = '';
+      _liveFleetCount = 0;
+      _liveFleetSilentFloor = 0;
+    }
+
+    if (fleetRes.reachable && fleetRes.statusCode == 200) {
+      final fMap = tryExtractJsonObject(fleetRes.body);
+      if (fMap != null) {
+        _liveFleetCount = (fMap['active'] as num?)?.toInt() ??
+            (fMap['count'] as num?)?.toInt() ??
+            _liveFleetCount;
+        _liveFleetSilentFloor = (fMap['silentFloor'] as num?)?.toInt() ?? 0;
+      }
+    }
+
+    _liveOnlineDevices = metrics.reachable
+        ? parsePrometheusGauge(metrics.body, 'aegis_devices_online')
+        : null;
     notifyListeners();
   }
 
@@ -540,8 +682,8 @@ class HostServerController extends ChangeNotifier {
     try {
       _appendLog('🧪 Bắt đầu Demo sửa 1 byte Audit (Sandbox): ./run demo tamper-check');
       final res = await Process.run(
-        '/bin/bash',
-        [p.join(_repoPath, 'run'), 'demo', 'tamper-check'],
+        launcherExecutable(),
+        buildLauncherInvocation(_repoPath, ['demo', 'tamper-check']),
         workingDirectory: _repoPath,
         environment: _hostEnv(),
       );
@@ -601,7 +743,7 @@ class HostServerController extends ChangeNotifier {
       }
       _appendLog('🔐 Đang cập nhật SAN chứng chỉ server cho IP ${_lanIps.join(', ')} (giữ nguyên Root CA)...');
       final res = await Process.run(
-        '/bin/bash',
+        _bashExecutable(),
         args,
         workingDirectory: _repoPath,
         environment: _hostEnv(),
@@ -622,22 +764,85 @@ class HostServerController extends ChangeNotifier {
     }
   }
 
-  /// Builds exact `/bin/bash` launch arguments for `startServer()` (pure & unit-testable).
+  static String _bashExecutable() {
+    if (!Platform.isWindows) return '/bin/bash';
+    const candidates = [
+      r'C:\Program Files\Git\bin\bash.exe',
+      r'C:\Program Files\Git\usr\bin\bash.exe',
+      r'C:\Program Files (x86)\Git\bin\bash.exe',
+    ];
+    for (final c in candidates) {
+      if (File(c).existsSync()) return c;
+    }
+    return 'bash';
+  }
+
+  /// Cross-platform shell launcher invocation (`./run` on macOS/Linux, `run.cmd` on Windows).
+  static String launcherExecutable({bool? isWindows}) =>
+      (isWindows ?? Platform.isWindows) ? 'cmd.exe' : '/bin/bash';
+
+  /// Builds cross-platform arguments to invoke `./run <subArgs...>` (pure & unit-testable).
+  static List<String> buildLauncherInvocation(
+    String repoPath,
+    List<String> subArgs, {
+    bool? isWindows,
+  }) {
+    if (isWindows ?? Platform.isWindows) {
+      return <String>['/c', p.join(repoPath, 'run.cmd'), ...subArgs];
+    }
+    return <String>[p.join(repoPath, 'run'), ...subArgs];
+  }
+
+  /// Builds exact launch arguments for `startServer()` (pure & unit-testable).
+  /// Preserves exact bash `./run` contract on macOS/Linux and `run.cmd` on Windows.
   static List<String> buildStartServerArgs({
     required String repoPath,
     required bool startDashboard,
     required bool lanStatus,
     required bool wsTls,
     required bool requireMtls,
+    ServerRunMode mode = ServerRunMode.sqliteEdge,
+    String haPrimaryHost = '127.0.0.1:9448',
+    bool forceBuild = false,
+    bool isWindows = false,
   }) {
-    if (startDashboard) {
-      return <String>[
-        p.join(repoPath, 'run'),
-        lanStatus ? '--lan-status' : '--loopback-only',
+    if (mode == ServerRunMode.haStandby) {
+      final host = haPrimaryHost.trim().isEmpty ? '127.0.0.1:9448' : haPrimaryHost.trim();
+      final sub = <String>[
+        'ha-standby',
+        host,
+        if (lanStatus) '--lan-status',
         if (wsTls) '--ws-tls',
         if (requireMtls) '--require-mtls',
       ];
+      return buildLauncherInvocation(repoPath, sub, isWindows: isWindows);
     }
+
+    if (startDashboard || mode != ServerRunMode.sqliteEdge) {
+      final sub = <String>[
+        if (mode == ServerRunMode.postgres) 'postgres',
+        if (mode == ServerRunMode.haPrimary) 'ha-primary',
+        lanStatus ? '--lan-status' : '--loopback-only',
+        if (wsTls) '--ws-tls',
+        if (requireMtls) '--require-mtls',
+        if (forceBuild) '--build',
+      ];
+      return buildLauncherInvocation(repoPath, sub, isWindows: isWindows);
+    }
+
+    if (isWindows) {
+      return buildLauncherInvocation(
+        repoPath,
+        [
+          lanStatus ? '--lan-status' : '--loopback-only',
+          if (wsTls) '--ws-tls',
+          if (requireMtls) '--require-mtls',
+          if (forceBuild) '--build',
+        ],
+        isWindows: true,
+      );
+    }
+
     return <String>[
       '-lc',
       'cd "${repoPath.replaceAll('"', '\\"')}" && '
@@ -648,10 +853,25 @@ class HostServerController extends ChangeNotifier {
     ];
   }
 
+  Map<String, String> _serverEnv() {
+    final env = _hostEnv();
+    if (_serverMode == ServerRunMode.postgres) {
+      if (_pgUrl.isNotEmpty) env['AEGIS_PG_URL'] = _pgUrl;
+      if (_pgUser.isNotEmpty) env['AEGIS_PG_USER'] = _pgUser;
+      if (_pgPass.isNotEmpty) env['AEGIS_PG_PASS'] = _pgPass;
+    }
+    return env;
+  }
+
   Future<void> startServer() async {
     if (_running || _busy) return;
     if (_repoPath.isEmpty || !await File(p.join(_repoPath, 'run')).exists()) {
       _appendLog('✕ Không tìm thấy tệp ./run tại "$_repoPath". Hãy chọn đúng thư mục repo aegis-ebs.');
+      notifyListeners();
+      return;
+    }
+    if (_externalServerRunning) {
+      _appendLog('ℹ Server đang chạy sẵn từ bên ngoài trên :9443 — hãy bấm "Khởi động lại" hoặc "Dừng Server" trước.');
       notifyListeners();
       return;
     }
@@ -675,28 +895,41 @@ class HostServerController extends ChangeNotifier {
         lanStatus: _lanStatus,
         wsTls: _wsTls,
         requireMtls: _requireMtls,
+        mode: _serverMode,
+        haPrimaryHost: _haPrimaryHost,
+        forceBuild: _forceBuild,
+        isWindows: Platform.isWindows,
       );
 
-      _appendLog('🚀 Khởi động AEGIS-EBS Server (SQLite WAL · LAN IP: $primaryLanIp)...');
+      final modeName = switch (_serverMode) {
+        ServerRunMode.sqliteEdge => 'SQLite WAL',
+        ServerRunMode.postgres => 'PostgreSQL',
+        ServerRunMode.haPrimary => 'HA Primary :9448',
+        ServerRunMode.haStandby => 'HA Standby -> $_haPrimaryHost',
+      };
+      _appendLog('🚀 Khởi động AEGIS-EBS Server ($modeName · LAN IP: $primaryLanIp)...');
       final proc = await Process.start(
-        '/bin/bash',
+        launcherExecutable(),
         args,
         workingDirectory: _repoPath,
-        environment: _hostEnv(),
+        environment: _serverEnv(),
       );
       _serverProcess = proc;
       _running = true;
+      _externalServerRunning = false;
       _busy = false;
       notifyListeners();
 
       proc.stdout.transform(utf8.decoder).transform(const LineSplitter()).listen(_appendLog);
       proc.stderr.transform(utf8.decoder).transform(const LineSplitter()).listen(_appendLog);
+      unawaited(Future<void>.delayed(const Duration(seconds: 3), refreshLiveStatus));
       unawaited(proc.exitCode.then((code) {
         if (_serverProcess == proc) {
           _serverProcess = null;
           _running = false;
           _appendLog('⏹ Server đã dừng (exit $code).');
           notifyListeners();
+          unawaited(refreshLiveStatus());
         }
       }));
     } catch (e) {
@@ -707,40 +940,369 @@ class HostServerController extends ChangeNotifier {
     }
   }
 
-  Future<void> stopServer() async {
+  /// Stops either the app-managed server OR an externally-started local `aegis-server` instance.
+  Future<void> stopServer({bool includeExternal = true}) async {
     final proc = _serverProcess;
-    if (proc == null) return;
-    _appendLog('⏹ Đang dừng AEGIS-EBS Server...');
-    proc.kill(ProcessSignal.sigint);
-    await Future<void>.delayed(const Duration(seconds: 2));
-    if (_serverProcess == proc) {
-      proc.kill(ProcessSignal.sigterm);
-      // Also clean up any child Java/Vite processes spawned by ./run on 9443/5173
-      try {
-        await Process.run('/bin/bash', [
-          '-lc',
-          'pkill -f "aegis.server.ServerMain" 2>/dev/null || true',
-        ]);
-      } catch (_) {}
-    }
-    _serverProcess = null;
-    _running = false;
+    if (proc == null && (!includeExternal || !_externalServerRunning)) return;
+    _busy = true;
     notifyListeners();
-  }
-
-  Future<void> openWeb3dDashboard() async {
     try {
-      await Process.run('open', ['http://localhost:5173']);
-    } catch (e) {
-      _appendLog('✕ Không mở được trình duyệt: $e');
+      _appendLog('⏹ Đang dừng AEGIS-EBS Server${proc == null ? ' (tiến trình ngoài)' : ''}...');
+      if (proc != null) {
+        proc.kill(ProcessSignal.sigint);
+        await Future<void>.delayed(const Duration(milliseconds: 1400));
+        if (_serverProcess == proc) {
+          proc.kill(ProcessSignal.sigterm);
+        }
+      }
+      // Clean up child/external ServerMain & Vite dev server spawned by ./run
+      try {
+        if (Platform.isWindows) {
+          await Process.run('powershell', [
+            '-NoProfile',
+            '-Command',
+            'Get-CimInstance Win32_Process | Where-Object { \$_.CommandLine -match "aegis\\.server\\.ServerMain" } | ForEach-Object { Stop-Process -Id \$_.ProcessId -Force -ErrorAction SilentlyContinue }',
+          ]);
+        } else {
+          await Process.run('/bin/bash', [
+            '-lc',
+            'pkill -f "aegis.server.ServerMain" 2>/dev/null || true; '
+                'pkill -f "aegis-dashboard.*vite" 2>/dev/null || true',
+          ]);
+        }
+      } catch (_) {}
+      _serverProcess = null;
+      _running = false;
+      _externalServerRunning = false;
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      await refreshLiveStatus();
+    } finally {
+      _busy = false;
+      notifyListeners();
     }
   }
 
-  Future<void> openWebClient() async {
+  /// Gracefully stops any running local server and immediately starts a fresh instance.
+  Future<void> restartServer() async {
+    if (_busy) return;
+    _appendLog('🔄 Khởi động lại AEGIS-EBS Server...');
+    if (isServerActive) {
+      await stopServer(includeExternal: true);
+      for (var i = 0; i < 8; i++) {
+        if (!await _probeTcpPort('127.0.0.1', 9443)) break;
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+      }
+    }
+    await startServer();
+  }
+
+  Future<void> _openExternalTarget(String target, String label) async {
     try {
-      await Process.run('open', [webClientUrl]);
+      if (Platform.isMacOS) {
+        await Process.run('open', [target]);
+      } else if (Platform.isWindows) {
+        await Process.run('cmd.exe', ['/c', 'start', '', target]);
+      } else {
+        await Process.run('xdg-open', [target]);
+      }
     } catch (e) {
-      _appendLog('✕ Không mở được Web Client: $e');
+      _appendLog('✕ Không mở được $label: $e');
+    }
+  }
+
+  Future<void> openWeb3dDashboard() => _openExternalTarget('http://localhost:5173', 'Web 3D Twin');
+
+  Future<void> openWebClient() => _openExternalTarget(webClientUrl, 'Web Client');
+
+  Future<void> openRepoFolder() async {
+    if (_repoPath.isEmpty) {
+      _appendLog('✕ Chưa cấu hình thư mục dự án aegis-ebs.');
+      return;
+    }
+    await _openExternalTarget(_repoPath, 'thư mục dự án');
+  }
+
+  /// Launches the JavaFX Employee Workstation (`./run client`) in a separate background process.
+  Future<void> launchJavaFxClient() async {
+    if (_repoPath.isEmpty) return;
+    _appendLog('🖥 Đang mở JavaFX Employee Client (./run client)...');
+    try {
+      final proc = await Process.start(
+        launcherExecutable(),
+        buildLauncherInvocation(_repoPath, ['client']),
+        workingDirectory: _repoPath,
+        environment: _hostEnv(),
+      );
+      proc.stderr.transform(utf8.decoder).transform(const LineSplitter()).listen(_appendLog);
+    } catch (e) {
+      _appendLog('✕ Không mở được JavaFX Client: $e');
+    }
+  }
+
+  /// Launches the JavaFX Operator & Admin Console (`./run operator-ui`) in a separate process.
+  Future<void> launchJavaFxOperatorUi() async {
+    if (_repoPath.isEmpty) return;
+    _appendLog('🎛 Đang mở JavaFX Operator UI (./run operator-ui)...');
+    try {
+      final proc = await Process.start(
+        launcherExecutable(),
+        buildLauncherInvocation(_repoPath, ['operator-ui']),
+        workingDirectory: _repoPath,
+        environment: _hostEnv(),
+      );
+      proc.stderr.transform(utf8.decoder).transform(const LineSplitter()).listen(_appendLog);
+    } catch (e) {
+      _appendLog('✕ Không mở được JavaFX Operator UI: $e');
+    }
+  }
+
+  // ---- Direct Virtual Fleet Simulator Control (:9445) ----------------------
+
+  Future<bool> startFleet({
+    required int count,
+    int silentFloor = 0,
+    String username = 'admin',
+    String password = 'admin-demo-secret',
+  }) async {
+    _busy = true;
+    _fleetOk = null;
+    _fleetStatus = 'Đang khởi động đội máy ảo ($count thiết bị)...';
+    notifyListeners();
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 3);
+    try {
+      final req = await client
+          .postUrl(Uri.parse('http://127.0.0.1:9445/api/fleet/start'))
+          .timeout(const Duration(seconds: 15));
+      req.headers.contentType = ContentType.json;
+      req.write(jsonEncode({
+        'username': username,
+        'password': password,
+        'count': count.clamp(1, 200),
+        'silentFloor': silentFloor.clamp(0, 10),
+      }));
+      final resp = await req.close().timeout(const Duration(seconds: 15));
+      final body = await resp.transform(utf8.decoder).join().timeout(const Duration(seconds: 5));
+      final parsed = tryExtractJsonObject(body) ?? const <String, dynamic>{};
+      final ok = resp.statusCode == 200 && parsed['ok'] != false;
+      _fleetOk = ok;
+      if (ok) {
+        final active = (parsed['active'] as num?)?.toInt() ??
+            (parsed['started'] as num?)?.toInt() ??
+            count;
+        _liveFleetCount = active;
+        _liveFleetSilentFloor = silentFloor;
+        _fleetStatus =
+            'Đang chạy $active máy ảo${silentFloor > 0 ? ' (Tầng $silentFloor mô phỏng mất kết nối)' : ''}.';
+        _appendLog('🤖 Fleet Simulator: $_fleetStatus');
+      } else {
+        _fleetStatus = 'Không bật được Fleet (${resp.statusCode}): ${parsed['error'] ?? body}';
+        _appendLog('✕ $_fleetStatus');
+      }
+      await refreshLiveStatus();
+      return ok;
+    } catch (e) {
+      _fleetOk = false;
+      _fleetStatus = 'Lỗi bật Fleet (kiểm tra Server :9445 đã chạy chưa): $e';
+      _appendLog('✕ $_fleetStatus');
+      return false;
+    } finally {
+      client.close(force: true);
+      _busy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<bool> stopFleet({
+    String username = 'admin',
+    String password = 'admin-demo-secret',
+  }) async {
+    _busy = true;
+    _fleetOk = null;
+    _fleetStatus = 'Đang dừng đội máy ảo...';
+    notifyListeners();
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 3);
+    try {
+      final req = await client
+          .postUrl(Uri.parse('http://127.0.0.1:9445/api/fleet/stop'))
+          .timeout(const Duration(seconds: 10));
+      req.headers.contentType = ContentType.json;
+      req.write(jsonEncode({'username': username, 'password': password}));
+      final resp = await req.close().timeout(const Duration(seconds: 10));
+      final body = await resp.transform(utf8.decoder).join().timeout(const Duration(seconds: 5));
+      final parsed = tryExtractJsonObject(body) ?? const <String, dynamic>{};
+      final ok = resp.statusCode == 200 && parsed['ok'] == true;
+      _fleetOk = ok;
+      _fleetStatus = ok
+          ? 'Đã dừng toàn bộ đội máy ảo (${parsed['stopped'] ?? 0} phiên đã đóng).'
+          : 'Không dừng được Fleet (${resp.statusCode}): ${parsed['error'] ?? body}';
+      _appendLog('${ok ? '✓' : '✕'} Fleet Simulator: $_fleetStatus');
+      await refreshLiveStatus();
+      return ok;
+    } catch (e) {
+      _fleetOk = false;
+      _fleetStatus = 'Lỗi dừng Fleet: $e';
+      _appendLog('✕ $_fleetStatus');
+      return false;
+    } finally {
+      client.close(force: true);
+      _busy = false;
+      notifyListeners();
+    }
+  }
+
+  // ---- Project Diagnostics, Build Helpers & Toolchain Doctor ---------------
+
+  Future<bool> runRmiStats() => _runDiagnosticLauncher(['rmi'], 'Thống kê RMI TLS (:9446)');
+
+  Future<bool> runAlertArchiveInspect() =>
+      _runDiagnosticLauncher(['archive'], 'Kho lưu trữ JEP 290 (:9449)');
+
+  Future<bool> _runDiagnosticLauncher(List<String> subArgs, String title) async {
+    if (_repoPath.isEmpty || _busy) return false;
+    _busy = true;
+    _diagnosticOk = null;
+    _diagnosticOutput = 'Đang chạy $title...';
+    notifyListeners();
+    try {
+      _appendLog('🔎 $title: ./run ${subArgs.join(' ')}');
+      final res = await Process.run(
+        launcherExecutable(),
+        buildLauncherInvocation(_repoPath, subArgs),
+        workingDirectory: _repoPath,
+        environment: _hostEnv(),
+      ).timeout(const Duration(seconds: 20));
+      final combined = '${res.stdout}\n${res.stderr}'.trim();
+      for (final l in combined.split('\n')) {
+        if (l.trim().isNotEmpty) _appendLog(l.trim());
+      }
+      _diagnosticOk = res.exitCode == 0;
+      _diagnosticOutput = combined.isNotEmpty
+          ? combined
+          : (res.exitCode == 0 ? '$title thành công.' : '$title thất bại (exit ${res.exitCode}).');
+      return res.exitCode == 0;
+    } catch (e) {
+      _diagnosticOk = false;
+      _diagnosticOutput = 'Lỗi chạy $title: $e';
+      _appendLog('✕ $_diagnosticOutput');
+      return false;
+    } finally {
+      _busy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<bool> rebuildServerJars() async {
+    if (_repoPath.isEmpty || _busy) return false;
+    _busy = true;
+    notifyListeners();
+    _appendLog('🔨 Đang build lại Maven JARs cho aegis-server...');
+    try {
+      final proc = await Process.start(
+        Platform.isWindows ? 'mvn.cmd' : 'mvn',
+        ['-q', '-pl', 'aegis-server', '-am', '-Dmaven.test.skip=true', 'install'],
+        workingDirectory: _repoPath,
+        environment: _hostEnv(),
+      );
+      proc.stdout.transform(utf8.decoder).transform(const LineSplitter()).listen(_appendLog);
+      proc.stderr.transform(utf8.decoder).transform(const LineSplitter()).listen(_appendLog);
+      final code = await proc.exitCode;
+      _appendLog(code == 0
+          ? '✓ Build lại aegis-server JARs thành công.'
+          : '✕ Build aegis-server thất bại (exit $code).');
+      return code == 0;
+    } catch (e) {
+      _appendLog('✕ Không chạy được mvn: $e');
+      return false;
+    } finally {
+      _busy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<bool> buildWebDashboard() async {
+    if (_repoPath.isEmpty || _busy) return false;
+    final dashDir = p.join(_repoPath, 'aegis-dashboard');
+    if (!await Directory(dashDir).exists()) {
+      _appendLog('✕ Không tìm thấy thư mục aegis-dashboard.');
+      return false;
+    }
+    _busy = true;
+    notifyListeners();
+    _appendLog('🌐 Đang build Web 3D Digital Twin (npm run build)...');
+    try {
+      final proc = await Process.start(
+        Platform.isWindows ? 'npm.cmd' : 'npm',
+        ['run', 'build'],
+        workingDirectory: dashDir,
+        environment: _hostEnv(),
+      );
+      proc.stdout.transform(utf8.decoder).transform(const LineSplitter()).listen(_appendLog);
+      proc.stderr.transform(utf8.decoder).transform(const LineSplitter()).listen(_appendLog);
+      final code = await proc.exitCode;
+      _appendLog(code == 0
+          ? '✓ Build Web 3D Dashboard thành công.'
+          : '✕ Build Web 3D Dashboard thất bại (exit $code).');
+      return code == 0;
+    } catch (e) {
+      _appendLog('✕ Không chạy được npm: $e');
+      return false;
+    } finally {
+      _busy = false;
+      notifyListeners();
+    }
+  }
+
+  /// Checks every local CLI tool needed by teammates cloning `aegis-ebs` on macOS/Windows/Linux.
+  Future<List<ToolchainCheckItem>> runToolchainDoctor() async {
+    if (_toolchainRunning) return _toolchainItems;
+    _toolchainRunning = true;
+    notifyListeners();
+    try {
+      final specs = <(String, String, String, List<String>, bool, String)>[
+        ('java', 'Java JDK', 'java', ['-version'], true, 'Cần JDK 24+ để chạy aegis-server'),
+        ('mvn', 'Maven', Platform.isWindows ? 'mvn.cmd' : 'mvn', ['-version'], true, 'Build & đóng gói các module Java'),
+        ('node', 'Node.js', 'node', ['-v'], true, 'Chạy Web 3D Digital Twin (:5173)'),
+        ('python', 'Python 3', Platform.isWindows ? 'python' : 'python3', ['--version'], true, 'Chạy demo wipe, tamper-check & ESP32 USB'),
+        ('openssl', 'OpenSSL', 'openssl', ['version'], true, 'Cấp lại TLS SAN khi đổi mạng Wi-Fi'),
+        ('pio', 'PlatformIO', 'pio', ['--version'], false, 'Biên dịch & nạp firmware xuống ESP32-S3'),
+        ('adb', 'Android ADB', 'adb', ['version'], false, 'Cài APK trực tiếp lên điện thoại Android'),
+        ('flutter', 'Flutter SDK', Platform.isWindows ? 'flutter.bat' : 'flutter', ['--version'], false, 'Build lại app desktop / Android APK'),
+      ];
+      final checked = await Future.wait(specs.map((s) async {
+        final (id, name, exe, args, req, hint) = s;
+        try {
+          final res = await Process.run(exe, args, environment: _hostEnv())
+              .timeout(const Duration(seconds: 6));
+          final raw = '${res.stdout}\n${res.stderr}'
+              .split('\n')
+              .map((l) => l.trim())
+              .firstWhere((l) => l.isNotEmpty, orElse: () => '');
+          final ok = res.exitCode == 0;
+          return ToolchainCheckItem(
+            id: id,
+            name: name,
+            available: ok,
+            required: req,
+            version: raw.length > 52 ? '${raw.substring(0, 52)}…' : raw,
+            hint: hint,
+          );
+        } catch (_) {
+          return ToolchainCheckItem(
+            id: id,
+            name: name,
+            available: false,
+            required: req,
+            hint: hint,
+          );
+        }
+      }));
+      _toolchainItems = checked;
+      final readyCount = checked.where((i) => i.available).length;
+      _appendLog('🩺 Toolchain Doctor: $readyCount/${checked.length} công cụ sẵn sàng.');
+      return _toolchainItems;
+    } finally {
+      _toolchainRunning = false;
+      notifyListeners();
     }
   }
 
@@ -792,10 +1354,12 @@ class HostServerController extends ChangeNotifier {
     _dbWipeStatus = 'Đang xóa sạch Database ($modeLabel)...';
     notifyListeners();
     try {
-      final args = buildWipeArgs(repoPath: _repoPath, historyOnly: historyOnly);
+      final args = Platform.isWindows
+          ? buildLauncherInvocation(_repoPath, ['demo', 'wipe', if (historyOnly) '--history-only'])
+          : buildWipeArgs(repoPath: _repoPath, historyOnly: historyOnly);
       _appendLog('🧹 Xóa sạch Database ($modeLabel): ./run demo wipe${historyOnly ? ' --history-only' : ''}');
       final res = await Process.run(
-        '/bin/bash',
+        launcherExecutable(),
         args,
         workingDirectory: _repoPath,
         environment: _hostEnv(),
@@ -815,6 +1379,7 @@ class HostServerController extends ChangeNotifier {
       _dbWipeStatus = ok
           ? 'Đã xóa sạch Database ($modeLabel) thành công.${summaryLine.isNotEmpty ? ' ($summaryLine)' : ''}'
           : 'Xóa sạch Database thất bại (exit ${res.exitCode})${summaryLine.isNotEmpty ? ' — $summaryLine' : ''}';
+      if (ok) unawaited(refreshLiveStatus());
       return ok;
     } catch (e) {
       _dbWipeOk = false;
@@ -833,8 +1398,8 @@ class HostServerController extends ChangeNotifier {
     notifyListeners();
     try {
       final res = await Process.run(
-        '/bin/bash',
-        [p.join(_repoPath, 'run'), 'demo', 'reset', 'DEV-A-F05-A-02', 'DEV-A-F05-B-01'],
+        launcherExecutable(),
+        buildLauncherInvocation(_repoPath, ['demo', 'reset', 'DEV-A-F05-A-02', 'DEV-A-F05-B-01']),
         workingDirectory: _repoPath,
         environment: _hostEnv(),
       );
@@ -861,17 +1426,17 @@ class HostServerController extends ChangeNotifier {
     _lanUpdateStatus = 'Đang đóng gói gói cập nhật và tính SHA-256 cho updates/latest.json...';
     notifyListeners();
     try {
-      final args = <String>[p.join(_repoPath, 'scripts', 'publish-lan-update.sh')];
+      final subArgs = <String>['publish-update'];
       if (version != null && version.trim().isNotEmpty) {
-        args.addAll(['--version', version.trim()]);
+        subArgs.addAll(['--version', version.trim()]);
       }
       if (notes != null && notes.trim().isNotEmpty) {
-        args.addAll(['--notes', notes.trim()]);
+        subArgs.addAll(['--notes', notes.trim()]);
       }
-      _appendLog('📦 Phát hành bản cập nhật LAN: ${args.join(' ')}');
+      _appendLog('📦 Phát hành bản cập nhật LAN: ./run ${subArgs.join(' ')}');
       final res = await Process.run(
-        '/bin/bash',
-        args,
+        launcherExecutable(),
+        buildLauncherInvocation(_repoPath, subArgs),
         workingDirectory: _repoPath,
         environment: _hostEnv(),
       );
@@ -959,8 +1524,8 @@ class HostServerController extends ChangeNotifier {
     }
     try {
       final res = await Process.run(
-        '/bin/bash',
-        [p.join(_repoPath, 'run'), 'verify-audit', '--json'],
+        launcherExecutable(),
+        buildLauncherInvocation(_repoPath, ['verify-audit', '--json']),
         workingDirectory: _repoPath,
         environment: _hostEnv(),
       ).timeout(const Duration(seconds: 15));
@@ -1009,7 +1574,8 @@ class HostServerController extends ChangeNotifier {
     try {
       final res = await Process.run(
         'openssl',
-        ['x509', '-in', crt.path, '-noout', '-ext', 'subjectAltName'],
+        ['x509', '-in', crt.path, '-noout', '-text'],
+        environment: _hostEnv(),
       );
       final text = '${res.stdout}';
       final ips = <String>[];
@@ -1024,16 +1590,19 @@ class HostServerController extends ChangeNotifier {
   }
 
   Future<String> _detectRepoPath(String? saved) async {
+    final home = Platform.environment['HOME'] ?? Platform.environment['USERPROFILE'] ?? '';
     final candidates = <String>[
       if (saved != null && saved.isNotEmpty) saved,
       Directory.current.path,
       p.dirname(Directory.current.path),
-      p.join(Platform.environment['HOME'] ?? '', 'Documents', 'CODE', 'aegis-ebs'),
-      p.join(Platform.environment['HOME'] ?? '', 'aegis-ebs'),
+      if (home.isNotEmpty) p.join(home, 'Documents', 'CODE', 'aegis-ebs'),
+      if (home.isNotEmpty) p.join(home, 'Documents', 'aegis-ebs'),
+      if (home.isNotEmpty) p.join(home, 'aegis-ebs'),
+      if (home.isNotEmpty) p.join(home, 'source', 'repos', 'aegis-ebs'),
     ];
-    // Walk up from executable path when launched from a built macOS .app inside the repo
+    // Walk up from executable path when launched from a built macOS .app / Windows .exe inside the repo
     var cursor = p.dirname(Platform.resolvedExecutable);
-    for (var i = 0; i < 8; i++) {
+    for (var i = 0; i < 9; i++) {
       candidates.add(cursor);
       final parent = p.dirname(cursor);
       if (parent == cursor) break;
@@ -1049,24 +1618,53 @@ class HostServerController extends ChangeNotifier {
     return '';
   }
 
-  Map<String, String> _hostEnv() {
+  /// Cross-platform PATH-enriched environment shared with `Esp32ControlService`.
+  static Map<String, String> buildHostEnvironment() {
     final env = Map<String, String>.from(Platform.environment);
-    const extraPath = '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin';
-    env['PATH'] = '${env['PATH'] ?? ''}:$extraPath';
+    if (Platform.isWindows) {
+      final home = env['USERPROFILE'] ?? '';
+      final extra = [
+        if (home.isNotEmpty) p.join(home, '.platformio', 'penv', 'Scripts'),
+        if (home.isNotEmpty) p.join(home, 'AppData', 'Local', 'Android', 'Sdk', 'platform-tools'),
+      ].join(';');
+      if (extra.isNotEmpty) {
+        env['PATH'] = '${env['PATH'] ?? ''};$extra';
+      }
+      return env;
+    }
+    final home = env['HOME'] ?? '';
+    final extraParts = <String>[
+      '/opt/homebrew/bin',
+      '/opt/homebrew/sbin',
+      '/Library/Frameworks/Python.framework/Versions/Current/bin',
+      '/usr/local/bin',
+      if (home.isNotEmpty) '$home/.platformio/penv/bin',
+      if (home.isNotEmpty) '$home/Library/Android/sdk/platform-tools',
+      if (home.isNotEmpty) '$home/Development/flutter/bin',
+      if (home.isNotEmpty) '$home/flutter/bin',
+      '/usr/bin',
+      '/bin',
+      '/usr/sbin',
+      '/sbin',
+    ];
+    final existing = env['PATH'] ?? '';
+    env['PATH'] = existing.isEmpty ? extraParts.join(':') : '${extraParts.join(':')}:$existing';
     return env;
   }
 
+  Map<String, String> _hostEnv() => buildHostEnvironment();
+
   void _appendLog(String line) {
     _logs.add(line);
-    if (_logs.length > 250) {
-      _logs.removeRange(0, _logs.length - 250);
+    if (_logs.length > 350) {
+      _logs.removeRange(0, _logs.length - 350);
     }
     notifyListeners();
   }
 
   @override
   void dispose() {
-    unawaited(stopServer());
+    unawaited(stopServer(includeExternal: false));
     super.dispose();
   }
 }

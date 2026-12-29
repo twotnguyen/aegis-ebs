@@ -115,7 +115,7 @@ void main() {
     expect(find.byType(Container), findsNWidgets(2));
   });
 
-  testWidgets('HostServerScreen shows Web Client URL/QR hero and reveals 6-point Pre-Flight on 1 click', (tester) async {
+  testWidgets('HostServerScreen renders 4-tab Desktop Control Center with Server, Data/Demo, ESP32 & System', (tester) async {
     tester.view.physicalSize = const Size(1280, 900);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
@@ -135,25 +135,46 @@ void main() {
       ),
     ));
 
+    // Tab 1: Tổng quan & Server (Hero + modes + Quick Launchers + Pre-Flight 6-Green-Lights)
     expect(find.text('Khởi động Server'), findsOneWidget);
     expect(find.text('http://127.0.0.1:9445/client'), findsOneWidget);
     expect(find.text('Hiện QR Web Client (Trình duyệt)'), findsOneWidget);
-    expect(find.text('Chi tiết kỹ thuật & Nhật ký'), findsOneWidget);
-    // Technical 6-point Pre-Flight details stay cleanly collapsed by default
-    expect(find.text('1. IP LAN máy Mac'), findsNothing);
-
-    // 1-click expands technical details & reveals all 6 Pre-Flight lights + Tamper Sandbox
-    await tester.tap(find.text('Chi tiết kỹ thuật & Nhật ký'));
-    await tester.pumpAndSettle();
-
+    expect(find.text('SQLite WAL (Edge)'), findsOneWidget);
+    expect(find.text('PostgreSQL 18.3'), findsOneWidget);
+    expect(find.text('HA Primary (:9448)'), findsOneWidget);
+    expect(find.text('HA Standby'), findsOneWidget);
     expect(find.text('Kiểm tra sẵn sàng (Pre-Flight 6 đèn xanh)'), findsOneWidget);
-    expect(find.text('Demo sửa 1 byte Audit (Sandbox)'), findsOneWidget);
     expect(find.text('1. IP LAN máy Mac'), findsOneWidget);
-    expect(find.text('2. TLS SAN & Root CA'), findsOneWidget);
-    expect(find.text('3. Server :9443 & Bridge :9445'), findsOneWidget);
-    expect(find.text('4. Chuỗi Audit SHA-256'), findsOneWidget);
-    expect(find.text('5. Web 3D Digital Twin (:5173)'), findsOneWidget);
     expect(find.text('6. Thiết bị đang ONLINE'), findsOneWidget);
+
+    // Tab 2: Dữ liệu & Demo (DB Wipe + Fleet + Tamper Sandbox + RMI/Archive)
+    await tester.tap(find.text('Dữ liệu & Demo'));
+    await tester.pumpAndSettle();
+    expect(find.text('Xóa sạch Database (Demo mới)'), findsOneWidget);
+    expect(find.text('Đội máy ảo mô phỏng (Fleet Simulator)'), findsOneWidget);
+    expect(find.text('Demo sửa 1 byte Audit (Sandbox)'), findsOneWidget);
+    expect(find.text('Thống kê RMI TLS (:9446)'), findsOneWidget);
+
+    // Tab 3: ESP32-S3 & Thiết bị (USB + Remote TLS + Reboot + Clear Inbox + Serial + Flash + ADB)
+    await tester.tap(find.text('ESP32-S3 & Thiết bị'));
+    await tester.pumpAndSettle();
+    expect(find.text('Điều khiển mạch ESP32-S3 Zone Beacon'), findsOneWidget);
+    expect(find.text('Khởi động lại ESP32 (USB Reset)'), findsOneWidget);
+    expect(find.text('Xóa sạch Inbox mạch'), findsOneWidget);
+    expect(find.text('Auto-Test tất cả 9 linh kiện'), findsOneWidget);
+    expect(find.text('USB Serial Monitor (115200 baud)'), findsOneWidget);
+
+    // Switch to Remote Wi-Fi/TLS transport
+    await tester.tap(find.text('Từ xa Wi-Fi / TLS'));
+    await tester.pumpAndSettle();
+    expect(find.text('Khởi động lại ESP32 (Wi-Fi/TLS)'), findsOneWidget);
+
+    // Tab 4: Hệ thống & Log (Toolchain Doctor + TLS SAN + LAN OTA + Logs)
+    await tester.tap(find.text('Hệ thống & Log'));
+    await tester.pumpAndSettle();
+    expect(find.text('Kiểm tra môi trường máy (Toolchain Doctor)'), findsOneWidget);
+    expect(find.text('Phát hành cập nhật LAN (:9447)'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('RollCallPanel renders Post-Incident HTML/PDF and CSV export buttons and invokes callbacks', (tester) async {

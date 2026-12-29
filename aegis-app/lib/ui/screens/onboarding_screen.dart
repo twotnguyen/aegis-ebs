@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../../core/models/server_profile.dart';
 import '../theme/aegis_theme.dart';
+import '../widgets/qr_scanner_dialog.dart';
 import '../widgets/server_switcher_sheet.dart';
 
 class OnboardingScreen extends StatefulWidget {
@@ -31,9 +32,9 @@ class OnboardingScreen extends StatefulWidget {
 }
 
 class _OnboardingScreenState extends State<OnboardingScreen> {
-  final _codeCtrl = TextEditingController(text: 'DEV-A-F05-B-01');
-  final _secretCtrl = TextEditingController(text: 'device-demo-secret');
-  final _labelCtrl = TextEditingController(text: 'Máy trạm Tầng 5 · Kinh doanh');
+  final _codeCtrl = TextEditingController();
+  final _secretCtrl = TextEditingController();
+  final _labelCtrl = TextEditingController();
   bool _obscure = true;
   bool _submitting = false;
 
@@ -68,36 +69,12 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     }
   }
 
-  Future<void> _pasteQr() async {
-    final ctrl = TextEditingController();
-    final raw = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Nạp cấu hình từ chuỗi QR'),
-        content: TextField(
-          controller: ctrl,
-          maxLines: 3,
-          decoration: const InputDecoration(
-            hintText: 'Dán JSON QR (IP server + Device Code + Secret)',
-          ),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Hủy')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, ctrl.text), child: const Text('Áp dụng')),
-        ],
-      ),
+  Future<void> _scanOrPasteQr() async {
+    final parsed = await QrScannerDialog.show(
+      context,
+      title: 'Quét mã QR kết nối',
     );
-    ctrl.dispose();
-    if (raw == null || raw.trim().isEmpty) return;
-    final parsed = OnboardingQrPayload.tryParse(raw);
-    if (parsed == null) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Chuỗi QR không hợp lệ.')),
-        );
-      }
-      return;
-    }
+    if (parsed == null || !mounted) return;
     final updated = List<ServerProfile>.from(widget.serverProfiles);
     final profile = ServerProfile(
       id: 'qr-${parsed.host.replaceAll('.', '-')}',
@@ -116,6 +93,16 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
         _secretCtrl.text = parsed.secret!;
       }
     });
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Đã nạp máy chủ ${parsed.host}:${parsed.port}'
+            '${parsed.deviceCode != null ? ' · thiết bị ${parsed.deviceCode}' : ''}.',
+          ),
+        ),
+      );
+    }
   }
 
   Future<void> _connect() async {
@@ -279,6 +266,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                     obscureText: _obscure,
                     decoration: InputDecoration(
                       labelText: 'Mã bí mật thiết bị (Secret)',
+                      hintText: 'Nhập secret do Admin cấp hoặc quét mã QR',
                       prefixIcon: const Icon(Icons.vpn_key_outlined),
                       suffixIcon: IconButton(
                         icon: Icon(_obscure ? Icons.visibility_outlined : Icons.visibility_off_outlined),
@@ -291,6 +279,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                     controller: _labelCtrl,
                     decoration: const InputDecoration(
                       labelText: 'Nhãn gợi nhớ (tùy chọn)',
+                      hintText: 'VD: Điện thoại bảo vệ tầng 5',
                       prefixIcon: Icon(Icons.label_outline),
                     ),
                   ),
@@ -305,7 +294,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                       iconColor: p.muted,
                       collapsedIconColor: p.muted,
                       title: Text(
-                        'Chọn nhanh thiết bị Demo',
+                        'Dùng thiết bị mẫu (Chế độ Diễn tập)',
                         style: TextStyle(fontSize: 13, color: p.brand, fontWeight: FontWeight.w600),
                       ),
                       children: [
@@ -344,9 +333,9 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                     ),
                     const SizedBox(height: 8),
                     OutlinedButton.icon(
-                      onPressed: _pasteQr,
+                      onPressed: _scanOrPasteQr,
                       icon: const Icon(Icons.qr_code_scanner),
-                      label: const Text('Nạp từ chuỗi QR'),
+                      label: const Text('Quét mã QR'),
                     ),
                   ] else
                     Row(
@@ -369,9 +358,9 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                             style: OutlinedButton.styleFrom(
                               padding: const EdgeInsets.symmetric(vertical: 14),
                             ),
-                            onPressed: _pasteQr,
+                            onPressed: _scanOrPasteQr,
                             icon: const Icon(Icons.qr_code_scanner, size: 18),
-                            label: const Text('Nạp từ QR'),
+                            label: const Text('Quét mã QR'),
                           ),
                         ),
                       ],

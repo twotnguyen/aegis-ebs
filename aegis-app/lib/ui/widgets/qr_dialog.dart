@@ -58,7 +58,7 @@ class _QrShareDialogState extends State<QrShareDialog> {
   @override
   Widget build(BuildContext context) {
     final p = AegisPalette.of(context);
-    final dialogW = math.min(420.0, math.max(270.0, MediaQuery.sizeOf(context).width - 48));
+    final dialogW = math.min(470.0, math.max(270.0, MediaQuery.sizeOf(context).width - 48));
 
     final isSecondary = _hasSecondary && _tabIndex == 1;
     final activePayload = isSecondary ? widget.secondaryPayload! : widget.payload;

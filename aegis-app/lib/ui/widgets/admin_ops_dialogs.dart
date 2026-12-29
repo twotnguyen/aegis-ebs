@@ -9,10 +9,12 @@ class ResetDatabaseSelection {
   const ResetDatabaseSelection({
     required this.mode,
     required this.confirm,
+    this.alsoClearEsp32Inbox = false,
   });
 
   final String mode; // 'FACTORY' | 'HISTORY_ONLY'
   final String confirm;
+  final bool alsoClearEsp32Inbox;
 
   bool get isHistoryOnly => mode == 'HISTORY_ONLY';
 }
@@ -25,10 +27,14 @@ class ResetDatabaseDialog extends StatefulWidget {
     this.title = 'Xóa sạch cơ sở dữ liệu (Demo mới)',
     this.subtitle =
         'Chọn phạm vi xóa sạch dữ liệu. Hệ thống sẽ ghi lại bản ghi genesis SHA-256 (seq=1) ngay trong giao dịch.',
+    this.showClearEsp32Option = false,
+    this.initialClearEsp32Inbox = true,
   });
 
   final String title;
   final String subtitle;
+  final bool showClearEsp32Option;
+  final bool initialClearEsp32Inbox;
 
   @override
   State<ResetDatabaseDialog> createState() => _ResetDatabaseDialogState();
@@ -37,6 +43,13 @@ class ResetDatabaseDialog extends StatefulWidget {
 class _ResetDatabaseDialogState extends State<ResetDatabaseDialog> {
   String _mode = 'FACTORY';
   final _confirmCtrl = TextEditingController();
+  late bool _alsoClearEsp32;
+
+  @override
+  void initState() {
+    super.initState();
+    _alsoClearEsp32 = widget.showClearEsp32Option && widget.initialClearEsp32Inbox;
+  }
 
   bool get _canConfirm => _confirmCtrl.text.trim() == 'RESET';
 
@@ -96,7 +109,25 @@ class _ResetDatabaseDialogState extends State<ResetDatabaseDialog> {
                 accent: AegisColors.warning,
                 onTap: () => setState(() => _mode = 'HISTORY_ONLY'),
               ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 12),
+              if (widget.showClearEsp32Option) ...[
+                CheckboxListTile(
+                  value: _alsoClearEsp32,
+                  onChanged: (v) => setState(() => _alsoClearEsp32 = v ?? false),
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  controlAffinity: ListTileControlAffinity.leading,
+                  title: Text(
+                    'Đồng thời xóa sạch bộ nhớ cảnh báo (Inbox) trên ESP32-S3',
+                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: p.text),
+                  ),
+                  subtitle: Text(
+                    'Gửi lệnh CLEAR_INBOX qua Wi-Fi/TLS (hoặc qua USB nếu đang cắm) để màn hình ESP32 sạch hoàn toàn.',
+                    style: TextStyle(fontSize: 11.5, color: p.muted),
+                  ),
+                ),
+                const SizedBox(height: 8),
+              ],
               TextField(
                 controller: _confirmCtrl,
                 onChanged: (_) => setState(() {}),
@@ -122,7 +153,11 @@ class _ResetDatabaseDialogState extends State<ResetDatabaseDialog> {
           ),
           onPressed: _canConfirm
               ? () => Navigator.of(context).pop(
-                    ResetDatabaseSelection(mode: _mode, confirm: 'RESET'),
+                    ResetDatabaseSelection(
+                      mode: _mode,
+                      confirm: 'RESET',
+                      alsoClearEsp32Inbox: _alsoClearEsp32,
+                    ),
                   )
               : null,
           icon: const Icon(Icons.delete_forever_outlined, size: 18),
@@ -253,6 +288,8 @@ class _DeviceHwTestDialogState extends State<DeviceHwTestDialog> {
     _HwComponentSpec('BUTTONS', '3 Nút nhấn', Icons.smart_button_outlined),
     _HwComponentSpec('SENSORS', 'Cảm biến Lửa/Gas', Icons.sensors),
     _HwComponentSpec('FLASH', 'Flash & Wi-Fi', Icons.sd_storage_outlined),
+    _HwComponentSpec('CLEAR_INBOX', 'Xóa Inbox mạch', Icons.cleaning_services_outlined),
+    _HwComponentSpec('REBOOT', 'Khởi động lại mạch', Icons.restart_alt_rounded),
     _HwComponentSpec('EXIT', 'Thoát menu Test', Icons.exit_to_app_outlined),
   ];
 
@@ -262,6 +299,29 @@ class _DeviceHwTestDialogState extends State<DeviceHwTestDialog> {
 
   Future<void> _trigger(String component) async {
     if (_running) return;
+    if (component == 'REBOOT') {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Khởi động lại ESP32-S3?'),
+          content: Text(
+            'Thiết bị ${widget.deviceCode} sẽ ngắt kết nối TLS trong khoảng 4–8 giây để khởi động lại sạch.',
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Hủy')),
+            FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: AegisColors.warning,
+                foregroundColor: Colors.white,
+              ),
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('Khởi động lại'),
+            ),
+          ],
+        ),
+      );
+      if (ok != true || !mounted) return;
+    }
     setState(() {
       _running = true;
       _runningComponent = component;

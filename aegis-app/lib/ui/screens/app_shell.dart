@@ -9,7 +9,9 @@ import '../../core/models/alert_item.dart';
 import '../../core/models/server_profile.dart';
 import '../../core/services/app_update_service.dart';
 import '../../core/services/desktop_integration.dart';
+import '../../core/services/esp32_control_service.dart';
 import '../../core/services/host_server_controller.dart';
+import '../../core/services/mobile_background_service.dart';
 import '../../core/services/operator_engine.dart';
 import '../../core/services/workstation_engine.dart';
 import '../../core/storage/app_settings_store.dart';
@@ -21,6 +23,7 @@ import '../widgets/update_dialog.dart';
 import 'command_console_screen.dart';
 import 'host_server_screen.dart';
 import 'onboarding_screen.dart';
+import 'role_welcome_screen.dart';
 import 'workstation_screen.dart';
 
 enum AppMode { workstation, commandConsole, hostServer }
@@ -50,6 +53,8 @@ class _AppShellState extends State<AppShell> {
   late final WorkstationEngine _workstation;
   late final OperatorEngine _operator;
   late final HostServerController _hostServer;
+  late final Esp32ControlService _esp32;
+  final MobileBackgroundService _mobileBg = MobileBackgroundService();
   final AppUpdateService _updater = AppUpdateService();
   DesktopIntegration? _desktop;
 
@@ -59,11 +64,13 @@ class _AppShellState extends State<AppShell> {
   DeviceProfile? _activeDevice;
   bool _launchAtLogin = false;
   bool _showOnboarding = false;
+  AppPersona _persona = AppPersona.unselected;
+  bool _showWelcome = false;
   AppMode _mode = AppMode.workstation;
   UpdateCheckResult? _availableUpdate;
   bool _updateBannerDismissed = false;
 
-  bool get _canHostServer => Platform.isMacOS;
+  bool get _canHostServer => Platform.isMacOS || Platform.isWindows || Platform.isLinux;
 
   @override
   void initState() {
@@ -71,13 +78,25 @@ class _AppShellState extends State<AppShell> {
     _serverProfiles = widget.settings.loadServerProfiles();
     _activeServer = widget.settings.loadActiveServerProfile();
     _launchAtLogin = widget.settings.loadLaunchAtLogin();
+    _persona = widget.settings.loadAppPersona();
+    if (_persona == AppPersona.admin) {
+      _mode = AppMode.commandConsole;
+    } else if (_persona == AppPersona.hostServer && _canHostServer) {
+      _mode = AppMode.hostServer;
+    }
 
     _alarmSound = AlarmSoundService()..enabled = widget.settings.loadSoundEnabled();
     _operator = OperatorEngine(caPemBytes: widget.caPemBytes);
     _hostServer = HostServerController();
+    _esp32 = Esp32ControlService(
+      repoPathProvider: () => _hostServer.repoPath,
+      operatorEngine: _operator,
+      onGlobalLog: _hostServer.appendExternalLog,
+    );
 
     _desktop = DesktopIntegration(
       onOpenApp: () => setState(() => _mode = AppMode.workstation),
+      onOpenControlCenter: _canHostServer ? () => setState(() => _mode = AppMode.hostServer) : null,
       onOpenServerSwitcher: _openServerSwitcher,
       onOpenQuickSos: _openSosDialog,
       onOpenFacilityReport: _openFacilityReportDialog,
@@ -95,12 +114,31 @@ class _AppShellState extends State<AppShell> {
           Navigator.of(context, rootNavigator: true).popUntil((route) => route.isFirst);
         }
         await _desktop?.bringToFrontForEmergency(alert);
+        await _mobileBg.triggerUrgentAlert(alert);
       },
       onNativeInfoNotification: (title, body) async {
         await _desktop?.showNativeCornerNotification(title, body);
       },
       onTrayStateChanged: (state, hasCritical) async {
         await _desktop?.updateTrayState(state, hasCritical);
+        if (_mobileBg.isSupported) {
+          if (state == WorkstationLinkState.online || state == WorkstationLinkState.reconnecting) {
+            final dev = _activeDevice?.deviceCode ?? 'Thiết bị';
+            final body = state == WorkstationLinkState.online
+                ? 'Trực tuyến · $dev (${_workstation.locationDisplay})'
+                : 'Đang tự kết nối lại máy chủ cảnh báo...';
+            await _mobileBg.startOrUpdateService(
+              title: hasCritical ? 'AEGIS-EBS · CÓ CẢNH BÁO KHẨN!' : 'AEGIS-EBS đang trực cảnh báo',
+              body: body,
+            );
+          } else if (state == WorkstationLinkState.stopped ||
+              state == WorkstationLinkState.unconfigured) {
+            await _mobileBg.stopService();
+          }
+          if (!hasCritical) {
+            await _mobileBg.cancelUrgentAlert();
+          }
+        }
       },
     );
 
@@ -115,6 +153,7 @@ class _AppShellState extends State<AppShell> {
     await _desktop?.initialize();
     if (_canHostServer) {
       await _hostServer.initialize(savedRepoPath: widget.settings.loadRepoPath());
+      unawaited(_esp32.initialize());
     }
     final devices = await widget.settings.loadDeviceProfiles();
     final activeCode = widget.settings.loadActiveDeviceCode();
@@ -130,8 +169,10 @@ class _AppShellState extends State<AppShell> {
       _savedDevices = devices;
       _activeDevice = chosen;
       _showOnboarding = chosen == null;
+      _showWelcome = _persona == AppPersona.unselected && chosen == null;
     });
     if (chosen != null) {
+      await _mobileBg.requestNotificationPermission();
       await _workstation.configureAndConnect(server: _activeServer, device: chosen);
     }
     unawaited(_silentStartupUpdateCheck());
@@ -184,12 +225,113 @@ class _AppShellState extends State<AppShell> {
   }
 
   Future<void> _quitCleanly() async {
+    await _mobileBg.stopService();
     await _workstation.stop();
     await _operator.logout();
     if (_canHostServer && _hostServer.running) {
       await _hostServer.stopServer();
     }
     await _desktop?.quitNow();
+  }
+
+  Future<void> _selectPersona(AppPersona persona) async {
+    await widget.settings.saveAppPersona(persona);
+    setState(() {
+      _persona = persona;
+      _showWelcome = false;
+      switch (persona) {
+        case AppPersona.workstation:
+          _mode = AppMode.workstation;
+          break;
+        case AppPersona.admin:
+          _mode = AppMode.commandConsole;
+          break;
+        case AppPersona.hostServer:
+          _mode = _canHostServer ? AppMode.hostServer : AppMode.workstation;
+          break;
+        case AppPersona.unselected:
+          break;
+      }
+    });
+  }
+
+  Future<void> _openRoleSwitcherSheet() async {
+    if (!mounted) return;
+    final p = AegisPalette.of(context);
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 18),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Đổi vai trò ứng dụng trên thiết bị này',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: p.text),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'Chế độ Nhân viên sẽ ẩn bảng điều hành Admin để giao diện gọn nhẹ và tập trung nhận báo động.',
+                style: TextStyle(fontSize: 12.5, color: p.muted),
+              ),
+              const SizedBox(height: 12),
+              ListTile(
+                leading: const Icon(Icons.notifications_active_outlined, color: AegisColors.ok),
+                title: const Text('Nhân viên / Thiết bị nhận cảnh báo', style: TextStyle(fontWeight: FontWeight.w700)),
+                subtitle: const Text('Nhận còi báo động khẩn cấp, xác nhận ACK và gửi SOS'),
+                trailing: _persona == AppPersona.workstation ? const Icon(Icons.check_circle, color: AegisColors.ok) : null,
+                onTap: () {
+                  Navigator.pop(ctx);
+                  unawaited(_selectPersona(AppPersona.workstation));
+                },
+              ),
+              ListTile(
+                leading: Icon(Icons.monitor_heart_outlined, color: p.brand),
+                title: const Text('Admin Giám sát & Điều hành (NOC)', style: TextStyle(fontWeight: FontWeight.w700)),
+                subtitle: const Text('Bản đồ tòa nhà 2D, Telemetry ESP32, đếm ngược 10s, RBAC'),
+                trailing: _persona == AppPersona.admin ? Icon(Icons.check_circle, color: p.brand) : null,
+                onTap: () {
+                  Navigator.pop(ctx);
+                  unawaited(_selectPersona(AppPersona.admin));
+                },
+              ),
+              if (_canHostServer)
+                ListTile(
+                  leading: const Icon(Icons.dns_outlined, color: AegisColors.warning),
+                  title: const Text('Máy chủ & Điều khiển dự án (Desktop)', style: TextStyle(fontWeight: FontWeight.w700)),
+                  subtitle: const Text('Khởi động server, nạp/test mạch ESP32, reset dữ liệu'),
+                  trailing: _persona == AppPersona.hostServer ? const Icon(Icons.check_circle, color: AegisColors.warning) : null,
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    unawaited(_selectPersona(AppPersona.hostServer));
+                  },
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openWeb3dTwin() async {
+    final host = _operator.host.trim().isNotEmpty
+        ? _operator.host.trim()
+        : (_activeServer.host.trim().isNotEmpty && _activeServer.host.toLowerCase() != 'auto'
+            ? _activeServer.host.trim()
+            : '127.0.0.1');
+    final url = 'http://$host:9445/';
+    try {
+      if (Platform.isMacOS) {
+        await Process.run('open', [url]);
+      } else if (Platform.isWindows) {
+        await Process.run('cmd', ['/c', 'start', '', url]);
+      } else if (Platform.isLinux) {
+        await Process.run('xdg-open', [url]);
+      }
+    } catch (_) {}
   }
 
   Future<void> _updateServer(List<ServerProfile> profiles, ServerProfile selected) async {
@@ -214,8 +356,10 @@ class _AppShellState extends State<AppShell> {
       _savedDevices = next;
       _activeDevice = device;
       _showOnboarding = false;
+      _showWelcome = false;
       _mode = AppMode.workstation;
     });
+    await _mobileBg.requestNotificationPermission();
     await _workstation.configureAndConnect(server: _activeServer, device: device);
   }
 
@@ -292,6 +436,7 @@ class _AppShellState extends State<AppShell> {
     await _workstation.acknowledgeAlert(alert);
     if (!_workstation.hasUnackedEmergency) {
       await _desktop?.releaseAlwaysOnTop();
+      await _mobileBg.cancelUrgentAlert();
     }
   }
 
@@ -324,6 +469,7 @@ class _AppShellState extends State<AppShell> {
     _desktop?.dispose();
     _workstation.dispose();
     _operator.dispose();
+    _esp32.dispose();
     _hostServer.dispose();
     _alarmSound.dispose();
     super.dispose();
@@ -337,15 +483,17 @@ class _AppShellState extends State<AppShell> {
     final isCompactMobile = screenW < 420;
     final isDark = p.isDark || widget.themeMode == ThemeMode.dark;
     final serverLabel = _activeServer.autoDiscover
-        ? 'AUTO :${_activeServer.port}'
-        : '${_activeServer.host}:${_activeServer.port}';
+        ? (isCompactMobile ? 'AUTO' : 'AUTO :${_activeServer.port}')
+        : (isCompactMobile && _activeServer.port == 9443
+            ? _activeServer.host
+            : '${_activeServer.host}:${_activeServer.port}');
 
     return Scaffold(
       appBar: AppBar(
         backgroundColor: p.surface,
         elevation: 0,
         toolbarHeight: isWide ? 58 : 54,
-        titleSpacing: isWide ? 16 : 12,
+        titleSpacing: isWide ? 16 : 10,
         bottom: PreferredSize(
           preferredSize: const Size.fromHeight(1),
           child: Divider(height: 1, thickness: 1, color: p.border),
@@ -356,12 +504,12 @@ class _AppShellState extends State<AppShell> {
               borderRadius: BorderRadius.circular(8),
               child: Image.asset(
                 'assets/icons/app_logo_mark.png',
-                width: 30,
-                height: 30,
+                width: isCompactMobile ? 28 : 30,
+                height: isCompactMobile ? 28 : 30,
                 filterQuality: FilterQuality.medium,
                 errorBuilder: (_, _, _) => Container(
-                  width: 30,
-                  height: 30,
+                  width: isCompactMobile ? 28 : 30,
+                  height: isCompactMobile ? 28 : 30,
                   decoration: BoxDecoration(
                     color: p.brandSoft,
                     borderRadius: BorderRadius.circular(8),
@@ -371,17 +519,21 @@ class _AppShellState extends State<AppShell> {
                 ),
               ),
             ),
-            const SizedBox(width: 9),
-            Text(
-              'AEGIS-EBS',
-              style: TextStyle(
-                fontWeight: FontWeight.w800,
-                fontSize: isCompactMobile ? 15.5 : 17,
-                letterSpacing: 0.2,
-                color: p.text,
+            SizedBox(width: isCompactMobile ? 7 : 9),
+            Flexible(
+              child: Text(
+                'AEGIS-EBS',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontWeight: FontWeight.w800,
+                  fontSize: isCompactMobile ? 14.5 : 17,
+                  letterSpacing: 0.15,
+                  color: p.text,
+                ),
               ),
             ),
-            if (isWide) ...[
+            if (isWide && !_showWelcome && _persona != AppPersona.workstation) ...[
               const SizedBox(width: 18),
               SegmentedButton<AppMode>(
                 showSelectedIcon: false,
@@ -411,9 +563,20 @@ class _AppShellState extends State<AppShell> {
         ),
         actions: [
           IconButton(
+            key: const ValueKey('role_switcher_btn'),
+            tooltip: 'Đổi vai trò ứng dụng (Nhân viên / Admin / Máy chủ)',
+            visualDensity: isCompactMobile ? VisualDensity.compact : VisualDensity.standard,
+            constraints: isCompactMobile ? const BoxConstraints(minWidth: 34, minHeight: 34) : null,
+            padding: isCompactMobile ? EdgeInsets.zero : null,
+            onPressed: _openRoleSwitcherSheet,
+            icon: Icon(Icons.switch_account_outlined, size: 19, color: p.muted),
+          ),
+          IconButton(
             key: const ValueKey('theme_toggle_btn'),
             tooltip: isDark ? 'Chuyển sang giao diện Sáng' : 'Chuyển sang giao diện Tối',
             visualDensity: isCompactMobile ? VisualDensity.compact : VisualDensity.standard,
+            constraints: isCompactMobile ? const BoxConstraints(minWidth: 34, minHeight: 34) : null,
+            padding: isCompactMobile ? EdgeInsets.zero : null,
             onPressed: widget.onToggleThemeMode,
             icon: Icon(
               isDark ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
@@ -426,6 +589,8 @@ class _AppShellState extends State<AppShell> {
                 ? 'Có bản cập nhật mới v${_availableUpdate!.latestVersion} — bấm để xem'
                 : 'Kiểm tra cập nhật (${AppVersion.display})',
             visualDensity: isCompactMobile ? VisualDensity.compact : VisualDensity.standard,
+            constraints: isCompactMobile ? const BoxConstraints(minWidth: 34, minHeight: 34) : null,
+            padding: isCompactMobile ? EdgeInsets.zero : null,
             onPressed: _openUpdateDialog,
             icon: Badge(
               isLabelVisible: _availableUpdate != null && _availableUpdate!.hasUpdate,
@@ -446,17 +611,17 @@ class _AppShellState extends State<AppShell> {
               final online = _workstation.isOnline || _operator.connected;
               final dotColor = online ? AegisColors.ok : AegisColors.warning;
               return Padding(
-                padding: EdgeInsets.only(right: isWide ? 14 : 10, left: 2),
+                padding: EdgeInsets.only(right: isWide ? 14 : 8, left: 2),
                 child: Tooltip(
                   message: 'Đổi IP Server & Kiểm tra kết nối 4 bước',
                   child: InkWell(
                     borderRadius: BorderRadius.circular(10),
                     onTap: _openServerSwitcher,
                     child: Container(
-                      constraints: BoxConstraints(maxWidth: isCompactMobile ? 146 : 220),
+                      constraints: BoxConstraints(maxWidth: isCompactMobile ? 128 : 220),
                       padding: EdgeInsets.symmetric(
-                        horizontal: isCompactMobile ? 8 : 10,
-                        vertical: 6,
+                        horizontal: isCompactMobile ? 7 : 10,
+                        vertical: 5,
                       ),
                       decoration: BoxDecoration(
                         color: p.surfaceHigh,
@@ -504,7 +669,7 @@ class _AppShellState extends State<AppShell> {
           ),
         ],
       ),
-      bottomNavigationBar: isWide
+      bottomNavigationBar: (isWide || _showWelcome || _persona == AppPersona.workstation)
           ? null
           : Container(
               decoration: BoxDecoration(
@@ -607,6 +772,12 @@ class _AppShellState extends State<AppShell> {
   }
 
   Widget _buildActiveBody() {
+    if (_showWelcome) {
+      return RoleWelcomeScreen(
+        canHostServer: _canHostServer,
+        onSelectPersona: _selectPersona,
+      );
+    }
     switch (_mode) {
       case AppMode.workstation:
         if (_showOnboarding || _activeDevice == null) {
@@ -640,6 +811,7 @@ class _AppShellState extends State<AppShell> {
           lastUsername: widget.settings.loadLastOperatorUser(),
           onSaveUsername: widget.settings.saveLastOperatorUser,
           onOpenServerSwitcher: _openServerSwitcher,
+          onOpenWeb3dTwin: _canHostServer ? _openWeb3dTwin : null,
           auditHeadHashProvider: () {
             if (_canHostServer && _hostServer.auditHeadHash.isNotEmpty) {
               return _hostServer.auditHeadHash;
@@ -650,6 +822,7 @@ class _AppShellState extends State<AppShell> {
       case AppMode.hostServer:
         return HostServerScreen(
           controller: _hostServer,
+          esp32Controller: _esp32,
           onSaveRepoPath: widget.settings.saveRepoPath,
           onApplyLocalIpToClient: _applyHostIpToClient,
         );

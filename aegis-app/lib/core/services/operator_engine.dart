@@ -5,6 +5,7 @@ import 'package:uuid/uuid.dart';
 
 import '../models/building_topology.dart';
 import '../models/field_report.dart';
+import '../models/noc_models.dart';
 import '../models/server_profile.dart';
 import '../protocol/ebsp_envelope.dart';
 import '../protocol/ebsp_tls_client.dart';
@@ -30,6 +31,9 @@ class ActiveAlertSummary {
   final String ts;
   final int targeted;
   final int userAcknowledged;
+
+  String get priority => severity;
+  int? get scopeFloorNumber => floor > 0 ? floor : null;
 
   factory ActiveAlertSummary.fromJson(Map<String, dynamic> j) => ActiveAlertSummary(
         alertId: (j['alertId'] ?? '').toString(),
@@ -172,6 +176,11 @@ class OperatorEngine extends ChangeNotifier {
   List<FieldReport> _facilityReports = const [];
   SensorAutoPolicy _sensorPolicy = const SensorAutoPolicy();
   List<PendingSensorCountdown> _pendingSensorCountdowns = const [];
+  String _systemMode = 'DRILL';
+  List<FloorStatusInfo> _floorStatuses = const [];
+  List<DeviceTelemetryInfo> _deviceTelemetry = const [];
+  List<LiveSystemEvent> _liveEvents = const [];
+  SystemMetricsInfo _metrics = const SystemMetricsInfo();
   RollCallResult? _rollCall;
   String? _selectedAlertId;
 
@@ -228,6 +237,12 @@ class OperatorEngine extends ChangeNotifier {
     List<ActiveAlertSummary> activeAlerts = const [],
     List<FieldReport> sosReports = const [],
     List<FieldReport> facilityReports = const [],
+    List<PendingSensorCountdown> pendingSensorCountdowns = const [],
+    String systemMode = 'DRILL',
+    List<FloorStatusInfo> floorStatuses = const [],
+    List<DeviceTelemetryInfo> deviceTelemetry = const [],
+    List<LiveSystemEvent> liveEvents = const [],
+    SystemMetricsInfo metrics = const SystemMetricsInfo(),
   }) {
     _testTransport = onRequest;
     _connected = true;
@@ -246,6 +261,12 @@ class OperatorEngine extends ChangeNotifier {
     _activeAlerts = activeAlerts;
     _sosReports = sosReports;
     _facilityReports = facilityReports;
+    _pendingSensorCountdowns = pendingSensorCountdowns;
+    _systemMode = systemMode.toUpperCase() == 'LIVE' ? 'LIVE' : 'DRILL';
+    _floorStatuses = floorStatuses;
+    _deviceTelemetry = deviceTelemetry;
+    _liveEvents = liveEvents;
+    _metrics = metrics;
     notifyListeners();
   }
 
@@ -374,6 +395,8 @@ class OperatorEngine extends ChangeNotifier {
     'SENSORS',
     'FLASH',
     'EXIT',
+    'CLEAR_INBOX',
+    'REBOOT',
   ];
 
   static Map<String, dynamic> buildResetDatabasePayload({
@@ -407,6 +430,13 @@ class OperatorEngine extends ChangeNotifier {
   List<FieldReport> get facilityReports => _facilityReports;
   SensorAutoPolicy get sensorPolicy => _sensorPolicy;
   List<PendingSensorCountdown> get pendingSensorCountdowns => _pendingSensorCountdowns;
+  String get systemMode => _systemMode;
+  bool get isLiveMode => _systemMode == 'LIVE';
+  List<FloorStatusInfo> get floorStatuses => _floorStatuses;
+  List<DeviceTelemetryInfo> get deviceTelemetry => _deviceTelemetry;
+  List<LiveSystemEvent> get liveEvents => _liveEvents;
+  SystemMetricsInfo get metrics => _metrics;
+  int get healthAnomaliesCount => _deviceTelemetry.where((d) => d.hasWarning).length;
   RollCallResult? get rollCall => _rollCall;
   String? get selectedAlertId => _selectedAlertId;
 
@@ -547,6 +577,11 @@ class OperatorEngine extends ChangeNotifier {
     _username = '';
     _rollCall = null;
     _pendingSensorCountdowns = const [];
+    _systemMode = 'DRILL';
+    _floorStatuses = const [];
+    _deviceTelemetry = const [];
+    _liveEvents = const [];
+    _metrics = const SystemMetricsInfo();
     _overview = const {};
     _users = const [];
     _grants = const [];
@@ -610,6 +645,35 @@ class OperatorEngine extends ChangeNotifier {
               .whereType<Map<String, dynamic>>()
               .map(PendingSensorCountdown.fromJson)
               .toList();
+        }
+        final sm = snap.payload['systemMode']?.toString().trim().toUpperCase();
+        if (sm == 'LIVE' || sm == 'DRILL') {
+          _systemMode = sm!;
+        }
+        final floorsRaw = snap.payload['floors'];
+        if (floorsRaw is List) {
+          _floorStatuses = floorsRaw
+              .whereType<Map>()
+              .map((m) => FloorStatusInfo.fromJson(Map<String, dynamic>.from(m)))
+              .toList();
+        }
+        final telRaw = snap.payload['deviceTelemetry'];
+        if (telRaw is List) {
+          _deviceTelemetry = telRaw
+              .whereType<Map>()
+              .map((m) => DeviceTelemetryInfo.fromJson(Map<String, dynamic>.from(m)))
+              .toList();
+        }
+        final evRaw = snap.payload['liveEvents'];
+        if (evRaw is List) {
+          _liveEvents = evRaw
+              .whereType<Map>()
+              .map((m) => LiveSystemEvent.fromJson(Map<String, dynamic>.from(m)))
+              .toList();
+        }
+        final metRaw = snap.payload['metrics'];
+        if (metRaw is Map) {
+          _metrics = SystemMetricsInfo.fromJson(Map<String, dynamic>.from(metRaw));
         }
       }
       if (_selectedAlertId != null && _selectedAlertId!.isNotEmpty) {
@@ -779,6 +843,28 @@ class OperatorEngine extends ChangeNotifier {
   }
 
   // ---- Sensor Auto-Alert Policy & Countdown Actions ------------------------
+
+  Future<String> setSystemMode(String mode) async {
+    if (!_hasTransport || !_connected) return 'Chưa kết nối server.';
+    final norm = mode.trim().toUpperCase() == 'LIVE' ? 'LIVE' : 'DRILL';
+    final res = await _sendRequest('ADMIN_QUERY', {
+      'kind': 'SENSOR_POLICY_SET',
+      'systemMode': norm,
+    });
+    if (res.payload['ok'] == true) {
+      final sm = res.payload['systemMode']?.toString().trim().toUpperCase();
+      _systemMode = (sm == 'LIVE' || sm == 'DRILL') ? sm! : norm;
+      _lastLog = _systemMode == 'LIVE'
+          ? 'Đã chuyển sang chế độ Vận hành thật (LIVE).'
+          : 'Đã chuyển sang chế độ Diễn tập (DRILL).';
+      if (_client != null) await refreshLiveStatus();
+      notifyListeners();
+      return _lastLog;
+    }
+    _lastLog = 'Không thể đổi chế độ hệ thống: ${res.payload['code']} — ${res.payload['message']}';
+    notifyListeners();
+    return _lastLog;
+  }
 
   Future<String> updateSensorPolicy({
     required String mode,
