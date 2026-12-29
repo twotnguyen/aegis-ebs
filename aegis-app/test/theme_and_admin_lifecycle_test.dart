@@ -36,7 +36,7 @@ void main() {
       expect(p.brand, const Color(0xFF0284C7));
       expect(light.chipTheme.checkmarkColor, const Color(0xFF0284C7));
       expect(light.scaffoldBackgroundColor, const Color(0xFFF6F8FB));
-      expect(AppSettingsStore.defaultActiveServerId(isMobile: true), 'auto');
+      expect(AppSettingsStore.defaultActiveServerId(isMobile: true), 'auto-lan');
       expect(AppSettingsStore.defaultActiveServerId(isMobile: false), 'localhost');
     });
 

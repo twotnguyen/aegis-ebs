@@ -76,7 +76,7 @@ class AppSettingsStore {
   }
 
   static String defaultActiveServerId({required bool isMobile}) =>
-      isMobile ? 'auto' : 'localhost';
+      isMobile ? 'auto-lan' : 'localhost';
 
   String loadActiveServerId() {
     return _prefs.getString(_kActiveServerId) ??

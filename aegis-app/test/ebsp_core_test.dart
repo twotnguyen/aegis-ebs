@@ -11,6 +11,7 @@ import 'package:aegis_app/core/models/field_report.dart';
 import 'package:aegis_app/core/models/server_profile.dart';
 import 'package:aegis_app/core/protocol/ebsp_envelope.dart';
 import 'package:aegis_app/core/protocol/multicast_hint_listener.dart';
+import 'package:aegis_app/core/protocol/udp_discovery.dart';
 import 'package:aegis_app/core/storage/local_inbox_db.dart';
 
 void main() {
@@ -207,6 +208,38 @@ void main() {
       expect(parsed!.host, '172.20.10.2');
       expect(parsed.deviceCode, 'DEV-A-F05-B-01');
       expect(OnboardingQrPayload.tryParse('192.168.1.50:9443')!.host, '192.168.1.50');
+    });
+
+    test('parses Java DiscoveryServer DISCOVER_EBS_REPLY and rejects mismatched nonce', () {
+      const nonce = 'nonce-12345678';
+      final ok = UdpDiscoveryService.parseReply(
+        const {
+          'type': 'DISCOVER_EBS_REPLY',
+          'serverHost': '192.168.1.45',
+          'tlsPort': 9443,
+          'nonce': nonce,
+          'serverId': 'AEGIS-BLD-A',
+        },
+        expectedNonce: nonce,
+      );
+      expect(ok, isNotNull);
+      expect(ok!.serverHost, '192.168.1.45');
+      expect(ok.tlsPort, 9443);
+      expect(ok.serverId, 'AEGIS-BLD-A');
+
+      expect(
+        UdpDiscoveryService.parseReply(
+          const {
+            'type': 'DISCOVER_EBS_REPLY',
+            'serverHost': '192.168.1.45',
+            'tlsPort': 9443,
+            'nonce': 'wrong-nonce',
+            'serverId': 'AEGIS-BLD-A',
+          },
+          expectedNonce: nonce,
+        ),
+        isNull,
+      );
     });
   });
 }

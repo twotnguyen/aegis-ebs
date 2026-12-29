@@ -171,7 +171,8 @@ class _AppShellState extends State<AppShell> {
       _showOnboarding = chosen == null;
       _showWelcome = _persona == AppPersona.unselected && chosen == null;
     });
-    if (chosen != null) {
+    if (chosen != null &&
+        (_persona == AppPersona.workstation || _persona == AppPersona.unselected)) {
       await _mobileBg.requestNotificationPermission();
       await _workstation.configureAndConnect(server: _activeServer, device: chosen);
     }

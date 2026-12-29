@@ -25,6 +25,27 @@ class DiscoveredServer {
 class UdpDiscoveryService {
   static const int discoveryPort = 9999;
 
+  /// Parses a UDP discovery reply JSON frame from `aegis.networklab.DiscoveryServer`
+  /// (`type == "DISCOVER_EBS_REPLY"`; also tolerates legacy `"DISCOVER_EBS_OK"`).
+  static DiscoveredServer? parseReply(
+    Map<String, dynamic> obj, {
+    required String expectedNonce,
+  }) {
+    final type = (obj['type'] ?? '').toString().trim();
+    if (type != 'DISCOVER_EBS_REPLY' && type != 'DISCOVER_EBS_OK') return null;
+    if (obj['nonce'] != expectedNonce) return null; // nonce echo anti-replay check
+    final host = (obj['serverHost'] ?? '').toString().trim();
+    final tlsPort = (obj['tlsPort'] as num?)?.toInt() ?? 9443;
+    final serverId = (obj['serverId'] ?? '').toString().trim();
+    if (host.isEmpty || serverId.isEmpty || tlsPort < 1 || tlsPort > 65535) return null;
+    return DiscoveredServer(
+      serverHost: host,
+      tlsPort: tlsPort,
+      serverId: serverId,
+      nonce: expectedNonce,
+    );
+  }
+
   static Future<List<DiscoveredServer>> scanLan({
     Duration timeout = const Duration(milliseconds: 2200),
     int port = discoveryPort,
@@ -53,18 +74,9 @@ class UdpDiscoveryService {
           try {
             final obj = jsonDecode(utf8.decode(dg.data, allowMalformed: false));
             if (obj is! Map<String, dynamic>) return;
-            if (obj['type'] != 'DISCOVER_EBS_OK') return;
-            if (obj['nonce'] != nonce) return; // nonce echo anti-replay check
-            final host = (obj['serverHost'] ?? '').toString().trim();
-            final tlsPort = (obj['tlsPort'] as num?)?.toInt() ?? 9443;
-            final serverId = (obj['serverId'] ?? '').toString().trim();
-            if (host.isEmpty || serverId.isEmpty || tlsPort < 1 || tlsPort > 65535) return;
-            found['$host:$tlsPort'] = DiscoveredServer(
-              serverHost: host,
-              tlsPort: tlsPort,
-              serverId: serverId,
-              nonce: nonce,
-            );
+            final parsed = parseReply(obj, expectedNonce: nonce);
+            if (parsed == null) return;
+            found['${parsed.serverHost}:${parsed.tlsPort}'] = parsed;
           } catch (_) {}
         },
         onError: (Object _) {
@@ -114,7 +126,13 @@ class UdpDiscoveryService {
             name.startsWith('llw') ||
             name.startsWith('bridge') ||
             name.startsWith('docker') ||
-            name.startsWith('vmnet')) {
+            name.startsWith('vmnet') ||
+            name.contains('tailscale') ||
+            name.contains('radmin') ||
+            name.contains('zerotier') ||
+            name.contains('vmware') ||
+            name.contains('virtualbox') ||
+            name.contains('vethernet')) {
           continue;
         }
         for (final addr in iface.addresses) {
