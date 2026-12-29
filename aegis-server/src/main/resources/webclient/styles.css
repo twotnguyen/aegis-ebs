@@ -1272,6 +1272,7 @@ summary:focus-visible {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
 }
 
 .toolbar-controls.wrap {
@@ -1284,6 +1285,7 @@ summary:focus-visible {
   border-radius: var(--radius-control);
   background: var(--surface-muted);
   border: 1px solid var(--border);
+  max-width: 100%;
 }
 
 .seg-btn {
@@ -1295,6 +1297,7 @@ summary:focus-visible {
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
+  white-space: nowrap;
 }
 
 .seg-btn.is-active {
@@ -1974,6 +1977,119 @@ summary:focus-visible {
 
   #admin-dev-search {
     width: 100%;
+  }
+}
+
+@media (max-width: 680px) {
+  .toolbar-controls {
+    width: 100%;
+  }
+
+  .seg-group {
+    width: 100%;
+    display: flex;
+  }
+
+  .seg-btn {
+    flex: 1 1 auto;
+    text-align: center;
+    padding: 7px 6px;
+    font-size: 12.5px;
+  }
+
+  #rep-status-filter {
+    flex: 1 1 140px;
+    min-width: 0;
+  }
+
+  .table-wrap {
+    overflow-x: visible;
+  }
+
+  .data-table,
+  .data-table tbody {
+    display: block;
+    width: 100%;
+  }
+
+  .data-table thead {
+    display: none;
+  }
+
+  .data-table tbody tr {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px 14px;
+    margin-bottom: 10px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-control);
+    background: var(--surface);
+  }
+
+  .data-table tbody tr:last-child {
+    margin-bottom: 0;
+  }
+
+  .data-table td {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 0;
+    border: 0;
+    min-width: 0;
+    text-align: right;
+  }
+
+  .data-table td::before {
+    content: attr(data-label);
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--muted);
+    flex-shrink: 0;
+    text-align: left;
+  }
+
+  .data-table td.cell-primary {
+    justify-content: space-between;
+    font-size: 14px;
+  }
+
+  .data-table td.cell-primary strong,
+  .data-table td .badge,
+  .data-table td .role-badge {
+    white-space: nowrap;
+  }
+
+  .data-table td.cell-wrap {
+    align-items: flex-start;
+    overflow-wrap: anywhere;
+  }
+
+  .data-table td.cell-actions {
+    display: block;
+    padding-top: 8px;
+    border-top: 1px solid var(--border);
+    text-align: left;
+  }
+
+  .data-table td.cell-actions::before {
+    display: none;
+  }
+
+  .data-table td.cell-actions .row-actions {
+    gap: 6px;
+  }
+
+  .data-table td[colspan] {
+    display: block;
+    text-align: center;
+    padding: 8px 0;
+  }
+
+  .data-table td[colspan]::before {
+    display: none;
   }
 }
 

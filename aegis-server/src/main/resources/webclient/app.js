@@ -2286,17 +2286,21 @@ function renderAdminUsersTable() {
     tbody.innerHTML = `<tr><td colspan="4" class="muted-note">${escapeHtml(t(state.lang, 'usersEmpty'))}</td></tr>`;
     return;
   }
+  const lblUser = escapeHtml(t(state.lang, 'colUsername'));
+  const lblRole = escapeHtml(t(state.lang, 'colRole'));
+  const lblStatus = escapeHtml(t(state.lang, 'colStatus'));
+  const lblActions = escapeHtml(t(state.lang, 'colActions'));
   tbody.innerHTML = users
     .map((u) => {
       const isSelf = u.username === state.cmd.username;
       return `
         <tr>
-          <td><strong class="mono">${escapeHtml(u.username)}</strong></td>
-          <td><span class="role-badge">${escapeHtml(formatRole(state.lang, u.role))}</span></td>
-          <td><span class="badge ${u.enabled ? 'badge-ok' : 'badge-muted'}">${escapeHtml(
+          <td class="cell-primary" data-label="${lblUser}"><strong class="mono">${escapeHtml(u.username)}</strong></td>
+          <td data-label="${lblRole}"><span class="role-badge">${escapeHtml(formatRole(state.lang, u.role))}</span></td>
+          <td data-label="${lblStatus}"><span class="badge ${u.enabled ? 'badge-ok' : 'badge-muted'}">${escapeHtml(
             t(state.lang, u.enabled ? 'stateEnabled' : 'stateDisabled')
           )}</span></td>
-          <td>
+          <td class="cell-actions" data-label="${lblActions}">
             <div class="row-actions">
               <button type="button" class="btn btn-quiet btn-xs" data-user-role="${escapeHtml(u.username)}" data-cur-role="${escapeHtml(u.role)}"${isSelf ? ' disabled' : ''}>${escapeHtml(t(state.lang, 'btnChangeRole'))}</button>
               <button type="button" class="btn btn-quiet btn-xs" data-user-reset="${escapeHtml(u.username)}">${escapeHtml(t(state.lang, 'btnResetPassword'))}</button>
@@ -2325,21 +2329,25 @@ function renderAdminDevicesTable() {
     tbody.innerHTML = `<tr><td colspan="4" class="muted-note">${escapeHtml(t(state.lang, 'devicesEmpty'))}</td></tr>`;
     return;
   }
+  const lblCode = escapeHtml(t(state.lang, 'colDeviceCode'));
+  const lblLoc = escapeHtml(t(state.lang, 'colLocation'));
+  const lblStatus = escapeHtml(t(state.lang, 'colStatus'));
+  const lblActions = escapeHtml(t(state.lang, 'colActions'));
   tbody.innerHTML = devs
     .map(
       (d) => `
       <tr>
-        <td>
+        <td class="cell-primary" data-label="${lblCode}">
           <span class="online-indicator">
             <span class="online-dot${d.online ? ' is-live' : ''}" title="${d.online ? 'Online' : 'Offline'}"></span>
             <strong class="mono">${escapeHtml(d.deviceCode)}</strong>
           </span>
         </td>
-        <td>${escapeHtml(t(state.lang, 'floorN', { n: d.floorNumber }))} — ${escapeHtml(d.zoneLabel || d.zoneCode || '')}</td>
-        <td><span class="badge ${d.enabled ? 'badge-ok' : 'badge-muted'}">${escapeHtml(
+        <td class="cell-wrap" data-label="${lblLoc}">${escapeHtml(t(state.lang, 'floorN', { n: d.floorNumber }))} — ${escapeHtml(d.zoneLabel || d.zoneCode || '')}</td>
+        <td data-label="${lblStatus}"><span class="badge ${d.enabled ? 'badge-ok' : 'badge-muted'}">${escapeHtml(
           t(state.lang, d.enabled ? 'stateEnabled' : 'stateDisabled')
         )}</span></td>
-        <td>
+        <td class="cell-actions" data-label="${lblActions}">
           <div class="row-actions">
             <button type="button" class="btn btn-quiet btn-xs" data-dev-hwtest="${escapeHtml(d.deviceCode)}"${
               d.online ? '' : ` disabled title="${escapeHtml(t(state.lang, 'hwTestOfflineTooltip'))}"`
@@ -2364,17 +2372,23 @@ function renderAdminGrantsTable() {
     tbody.innerHTML = `<tr><td colspan="4" class="muted-note">${escapeHtml(t(state.lang, 'grantsEmpty'))}</td></tr>`;
     return;
   }
+  const lblUser = escapeHtml(t(state.lang, 'colUsername'));
+  const lblRole = escapeHtml(t(state.lang, 'colRole'));
+  const lblScope = escapeHtml(t(state.lang, 'colScope'));
+  const lblActions = escapeHtml(t(state.lang, 'colActions'));
   tbody.innerHTML = grants
     .map(
       (g) => `
       <tr>
-        <td><strong class="mono">${escapeHtml(g.username)}</strong></td>
-        <td><span class="role-badge">${escapeHtml(formatRole(state.lang, g.role))}</span></td>
-        <td>${escapeHtml(
+        <td class="cell-primary" data-label="${lblUser}"><strong class="mono">${escapeHtml(g.username)}</strong></td>
+        <td data-label="${lblRole}"><span class="role-badge">${escapeHtml(formatRole(state.lang, g.role))}</span></td>
+        <td data-label="${lblScope}">${escapeHtml(
           g.floorNumber ? t(state.lang, 'floorN', { n: g.floorNumber }) : t(state.lang, 'scopeWholeBuilding')
         )}</td>
-        <td>
-          <button type="button" class="btn btn-danger-outline btn-xs" data-grant-revoke="${escapeHtml(g.grantId)}">${escapeHtml(t(state.lang, 'btnRevoke'))}</button>
+        <td class="cell-actions" data-label="${lblActions}">
+          <div class="row-actions">
+            <button type="button" class="btn btn-danger-outline btn-xs" data-grant-revoke="${escapeHtml(g.grantId)}">${escapeHtml(t(state.lang, 'btnRevoke'))}</button>
+          </div>
         </td>
       </tr>`
     )
@@ -2389,17 +2403,22 @@ function renderAdminAuditTable() {
     tbody.innerHTML = `<tr><td colspan="5" class="muted-note">${escapeHtml(t(state.lang, 'auditEmpty'))}</td></tr>`;
     return;
   }
+  const lblTime = escapeHtml(t(state.lang, 'colTime'));
+  const lblActor = escapeHtml(t(state.lang, 'colActor'));
+  const lblAction = escapeHtml(t(state.lang, 'colAction'));
+  const lblScope = escapeHtml(t(state.lang, 'colScope'));
+  const lblOutcome = escapeHtml(t(state.lang, 'colOutcome'));
   tbody.innerHTML = rows
     .map((r) => {
       const outClass =
         r.outcome === 'OK' ? 'badge-ok' : r.outcome === 'FORBIDDEN' ? 'badge-critical' : 'badge-muted';
       return `
         <tr>
-          <td class="tabular">${escapeHtml(formatTime(r.occurredAt, state.lang))}</td>
-          <td class="mono">${escapeHtml(r.actor)}</td>
-          <td class="mono">${escapeHtml(r.action)}</td>
-          <td>${escapeHtml(r.scope)}</td>
-          <td><span class="badge ${outClass}">${escapeHtml(r.outcome)}</span></td>
+          <td class="tabular" data-label="${lblTime}">${escapeHtml(formatTime(r.occurredAt, state.lang))}</td>
+          <td class="mono" data-label="${lblActor}">${escapeHtml(r.actor)}</td>
+          <td class="mono cell-wrap" data-label="${lblAction}">${escapeHtml(r.action)}</td>
+          <td class="cell-wrap" data-label="${lblScope}">${escapeHtml(r.scope)}</td>
+          <td data-label="${lblOutcome}"><span class="badge ${outClass}">${escapeHtml(r.outcome)}</span></td>
         </tr>`;
     })
     .join('');
