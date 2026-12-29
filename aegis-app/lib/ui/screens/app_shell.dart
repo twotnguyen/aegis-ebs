@@ -89,6 +89,11 @@ class _AppShellState extends State<AppShell> {
       caPemBytes: widget.caPemBytes,
       alarmSound: _alarmSound,
       onEmergencyWindowTrigger: (alert) async {
+        // Dismiss any open modal dialogs/sheets so life-safety CRITICAL/EMERGENCY overlays
+        // always render visibly above every dialog route.
+        if (mounted) {
+          Navigator.of(context, rootNavigator: true).popUntil((route) => route.isFirst);
+        }
         await _desktop?.bringToFrontForEmergency(alert);
       },
       onNativeInfoNotification: (title, body) async {

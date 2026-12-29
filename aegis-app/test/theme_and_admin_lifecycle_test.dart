@@ -627,7 +627,8 @@ void main() {
           expect(tester.takeException(), isNull, reason: 'HwTestDialog idle $size ${theme.brightness}');
           expect(find.text('Chạy Auto-Test tất cả'), findsOneWidget);
           expect(find.text('LED Đỏ (GPIO 4)'), findsOneWidget);
-          expect(find.text('Cảm biến KY-026 & MQ-2'), findsOneWidget);
+          expect(find.text('Cảm biến Lửa/Gas'), findsOneWidget);
+          expect(find.text('Flash & Wi-Fi'), findsOneWidget);
 
           await tester.tap(find.text('Chạy Auto-Test tất cả'));
           await tester.pumpAndSettle();

@@ -251,8 +251,8 @@ class _DeviceHwTestDialogState extends State<DeviceHwTestDialog> {
     _HwComponentSpec('TFT', 'Màn hình TFT', Icons.screenshot_monitor_outlined),
     _HwComponentSpec('TOUCH', 'Cảm ứng Touch', Icons.touch_app_outlined),
     _HwComponentSpec('BUTTONS', '3 Nút nhấn', Icons.smart_button_outlined),
-    _HwComponentSpec('SENSORS', 'Cảm biến KY-026 & MQ-2', Icons.sensors),
-    _HwComponentSpec('FLASH', 'Flash LittleFS & Wi-Fi', Icons.sd_storage_outlined),
+    _HwComponentSpec('SENSORS', 'Cảm biến Lửa/Gas', Icons.sensors),
+    _HwComponentSpec('FLASH', 'Flash & Wi-Fi', Icons.sd_storage_outlined),
     _HwComponentSpec('EXIT', 'Thoát menu Test', Icons.exit_to_app_outlined),
   ];
 
@@ -408,7 +408,7 @@ class _DeviceHwTestDialogState extends State<DeviceHwTestDialog> {
         ),
       ),
       actions: [
-        FilledButton.tonal(
+        OutlinedButton(
           onPressed: () => Navigator.of(context).pop(),
           child: const Text('Đóng'),
         ),
