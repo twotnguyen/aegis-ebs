@@ -466,4 +466,35 @@ class AdminDbResetAndHwTestSuite {
       assertEquals(390, j.path("details").path("mq2AoMv").asInt());
     }
   }
+
+  @Test
+  void hwTestRelaysRebootAndClearInboxMaintenanceCommands() throws Exception {
+    try (TestTlsClient admin = loginOp("admin", "admin-demo-secret");
+         TestTlsClient dev = loginDevice("DEV-A-F05-A-01", "device-demo-secret")) {
+      for (String comp : new String[]{"CLEAR_INBOX", "REBOOT"}) {
+        CompletableFuture<Envelope> fut = CompletableFuture.supplyAsync(() ->
+            admin.request("DEVICE_HW_TEST", Json.obj()
+                .put("deviceCode", "DEV-A-F05-A-01")
+                .put("component", comp), 10000));
+
+        Envelope req = dev.await("DEVICE_HW_TEST", 5000);
+        assertNotNull(req, "device should receive " + comp);
+        assertEquals(comp, req.payload().path("component").asText());
+        String testId = req.payload().path("testId").asText();
+
+        dev.send("DEVICE_HW_TEST_RESULT", Json.obj()
+            .put("testId", testId)
+            .put("component", comp)
+            .put("ok", true)
+            .put("passed", true)
+            .put("summary", comp + " executed")
+            .put("durationMs", 15), req.messageId());
+
+        Envelope reply = fut.get(8, TimeUnit.SECONDS);
+        assertTrue(reply.payload().path("ok").asBoolean(), reply.payload().toString());
+        assertTrue(reply.payload().path("passed").asBoolean());
+        assertEquals(comp, reply.payload().path("component").asText());
+      }
+    }
+  }
 }

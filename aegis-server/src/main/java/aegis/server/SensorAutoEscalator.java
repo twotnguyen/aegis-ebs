@@ -74,6 +74,21 @@ public final class SensorAutoEscalator {
     }
   }
 
+  public enum SystemMode {
+    LIVE, DRILL;
+
+    public static SystemMode parse(String raw) {
+      if (raw == null || raw.isBlank()) {
+        throw new IllegalArgumentException("system mode must not be blank");
+      }
+      return switch (raw.trim().toUpperCase(Locale.ROOT)) {
+        case "LIVE", "PROD", "PRODUCTION", "REAL" -> LIVE;
+        case "DRILL", "SIM", "SIMULATION", "TRAINING" -> DRILL;
+        default -> throw new IllegalArgumentException("unknown system mode: " + raw);
+      };
+    }
+  }
+
   public record Policy(
       Mode mode,
       int countdownSec,
@@ -167,6 +182,7 @@ public final class SensorAutoEscalator {
   private volatile Runnable stateChangeHook = () -> { };
 
   private volatile Policy policy;
+  private volatile SystemMode systemMode = SystemMode.DRILL;
   private final ConcurrentHashMap<String, ScheduledEntry> pendingByReportId = new ConcurrentHashMap<>();
   private final ConcurrentHashMap<String, Instant> lastEscalatedBySensorKey = new ConcurrentHashMap<>();
 
@@ -199,8 +215,29 @@ public final class SensorAutoEscalator {
     return policy;
   }
 
+  public SystemMode systemMode() {
+    return systemMode;
+  }
+
   public ObjectNode policyJson() {
-    return policy.toJson();
+    return policy.toJson().put("systemMode", systemMode.name());
+  }
+
+  public SystemMode updateSystemMode(SystemMode next, String actorUserId, String actorUsername) {
+    Objects.requireNonNull(next, "systemMode");
+    SystemMode prev = this.systemMode;
+    this.systemMode = next;
+    audit.append(actorUserId, "SYSTEM_MODE_UPDATE", buildingId, "OK", null,
+        Json.obj()
+            .put("updatedBy", actorUsername == null ? "" : actorUsername)
+            .put("previousMode", prev.name())
+            .put("systemMode", next.name()));
+    status.recordLiveEvent("INFO", "SYSTEM_MODE",
+        actorUsername == null || actorUsername.isBlank() ? "admin" : actorUsername,
+        "Chuyển chế độ hệ thống: " + prev.name() + " → " + next.name());
+    notifyChanged();
+    LOG.info("System mode updated by {}: {} -> {}", actorUsername, prev, next);
+    return next;
   }
 
   /** Returns true strictly for authenticated hardware fire/gas sensor SOS reports. */
@@ -313,7 +350,9 @@ public final class SensorAutoEscalator {
     }
 
     boolean isFire = "SENSOR_FIRE".equals(sensorCat);
-    Priority priority = isFire ? Priority.CRITICAL : Priority.EMERGENCY;
+    // Both KY-026 flame (SENSOR_FIRE) and MQ-2 gas/smoke (SENSOR_GAS) auto-escalate to CRITICAL
+    // so continuous siren + flashing red LED always engage after the 10s admin confirmation window.
+    Priority priority = Priority.CRITICAL;
     ScopeMode targetScope = isFire ? cur.fireScope() : cur.gasScope();
 
     PendingCountdown info = new PendingCountdown(
@@ -347,6 +386,9 @@ public final class SensorAutoEscalator {
         cur.countdownSec(), TimeUnit.SECONDS);
 
     audit.append(deviceId, "SENSOR_AUTO_ARMED", zoneCode, "ARMED", reportId, info.toJson(now));
+    status.recordLiveEvent("WARN", "SENSOR_COUNTDOWN_ARMED", info.deviceCode(),
+        (isFire ? "Cảm biến Lửa KY-026" : "Cảm biến Khí gas MQ-2") + " xác minh >=5s — chờ Admin "
+            + cur.countdownSec() + "s (" + buildLocationLabel(info) + ")");
     notifyChanged();
     LOG.warn("Sensor Positive Alarm Sequence ARMED: report={} device={} cat={} floor={} countdown={}s",
         reportId, info.deviceCode(), sensorCat, floorNumber, cur.countdownSec());
@@ -380,6 +422,8 @@ public final class SensorAutoEscalator {
             .put("dismissedBy", who)
             .put("operatorNote", noteText));
     updatedOpt.ifPresent(rep -> pushReportUpdateToDevice(entry.info.deviceId(), rep, now));
+    status.recordLiveEvent("OK", "SENSOR_COUNTDOWN_DISMISSED", who,
+        "Đã hủy báo giả cảm biến " + entry.info.deviceCode() + " (" + entry.info.category() + ")");
     notifyChanged();
     LOG.info("Sensor countdown DISMISSED (false alarm): report={} by={}", reportId, who);
 
@@ -459,18 +503,20 @@ public final class SensorAutoEscalator {
         : null;
 
     String locDesc = buildLocationLabel(info);
+    boolean isSimulation = this.systemMode != SystemMode.LIVE;
+    String prefix = isSimulation ? "[SIMULATION] " : "";
     String title = isFire
-        ? "[SIMULATION] CẢNH BÁO CHÁY TỰ ĐỘNG (KY-026) — " + locDesc
-        : "[SIMULATION] RÒ RỈ KHÍ GAS TỰ ĐỘNG (MQ-2) — " + locDesc;
+        ? prefix + "CẢNH BÁO CHÁY TỰ ĐỘNG (KY-026) — " + locDesc
+        : prefix + "RÒ RỈ KHÍ GAS TỰ ĐỘNG (MQ-2) — " + locDesc;
     if (title.length() > AlertService.MAX_TITLE) {
       title = title.substring(0, AlertService.MAX_TITLE);
     }
     String instruction = isFire
         ? "Cảm biến lửa KY-026 tại " + locDesc + " (" + info.deviceCode()
-            + ") đã phát hiện cháy! Sơ tán khẩn cấp theo lối thoát hiểm gần nhất, không dùng thang máy."
+            + ") đã xác minh cháy duy trì >= 5 giây! Sơ tán khẩn cấp theo lối thoát hiểm gần nhất, không dùng thang máy."
             + (info.note().isBlank() ? "" : " Chi tiết cảm biến: " + info.note())
         : "Cảm biến khí/khói MQ-2 tại " + locDesc + " (" + info.deviceCode()
-            + ") phát hiện khí dễ cháy vượt ngưỡng! Không bật/tắt công tắc điện, mở cửa thông gió và sơ tán khỏi khu vực."
+            + ") đã xác minh khí dễ cháy vượt ngưỡng duy trì >= 5 giây! Không bật/tắt công tắc điện, mở cửa thông gió và sơ tán khẩn cấp."
             + (info.note().isBlank() ? "" : " Chi tiết cảm biến: " + info.note());
     if (instruction.length() > AlertService.MAX_INSTRUCTION) {
       instruction = instruction.substring(0, AlertService.MAX_INSTRUCTION);
@@ -494,7 +540,7 @@ public final class SensorAutoEscalator {
           priority,
           title,
           instruction,
-          true,
+          isSimulation,
           CapXml.defaultUrgency(alertCategory, priority),
           CapXml.defaultSeverity(alertCategory, priority),
           "Observed",
@@ -533,6 +579,9 @@ public final class SensorAutoEscalator {
               .put("triggeredBy", actorLabel));
 
       updatedReport.ifPresent(rep -> pushReportUpdateToDevice(info.deviceId(), rep, now));
+      status.recordLiveEvent("CRITICAL", "SENSOR_AUTO_ESCALATED", info.deviceCode(),
+          "Phát cảnh báo " + priority.name() + " (" + alertCategory + " · " + info.targetScope().name()
+              + ") — " + locDesc + " [" + actorLabel + "]");
       notifyChanged();
       LOG.warn("Sensor AUTO-ESCALATED: report={} -> alert={} ({} {}, {} deliveries, by={})",
           info.reportId(), pub.alertId(), priority, info.targetScope(), pub.deliveryCount(), actorLabel);

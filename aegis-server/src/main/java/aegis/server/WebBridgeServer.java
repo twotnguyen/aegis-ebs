@@ -943,6 +943,7 @@ final class WebBridgeServer {
     if (body.hasNonNull("cooldownSec")) req.put("cooldownSec", body.get("cooldownSec").asInt());
     if (body.hasNonNull("fireScope")) req.put("fireScope", body.get("fireScope").asText());
     if (body.hasNonNull("gasScope")) req.put("gasScope", body.get("gasScope").asText());
+    if (body.hasNonNull("systemMode")) req.put("systemMode", body.get("systemMode").asText());
     Envelope rep = operatorRequest(ex, handle, "ADMIN_QUERY", req);
     if (rep != null) forwardCommandReply(ex, rep);
   }

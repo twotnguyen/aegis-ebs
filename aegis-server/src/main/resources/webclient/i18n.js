@@ -353,6 +353,16 @@ export const DICT = {
     cat_MAINTENANCE: 'Bảo trì / Thiết bị khác',
     cat_ALL_CLEAR: 'Đã an toàn (All-Clear)',
     cat_OTHER: 'Khác',
+    sensorCdTitleFire: '🔥 PHÁT HIỆN LỬA (KY-026 ≥ 5s) — Tự phát CRITICAL sau {sec}s',
+    sensorCdTitleGas: '💨 PHÁT HIỆN KHÍ GAS (MQ-2 ≥ 5s) — Tự phát CRITICAL sau {sec}s',
+    sensorCdMeta: '{device} · Tầng {floor} ({zone}) · Phạm vi: {scope}',
+    sensorCdFireNow: 'Xác nhận phát CRITICAL ngay',
+    sensorCdDismiss: 'Hủy (Báo giả)',
+    sensorCdFiredToast: 'Đã kích hoạt phát cảnh báo CRITICAL ngay lập tức.',
+    sensorCdDismissedToast: 'Đã hủy báo giả cảm biến.',
+    sysModeLive: 'VẬN HÀNH THẬT (LIVE)',
+    sysModeDrill: 'DIỄN TẬP (DRILL)',
+    sysModeSwitchedToast: 'Đã chuyển chế độ hệ thống sang {mode}.',
   },
 
   en: {
@@ -702,6 +712,16 @@ export const DICT = {
     cat_MAINTENANCE: 'Maintenance / Equipment',
     cat_ALL_CLEAR: 'All-Clear',
     cat_OTHER: 'Other',
+    sensorCdTitleFire: '🔥 FLAME DETECTED (KY-026 ≥ 5s) — Auto CRITICAL in {sec}s',
+    sensorCdTitleGas: '💨 GAS DETECTED (MQ-2 ≥ 5s) — Auto CRITICAL in {sec}s',
+    sensorCdMeta: '{device} · Floor {floor} ({zone}) · Scope: {scope}',
+    sensorCdFireNow: 'Confirm & Broadcast CRITICAL Now',
+    sensorCdDismiss: 'Dismiss (False Alarm)',
+    sensorCdFiredToast: 'CRITICAL alert escalated immediately.',
+    sensorCdDismissedToast: 'Sensor false alarm dismissed.',
+    sysModeLive: 'LIVE OPS',
+    sysModeDrill: 'DRILL MODE',
+    sysModeSwitchedToast: 'Switched system mode to {mode}.',
   },
 };
 

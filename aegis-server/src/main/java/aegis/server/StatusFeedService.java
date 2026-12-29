@@ -13,10 +13,13 @@ import org.slf4j.LoggerFactory;
 import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
@@ -70,9 +73,14 @@ public final class StatusFeedService implements StatusNotifier {
   /** Operational Facility Reports (longer retention, separate from life-safety SOS — ADR-0005). */
   static final int FACILITY_MAX = 50;
   static final java.time.Duration FACILITY_TTL = java.time.Duration.ofDays(7);
+  /** Bounded NOC live event timeline & per-device hardware sensor telemetry cache (fits <64 KiB). */
+  static final int LIVE_EVENTS_MAX = 40;
+  static final int TELEMETRY_MAX = 64;
   private final Object reportLock = new Object();
   private final java.util.Deque<ObjectNode> sosReports = new java.util.concurrent.ConcurrentLinkedDeque<>();
   private final java.util.Deque<ObjectNode> facilityReports = new java.util.concurrent.ConcurrentLinkedDeque<>();
+  private final java.util.Deque<ObjectNode> liveEvents = new java.util.concurrent.ConcurrentLinkedDeque<>();
+  private final Map<String, ObjectNode> deviceTelemetry = new ConcurrentHashMap<>();
   private volatile SensorAutoEscalator sensorAutoEscalator;
 
   public void setSensorAutoEscalator(SensorAutoEscalator escalator) {
@@ -118,9 +126,11 @@ public final class StatusFeedService implements StatusNotifier {
    */
   public void resetAndBroadcastSnapshot() throws SQLException {
     counters.clear();
+    deviceTelemetry.clear();
     synchronized (reportLock) {
       sosReports.clear();
       facilityReports.clear();
+      liveEvents.clear();
     }
     Map<Integer, List<String>> rawFloors = store.zonesByFloor(buildingId);
     Map<Integer, List<String>> orderedFloors = new LinkedHashMap<>();
@@ -226,7 +236,109 @@ public final class StatusFeedService implements StatusNotifier {
   public void ackUser(String deviceId) {
     String zone = zoneOf(deviceId);
     if (zone != null) counters(zone).userAcknowledged.incrementAndGet();
+    String code = topology.deviceCodes().getOrDefault(deviceId, deviceId);
+    recordLiveEvent("OK", "ACK_USER", code,
+        "Đã xác nhận cảnh báo (ACK_USER)" + (zone != null ? " tại " + zone : ""));
     alertsChanged(); // activeAlerts[] quotes userAcknowledged counts for 3D Twin
+  }
+
+  /** Appends one compact event to the NOC real-time timeline ring buffer (newest first). */
+  public void recordLiveEvent(String level, String kind, String source, String message) {
+    ObjectNode ev = Json.obj()
+        .put("ts", Json.ts(clock.instant()))
+        .put("level", level == null || level.isBlank() ? "INFO" : level.trim().toUpperCase(Locale.ROOT))
+        .put("kind", kind == null ? "EVENT" : kind)
+        .put("source", source == null ? "" : source)
+        .put("message", message == null ? "" : (message.length() > 180 ? message.substring(0, 180) : message));
+    synchronized (reportLock) {
+      liveEvents.addFirst(ev);
+      while (liveEvents.size() > LIVE_EVENTS_MAX) liveEvents.removeLast();
+    }
+  }
+
+  /**
+   * Stores the latest hardware sensor &amp; health telemetry attached to a device's {@code HEARTBEAT}.
+   * Purely in-memory (preserves exact 26-table schema) and emitted in {@code STATUS_SNAPSHOT/DELTA}.
+   */
+  public void recordDeviceTelemetry(String deviceId, com.fasterxml.jackson.databind.JsonNode raw) {
+    if (deviceId == null || deviceId.isBlank() || raw == null || !raw.isObject()) return;
+    Topology topo = this.topology;
+    ServerStore.DeviceInfo info = topo.deviceInfo().get(deviceId);
+    String code = topo.deviceCodes().getOrDefault(deviceId, deviceId);
+    int floorNum = info != null ? info.floorNumber() : 0;
+    String zCode = info != null && info.zoneCode() != null ? info.zoneCode() : "";
+    String zLabel = !zCode.isEmpty() ? topo.zoneLabels().getOrDefault(zCode, zCode) : "";
+
+    ObjectNode entry = Json.obj()
+        .put("deviceId", deviceId)
+        .put("deviceCode", code)
+        .put("floorNumber", floorNum)
+        .put("zoneCode", zCode)
+        .put("zoneLabel", zLabel)
+        .put("lastSeenAt", Json.ts(clock.instant()));
+
+    if (raw.hasNonNull("ky026Do")) entry.put("ky026Do", raw.path("ky026Do").asText());
+    if (raw.hasNonNull("ky026AoMv")) entry.put("ky026AoMv", raw.path("ky026AoMv").asInt());
+    if (raw.hasNonNull("mq2AoMv")) entry.put("mq2AoMv", raw.path("mq2AoMv").asInt());
+    if (raw.hasNonNull("mq2BaselineMv")) entry.put("mq2BaselineMv", raw.path("mq2BaselineMv").asInt());
+    if (raw.hasNonNull("mq2Available")) entry.put("mq2Available", raw.path("mq2Available").asBoolean());
+    if (raw.hasNonNull("mq2Calibrated")) entry.put("mq2Calibrated", raw.path("mq2Calibrated").asBoolean());
+    if (raw.hasNonNull("sensorStage")) {
+      String stage = raw.path("sensorStage").asText("IDLE").trim().toUpperCase(Locale.ROOT);
+      entry.put("sensorStage", stage);
+    } else {
+      entry.put("sensorStage", "IDLE");
+    }
+    if (raw.hasNonNull("rssiDbm")) entry.put("rssiDbm", raw.path("rssiDbm").asInt());
+    if (raw.hasNonNull("uptimeSec")) entry.put("uptimeSec", raw.path("uptimeSec").asLong());
+    if (raw.hasNonNull("freeHeap")) entry.put("freeHeap", raw.path("freeHeap").asLong());
+    if (raw.hasNonNull("inboxCount")) entry.put("inboxCount", raw.path("inboxCount").asInt());
+    if (raw.hasNonNull("firmwareVersion")) entry.put("firmwareVersion", raw.path("firmwareVersion").asText(""));
+
+    if (deviceTelemetry.size() >= TELEMETRY_MAX && !deviceTelemetry.containsKey(deviceId)) {
+      // Evict oldest offline entry if cap reached
+      String evict = null;
+      for (String k : deviceTelemetry.keySet()) {
+        if (sessions.deviceSession(k) == null) { evict = k; break; }
+      }
+      if (evict != null) deviceTelemetry.remove(evict);
+    }
+    deviceTelemetry.put(deviceId, entry);
+  }
+
+  private ArrayNode deviceTelemetryNode() {
+    List<ObjectNode> list = new ArrayList<>();
+    for (Map.Entry<String, ObjectNode> e : deviceTelemetry.entrySet()) {
+      ObjectNode copy = e.getValue().deepCopy();
+      boolean online = sessions.deviceSession(e.getKey()) != null;
+      copy.put("online", online);
+      ArrayNode flags = copy.putArray("healthFlags");
+      if (!online) flags.add("OFFLINE");
+      if (online && copy.has("rssiDbm")) {
+        int rssi = copy.path("rssiDbm").asInt(0);
+        if (rssi < -82 && rssi != 0) flags.add("WEAK_WIFI");
+      }
+      if (copy.path("mq2Calibrated").asBoolean(false) && !copy.path("mq2Available").asBoolean(true)) {
+        flags.add("MQ2_DISCONNECTED");
+      }
+      String stage = copy.path("sensorStage").asText("IDLE");
+      if ("VERIFYING".equals(stage)) flags.add("SENSOR_VERIFYING");
+      else if ("WAITING_ADMIN".equals(stage)) flags.add("SENSOR_WAITING_ADMIN");
+      else if ("LOCAL_CRITICAL".equals(stage)) flags.add("SENSOR_LOCAL_CRITICAL");
+      list.add(copy);
+    }
+    list.sort(Comparator.comparing(n -> n.path("deviceCode").asText("")));
+    ArrayNode arr = Json.MAPPER.createArrayNode();
+    for (ObjectNode n : list) arr.add(n);
+    return arr;
+  }
+
+  private ArrayNode liveEventsNode() {
+    ArrayNode arr = Json.MAPPER.createArrayNode();
+    synchronized (reportLock) {
+      for (ObjectNode ev : liveEvents) arr.add(ev.deepCopy());
+    }
+    return arr;
   }
 
   @Override
@@ -467,8 +579,11 @@ public final class StatusFeedService implements StatusNotifier {
     root.set("sosReports", sosNode());
     root.set("facilityReports", facilityNode());
     SensorAutoEscalator esc = this.sensorAutoEscalator;
+    root.put("systemMode", esc != null ? esc.systemMode().name() : SensorAutoEscalator.SystemMode.DRILL.name());
     root.set("sensorPolicy", esc != null ? esc.policyJson() : SensorAutoEscalator.Policy.manualDefault().toJson());
     root.set("pendingSensorCountdowns", esc != null ? esc.pendingCountdownsJson() : Json.MAPPER.createArrayNode());
+    root.set("deviceTelemetry", deviceTelemetryNode());
+    root.set("liveEvents", liveEventsNode());
     return root;
   }
 
@@ -593,8 +708,20 @@ public final class StatusFeedService implements StatusNotifier {
       delta.set("sensorPolicy", current.get("sensorPolicy"));
       changed = true;
     }
+    if (!current.get("systemMode").equals(previous.get("systemMode"))) {
+      delta.set("systemMode", current.get("systemMode"));
+      changed = true;
+    }
     if (!current.get("pendingSensorCountdowns").equals(previous.get("pendingSensorCountdowns"))) {
       delta.set("pendingSensorCountdowns", current.get("pendingSensorCountdowns"));
+      changed = true;
+    }
+    if (!current.get("deviceTelemetry").equals(previous.get("deviceTelemetry"))) {
+      delta.set("deviceTelemetry", current.get("deviceTelemetry"));
+      changed = true;
+    }
+    if (!current.get("liveEvents").equals(previous.get("liveEvents"))) {
+      delta.set("liveEvents", current.get("liveEvents"));
       changed = true;
     }
     lastBroadcast = current;

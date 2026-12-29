@@ -272,8 +272,16 @@
             <button id="subtab-admin" type="button" class="subtab" role="tab" aria-selected="false" data-subtab="admin" data-i18n="subTabAdmin" hidden>Quản trị SQLite</button>
           </div>
 
-          <button id="btn-cmd-logout" type="button" class="btn btn-quiet btn-sm" data-i18n="btnLogout">Đăng xuất</button>
+          <div class="console-actions-right">
+            <button id="btn-cmd-sysmode" type="button" class="btn btn-quiet btn-sm" title="Chuyển chế độ LIVE / DRILL">
+              <span id="cmd-sysmode-badge">DRILL</span>
+            </button>
+            <button id="btn-cmd-logout" type="button" class="btn btn-quiet btn-sm" data-i18n="btnLogout">Đăng xuất</button>
+          </div>
         </div>
+
+        <!-- Pinned 10s Sensor Countdown Bar (Fire KY-026 / Gas MQ-2) -->
+        <div id="cmd-sensor-countdown-bar" class="sensor-countdown-banner" role="alert" hidden></div>
 
         <!-- Sub-view 1: Broadcast + Roll-Call -->
         <div id="panel-broadcast" class="subview">

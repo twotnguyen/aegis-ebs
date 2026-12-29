@@ -2093,6 +2093,57 @@ summary:focus-visible {
   }
 }
 
+.console-actions-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sensor-countdown-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.sensor-countdown-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 13px 16px;
+  border-radius: var(--radius-card);
+  background: var(--critical-soft);
+  border: 1.5px solid var(--critical);
+}
+
+.sensor-countdown-info {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 240px;
+  flex: 1;
+}
+
+.sensor-countdown-title {
+  font-size: 14.5px;
+  font-weight: 800;
+  color: var(--critical);
+}
+
+.sensor-countdown-meta {
+  font-size: 12.5px;
+  color: var(--text);
+}
+
+.sensor-countdown-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .signal-pulse,
   .hw-spinner {

@@ -290,4 +290,75 @@ class SensorAutoEscalatorTest {
       }
     }
   }
+
+  @Test
+  void gasAutoEscalatesToCriticalHeartbeatRecordsTelemetryAndSystemModeSwitchesLiveVsDrill()
+      throws Exception {
+    Path tmp = Files.createTempDirectory("aegis-sensor-noc");
+    try (AegisServer srv = startServer(tmp, SensorAutoEscalator.Mode.INSTANT, 10, 0);
+         TestTlsClient sensor = new TestTlsClient(srv.tlsPort(), true, true);
+         TestTlsClient floorPeer = new TestTlsClient(srv.tlsPort(), true, true);
+         TestTlsClient op = new TestTlsClient(srv.tlsPort(), true, true)) {
+      String sensorId = authDevice(sensor, "DEV-A-F05-A-01").payload().path("deviceId").asText();
+      authDevice(floorPeer, "DEV-A-F05-B-01");
+      authOperator(op, "admin", "admin-demo-secret");
+
+      // 1. Send HEARTBEAT with optional ESP32 hardware sensor telemetry
+      Envelope hbAck = sensor.request("HEARTBEAT", Json.obj()
+          .put("deviceId", sensorId)
+          .put("sentAt", "2026-12-29T16:00:00Z")
+          .set("telemetry", Json.obj()
+              .put("ky026Do", "HIGH")
+              .put("ky026AoMv", 3120)
+              .put("mq2AoMv", 140)
+              .put("mq2BaselineMv", 120)
+              .put("mq2Available", true)
+              .put("mq2Calibrated", true)
+              .put("sensorStage", "IDLE")
+              .put("rssiDbm", -86)
+              .put("uptimeSec", 125)
+              .put("freeHeap", 215000)
+              .put("inboxCount", 0)
+              .put("firmwareVersion", "2.3.0")), 5000);
+      assertEquals("HEARTBEAT_ACK", hbAck.type());
+
+      // 2. Switch systemMode to LIVE via SENSOR_POLICY_SET
+      Envelope modeSet = op.request("ADMIN_QUERY", Json.obj()
+          .put("kind", "SENSOR_POLICY_SET")
+          .put("systemMode", "LIVE"), 5000);
+      assertTrue(modeSet.payload().path("ok").asBoolean(false), modeSet.payload().toString());
+      assertEquals("LIVE", modeSet.payload().path("systemMode").asText());
+
+      // 3. SENSOR_GAS now auto-escalates to CRITICAL (highest priority) without [SIMULATION] prefix in LIVE mode
+      Envelope gas = sensor.request("DEVICE_SOS", Json.obj()
+          .put("deviceId", sensorId)
+          .put("reportType", "SOS")
+          .put("category", "SENSOR_GAS")
+          .put("note", "MQ-2 duy tri >= 5s"), 5000);
+      assertTrue(gas.payload().path("ok").asBoolean(false));
+      assertEquals("ESCALATED", gas.payload().path("sensorAutoAction").asText());
+
+      Envelope pushed = floorPeer.await("ALERT_PUSH", 5000);
+      assertEquals("CRITICAL", pushed.payload().path("priority").asText());
+      assertEquals("GAS_LEAK", pushed.payload().path("category").asText());
+      assertFalse(pushed.payload().path("title").asText().contains("[SIMULATION]"),
+          "LIVE mode must omit [SIMULATION] prefix");
+
+      // 4. STATUS_SNAPSHOT exposes systemMode, deviceTelemetry (with WEAK_WIFI health flag), and liveEvents
+      Envelope snap = op.request("STATUS_SUBSCRIBE", Json.obj(), 5000);
+      assertEquals("LIVE", snap.payload().path("systemMode").asText());
+      JsonNode telArr = snap.payload().path("deviceTelemetry");
+      assertTrue(telArr.isArray() && telArr.size() >= 1, snap.payload().toString());
+      JsonNode devTel = telArr.get(0);
+      assertEquals("DEV-A-F05-A-01", devTel.path("deviceCode").asText());
+      assertEquals(3120, devTel.path("ky026AoMv").asInt());
+      assertEquals(-86, devTel.path("rssiDbm").asInt());
+      assertTrue(devTel.path("online").asBoolean(false));
+      assertTrue(devTel.path("healthFlags").toString().contains("WEAK_WIFI"),
+          "RSSI -86 dBm should flag WEAK_WIFI: " + devTel);
+
+      JsonNode events = snap.payload().path("liveEvents");
+      assertTrue(events.isArray() && events.size() >= 1, "liveEvents must record recent system activity");
+    }
+  }
 }

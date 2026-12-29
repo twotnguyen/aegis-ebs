@@ -115,6 +115,10 @@ const state = {
     recentAlerts: [], // [{ alertId, title, priority }]
     rollCallTimer: null,
     reportsTimer: null,
+    sensorPollTimer: null,
+    sensorTickTimer: null,
+    sensorCountdowns: [],
+    systemMode: 'DRILL',
     pendingEscalationReportId: null,
     reportsFilterType: 'ALL',
     reportsFilterStatus: 'ALL',
@@ -1587,6 +1591,7 @@ async function loginCommand(username, password) {
     setCommandSubtab('broadcast');
     await loadTemplates();
     loadCommandReports({ silent: true });
+    loadSensorPolicyAndCountdowns({ silent: true });
   } catch (err) {
     errEl.textContent = err.message || t(state.lang, 'errNetwork');
     errEl.hidden = false;
@@ -1609,6 +1614,8 @@ async function logoutCommand() {
   state.cmd.trackedAlertStatus = null;
   state.cmd.pendingEscalationReportId = null;
   state.cmd.auditVerify = null;
+  state.cmd.sensorCountdowns = [];
+  renderSensorCountdownBar();
 
   $('cmd-console-view').hidden = true;
   $('cmd-login-view').hidden = false;
@@ -1655,11 +1662,27 @@ function stopCommandPolling() {
     clearInterval(state.cmd.reportsTimer);
     state.cmd.reportsTimer = null;
   }
+  if (state.cmd.sensorPollTimer) {
+    clearInterval(state.cmd.sensorPollTimer);
+    state.cmd.sensorPollTimer = null;
+  }
+  if (state.cmd.sensorTickTimer) {
+    clearInterval(state.cmd.sensorTickTimer);
+    state.cmd.sensorTickTimer = null;
+  }
 }
 
 function syncCommandPolling() {
   stopCommandPolling();
   if (state.mode !== 'command' || !state.cmd.operatorToken) return;
+
+  // Poll 10s sensor countdowns & LIVE/DRILL systemMode continuously while in Command Console
+  state.cmd.sensorPollTimer = setInterval(() => {
+    loadSensorPolicyAndCountdowns({ silent: true });
+  }, 2000);
+  state.cmd.sensorTickTimer = setInterval(() => {
+    if (state.cmd.sensorCountdowns.length > 0) renderSensorCountdownBar();
+  }, 500);
 
   if (state.cmd.subtab === 'broadcast' && state.cmd.trackedAlertId) {
     state.cmd.rollCallTimer = setInterval(() => {
@@ -1672,6 +1695,95 @@ function syncCommandPolling() {
       loadCommandReports({ silent: true });
     }, 6000);
   }
+}
+
+async function loadSensorPolicyAndCountdowns({ silent = false } = {}) {
+  if (!state.cmd.operatorToken) return;
+  try {
+    const res = await apiJson('/api/sensor-policy', { token: state.cmd.operatorToken });
+    const mode = String(res.systemMode || res.sensorPolicy?.systemMode || 'DRILL').toUpperCase();
+    state.cmd.systemMode = mode === 'LIVE' ? 'LIVE' : 'DRILL';
+    state.cmd.sensorCountdowns = Array.isArray(res.pendingSensorCountdowns)
+      ? res.pendingSensorCountdowns
+      : [];
+    renderSystemModeBadge();
+    renderSensorCountdownBar();
+  } catch (err) {
+    if (!silent) showToast(err.message, 'error');
+  }
+}
+
+function renderSystemModeBadge() {
+  const badge = $('cmd-sysmode-badge');
+  const btn = $('btn-cmd-sysmode');
+  if (!badge || !btn) return;
+  const isLive = state.cmd.systemMode === 'LIVE';
+  badge.textContent = isLive ? t(state.lang, 'sysModeLive') : t(state.lang, 'sysModeDrill');
+  btn.classList.toggle('btn-danger-outline', isLive);
+  btn.classList.toggle('btn-quiet', !isLive);
+  const simCheck = $('bc-simulation');
+  if (simCheck && !simCheck.dataset.userTouched) {
+    simCheck.checked = !isLive;
+  }
+}
+
+async function toggleSystemMode() {
+  if (!state.cmd.operatorToken) return;
+  const next = state.cmd.systemMode === 'LIVE' ? 'DRILL' : 'LIVE';
+  try {
+    const res = await apiJson('/api/sensor-policy', {
+      method: 'POST',
+      token: state.cmd.operatorToken,
+      body: { systemMode: next },
+    });
+    state.cmd.systemMode = String(res.systemMode || next).toUpperCase();
+    renderSystemModeBadge();
+    showToast(t(state.lang, 'sysModeSwitchedToast', { mode: state.cmd.systemMode }), 'ok');
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+function renderSensorCountdownBar() {
+  const bar = $('cmd-sensor-countdown-bar');
+  if (!bar) return;
+  const list = state.cmd.sensorCountdowns || [];
+  if (list.length === 0) {
+    bar.hidden = true;
+    bar.innerHTML = '';
+    return;
+  }
+  const nowMs = Date.now();
+  bar.hidden = false;
+  bar.innerHTML = list
+    .map((cd) => {
+      const trigMs = Date.parse(cd.triggerAt || '');
+      const remSec = Number.isFinite(trigMs)
+        ? Math.max(0, Math.ceil((trigMs - nowMs) / 1000))
+        : Number(cd.remainingSeconds || 0);
+      const isFire = String(cd.category || '').toUpperCase() === 'SENSOR_FIRE';
+      const titleKey = isFire ? 'sensorCdTitleFire' : 'sensorCdTitleGas';
+      const titleText = t(state.lang, titleKey, { sec: remSec });
+      const metaText = t(state.lang, 'sensorCdMeta', {
+        device: cd.deviceCode || cd.deviceId || '—',
+        floor: cd.floorNumber || '—',
+        zone: cd.zoneLabel || cd.zoneCode || '—',
+        scope: cd.targetScope || 'BUILDING',
+      });
+      return `
+        <div class="sensor-countdown-card">
+          <div class="sensor-countdown-info">
+            <div class="sensor-countdown-title tabular">${escapeHtml(titleText)}</div>
+            <div class="sensor-countdown-meta">${escapeHtml(metaText)}${cd.note ? ` — ${escapeHtml(cd.note)}` : ''}</div>
+          </div>
+          <div class="sensor-countdown-actions">
+            <button type="button" class="btn btn-danger btn-sm" data-cd-fire="${escapeHtml(cd.reportId)}">${escapeHtml(t(state.lang, 'sensorCdFireNow'))}</button>
+            <button type="button" class="btn btn-quiet btn-sm" data-cd-dismiss="${escapeHtml(cd.reportId)}">${escapeHtml(t(state.lang, 'sensorCdDismiss'))}</button>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
 }
 
 // ---- Command: Templates, Broadcast & Roll-Call -----------------------------
@@ -3468,6 +3580,40 @@ function wireEvents() {
   $('btn-admin-refresh').addEventListener('click', refreshAdminAll);
   $('btn-open-db-reset').addEventListener('click', openDbResetModal);
   $('btn-open-create-user').addEventListener('click', openCreateUserModal);
+  $('btn-cmd-sysmode').addEventListener('click', toggleSystemMode);
+  $('cmd-sensor-countdown-bar').addEventListener('click', async (e) => {
+    const fireBtn = e.target.closest('[data-cd-fire]');
+    if (fireBtn) {
+      const reportId = fireBtn.dataset.cdFire;
+      try {
+        await apiJson('/api/sensor-countdown/fire', {
+          method: 'POST',
+          token: state.cmd.operatorToken,
+          body: { reportId },
+        });
+        showToast(t(state.lang, 'sensorCdFiredToast'), 'ok');
+        await loadSensorPolicyAndCountdowns({ silent: true });
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+      return;
+    }
+    const disBtn = e.target.closest('[data-cd-dismiss]');
+    if (disBtn) {
+      const reportId = disBtn.dataset.cdDismiss;
+      try {
+        await apiJson('/api/sensor-countdown/dismiss', {
+          method: 'POST',
+          token: state.cmd.operatorToken,
+          body: { reportId },
+        });
+        showToast(t(state.lang, 'sensorCdDismissedToast'), 'ok');
+        await loadSensorPolicyAndCountdowns({ silent: true });
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    }
+  });
   $('btn-open-enroll-device').addEventListener('click', openEnrollDeviceModal);
   $('btn-open-approve-grant').addEventListener('click', openApproveGrantModal);
   $('btn-verify-audit').addEventListener('click', verifyAdminAudit);

@@ -76,7 +76,8 @@ public final class MessageRouter {
 
   static final Set<String> HW_TEST_COMPONENTS = Set.of(
       "ALL", "LED_RED", "LED_YELLOW", "LED_GREEN", "LED_ALL",
-      "RGB", "BUZZER", "TFT", "TOUCH", "BUTTONS", "SENSORS", "FLASH", "EXIT");
+      "RGB", "BUZZER", "TFT", "TOUCH", "BUTTONS", "SENSORS", "FLASH", "EXIT",
+      "CLEAR_INBOX", "REBOOT");
 
   private record PendingHwTest(
       String testId,
@@ -346,6 +347,8 @@ public final class MessageRouter {
       if (!session.isClosed()) {
         engine.resumeDevice(d.id());
       }
+      status.recordLiveEvent("INFO", "DEVICE_ONLINE", d.deviceCode(),
+          "Thiết bị kết nối trực tuyến (Tầng " + info.floorNumber() + " · " + info.zoneCode() + ")");
       status.connectivityChanged();
     }
   }
@@ -366,6 +369,10 @@ public final class MessageRouter {
 
   private void heartbeat(ClientSession session, Envelope env) {
     session.touchHeartbeat();
+    if (session.kind() == ClientSession.Kind.DEVICE && session.deviceId() != null
+        && env.payload() != null && env.payload().has("telemetry")) {
+      status.recordDeviceTelemetry(session.deviceId(), env.payload().get("telemetry"));
+    }
     reply(session, "HEARTBEAT_ACK", env.messageId(),
         Json.obj().put("serverTime", Json.ts(clock.instant()))
             .put("intervalMs", config.heartbeatIntervalMs()));
@@ -787,6 +794,12 @@ public final class MessageRouter {
       extra.put("revision", outcome.revision());
       extra.put("deliveryCount", outcome.deliveryCount());
       extra.put("duplicate", outcome.duplicate());
+      if (outcome.ok() && !outcome.duplicate()) {
+        status.recordLiveEvent(
+            priority == Priority.CRITICAL || priority == Priority.EMERGENCY ? "CRITICAL" : "INFO",
+            "ALERT_PUBLISH", category,
+            "Phát cảnh báo [" + priority.name() + "] " + title + " (" + outcome.deliveryCount() + " thiết bị)");
+      }
     }
     replyOutcome(session, env, outcome.ok(), outcome.code(), outcome.message(), extra);
   }
@@ -810,6 +823,10 @@ public final class MessageRouter {
       extra.put("revision", outcome.revision());
       extra.put("deliveryCount", outcome.deliveryCount());
       extra.put("duplicate", outcome.duplicate());
+      if (outcome.ok() && !outcome.duplicate()) {
+        status.recordLiveEvent("INFO", "ALERT_UPDATE", outcome.alertId(),
+            "Cập nhật cảnh báo (bản " + outcome.revision() + ")");
+      }
     }
     replyOutcome(session, env, outcome.ok(), outcome.code(), outcome.message(), extra);
   }
@@ -832,6 +849,11 @@ public final class MessageRouter {
       extra.put("alertId", outcome.alertId());
       extra.put("revision", outcome.revision());
       extra.put("duplicate", outcome.duplicate());
+      if (outcome.ok() && !outcome.duplicate()) {
+        status.recordLiveEvent("OK", "ALERT_CANCEL", outcome.alertId(),
+            "Đã tắt/hủy cảnh báo" + (Json.optText(p, "reason", "").isBlank()
+                ? "" : ": " + Json.optText(p, "reason", "")));
+      }
     }
     replyOutcome(session, env, outcome.ok(), outcome.code(), outcome.message(), extra);
   }
@@ -984,6 +1006,14 @@ public final class MessageRouter {
       }
       snapshot.set("pendingSensorCountdowns", keptPending);
     }
+    JsonNode telemetry = snapshot.get("deviceTelemetry");
+    if (telemetry != null) {
+      ArrayNode keptTel = Json.MAPPER.createArrayNode();
+      for (JsonNode t : telemetry) {
+        if (allowedFloors.contains(t.path("floorNumber").asInt(0))) keptTel.add(t);
+      }
+      snapshot.set("deviceTelemetry", keptTel);
+    }
   }
 
   // ---- replies ---------------------------------------------------------------------
@@ -1132,6 +1162,7 @@ public final class MessageRouter {
           return;
         }
         ObjectNode extra = Json.obj().put("kind", kind);
+        extra.put("systemMode", esc.systemMode().name());
         extra.set("sensorPolicy", esc.policyJson());
         ArrayNode pending = esc.pendingCountdownsJson();
         if (role == Role.FLOOR_MANAGER) {
@@ -1169,9 +1200,19 @@ public final class MessageRouter {
               : cur.gasScope();
           SensorAutoEscalator.Policy next = new SensorAutoEscalator.Policy(
               mode, countdownSec, cooldownSec, fireScope, gasScope);
-          esc.updatePolicy(next, session.userId(), actorName);
+          boolean hasPolicyFields = p.hasNonNull("mode") || p.hasNonNull("countdownSec")
+              || p.hasNonNull("cooldownSec") || p.hasNonNull("fireScope") || p.hasNonNull("gasScope");
+          if (hasPolicyFields || !p.hasNonNull("systemMode")) {
+            esc.updatePolicy(next, session.userId(), actorName);
+          }
+          if (p.hasNonNull("systemMode")) {
+            SensorAutoEscalator.SystemMode sysMode = SensorAutoEscalator.SystemMode.parse(
+                p.get("systemMode").asText());
+            esc.updateSystemMode(sysMode, session.userId(), actorName);
+          }
           ObjectNode extra = Json.obj().put("kind", kind);
-          extra.set("sensorPolicy", next.toJson());
+          extra.put("systemMode", esc.systemMode().name());
+          extra.set("sensorPolicy", esc.policyJson());
           extra.set("pendingSensorCountdowns", esc.pendingCountdownsJson());
           replyOutcome(session, env, true, null, null, extra);
         } catch (IllegalArgumentException bad) {
