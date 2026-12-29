@@ -13,6 +13,11 @@ void SensorManager::begin() {
 
   uint32_t now = millis();
   lastPollAt_ = now;
+  ky026CalibStartAt_ = now;
+  ky026CalibSumMv_ = 0;
+  ky026CalibSamples_ = 0;
+  ky026Calibrated_ = false;
+  ky026BaselineMv_ = 0;
   mq2CalibStartAt_ = now;
   mq2CalibSumMv_ = 0;
   mq2CalibSamples_ = 0;
@@ -22,8 +27,10 @@ void SensorManager::begin() {
 
   fireTracking_ = false;
   fireTriggeredOnce_ = false;
+  fireCooldownMs_ = COOLDOWN_MS;
   gasTracking_ = false;
   gasTriggeredOnce_ = false;
+  gasCooldownMs_ = COOLDOWN_MS;
   simKind_ = "";
   stage_ = SensorStage::Idle;
   localSilenced_ = false;
@@ -128,6 +135,14 @@ void SensorManager::onAdminDismissed(const String& note) {
   simKind_ = "";
   fireTracking_ = false;
   gasTracking_ = false;
+  // Shorten re-trigger cooldown after manual Admin dismiss so live re-testing works right away
+  if (activeKind_ == "SENSOR_FIRE") {
+    fireLastTriggerAt_ = millis();
+    fireCooldownMs_ = DISMISS_COOLDOWN_MS;
+  } else if (activeKind_ == "SENSOR_GAS") {
+    gasLastTriggerAt_ = millis();
+    gasCooldownMs_ = DISMISS_COOLDOWN_MS;
+  }
   stage_ = SensorStage::Dismissed;
   stageStartedAt_ = millis();
   localSilenced_ = false;
@@ -143,6 +158,13 @@ void SensorManager::silencePreAlarm() {
 
 void SensorManager::clearPreAlarm() {
   if (stage_ == SensorStage::Idle) return;
+  if (activeKind_ == "SENSOR_FIRE") {
+    fireLastTriggerAt_ = millis();
+    fireCooldownMs_ = DISMISS_COOLDOWN_MS;
+  } else if (activeKind_ == "SENSOR_GAS") {
+    gasLastTriggerAt_ = millis();
+    gasCooldownMs_ = DISMISS_COOLDOWN_MS;
+  }
   simKind_ = "";
   fireTracking_ = false;
   gasTracking_ = false;
@@ -158,7 +180,7 @@ void SensorManager::clearPreAlarm() {
 String SensorManager::statusSummary() const {
   if (!mq2Calibrated_) return "KY026:OK MQ2:hieu chuan...";
   if (!mq2Available_) return "KY026:OK MQ2:chua noi";
-  return "KY026:OK MQ2:" + String(mq2BaselineMv_) + "mV";
+  return "KY026:OK MQ2:" + String(mq2BaselineMv_) + "mV (>" + String(mq2TriggerMv()) + ")";
 }
 
 SensorTrigger SensorManager::poll() {
@@ -171,7 +193,20 @@ SensorTrigger SensorManager::poll() {
   if (now - lastPollAt_ < POLL_INTERVAL_MS) return trig;
   lastPollAt_ = now;
 
-  // Always keep MQ-2 15s initial calibration progressing while idle
+  // 0a) Keep KY-026 AO 2s initial baseline calibration progressing (ambient IR ~2800-3200 mV)
+  int currentKyAoMv = readKy026AoMv();
+  if (!ky026Calibrated_) {
+    ky026CalibSumMv_ += (uint64_t)currentKyAoMv;
+    ky026CalibSamples_++;
+    if ((now - ky026CalibStartAt_ >= KY026_CALIB_MS) && (ky026CalibSamples_ >= 10)) {
+      ky026BaselineMv_ = (int)(ky026CalibSumMv_ / ky026CalibSamples_);
+      ky026Calibrated_ = true;
+      Serial.printf("[sensor] KY-026 calibrated: AO baseline=%d mV (AO drop trig<=%d mV, DO=LOW)\n",
+                    ky026BaselineMv_, max(0, ky026BaselineMv_ - KY026_AO_DROP_MV));
+    }
+  }
+
+  // 0b) Always keep MQ-2 15s initial calibration progressing while idle
   int currentMq2Mv = readMq2Mv();
   if (!mq2Calibrated_) {
     mq2CalibSumMv_ += (uint64_t)currentMq2Mv;
@@ -181,8 +216,8 @@ SensorTrigger SensorManager::poll() {
       mq2Calibrated_ = true;
       mq2Available_ = (mq2BaselineMv_ >= MQ2_MIN_BASELINE_MV);
       if (mq2Available_) {
-        Serial.printf("[sensor] MQ-2 calibrated: baseline=%d mV, trigger>=%d mV (+%d mV, %lu ms)\n",
-                      mq2BaselineMv_, mq2BaselineMv_ + MQ2_DELTA_MV, MQ2_DELTA_MV,
+        Serial.printf("[sensor] MQ-2 calibrated: baseline=%d mV, trigger>=%d mV (+%d / min %d mV, %lu ms)\n",
+                      mq2BaselineMv_, mq2TriggerMv(), MQ2_DELTA_MV, MQ2_MIN_TRIGGER_MV,
                       (unsigned long)MQ2_SUSTAIN_MS);
       } else {
         Serial.printf("[sensor] MQ-2 not detected (baseline=%d mV < %d mV) - disabled\n",
@@ -213,17 +248,23 @@ SensorTrigger SensorManager::poll() {
     return trig;
   }
 
-  // 1) KY-026 Flame sensor (or `sim fire`): DO == LOW sustained >= 5000 ms (300ms flicker grace)
+  // 1) KY-026 Flame sensor (or `sim fire`): DO == LOW OR significant AO IR drop (>=600mV below baseline)
+  //    sustained >= 5000 ms (600ms flicker grace)
   bool simFire = (simKind_ == "SENSOR_FIRE");
-  bool fireActive = simFire || (digitalRead(PIN_KY026_DO) == LOW);
+  bool fireByDo = (digitalRead(PIN_KY026_DO) == LOW);
+  bool fireByAo = ky026Calibrated_ && (ky026BaselineMv_ >= KY026_MIN_BASELINE_MV) &&
+                  (currentKyAoMv <= (ky026BaselineMv_ - KY026_AO_DROP_MV));
+  bool fireActive = simFire || fireByDo || fireByAo;
   if (fireActive) {
     if (!fireTracking_) {
-      bool cooled = simFire || !fireTriggeredOnce_ || (now - fireLastTriggerAt_ >= COOLDOWN_MS);
+      bool cooled = simFire || !fireTriggeredOnce_ || (now - fireLastTriggerAt_ >= fireCooldownMs_);
       if (cooled) {
         fireTracking_ = true;
         fireStartAt_ = now;
         fireLastActiveAt_ = now;
-        Serial.println("[sensor] KY-026 detected -> verifying 5.0s sustain...");
+        Serial.printf("[sensor] KY-026 detected (%s, DO=%s, AO=%d mV, base=%d mV) -> verifying 5.0s sustain...\n",
+                      simFire ? "SIM" : (fireByDo ? "DO+IR" : "AO-IR"),
+                      fireByDo ? "LOW" : "HIGH", currentKyAoMv, ky026BaselineMv_);
       }
     } else {
       fireLastActiveAt_ = now;
@@ -242,18 +283,20 @@ SensorTrigger SensorManager::poll() {
 
   if (fireTracking_) {
     uint32_t elapsed = now - fireStartAt_;
-    int aoMv = readKy026AoMv();
-    char detailBuf[72];
-    snprintf(detailBuf, sizeof(detailBuf), "KY-026: DO=LOW, AO=%d mV%s", aoMv, simFire ? " [SIM]" : "");
+    int aoMv = currentKyAoMv;
+    char detailBuf[80];
+    snprintf(detailBuf, sizeof(detailBuf), "KY-026: DO=%s, AO=%d mV%s",
+             fireByDo ? "LOW" : "HIGH", aoMv, simFire ? " [SIM]" : "");
     if (elapsed >= KY026_SUSTAIN_MS) {
       fireTriggeredOnce_ = true;
       fireLastTriggerAt_ = now;
+      fireCooldownMs_ = COOLDOWN_MS;
       fireTracking_ = false;
       simKind_ = "";
-      char noteBuf[180];
+      char noteBuf[196];
       snprintf(noteBuf, sizeof(noteBuf),
-               "Cảm biến lửa KY-026 xác minh lửa duy trì >=5s (DO=LOW, AO=%d mV)%s",
-               aoMv, simFire ? " [SIM-TEST]" : "");
+               "Cảm biến lửa KY-026 xác minh lửa duy trì >=5s (DO=%s, AO=%d mV, nền %d mV)%s",
+               fireByDo ? "LOW" : "HIGH", aoMv, ky026BaselineMv_, simFire ? " [SIM-TEST]" : "");
       enterWaitingAdmin("SENSOR_FIRE", String(detailBuf), now);
       trig.fired = true;
       trig.kind = "SENSOR_FIRE";
@@ -270,17 +313,19 @@ SensorTrigger SensorManager::poll() {
     return trig;
   }
 
-  // 2) MQ-2 Gas/Smoke sensor (or `sim gas`): >= baseline + 350 mV sustained >= 5000 ms (400ms drop grace)
+  // 2) MQ-2 Gas/Smoke sensor (or `sim gas`): >= max(baseline + 350, 420) mV sustained >= 5000 ms (600ms drop grace)
   bool simGas = (simKind_ == "SENSOR_GAS");
-  bool gasActive = simGas || (mq2Calibrated_ && mq2Available_ && currentMq2Mv >= (mq2BaselineMv_ + MQ2_DELTA_MV));
+  int mqTrigMv = mq2TriggerMv();
+  bool gasActive = simGas || (mq2Calibrated_ && mq2Available_ && currentMq2Mv >= mqTrigMv);
   if (gasActive) {
     if (!gasTracking_) {
-      bool cooled = simGas || !gasTriggeredOnce_ || (now - gasLastTriggerAt_ >= COOLDOWN_MS);
+      bool cooled = simGas || !gasTriggeredOnce_ || (now - gasLastTriggerAt_ >= gasCooldownMs_);
       if (cooled) {
         gasTracking_ = true;
         gasStartAt_ = now;
         gasLastActiveAt_ = now;
-        Serial.println("[sensor] MQ-2 threshold exceeded -> verifying 5.0s sustain...");
+        Serial.printf("[sensor] MQ-2 threshold exceeded (%d mV >= %d mV, base=%d mV) -> verifying 5.0s sustain...\n",
+                      currentMq2Mv, mqTrigMv, mq2BaselineMv_);
       }
     } else {
       gasLastActiveAt_ = now;
@@ -307,6 +352,7 @@ SensorTrigger SensorManager::poll() {
     if (elapsed >= MQ2_SUSTAIN_MS) {
       gasTriggeredOnce_ = true;
       gasLastTriggerAt_ = now;
+      gasCooldownMs_ = COOLDOWN_MS;
       gasTracking_ = false;
       simKind_ = "";
       char noteBuf[180];

@@ -19,6 +19,7 @@ struct DisplayState {
   String zoneLabel;          // tên phòng/khu vực từ AUTH_RESULT
   int floorNumber = 0;       // số tầng từ AUTH_RESULT (0 = chưa rõ)
   InboxAlert* alert = nullptr;  // cảnh báo đang hiển thị (nullptr = không có)
+  bool alertUrgentUnacked = false; // true chỉ khi có EMERGENCY/CRITICAL đang kêu chưa ACK
   int otherUnacked = 0;      // số cảnh báo khác còn chờ xác nhận
   int sosMode = 0;           // 0 không, 1 đang gửi, 2 đã được server xác nhận
   uint32_t sosHoldMs = 0;    // thời gian đang giữ nút SOS (0 = không giữ)

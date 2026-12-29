@@ -22,14 +22,19 @@ struct SensorTrigger {
 
 class SensorManager {
  public:
+  static constexpr uint32_t KY026_CALIB_MS = 2000;
+  static constexpr int KY026_MIN_BASELINE_MV = 2400;
+  static constexpr int KY026_AO_DROP_MV = 600;
   static constexpr uint32_t KY026_SUSTAIN_MS = 5000;
-  static constexpr uint32_t KY026_FLICKER_GRACE_MS = 300;
+  static constexpr uint32_t KY026_FLICKER_GRACE_MS = 600;
   static constexpr uint32_t MQ2_CALIB_MS = 15000;
-  static constexpr int MQ2_MIN_BASELINE_MV = 80;
+  static constexpr int MQ2_MIN_BASELINE_MV = 5;
   static constexpr int MQ2_DELTA_MV = 350;
+  static constexpr int MQ2_MIN_TRIGGER_MV = 420;
   static constexpr uint32_t MQ2_SUSTAIN_MS = 5000;
-  static constexpr uint32_t MQ2_DROP_GRACE_MS = 400;
+  static constexpr uint32_t MQ2_DROP_GRACE_MS = 600;
   static constexpr uint32_t COOLDOWN_MS = 60000;
+  static constexpr uint32_t DISMISS_COOLDOWN_MS = 8000;
   static constexpr uint32_t DEFAULT_ADMIN_WAIT_MS = 10000;
   static constexpr uint32_t OFFLINE_FAILSAFE_GRACE_MS = 2500;
   static constexpr uint32_t DISMISSED_BANNER_MS = 3000;
@@ -76,8 +81,11 @@ class SensorManager {
   // Live diagnostic accessors (purely passive reads — NEVER trigger alarm or SOS).
   int readKy026Do() const;
   int readKy026AoMv() const;
+  int ky026BaselineMv() const { return ky026BaselineMv_; }
+  bool ky026Calibrated() const { return ky026Calibrated_; }
   int readMq2AoMv() const;
   int mq2BaselineMv() const { return mq2BaselineMv_; }
+  int mq2TriggerMv() const { return max(mq2BaselineMv_ + MQ2_DELTA_MV, MQ2_MIN_TRIGGER_MV); }
   bool mq2Available() const { return mq2Available_; }
   bool mq2Calibrated() const { return mq2Calibrated_; }
 
@@ -92,12 +100,18 @@ class SensorManager {
   uint32_t lastPollAt_ = 0;
   bool diagnosticMode_ = false;
 
-  // KY-026 (lửa) tracking with 5s sustain & 300ms flicker grace
+  // KY-026 (lửa) tracking with 2s AO baseline calib, DO/AO dual trigger, 5s sustain & 600ms flicker grace
+  uint32_t ky026CalibStartAt_ = 0;
+  uint64_t ky026CalibSumMv_ = 0;
+  uint32_t ky026CalibSamples_ = 0;
+  bool ky026Calibrated_ = false;
+  int ky026BaselineMv_ = 0;
   bool fireTracking_ = false;
   uint32_t fireStartAt_ = 0;
   uint32_t fireLastActiveAt_ = 0;
   bool fireTriggeredOnce_ = false;
   uint32_t fireLastTriggerAt_ = 0;
+  uint32_t fireCooldownMs_ = COOLDOWN_MS;
 
   // MQ-2 (khí/khói) tracking with 15s baseline calib, 5s sustain & 400ms drop grace
   uint32_t mq2CalibStartAt_ = 0;
@@ -111,6 +125,7 @@ class SensorManager {
   uint32_t gasLastActiveAt_ = 0;
   bool gasTriggeredOnce_ = false;
   uint32_t gasLastTriggerAt_ = 0;
+  uint32_t gasCooldownMs_ = COOLDOWN_MS;
 
   // Test simulation flag ("SENSOR_FIRE" | "SENSOR_GAS" | "")
   String simKind_;

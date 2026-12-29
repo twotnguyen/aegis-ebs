@@ -203,7 +203,7 @@ static void drawBody(const DisplayState& s) {
     return;
   }
 
-  if (!s.alert && s.sensorStage == SensorStage::Verifying) {
+  if (!s.alertUrgentUnacked && s.sensorStage == SensorStage::Verifying) {
     uint32_t bg = C(46, 28, 0);
     uint32_t banner = C(215, 130, 0);
     lcd.fillRect(0, BODY_Y, W, BODY_H, bg);
@@ -229,7 +229,7 @@ static void drawBody(const DisplayState& s) {
     return;
   }
 
-  if (!s.alert && s.sensorStage == SensorStage::WaitingAdmin) {
+  if (!s.alertUrgentUnacked && s.sensorStage == SensorStage::WaitingAdmin) {
     uint32_t bg = C(58, 14, 0);
     uint32_t banner = C(220, 65, 0);
     lcd.fillRect(0, BODY_Y, W, BODY_H, bg);
@@ -247,7 +247,7 @@ static void drawBody(const DisplayState& s) {
     return;
   }
 
-  if (!s.alert && s.sensorStage == SensorStage::Dismissed) {
+  if (!s.alertUrgentUnacked && s.sensorStage == SensorStage::Dismissed) {
     uint32_t bg = C(0, 46, 20);
     lcd.fillRect(0, BODY_Y, W, BODY_H, bg);
     lcd.fillRect(0, BODY_Y, W, 42, C(0, 150, 65));
@@ -389,11 +389,11 @@ static void drawFooter(const DisplayState& s) {
     lcd.fillRect(MARGIN, FOOT_Y + 4, bar, 14, TFT_RED);
     drawCentered(s.sosHoldMs >= 3000 ? "DA KICH HOAT SOS" : "GIU NUT SOS...", W / 2, FOOT_Y + 24, 2,
                  TFT_WHITE, TFT_BLACK);
-  } else if (!s.alert && s.sensorStage == SensorStage::Verifying) {
+  } else if (!s.alertUrgentUnacked && s.sensorStage == SensorStage::Verifying) {
     drawCentered("Dang xac minh 5s (chua bao dong)", W / 2, cy + 4, 1, TFT_YELLOW, TFT_BLACK);
-  } else if (!s.alert && s.sensorStage == SensorStage::WaitingAdmin) {
+  } else if (!s.alertUrgentUnacked && s.sensorStage == SensorStage::WaitingAdmin) {
     drawCentered("Cho phong Admin xac nhan/huy...", W / 2, cy + 4, 1, C(255, 180, 110), TFT_BLACK);
-  } else if (!s.alert && s.sensorStage == SensorStage::Dismissed) {
+  } else if (!s.alertUrgentUnacked && s.sensorStage == SensorStage::Dismissed) {
     drawCentered("Admin da huy bao gia", W / 2, cy + 4, 1, C(130, 255, 160), TFT_BLACK);
   } else if (s.preAlarm && !s.preAlarmSilenced) {
     lcd.fillRect(4, FOOT_Y + 2, W - 8, FOOT_H - 4, C(0, 150, 60));
@@ -454,9 +454,9 @@ void displayUpdate(const DisplayState& s) {
   }
 
   int mode = s.portalActive ? 4
-           : (!s.alert && s.sensorStage == SensorStage::Verifying) ? 3
-           : (s.preAlarm || (!s.alert && s.sensorStage == SensorStage::WaitingAdmin)) ? 2
-           : ((!s.alert && s.sensorStage == SensorStage::Dismissed) || (s.alert && isAllClear(*s.alert))) ? 1
+           : (!s.alertUrgentUnacked && s.sensorStage == SensorStage::Verifying) ? 3
+           : (s.preAlarm || (!s.alertUrgentUnacked && s.sensorStage == SensorStage::WaitingAdmin)) ? 2
+           : ((!s.alertUrgentUnacked && s.sensorStage == SensorStage::Dismissed) || (s.alert && isAllClear(*s.alert))) ? 1
            : 0;
   bool showPill = !s.portalActive && !s.preAlarm && s.sensorStage == SensorStage::Idle &&
                   (!s.alert || s.alert->userAcked) && s.sosHoldMs == 0 && s.sosMode == 0;
@@ -469,12 +469,12 @@ void displayUpdate(const DisplayState& s) {
   String bk;
   if (s.portalActive) {
     bk = "AP|" + s.portalSsid + "|" + s.portalIp;
-  } else if (!s.alert && s.sensorStage == SensorStage::Verifying) {
+  } else if (!s.alertUrgentUnacked && s.sensorStage == SensorStage::Verifying) {
     uint32_t vb = s.verifyElapsedMs / 200;
     bk = "VER|" + s.preAlarmKind + "|" + String(vb) + "|" + s.preAlarmDetail;
-  } else if (!s.alert && s.sensorStage == SensorStage::WaitingAdmin) {
+  } else if (!s.alertUrgentUnacked && s.sensorStage == SensorStage::WaitingAdmin) {
     bk = "WAIT|" + s.preAlarmKind + "|" + String(s.adminRemSec) + "|" + s.preAlarmDetail;
-  } else if (!s.alert && s.sensorStage == SensorStage::Dismissed) {
+  } else if (!s.alertUrgentUnacked && s.sensorStage == SensorStage::Dismissed) {
     bk = "DIS|" + s.dismissNote;
   } else if (s.preAlarm) {
     bk = "PA|" + String((int)s.net) + "|" + s.sosMode + "|" + (s.preAlarmSilenced ? "s" : "a") +

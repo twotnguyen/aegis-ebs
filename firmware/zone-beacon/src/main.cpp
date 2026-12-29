@@ -256,11 +256,12 @@ static void updateOutputs(InboxAlert* cur) {
   int rank = localCrit ? 4 : (cur ? priorityRank(cur->priority) : 0);
   bool acked = localCrit ? localSilenced : (cur ? cur->userAcked : false);
   bool allClear = localCrit ? false : (cur && isAllClear(*cur));
+  bool activeUrgentAlert = cur && !cur->userAcked && !isAllClear(*cur) && priorityRank(cur->priority) >= 3;
 
   int sensorVis = 0;
   if (portal) {
     sensorVis = 4;
-  } else if (!cur && !localCrit) {
+  } else if (!activeUrgentAlert && !localCrit) {
     if (sensors.isVerifying()) sensorVis = 1;
     else if (sensors.isWaitingAdmin()) sensorVis = 2;
     else if (sensors.isDismissed()) sensorVis = 3;
@@ -297,6 +298,7 @@ static void updateOutputs(InboxAlert* cur) {
   ds.zoneLabel = ebsp.zoneLabel();
   ds.floorNumber = ebsp.floorNumber();
   ds.alert = cur;
+  ds.alertUrgentUnacked = activeUrgentAlert;
   for (int i = 0; i < inbox.count(); i++) {
     InboxAlert& a = inbox.at(i);
     if (&a != cur && inbox.isActive(a) && !a.userAcked) ds.otherUnacked++;
