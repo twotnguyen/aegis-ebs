@@ -5,6 +5,7 @@
 enum class NetState { Booting, WifiConnecting, Discovering, TlsConnecting, Online, WifiFailed, AuthFailed };
 
 void ledBegin();
+void ledSetRaw(uint8_t r, uint8_t g, uint8_t b);  // direct RGB control for hardware self-test
 void ledSet(NetState s);
 // Alert overlay (wins over the network colour): rank 4 CRITICAL .. 1 INFO, 0 = none.
 // Unacknowledged = blinking alarm; acknowledged but still active = steady dim colour.

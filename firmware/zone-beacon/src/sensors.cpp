@@ -38,6 +38,30 @@ int SensorManager::readMq2Mv() const {
   return sum / 4;
 }
 
+int SensorManager::readKy026Do() const {
+  return digitalRead(PIN_KY026_DO);
+}
+
+int SensorManager::readKy026AoMv() const {
+  int sum = 0;
+  for (int i = 0; i < 4; i++) sum += analogReadMilliVolts(PIN_KY026_AO);
+  return sum / 4;
+}
+
+int SensorManager::readMq2AoMv() const {
+  return readMq2Mv();
+}
+
+void SensorManager::resetTracking() {
+  fireTracking_ = false;
+  gasTracking_ = false;
+}
+
+void SensorManager::setDiagnosticMode(bool enabled) {
+  diagnosticMode_ = enabled;
+  resetTracking();
+}
+
 void SensorManager::activatePreAlarm(const char* kind, const String& detail, uint32_t now) {
   preAlarmActive_ = true;
   preAlarmSilenced_ = false;
@@ -70,6 +94,10 @@ String SensorManager::statusSummary() const {
 
 SensorTrigger SensorManager::poll() {
   SensorTrigger trig;
+  if (diagnosticMode_) {
+    resetTracking();
+    return trig;
+  }
   uint32_t now = millis();
   if (now - lastPollAt_ < POLL_INTERVAL_MS) return trig;
   lastPollAt_ = now;

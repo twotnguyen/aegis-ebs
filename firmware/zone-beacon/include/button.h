@@ -8,8 +8,13 @@ class Button {
 
   void begin() {
     pinMode(pin_, INPUT_PULLUP);
+    syncState();
+  }
+
+  // Re-sync debounced state without firing an edge (e.g., when leaving self-test mode).
+  void syncState() {
     stable_ = raw_ = digitalRead(pin_) == LOW;
-    changedAt_ = millis();
+    changedAt_ = pressedAt_ = millis();
   }
 
   // Gọi liên tục trong loop(). Trả về true đúng một lần mỗi khi trạng thái ổn định thay đổi.

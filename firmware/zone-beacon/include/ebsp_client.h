@@ -7,6 +7,14 @@
 // Handshake HELLO -> SERVER_HELLO -> AUTH_DEVICE -> AUTH_RESULT, then client heartbeats.
 enum class LinkResult { Ok, NetError, BadCert, AuthRejected, RateLimited };
 
+struct HwTestRequest {
+  bool pending = false;
+  String messageId;
+  String testId;
+  String component;
+  uint32_t durationMs = 1500;
+};
+
 class EbspClient {
  public:
   LinkResult connect(const String& host, uint16_t port, const String& expectedServerId = "",
@@ -33,6 +41,10 @@ class EbspClient {
 
   // Ask the server for anything we are missing (on connect, and when a multicast hint says so).
   bool requestSync();
+  // Take pending remote DEVICE_HW_TEST request (received via poll()), if any.
+  bool takeHwTestRequest(HwTestRequest& out);
+  // Send DEVICE_HW_TEST_RESULT correlated to the original DEVICE_HW_TEST messageId.
+  bool sendHwTestResult(const char* correlationId, JsonDocument& payload);
   // Ed25519 key that verifies multicast hints; nullptr until AUTH_RESULT delivered one.
   const uint8_t* hintKey() const { return hasHintKey_ ? hintKey_ : nullptr; }
 
@@ -89,4 +101,5 @@ class EbspClient {
   uint32_t bodyLen_ = 0;
   size_t bodyGot_ = 0;
   uint8_t* body_ = nullptr;
+  HwTestRequest hwTestReq_;
 };

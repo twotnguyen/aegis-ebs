@@ -50,11 +50,25 @@ class SensorManager {
   // Chuỗi tóm tắt gọn (không dấu hoặc sẽ được display fold) cho màn hình chờ.
   String statusSummary() const;
 
+  // Live diagnostic accessors (purely passive reads — NEVER trigger Pre-Alarm or SOS).
+  int readKy026Do() const;
+  int readKy026AoMv() const;
+  int readMq2AoMv() const;
+  int mq2BaselineMv() const { return mq2BaselineMv_; }
+  bool mq2Available() const { return mq2Available_; }
+  bool mq2Calibrated() const { return mq2Calibrated_; }
+
+  // When diagnosticMode is true, poll() never fires Local Pre-Alarm or SOS.
+  void setDiagnosticMode(bool enabled);
+  bool diagnosticMode() const { return diagnosticMode_; }
+  void resetTracking();
+
  private:
   int readMq2Mv() const;
   void activatePreAlarm(const char* kind, const String& detail, uint32_t now);
 
   uint32_t lastPollAt_ = 0;
+  bool diagnosticMode_ = false;
 
   // KY-026 (lửa)
   bool fireTracking_ = false;

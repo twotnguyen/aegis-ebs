@@ -13,6 +13,7 @@
 #include "ebsp_client.h"
 #include "hint_listener.h"
 #include "hw_leds.h"
+#include "hw_selftest.h"
 #include "inbox.h"
 #include "pins.h"
 #include "secrets.h"
@@ -38,6 +39,42 @@ static EbspClient ebsp;
 static Button btnAck(PIN_BTN_ACK), btnSos(PIN_BTN_SOS);
 static bool sosFired = false;        // SOS button held >= 3 s in the current press
 static uint32_t preAlarmAlertSeq = 0;  // ebsp.alertSeq() snapshot when Local Pre-Alarm started
+static bool comboActive = false;
+static bool comboTriggered = false;
+static uint32_t comboStartAt = 0;
+static bool bootStable = true, bootLastRaw = true, bootLongFired = false;
+static uint32_t bootChangedAt = 0, bootPressedAt = 0;
+
+static bool hasActiveUnackedAlert() {
+  for (int i = 0; i < inbox.count(); i++) {
+    const InboxAlert& a = inbox.at(i);
+    if (inbox.isActive(a) && !a.userAcked) return true;
+  }
+  return false;
+}
+
+static bool hasActiveEmergencyOrPreAlarm() {
+  if (sensors.preAlarmActive()) return true;
+  for (int i = 0; i < inbox.count(); i++) {
+    const InboxAlert& a = inbox.at(i);
+    if (inbox.isActive(a) && !a.userAcked && !isAllClear(a) && priorityRank(a.priority) >= 3) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static void resetButtonStates() {
+  btnAck.syncState();
+  btnSos.syncState();
+  sosFired = btnSos.pressed();
+  comboActive = btnAck.pressed() && btnSos.pressed();
+  comboTriggered = comboActive;
+  bool raw = digitalRead(PIN_BOOT_BTN);
+  bootStable = bootLastRaw = raw;
+  bootLongFired = !raw;  // ignore release if BOOT was still held while exiting self-test
+  bootChangedAt = bootPressedAt = millis();
+}
 
 static void enter(NetState s) {
   if (s == state) return;
@@ -82,6 +119,7 @@ static void startDiscovery() {
 // Long press (>= 3 s) is reserved for SOS. 30 ms debounce.
 static const uint32_t DEBOUNCE_MS = 30;
 static const uint32_t LONG_PRESS_MS = 3000;
+static const uint32_t SELFTEST_COMBO_MS = 2000;
 static void onShortPress(InboxAlert* cur) {
   if (sensors.preAlarmActive()) {
     if (!sensors.preAlarmSilenced()) {
@@ -115,27 +153,60 @@ static void onLongPress() {
   ebsp.requestSos();
 }
 static void handleButton(InboxAlert* cur) {
-  static bool stable = true, lastRaw = true, longFired = false;
-  static uint32_t changedAt = 0, pressedAt = 0;
   bool raw = digitalRead(PIN_BOOT_BTN);
   uint32_t now = millis();
-  if (raw != lastRaw) { lastRaw = raw; changedAt = now; }
-  if (now - changedAt < DEBOUNCE_MS) return;
-  if (raw != stable) {
-    stable = raw;
-    if (!stable) { pressedAt = now; longFired = false; }
-    else if (!longFired) onShortPress(cur);
-  } else if (!stable && !longFired && now - pressedAt >= LONG_PRESS_MS) {
-    longFired = true;
+  if (raw != bootLastRaw) { bootLastRaw = raw; bootChangedAt = now; }
+  if (now - bootChangedAt < DEBOUNCE_MS) return;
+  if (raw != bootStable) {
+    bootStable = raw;
+    if (!bootStable) { bootPressedAt = now; bootLongFired = false; }
+    else if (!bootLongFired) onShortPress(cur);
+  } else if (!bootStable && !bootLongFired && now - bootPressedAt >= LONG_PRESS_MS) {
+    bootLongFired = true;
     onLongPress();
   }
 }
 
-// Panel buttons: ACK (short press or touch the on-screen button), SOS (hold 3 s).
+// Panel buttons: ACK (short press or touch the on-screen button), SOS (hold 3 s),
+// or hold ACK + SOS together for 2 s (or tap [TEST] pill) when idle to enter hardware self-test.
 static void handlePanel(InboxAlert* cur) {
-  if (btnAck.update() && btnAck.pressed()) onShortPress(cur);
-  if (displayTouchedAck()) onShortPress(cur);
-  if (btnSos.update() && btnSos.pressed()) sosFired = false;
+  bool ackChanged = btnAck.update();
+  bool sosChanged = btnSos.update();
+  bool idle = !sensors.preAlarmActive() && !hasActiveUnackedAlert();
+
+  if (btnAck.pressed() && btnSos.pressed()) {
+    if (!comboActive) {
+      comboActive = true;
+      comboTriggered = false;
+      comboStartAt = millis();
+      sosFired = true;  // suppress SOS while holding ACK+SOS combo
+    }
+    if (idle && !comboTriggered && (millis() - comboStartAt >= SELFTEST_COMBO_MS)) {
+      comboTriggered = true;
+      hwSelfTest.enterMenu(ebsp.alertSeq());
+    }
+    return;
+  }
+
+  if (comboActive) {
+    if (!btnAck.pressed() && !btnSos.pressed()) {
+      comboActive = false;
+      comboTriggered = false;
+    }
+    return;
+  }
+
+  if (ackChanged && btnAck.pressed()) onShortPress(cur);
+
+  DisplayTouch dt = displayPollTouch();
+  if (dt == DisplayTouch::Ack) {
+    onShortPress(cur);
+  } else if (dt == DisplayTouch::TestPill && idle) {
+    hwSelfTest.enterMenu(ebsp.alertSeq());
+    return;
+  }
+
+  if (sosChanged && btnSos.pressed()) sosFired = false;
   if (btnSos.pressed() && !sosFired && btnSos.heldMs() >= LONG_PRESS_MS) {
     sosFired = true;
     onLongPress();
@@ -155,7 +226,7 @@ static void updateOutputs(InboxAlert* cur) {
     seenSosConfirm = sosAt;
     if (!preAlarm) buzzerBeep(400);
   }
-  int holdState = !btnSos.pressed() ? 0 : sosFired ? 2 : 1;
+  int holdState = (comboActive || !btnSos.pressed()) ? 0 : sosFired ? 2 : 1;
   // During an active unsilenced Local Pre-Alarm, keep red LED flashing urgently instead of
   // letting the 3s blue/solid SOS-confirm overlay mask the local warning.
   int ledSosMode = (preAlarm && !preSilenced) ? 0 : sosMode;
@@ -181,7 +252,7 @@ static void updateOutputs(InboxAlert* cur) {
     if (&a != cur && inbox.isActive(a) && !a.userAcked) ds.otherUnacked++;
   }
   ds.sosMode = sosMode;
-  ds.sosHoldMs = btnSos.pressed() ? max<uint32_t>(btnSos.heldMs(), 1) : 0;
+  ds.sosHoldMs = (!comboActive && btnSos.pressed()) ? max<uint32_t>(btnSos.heldMs(), 1) : 0;
   ds.preAlarm = preAlarm;
   ds.preAlarmSilenced = preSilenced;
   ds.preAlarmKind = sensors.preAlarmKind();
@@ -203,13 +274,14 @@ void setup() {
   displayBegin();
   buzzerBeep(100);
   inbox.begin();
-  Serial.println("\n=== AEGIS Zone Beacon - stage 4 (alerts + two-tier ACK + KY-026/MQ-2) ===");
-  Serial.printf("device %s\n", AEGIS_DEVICE_CODE);
+  hwSelfTest.begin();
+  Serial.println("\n=== AEGIS Zone Beacon - stage 5 (alerts + KY-026/MQ-2 + Integrated HW Self-Test) ===");
+  Serial.printf("device %s (Serial CLI: type 'help')\n", AEGIS_DEVICE_CODE);
   startWifi();
 }
 
 void loop() {
-  ledTick();
+  if (!hwSelfTest.active()) ledTick();
   if (state != NetState::WifiConnecting && state != NetState::WifiFailed &&
       state != NetState::Booting && WiFi.status() != WL_CONNECTED) {
     Serial.println("[wifi] lost connection");
@@ -238,7 +310,8 @@ void loop() {
       break;
 
     case NetState::Discovering:
-      if (!due()) break;
+      // Defer blocking UDP discovery while a timed self-test step (e.g. buzzer/LEDs) is active.
+      if (!due() || hwSelfTest.isTimedActionRunning()) break;
       buzzerStop();  // V-P1-9: ensure PIN_BUZZER is LOW before blocking UDP discovery
       if (discoverOnce(server, DISC_WAIT_MS)) {
         Serial.printf("[disc] server %s at %s:%u\n", server.serverId.c_str(), server.host.c_str(),
@@ -260,7 +333,8 @@ void loop() {
       break;
 
     case NetState::TlsConnecting: {
-      if (!due()) break;
+      // Defer blocking TLS connect while a timed self-test step is actively running.
+      if (!due() || hwSelfTest.isTimedActionRunning()) break;
       // Wait briefly for Internet NTP; on an offline LAN seed build-time UTC so mbedTLS
       // verifies the pinned server cert without setInsecure(), then SERVER_HELLO syncs exact UTC.
       if (!clockReadyForTls()) {
@@ -309,6 +383,39 @@ void loop() {
 
   hintPoll(ebsp);  // after poll(): a TLS push that already arrived wins over its hint
 
+  // Invariant #1 (Alert-Preempt): if ANY active unacked ALERT_PUSH arrives while in self-test,
+  // immediately abort self-test, force buzzer LOW, restore normal LEDs, and display the real alert.
+  if (hwSelfTest.active()) {
+    bool newAlertArrived = (ebsp.alertSeq() != hwSelfTest.enterAlertSeq()) && hasActiveUnackedAlert();
+    if (newAlertArrived || hasActiveEmergencyOrPreAlarm()) {
+      hwSelfTest.abortForAlert(ebsp);
+    }
+  }
+
+  // Handle inbound remote EBSP/2.0 DEVICE_HW_TEST requests.
+  HwTestRequest hwReq;
+  if (ebsp.takeHwTestRequest(hwReq)) {
+    hwSelfTest.handleRemoteRequest(hwReq, ebsp, hasActiveEmergencyOrPreAlarm());
+  }
+
+  // Non-blocking USB Serial CLI (115200 baud).
+  hwSelfTest.pollSerial(ebsp, hasActiveEmergencyOrPreAlarm());
+
+  // While self-test mode is active: skip sensors.poll() (Invariant #2: No Fake SOS),
+  // skip normal panel/output handlers, and let HwSelfTest exclusively own TFT/LEDs/Buzzer.
+  if (hwSelfTest.active()) {
+    hwSelfTest.tick(ebsp);
+    if (hwSelfTest.active()) {
+      delay(5);
+      return;
+    }
+  }
+
+  if (hwSelfTest.consumeJustExited()) {
+    resetButtonStates();
+    ledTick();
+  }
+
   // If the server pushed a brand-new alert (e.g. Operator 1-click Escalate or All-Clear)
   // after Local Pre-Alarm started, yield immediately so the official alert owns the display/ACK.
   if (sensors.preAlarmActive() && ebsp.alertSeq() != preAlarmAlertSeq) {
@@ -326,6 +433,8 @@ void loop() {
   InboxAlert* cur = inbox.current();
   handleButton(cur);
   handlePanel(cur);
-  updateOutputs(cur);
+  if (!hwSelfTest.active()) {
+    updateOutputs(cur);
+  }
   delay(5);
 }

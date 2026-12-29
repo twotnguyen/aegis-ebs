@@ -8,6 +8,7 @@
 //   Không có cảnh báo: xanh sáng đứng khi online, vàng nháy khi đang nối mạng, đỏ nháy khi lỗi.
 //   SOS: đỏ sáng đứng khi đang giữ nút, nháy nhanh khi đã kích hoạt / đang chờ server.
 void hwLedsBegin();
+void hwLedsSetRaw(bool red, bool yellow, bool green);  // direct control for hardware self-test
 void hwLedsConfirm();  // xanh sáng 1 giây xác nhận đã nhận thao tác nút
 // holdState: 0 không giữ SOS, 1 đang giữ (chưa đủ 3 giây), 2 đã đủ 3 giây và còn đang giữ.
 // sosMode: 0 không, 1 chờ server xác nhận, 2 server đã xác nhận.

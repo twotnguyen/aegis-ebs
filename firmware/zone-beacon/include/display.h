@@ -3,6 +3,10 @@
 #include "inbox.h"
 #include "status_led.h"
 
+class LGFX;
+
+enum class DisplayTouch { None, Ack, TestPill };
+
 // Màn hình TFT 2.4" (ILI9341) + cảm ứng. Font có sẵn không có dấu tiếng Việt, nên chữ được bỏ dấu
 // trước khi vẽ ("Cháy" -> "Chay").
 struct DisplayState {
@@ -26,5 +30,14 @@ struct DisplayState {
 void displayBegin();
 // Gọi từ loop(): chỉ vẽ lại phần nào thay đổi.
 void displayUpdate(const DisplayState& s);
+// Xóa cache vẽ để lần gọi displayUpdate() tiếp theo vẽ lại toàn bộ màn hình bình thường.
+void displayInvalidate();
+// Poll cảm ứng khi đang ở màn hình bình thường (nút ACK hoặc pill [TEST] trên header).
+DisplayTouch displayPollTouch();
 // true đúng một lần mỗi khi người dùng chạm vào nút "CHẠM ĐỂ XÁC NHẬN" ở chân màn hình.
 bool displayTouchedAck();
+// Dùng chung đúng 1 instance LGFX duy nhất trên bus SPI cho hw_selftest.
+LGFX& displayLcd();
+bool displayReady();
+bool displayTouchCalibrated();
+void displaySetTouchCalibrated(bool calibrated);

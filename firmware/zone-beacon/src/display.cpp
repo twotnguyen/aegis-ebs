@@ -4,9 +4,14 @@
 
 static LGFX lcd;
 static bool ready = false;
+static bool touchCalibrated = false;
+static bool headerHasTestPill = false;
+static bool displayNeedsFullRedraw = false;
+static bool touchWasDown = false;
 
 static constexpr int W = 240, H = 320;
 static constexpr int HEAD_H = 30;
+static constexpr int TEST_PILL_X = 186, TEST_PILL_Y = 3, TEST_PILL_W = 50, TEST_PILL_H = 24;
 static constexpr int NET_Y = 34, NET_H = 26;
 static constexpr int BODY_Y = 64, BODY_H = 206;
 static constexpr int FOOT_Y = 274, FOOT_H = H - FOOT_Y;
@@ -149,11 +154,24 @@ static void netStyle(NetState s, const char*& label, uint32_t& bg) {
 }
 
 // ---------- các vùng ----------
-static void drawHeader(int mode = 0) {
+static void drawHeader(int mode = 0, bool showTestPill = false) {
   uint32_t bg = mode == 2 ? C(185, 0, 0) : mode == 1 ? C(0, 115, 45) : TFT_NAVY;
+  headerHasTestPill = showTestPill;
+  lcd.fillRect(0, 0, W, HEAD_H, bg);
+  if (showTestPill) {
+    const char* shortTitle = mode == 1 ? "AEGIS AN TOAN" : "AEGIS Beacon";
+    lcd.setTextSize(2);
+    lcd.setTextColor(TFT_WHITE, bg);
+    lcd.setCursor(8, 7);
+    lcd.print(shortTitle);
+    uint32_t pillBg = mode == 1 ? C(0, 82, 32) : C(22, 86, 175);
+    lcd.fillRoundRect(TEST_PILL_X, TEST_PILL_Y, TEST_PILL_W, TEST_PILL_H, 5, pillBg);
+    lcd.drawRoundRect(TEST_PILL_X, TEST_PILL_Y, TEST_PILL_W, TEST_PILL_H, 5, C(150, 210, 255));
+    drawCentered("TEST", TEST_PILL_X + TEST_PILL_W / 2, TEST_PILL_Y + 8, 1, TFT_WHITE, pillBg);
+    return;
+  }
   const char* title = mode == 2 ? "AEGIS - PRE-ALARM"
                                 : mode == 1 ? "AEGIS - DA AN TOAN" : "AEGIS Zone Beacon";
-  lcd.fillRect(0, 0, W, HEAD_H, bg);
   drawCentered(title, W / 2, 7, 2, TFT_WHITE, bg);
 }
 
@@ -323,20 +341,42 @@ void displayBegin() {
   lcd.init();
   lcd.setRotation(0);
   uint16_t cal[8];
-  if (loadTouchCalibration(cal)) lcd.setTouchCalibrate(cal);  // do bài thử buoc7-man-hinh lưu
+  touchCalibrated = loadTouchCalibration(cal);
+  if (touchCalibrated) lcd.setTouchCalibrate(cal);  // do bài thử buoc7-man-hinh hoặc self-test lưu
   lcd.fillScreen(TFT_BLACK);
-  drawHeader();
+  drawHeader(0, true);
   drawNet(NetState::Booting);
   ready = true;
 }
+
+void displayInvalidate() {
+  displayNeedsFullRedraw = true;
+  touchWasDown = true;  // prevent finger lift after exiting self-test from triggering main UI
+}
+
+LGFX& displayLcd() { return lcd; }
+bool displayReady() { return ready; }
+bool displayTouchCalibrated() { return touchCalibrated; }
+void displaySetTouchCalibrated(bool calibrated) { touchCalibrated = calibrated; }
 
 void displayUpdate(const DisplayState& s) {
   if (!ready) return;
   static int headKey = -1;
   static String netKey, bodyKey, footKey;
 
-  int hk = s.preAlarm ? 2 : (s.alert && isAllClear(*s.alert)) ? 1 : 0;
-  if (hk != headKey) { headKey = hk; drawHeader(hk); }
+  if (displayNeedsFullRedraw) {
+    lcd.fillScreen(TFT_BLACK);
+    headKey = -1;
+    netKey = "";
+    bodyKey = "";
+    footKey = "";
+    displayNeedsFullRedraw = false;
+  }
+
+  int mode = s.preAlarm ? 2 : (s.alert && isAllClear(*s.alert)) ? 1 : 0;
+  bool showPill = !s.preAlarm && (!s.alert || s.alert->userAcked) && s.sosHoldMs == 0 && s.sosMode == 0;
+  int hk = (mode << 1) | (showPill ? 1 : 0);
+  if (hk != headKey) { headKey = hk; drawHeader(mode, showPill); }
 
   String nk = String((int)s.net);
   if (nk != netKey) { netKey = nk; drawNet(s.net); }
@@ -364,15 +404,25 @@ void displayUpdate(const DisplayState& s) {
   if (fk != footKey) { footKey = fk; drawFooter(s); }
 }
 
-bool displayTouchedAck() {
-  static bool was = false;
+DisplayTouch displayPollTouch() {
   static uint32_t lastPoll = 0;
   uint32_t now = millis();
-  if (!ready || now - lastPoll < 25) return false;
+  if (!ready || now - lastPoll < 25) return DisplayTouch::None;
   lastPoll = now;
   int32_t x, y;
   bool touching = lcd.getTouch(&x, &y);
-  bool hit = touching && !was && footerHasButton && y >= FOOT_Y;
-  was = touching;
-  return hit;
+  DisplayTouch result = DisplayTouch::None;
+  if (touching && !touchWasDown) {
+    if (footerHasButton && y >= FOOT_Y) {
+      result = DisplayTouch::Ack;
+    } else if (headerHasTestPill && x >= TEST_PILL_X - 12 && y <= HEAD_H + 10) {
+      result = DisplayTouch::TestPill;
+    }
+  }
+  touchWasDown = touching;
+  return result;
+}
+
+bool displayTouchedAck() {
+  return displayPollTouch() == DisplayTouch::Ack;
 }

@@ -151,6 +151,7 @@ void EbspClient::close() {
   tls.stop();
   hdrGot_ = bodyGot_ = bodyLen_ = 0;
   if (body_) { free(body_); body_ = nullptr; }
+  hwTestReq_ = HwTestRequest{};
 }
 
 void EbspClient::captureHeartbeat(JsonVariantConst payload) {
@@ -274,6 +275,15 @@ void EbspClient::dispatch(JsonDocument& env) {
         pendingMsg_[k] = "";
       }
     }
+  } else if (strcmp(type, "DEVICE_HW_TEST") == 0) {
+    hwTestReq_.pending = true;
+    hwTestReq_.messageId = (const char*)(env["messageId"] | "");
+    hwTestReq_.testId = (const char*)(p["testId"] | "");
+    hwTestReq_.component = (const char*)(p["component"] | "");
+    hwTestReq_.durationMs = p["durationMs"] | 1500;
+    Serial.printf("[ebsp] <- DEVICE_HW_TEST %s (testId %s, %lu ms)\n",
+                  hwTestReq_.component.c_str(), hwTestReq_.testId.c_str(),
+                  (unsigned long)hwTestReq_.durationMs);
   } else {
     Serial.printf("[ebsp] <- %s\n", type);
   }
@@ -436,4 +446,17 @@ void EbspClient::sendSos() {
   p["note"] = sosNote_.length() ? sosNote_ : String("button held 3s");
   sosLastSent_ = millis();
   if (!sendFrame("DEVICE_SOS", nullptr, p, &sosMsgId_)) sosMsgId_ = "";
+}
+
+bool EbspClient::takeHwTestRequest(HwTestRequest& out) {
+  if (!hwTestReq_.pending) return false;
+  out = hwTestReq_;
+  hwTestReq_ = HwTestRequest{};
+  return true;
+}
+
+bool EbspClient::sendHwTestResult(const char* correlationId, JsonDocument& payload) {
+  if (!online_) return false;
+  return sendFrame("DEVICE_HW_TEST_RESULT", (correlationId && correlationId[0]) ? correlationId : nullptr,
+                   payload);
 }

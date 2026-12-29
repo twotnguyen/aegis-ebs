@@ -14,6 +14,8 @@ void hwLedsBegin() {
   set(false, false, false);
 }
 
+void hwLedsSetRaw(bool red, bool yellow, bool green) { set(red, yellow, green); }
+
 void hwLedsConfirm() { confirmUntil = millis() + 1000; }
 
 void hwLedsUpdate(NetState net, int alertRank, bool acked, int sosMode, int holdState,

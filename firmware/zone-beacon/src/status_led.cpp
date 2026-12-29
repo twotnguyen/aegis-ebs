@@ -22,6 +22,7 @@ static void rgb(uint8_t r, uint8_t g, uint8_t b) {
 }
 
 void ledBegin() { rgb(20, 20, 20); }
+void ledSetRaw(uint8_t r, uint8_t g, uint8_t b) { rgb(r, g, b); }
 void ledSet(NetState s) { state = s; }
 
 const char* netStateName(NetState s) {
