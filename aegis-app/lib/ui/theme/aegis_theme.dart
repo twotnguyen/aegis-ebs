@@ -492,6 +492,7 @@ ThemeData _buildTheme(AegisPalette p) {
     chipTheme: ChipThemeData(
       backgroundColor: p.surfaceHigh,
       selectedColor: p.brandSoft,
+      checkmarkColor: p.brand,
       side: BorderSide(color: p.borderStrong),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
       labelStyle: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: p.text),

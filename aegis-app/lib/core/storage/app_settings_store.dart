@@ -70,8 +70,12 @@ class AppSettingsStore {
     );
   }
 
+  static String defaultActiveServerId({required bool isMobile}) =>
+      isMobile ? 'auto' : 'localhost';
+
   String loadActiveServerId() {
-    return _prefs.getString(_kActiveServerId) ?? 'localhost';
+    return _prefs.getString(_kActiveServerId) ??
+        defaultActiveServerId(isMobile: Platform.isAndroid || Platform.isIOS);
   }
 
   Future<void> saveActiveServerId(String id) async {

@@ -51,6 +51,7 @@ class _ServerSwitcherDialogState extends State<ServerSwitcherDialog> {
 
   bool _scanning = false;
   List<DiscoveredServer> _discovered = const [];
+  String? _scanNotice;
   bool _testing = false;
   List<ConnectionCheckStep> _steps = const [];
   ConnectionTestResult? _testResult;
@@ -111,12 +112,17 @@ class _ServerSwitcherDialogState extends State<ServerSwitcherDialog> {
     setState(() {
       _scanning = true;
       _discovered = const [];
+      _scanNotice = null;
     });
     final found = await UdpDiscoveryService.scanLan();
     if (!mounted) return;
     setState(() {
       _scanning = false;
       _discovered = found;
+      if (found.isEmpty) {
+        _scanNotice =
+            'Không tìm thấy Server qua UDP :9999. Kiểm tra cùng mạng Wi-Fi, tắt VPN (nếu đang bật) hoặc nhập trực tiếp IP máy chủ.';
+      }
     });
     if (found.isNotEmpty) {
       final first = found.first;
@@ -125,6 +131,7 @@ class _ServerSwitcherDialogState extends State<ServerSwitcherDialog> {
         _hostCtrl.text = first.serverHost;
         _portCtrl.text = '${first.tlsPort}';
       });
+      _saveDraftIntoList();
     }
   }
 
@@ -405,6 +412,26 @@ class _ServerSwitcherDialogState extends State<ServerSwitcherDialog> {
                             },
                           ))
                       .toList(),
+                ),
+              ] else if (_scanNotice != null) ...[
+                const SizedBox(height: 8),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+                  decoration: BoxDecoration(
+                    color: AegisColors.warning.withValues(alpha: pal.isDark ? 0.14 : 0.10),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: AegisColors.warning.withValues(alpha: 0.45)),
+                  ),
+                  child: Text(
+                    _scanNotice!,
+                    style: TextStyle(
+                      fontSize: 12,
+                      height: 1.35,
+                      color: pal.semanticText(AegisColors.warning),
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
                 ),
               ],
               const SizedBox(height: 12),

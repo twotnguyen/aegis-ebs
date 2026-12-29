@@ -33,7 +33,10 @@ void main() {
       expect(p.textSecondary, const Color(0xFF475569));
       expect(p.muted, const Color(0xFF64748B));
       expect(p.brand, const Color(0xFF0284C7));
+      expect(light.chipTheme.checkmarkColor, const Color(0xFF0284C7));
       expect(light.scaffoldBackgroundColor, const Color(0xFFF6F8FB));
+      expect(AppSettingsStore.defaultActiveServerId(isMobile: true), 'auto');
+      expect(AppSettingsStore.defaultActiveServerId(isMobile: false), 'localhost');
     });
 
     test('buildAegisDarkTheme uses exact low-glare Dark palette & semantic accents', () {

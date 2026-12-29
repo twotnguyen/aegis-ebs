@@ -214,7 +214,9 @@ class MulticastHintListener {
         } catch (_) {
           droppedInvalidSig++;
         }
-      });
+      }, onError: (Object _) {
+        // Ignore transient OS/VPN datagram socket errors cleanly.
+      }, cancelOnError: false);
     } catch (_) {
       // Advisory channel only: TLS push remains authoritative if multicast unavailable
     }

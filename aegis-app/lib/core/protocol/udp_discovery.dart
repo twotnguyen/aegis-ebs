@@ -44,6 +44,35 @@ class UdpDiscoveryService {
       sock.broadcastEnabled = true;
 
       final targets = await _broadcastTargets();
+      final completer = Completer<void>();
+      final sub = sock.listen(
+        (event) {
+          if (event != RawSocketEvent.read) return;
+          final dg = sock?.receive();
+          if (dg == null || dg.data.length > 1024) return;
+          try {
+            final obj = jsonDecode(utf8.decode(dg.data, allowMalformed: false));
+            if (obj is! Map<String, dynamic>) return;
+            if (obj['type'] != 'DISCOVER_EBS_OK') return;
+            if (obj['nonce'] != nonce) return; // nonce echo anti-replay check
+            final host = (obj['serverHost'] ?? '').toString().trim();
+            final tlsPort = (obj['tlsPort'] as num?)?.toInt() ?? 9443;
+            final serverId = (obj['serverId'] ?? '').toString().trim();
+            if (host.isEmpty || serverId.isEmpty || tlsPort < 1 || tlsPort > 65535) return;
+            found['$host:$tlsPort'] = DiscoveredServer(
+              serverHost: host,
+              tlsPort: tlsPort,
+              serverId: serverId,
+              nonce: nonce,
+            );
+          } catch (_) {}
+        },
+        onError: (Object _) {
+          // Android/VPN firewalls may raise EPERM on broadcast UDP sockets; ignore cleanly.
+        },
+        cancelOnError: false,
+      );
+
       void sendProbe() {
         for (final target in targets) {
           try {
@@ -54,29 +83,6 @@ class UdpDiscoveryService {
 
       sendProbe();
       resender = Timer.periodic(const Duration(milliseconds: 500), (_) => sendProbe());
-
-      final completer = Completer<void>();
-      final sub = sock.listen((event) {
-        if (event != RawSocketEvent.read) return;
-        final dg = sock?.receive();
-        if (dg == null || dg.data.length > 1024) return;
-        try {
-          final obj = jsonDecode(utf8.decode(dg.data, allowMalformed: false));
-          if (obj is! Map<String, dynamic>) return;
-          if (obj['type'] != 'DISCOVER_EBS_OK') return;
-          if (obj['nonce'] != nonce) return; // nonce echo anti-replay check
-          final host = (obj['serverHost'] ?? '').toString().trim();
-          final tlsPort = (obj['tlsPort'] as num?)?.toInt() ?? 9443;
-          final serverId = (obj['serverId'] ?? '').toString().trim();
-          if (host.isEmpty || serverId.isEmpty || tlsPort < 1 || tlsPort > 65535) return;
-          found['$host:$tlsPort'] = DiscoveredServer(
-            serverHost: host,
-            tlsPort: tlsPort,
-            serverId: serverId,
-            nonce: nonce,
-          );
-        } catch (_) {}
-      });
 
       await Future<void>.delayed(timeout);
       await sub.cancel();
@@ -91,10 +97,7 @@ class UdpDiscoveryService {
   }
 
   static Future<List<InternetAddress>> _broadcastTargets() async {
-    final targets = <String, InternetAddress>{
-      '255.255.255.255': InternetAddress('255.255.255.255'),
-      '127.0.0.1': InternetAddress.loopbackIPv4,
-    };
+    final targets = <String, InternetAddress>{};
     try {
       final ifaces = await NetworkInterface.list(
         type: InternetAddressType.IPv4,
@@ -103,6 +106,10 @@ class UdpDiscoveryService {
       for (final iface in ifaces) {
         final name = iface.name.toLowerCase();
         if (name.startsWith('utun') ||
+            name.startsWith('tun') ||
+            name.startsWith('ppp') ||
+            name.startsWith('rmnet') ||
+            name.startsWith('ccmni') ||
             name.startsWith('awdl') ||
             name.startsWith('llw') ||
             name.startsWith('bridge') ||
@@ -119,6 +126,8 @@ class UdpDiscoveryService {
         }
       }
     } catch (_) {}
+    targets.putIfAbsent('255.255.255.255', () => InternetAddress('255.255.255.255'));
+    targets.putIfAbsent('127.0.0.1', () => InternetAddress.loopbackIPv4);
     return targets.values.toList();
   }
 
