@@ -742,6 +742,12 @@ public final class AdminService {
    */
   public DbResetOutcome resetDatabase(String actorId, String modeRaw, String confirm,
                                       String buildingId, int devicesPerZone) throws SQLException {
+    return resetDatabase(actorId, modeRaw, confirm, buildingId, devicesPerZone, false);
+  }
+
+  public DbResetOutcome resetDatabase(String actorId, String modeRaw, String confirm,
+                                      String buildingId, int devicesPerZone,
+                                      boolean includeHardwareBeacon) throws SQLException {
     if (!"RESET".equals(confirm)) {
       return DbResetOutcome.err("BAD_REQUEST", "confirm must equal exact string 'RESET'");
     }
@@ -803,8 +809,8 @@ public final class AdminService {
           exec(c, "DELETE FROM zone_devices");
           exec(c, "DELETE FROM devices");
           exec(c, "DELETE FROM users");
-          ServerStore.reseedFactoryDefaultsOn(c, buildingId, devicesPerZone, existingAdminId,
-              adminHash, secopsHash, floor7Hash, employeeHash, sharedDeviceHash, now);
+          ServerStore.reseedFactoryDefaultsOn(c, buildingId, devicesPerZone, includeHardwareBeacon,
+              existingAdminId, adminHash, secopsHash, floor7Hash, employeeHash, sharedDeviceHash, now);
         }
 
         // 4. Recreate append-only audit triggers identically BEFORE COMMIT

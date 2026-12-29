@@ -1494,7 +1494,8 @@ public final class MessageRouter {
     if (esc != null) esc.resetState();
 
     AdminService.DbResetOutcome o = admin.resetDatabase(
-        session.userId(), normMode, confirm, config.buildingId(), config.devicesPerZone());
+        session.userId(), normMode, confirm, config.buildingId(), config.devicesPerZone(),
+        config.includeHardwareBeacon());
     if (!o.ok()) {
       replyOutcome(session, env, false, o.code(), o.message(), null);
       return;

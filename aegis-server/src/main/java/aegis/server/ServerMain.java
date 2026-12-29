@@ -114,7 +114,10 @@ public final class ServerMain {
     int tlsPort = 9443;
     int wsPort = 9444;
     String building = "AEGIS-BLD-A";
-    int devicesPerZone = 12;
+    // Clean default: 1 workstation per zone (10 floors x 4 zones A..D = 40 office workstations)
+    // plus 1 dedicated wall-mounted ESP32-S3 fire/gas sensor beacon (DEV-A-F05-A-02).
+    int devicesPerZone = 1;
+    boolean includeHardwareBeacon = true;
     boolean seed = true;
     long heartbeatMs = 10_000;
     long retryBaseMs = 3_000;
@@ -164,6 +167,8 @@ public final class ServerMain {
         case "--ws-port" -> wsPort = Integer.parseInt(requireArg(args, ++i, "--ws-port"));
         case "--building" -> building = requireArg(args, ++i, "--building");
         case "--devices-per-zone" -> devicesPerZone = Integer.parseInt(requireArg(args, ++i, "--devices-per-zone"));
+        case "--no-hw-beacon" -> includeHardwareBeacon = false;
+        case "--hw-beacon" -> includeHardwareBeacon = true;
         case "--no-seed" -> seed = false;
         case "--heartbeat-ms" -> heartbeatMs = Long.parseLong(requireArg(args, ++i, "--heartbeat-ms"));
         case "--retry-base-ms" -> retryBaseMs = Long.parseLong(requireArg(args, ++i, "--retry-base-ms"));
@@ -246,6 +251,7 @@ public final class ServerMain {
     ServerConfig.Builder builder = ServerConfig.builder(db, keystore, storepass)
         .tlsPort(tlsPort).wsPort(wsPort).buildingId(building)
         .devicesPerZone(devicesPerZone).seedDemo(seed)
+        .includeHardwareBeacon(includeHardwareBeacon)
         .heartbeat(heartbeatMs, 3).retry(retryBaseMs, 3)
         .multicast(mcastGroup, mcastPort, mcastIf)
         .discovery(discoveryPort, advertiseHost)

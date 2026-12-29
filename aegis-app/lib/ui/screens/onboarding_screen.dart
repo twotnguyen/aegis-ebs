@@ -2,6 +2,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
+import '../../core/models/building_directory.dart';
 import '../../core/models/server_profile.dart';
 import '../theme/aegis_theme.dart';
 import '../widgets/qr_scanner_dialog.dart';
@@ -35,21 +36,17 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   final _codeCtrl = TextEditingController();
   final _secretCtrl = TextEditingController();
   final _labelCtrl = TextEditingController();
+  final _presetScrollCtrl = ScrollController();
   bool _obscure = true;
   bool _submitting = false;
-
-  static const _demoPresets = [
-    ('DEV-A-F05-B-01', 'device-demo-secret', 'Tầng 5 · Kinh doanh'),
-    ('DEV-A-F05-C-01', 'device-demo-secret', 'Tầng 5 · Phòng họp 5C'),
-    ('DEV-A-F07-A-01', 'device-demo-secret', 'Tầng 7 · Kỹ thuật'),
-    ('DEV-A-F01-A-01', 'device-demo-secret', 'Tầng 1 · Sảnh lễ tân'),
-  ];
+  int? _presetFloorFilter; // null = tất cả 40 máy trạm (10 tầng × 4 khu)
 
   @override
   void dispose() {
     _codeCtrl.dispose();
     _secretCtrl.dispose();
     _labelCtrl.dispose();
+    _presetScrollCtrl.dispose();
     super.dispose();
   }
 
@@ -285,38 +282,24 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                   ),
                   const SizedBox(height: 10),
 
-                  // Quick demo presets tucked cleanly inside collapsed disclosure
+                  // Quick demo presets: all 40 company workstations (10 floors x 4 zones A..D)
                   Theme(
                     data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
                     child: ExpansionTile(
                       tilePadding: EdgeInsets.zero,
-                      childrenPadding: const EdgeInsets.only(bottom: 6),
+                      childrenPadding: const EdgeInsets.only(bottom: 8),
                       iconColor: p.muted,
                       collapsedIconColor: p.muted,
                       title: Text(
-                        'Dùng thiết bị mẫu (Chế độ Diễn tập)',
-                        style: TextStyle(fontSize: 13, color: p.brand, fontWeight: FontWeight.w600),
+                        'Dùng thiết bị mẫu — 40 máy trạm (10 tầng × 4 khu)',
+                        style: TextStyle(fontSize: 13, color: p.brand, fontWeight: FontWeight.w700),
+                      ),
+                      subtitle: Text(
+                        'Chọn bất kỳ phòng nào trong 10 tầng · Khu A–D (máy tính văn phòng)',
+                        style: TextStyle(fontSize: 11.5, color: p.muted),
                       ),
                       children: [
-                        Align(
-                          alignment: Alignment.centerLeft,
-                          child: Wrap(
-                            spacing: 8,
-                            runSpacing: 8,
-                            children: _demoPresets
-                                .map((d) => ActionChip(
-                                      label: Text('${d.$1} · ${d.$3}'),
-                                      onPressed: () {
-                                        setState(() {
-                                          _codeCtrl.text = d.$1;
-                                          _secretCtrl.text = d.$2;
-                                          _labelCtrl.text = d.$3;
-                                        });
-                                      },
-                                    ))
-                                .toList(),
-                          ),
-                        ),
+                        _buildDemoPresetPicker(p, isNarrow),
                       ],
                     ),
                   ),
@@ -386,6 +369,187 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                 ],
               ),
             ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDemoPresetPicker(AegisPalette p, bool isNarrow) {
+    final floors = _presetFloorFilter == null
+        ? List<int>.generate(10, (i) => i + 1)
+        : <int>[_presetFloorFilter!];
+    final selectedCode = _codeCtrl.text.trim().toUpperCase();
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(right: 6),
+                child: ChoiceChip(
+                  label: const Text('Tất cả (40)'),
+                  selected: _presetFloorFilter == null,
+                  visualDensity: VisualDensity.compact,
+                  onSelected: (_) => setState(() => _presetFloorFilter = null),
+                ),
+              ),
+              for (int f = 1; f <= 10; f++)
+                Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: ChoiceChip(
+                    label: Text('T$f'),
+                    selected: _presetFloorFilter == f,
+                    visualDensity: VisualDensity.compact,
+                    onSelected: (_) => setState(() => _presetFloorFilter = f),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 8),
+        Container(
+          decoration: BoxDecoration(
+            color: p.surfaceHigh,
+            borderRadius: BorderRadius.circular(11),
+            border: Border.all(color: p.border),
+          ),
+          constraints: BoxConstraints(maxHeight: isNarrow ? 260 : 300),
+          child: Scrollbar(
+            controller: _presetScrollCtrl,
+            thumbVisibility: true,
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final twoCols = constraints.maxWidth >= 420;
+                return ListView.separated(
+                  controller: _presetScrollCtrl,
+                  shrinkWrap: true,
+                  padding: const EdgeInsets.all(10),
+                  itemCount: floors.length,
+                  separatorBuilder: (_, _) => const SizedBox(height: 10),
+                  itemBuilder: (_, idx) {
+                    final floor = floors[idx];
+                    final items = workstationsForFloor(floor);
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.only(left: 2, bottom: 6),
+                          child: Row(
+                            children: [
+                              Text(
+                                'Tầng $floor',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w800,
+                                  color: p.text,
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                '· 4 khu (A–D)',
+                                style: TextStyle(fontSize: 11, color: p.muted),
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (twoCols)
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: items.map((d) {
+                              final tileW = (constraints.maxWidth - 20 - 8) / 2;
+                              return SizedBox(
+                                width: tileW,
+                                child: _buildPresetTile(p, d, selectedCode == d.deviceCode),
+                              );
+                            }).toList(),
+                          )
+                        else
+                          Column(
+                            children: [
+                              for (int i = 0; i < items.length; i++) ...[
+                                _buildPresetTile(p, items[i], selectedCode == items[i].deviceCode),
+                                if (i < items.length - 1) const SizedBox(height: 6),
+                              ],
+                            ],
+                          ),
+                      ],
+                    );
+                  },
+                );
+              },
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildPresetTile(AegisPalette p, DemoWorkstationPreset d, bool active) {
+    return Material(
+      color: active ? p.brandSoft : p.surface,
+      borderRadius: BorderRadius.circular(9),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(9),
+        onTap: () {
+          setState(() {
+            _codeCtrl.text = d.deviceCode;
+            _secretCtrl.text = d.secret;
+            _labelCtrl.text = d.displayLabel;
+          });
+        },
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(9),
+            border: Border.all(
+              color: active ? p.brand : p.border,
+              width: active ? 1.4 : 1,
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      d.deviceCode,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: active ? p.brand : p.text,
+                      ),
+                    ),
+                  ),
+                  if (active)
+                    Icon(Icons.check_circle, size: 15, color: p.brand)
+                  else
+                    Text(
+                      d.zoneCode,
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w600,
+                        color: p.muted,
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 2),
+              Text(
+                d.roomLabel,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 11.5, color: p.muted),
+              ),
+            ],
           ),
         ),
       ),

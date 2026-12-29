@@ -877,7 +877,7 @@ class _HostServerScreenState extends State<HostServerScreen> {
                       ),
                       onPressed: ctrl.busy ? null : ctrl.runDemoResetTwoDevices,
                       icon: const Icon(Icons.restart_alt, size: 18),
-                      label: const Text('Reset Demo 2 thiết bị'),
+                      label: const Text('Chỉ bật 3 máy Tầng 5'),
                     ),
                     OutlinedButton.icon(
                       style: OutlinedButton.styleFrom(

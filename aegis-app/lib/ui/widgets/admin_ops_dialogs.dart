@@ -92,9 +92,9 @@ class _ResetDatabaseDialogState extends State<ResetDatabaseDialog> {
               const SizedBox(height: 14),
               _ModeChoiceCard(
                 selected: _mode == 'FACTORY',
-                title: 'Reset sạch về mặc định — 4 user & thiết bị chuẩn',
+                title: 'Reset sạch — 40 máy trạm & 4 user',
                 description:
-                    'Xóa toàn bộ cảnh báo, ACK, SOS/Sự cố, audit & tài khoản tạo thêm; khôi phục 4 user mẫu, toàn bộ thiết bị bật sẵn và chuỗi Audit mới.',
+                    'Xóa sạch cảnh báo, SOS & audit; khôi phục 4 user mẫu, 40 máy văn phòng (10 tầng × 4 khu) và 1 cảm biến ESP32-S3.',
                 badge: 'FACTORY',
                 accent: AegisColors.critical,
                 onTap: () => setState(() => _mode = 'FACTORY'),

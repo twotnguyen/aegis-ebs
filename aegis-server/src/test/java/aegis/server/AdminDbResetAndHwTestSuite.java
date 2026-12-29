@@ -497,4 +497,66 @@ class AdminDbResetAndHwTestSuite {
       }
     }
   }
+
+  @Test
+  void liveCliDefaultSeeds40WorkstationsPlusWallMountedEsp32BeaconAcrossFactoryReset() throws Exception {
+    ServerConfig parsed = ServerMain.parseArgs(new String[0]);
+    assertEquals(1, parsed.devicesPerZone(), "default CLI should seed 1 workstation per zone (40 total)");
+    assertTrue(parsed.includeHardwareBeacon(), "default CLI should include wall-mounted ESP32 beacon");
+
+    ServerConfig noBeacon = ServerMain.parseArgs(new String[]{"--no-hw-beacon"});
+    assertFalse(noBeacon.includeHardwareBeacon());
+
+    Path dir = Files.createTempDirectory("aegis-40-beacon");
+    try (AegisServer srv = new AegisServer(ServerConfig.builder(dir.resolve("aegis.db"),
+            TestSupport.generateKeystore(dir), "changeit")
+        .tlsPort(0).wsPort(0).bridge(0)
+        .devicesPerZone(1).includeHardwareBeacon(true)
+        .argon2(1, 4096, 1)
+        .build())) {
+      srv.start();
+      try (TestTlsClient admin = new TestTlsClient(srv.tlsPort(), true, true)) {
+        admin.request("HELLO", Json.obj().put("clientType", "OPERATOR"), 5000);
+        assertTrue(admin.request("AUTH_OPERATOR",
+            Json.obj().put("username", "admin").put("password", "admin-demo-secret"), 10000)
+            .payload().path("ok").asBoolean());
+
+        Envelope initialDevs = admin.request("ADMIN_QUERY",
+            Json.obj().put("kind", "DEVICES").put("limit", 100), 10000);
+        assertEquals(41, initialDevs.payload().path("totalCount").asInt());
+
+        int workstations = 0;
+        int beacons = 0;
+        for (JsonNode d : initialDevs.payload().path("devices")) {
+          String kind = d.path("deviceKind").asText();
+          if ("SENSOR_BEACON".equals(kind)) {
+            beacons++;
+            assertEquals(ServerStore.HARDWARE_BEACON_CODE, d.path("deviceCode").asText());
+          } else {
+            assertEquals("WORKSTATION", kind);
+            workstations++;
+          }
+        }
+        assertEquals(40, workstations, "must seed exactly 40 office workstations (10 floors x 4 zones)");
+        assertEquals(1, beacons, "must seed exactly 1 wall-mounted ESP32 sensor beacon");
+
+        // FACTORY reset must restore the exact same 40 workstations + 1 ESP32 beacon
+        Envelope resetRes = admin.request("ADMIN_DB_RESET",
+            Json.obj().put("mode", "FACTORY").put("confirm", "RESET"), 15000);
+        assertTrue(resetRes.payload().path("ok").asBoolean(), resetRes.payload().toString());
+        assertEquals(41, resetRes.payload().path("devicesCount").asInt());
+        assertEquals(0, resetRes.payload().path("activeAlerts").asInt());
+      }
+
+      // Verify both office workstations (F05-A-01, F05-C-01) and ESP32 beacon (F05-A-02) authenticate cleanly
+      for (String code : new String[]{"DEV-A-F05-A-01", "DEV-A-F05-C-01", ServerStore.HARDWARE_BEACON_CODE}) {
+        try (TestTlsClient dev = new TestTlsClient(srv.tlsPort(), true, true)) {
+          dev.request("HELLO", Json.obj().put("clientType", "DEVICE").put("deviceId", code), 5000);
+          Envelope auth = dev.request("AUTH_DEVICE",
+              Json.obj().put("deviceCode", code).put("credential", "device-demo-secret"), 10000);
+          assertTrue(auth.payload().path("ok").asBoolean(), code + " must authenticate after FACTORY reset");
+        }
+      }
+    }
+  }
 }

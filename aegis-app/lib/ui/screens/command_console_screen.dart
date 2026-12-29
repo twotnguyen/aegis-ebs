@@ -7,6 +7,7 @@ import 'package:intl/intl.dart';
 
 import '../../core/models/building_topology.dart';
 import '../../core/models/field_report.dart';
+import '../../core/models/building_directory.dart';
 import '../../core/models/server_profile.dart';
 import '../../core/services/operator_engine.dart';
 import '../../core/services/post_incident_exporter.dart';
@@ -2310,6 +2311,9 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
     final deviceId = (d['deviceId'] ?? '').toString();
     final floor = (d['floorNumber'] as num?)?.toInt() ?? 0;
     final zone = (d['zoneCode'] ?? '').toString();
+    final isBeacon = (d['deviceKind'] ?? '').toString() == 'SENSOR_BEACON' ||
+        isHardwareBeaconCode(deviceCode);
+    final beaconFg = p.semanticText(AegisColors.warning);
 
     return Container(
       margin: const EdgeInsets.only(bottom: 6),
@@ -2317,7 +2321,9 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
       decoration: BoxDecoration(
         color: p.bg,
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: p.border),
+        border: Border.all(
+          color: isBeacon ? AegisColors.warning.withValues(alpha: 0.45) : p.border,
+        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -2325,25 +2331,54 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
           Row(
             children: [
               Icon(
-                Icons.circle,
-                size: 9,
-                color: online ? AegisColors.ok : p.muted,
+                isBeacon ? Icons.sensors : Icons.circle,
+                size: isBeacon ? 14 : 9,
+                color: online ? AegisColors.ok : (isBeacon ? beaconFg : p.muted),
               ),
               const SizedBox(width: 9),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      '$deviceCode · Tầng $floor · $zone',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontWeight: FontWeight.w700,
-                        fontSize: 13,
-                        color: enabled ? p.text : p.muted,
-                        decoration: enabled ? null : TextDecoration.lineThrough,
-                      ),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text(
+                          '$deviceCode · Tầng $floor · $zone',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontWeight: FontWeight.w700,
+                            fontSize: 13,
+                            color: enabled ? p.text : p.muted,
+                            decoration: enabled ? null : TextDecoration.lineThrough,
+                          ),
+                        ),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                          decoration: BoxDecoration(
+                            color: isBeacon
+                                ? AegisColors.warning.withValues(alpha: p.isDark ? 0.22 : 0.14)
+                                : p.surfaceHigh,
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(
+                              color: isBeacon
+                                  ? AegisColors.warning.withValues(alpha: 0.45)
+                                  : p.border,
+                            ),
+                          ),
+                          child: Text(
+                            isBeacon ? 'Cảm biến ESP32' : 'Máy trạm',
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w700,
+                              color: isBeacon ? beaconFg : p.muted,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                     Text(
                       '${d['zoneLabel'] ?? ''} · ${online ? 'ONLINE' : 'offline'}',

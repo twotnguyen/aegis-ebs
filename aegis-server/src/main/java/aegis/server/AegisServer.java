@@ -254,7 +254,7 @@ public final class AegisServer implements AutoCloseable {
       if (config.seedDemo() && !promoted) {
         Path secretsOut = config.uniqueDeviceSecrets() ? deviceSecretsOutputPath(config) : null;
         serverStore.seedWorld(config.buildingId(), config.devicesPerZone(), hasher,
-            config.uniqueDeviceSecrets(), secretsOut);
+            config.uniqueDeviceSecrets(), secretsOut, config.includeHardwareBeacon());
       }
       serverStore.ensureRealWorldMetadata(config.buildingId());
 

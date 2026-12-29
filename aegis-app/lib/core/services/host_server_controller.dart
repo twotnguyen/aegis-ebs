@@ -1399,12 +1399,15 @@ class HostServerController extends ChangeNotifier {
     try {
       final res = await Process.run(
         launcherExecutable(),
-        buildLauncherInvocation(_repoPath, ['demo', 'reset', 'DEV-A-F05-A-02', 'DEV-A-F05-B-01']),
+        buildLauncherInvocation(
+          _repoPath,
+          ['demo', 'reset', 'DEV-A-F05-A-02', 'DEV-A-F05-B-01', 'DEV-A-F05-C-01'],
+        ),
         workingDirectory: _repoPath,
         environment: _hostEnv(),
       );
       _appendLog(res.exitCode == 0
-          ? '✓ Đã reset sạch Demo 2 thiết bị (ESP32 DEV-A-F05-A-02 & PC DEV-A-F05-B-01).'
+          ? '✓ Đã reset nhanh chỉ bật 3 thiết bị Tầng 5 (ESP32 DEV-A-F05-A-02 · Android DEV-A-F05-B-01 · Windows DEV-A-F05-C-01).'
           : '✕ Reset thất bại: ${res.stderr}');
     } finally {
       _busy = false;

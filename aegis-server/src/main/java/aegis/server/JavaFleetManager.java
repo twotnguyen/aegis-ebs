@@ -44,7 +44,7 @@ final class JavaFleetManager {
   private static final Logger LOG = LoggerFactory.getLogger(JavaFleetManager.class);
   private static final String DEMO_DEVICE_SECRET = "device-demo-secret";
   private static final Set<String> RESERVED_REAL_DEVICES =
-      Set.of("DEV-A-F05-A-01", "DEV-A-F05-A-02", "DEV-A-F05-B-01");
+      Set.of("DEV-A-F05-A-01", "DEV-A-F05-A-02", "DEV-A-F05-B-01", "DEV-A-F05-C-01");
 
   private final SSLContext ssl;
   private final int tlsPort;

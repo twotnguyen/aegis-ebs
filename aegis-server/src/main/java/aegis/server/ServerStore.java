@@ -826,14 +826,35 @@ public final class ServerStore {
    * 144-bit URL-safe random secret (Argon2id-hashed individually) and the map
    * is written to {@code secretsOutputPath} if non-null.
    */
+  /** Dedicated wall-mounted ESP32-S3 fire/gas sensor & alarm beacon on Floor 5 Zone A. */
+  public static final String HARDWARE_BEACON_CODE = "DEV-A-F05-A-02";
+
+  /** Returns true if a device code represents a wall-mounted IoT sensor/alarm beacon rather than an office workstation. */
+  public static boolean isHardwareBeaconCode(String deviceCode) {
+    if (deviceCode == null || deviceCode.isBlank()) return false;
+    String upper = deviceCode.trim().toUpperCase(java.util.Locale.ROOT);
+    return HARDWARE_BEACON_CODE.equals(upper)
+        || upper.startsWith("BEACON-")
+        || upper.startsWith("ESP32-")
+        || upper.startsWith("SENSOR-");
+  }
+
   public Map<String, String> seedWorld(String buildingId, int devicesPerZone, PasswordHasher hasher,
                                        boolean uniqueDeviceSecrets, Path secretsOutputPath)
+      throws SQLException {
+    return seedWorld(buildingId, devicesPerZone, hasher, uniqueDeviceSecrets, secretsOutputPath, false);
+  }
+
+  public Map<String, String> seedWorld(String buildingId, int devicesPerZone, PasswordHasher hasher,
+                                       boolean uniqueDeviceSecrets, Path secretsOutputPath,
+                                       boolean includeHardwareBeacon)
       throws SQLException {
     if (buildingExists(buildingId)) return Map.of();
     String[] letters = {"A", "B", "C", "D"};
     String sharedDeviceHash = null;
     Map<String, String> generatedSecrets = new LinkedHashMap<>();
     Map<String, String> precomputedDeviceHashes = new LinkedHashMap<>();
+    boolean extraBeacon = includeHardwareBeacon && devicesPerZone < 2;
     if (!uniqueDeviceSecrets) {
       sharedDeviceHash = hasher.hash("device-demo-secret");
       LOG.info("seeding demo devices with shared lab credential (pass --unique-device-secrets for per-device credentials)");
@@ -850,6 +871,13 @@ public final class ServerStore {
             precomputedDeviceHashes.put(code, hasher.hash(secret));
           }
         }
+      }
+      if (extraBeacon) {
+        byte[] raw = new byte[18];
+        RANDOM.nextBytes(raw);
+        String secret = Base64.getUrlEncoder().withoutPadding().encodeToString(raw);
+        generatedSecrets.put(HARDWARE_BEACON_CODE, secret);
+        precomputedDeviceHashes.put(HARDWARE_BEACON_CODE, hasher.hash(secret));
       }
     }
     // Pre-hash demo operator passwords outside the DB write lock too.
@@ -910,6 +938,29 @@ public final class ServerStore {
                   "INSERT INTO zone_devices(zone_id,device_id,assigned_at) VALUES(?,?,?)")) {
                 ps.setString(1, zoneId);
                 ps.setString(2, deviceId);
+                ps.setString(3, Json.ts(now));
+                ps.executeUpdate();
+              }
+            }
+            if (extraBeacon && f == 5 && "A".equals(letter)) {
+              String beaconId = UUID.randomUUID().toString();
+              String beaconHash = uniqueDeviceSecrets
+                  ? precomputedDeviceHashes.get(HARDWARE_BEACON_CODE)
+                  : sharedDeviceHash;
+              try (PreparedStatement ps = c.prepareStatement(
+                  "INSERT INTO devices(id,floor_id,device_code,credential_hash,enabled,enrolled_at) "
+                      + "VALUES(?,?,?,?,1,?)")) {
+                ps.setString(1, beaconId);
+                ps.setString(2, floorId);
+                ps.setString(3, HARDWARE_BEACON_CODE);
+                ps.setString(4, beaconHash);
+                ps.setString(5, Json.ts(now));
+                ps.executeUpdate();
+              }
+              try (PreparedStatement ps = c.prepareStatement(
+                  "INSERT INTO zone_devices(zone_id,device_id,assigned_at) VALUES(?,?,?)")) {
+                ps.setString(1, zoneId);
+                ps.setString(2, beaconId);
                 ps.setString(3, Json.ts(now));
                 ps.executeUpdate();
               }
@@ -1494,9 +1545,11 @@ public final class ServerStore {
 
   private static com.fasterxml.jackson.databind.node.ObjectNode deviceRowNode(
       ResultSet rs, String id, boolean online) throws SQLException {
+    String code = rs.getString(2);
     return Json.obj()
         .put("deviceId", id)
-        .put("deviceCode", rs.getString(2))
+        .put("deviceCode", code)
+        .put("deviceKind", isHardwareBeaconCode(code) ? "SENSOR_BEACON" : "WORKSTATION")
         .put("floorNumber", rs.getInt(3))
         .put("zoneCode", rs.getString(4))
         .put("zoneLabel", rs.getString(5))
@@ -1692,7 +1745,17 @@ public final class ServerStore {
                                       String existingAdminId, String adminHash, String secopsHash,
                                       String floor7Hash, String employeeHash,
                                       String sharedDeviceHash, Instant now) throws SQLException {
+    reseedFactoryDefaultsOn(c, buildingId, devicesPerZone, false, existingAdminId,
+        adminHash, secopsHash, floor7Hash, employeeHash, sharedDeviceHash, now);
+  }
+
+  static void reseedFactoryDefaultsOn(Connection c, String buildingId, int devicesPerZone,
+                                      boolean includeHardwareBeacon,
+                                      String existingAdminId, String adminHash, String secopsHash,
+                                      String floor7Hash, String employeeHash,
+                                      String sharedDeviceHash, Instant now) throws SQLException {
     String[] letters = {"A", "B", "C", "D"};
+    boolean extraBeacon = includeHardwareBeacon && devicesPerZone < 2;
     boolean hasBuilding = false;
     try (PreparedStatement ps = c.prepareStatement("SELECT 1 FROM buildings WHERE id=?")) {
       ps.setString(1, buildingId);
@@ -1772,6 +1835,26 @@ public final class ServerStore {
               "INSERT INTO zone_devices(zone_id,device_id,assigned_at) VALUES(?,?,?)")) {
             ps.setString(1, zoneId);
             ps.setString(2, deviceId);
+            ps.setString(3, ts);
+            ps.executeUpdate();
+          }
+        }
+        if (extraBeacon && f == 5 && "A".equals(letter)) {
+          String beaconId = UUID.randomUUID().toString();
+          try (PreparedStatement ps = c.prepareStatement(
+              "INSERT INTO devices(id,floor_id,device_code,credential_hash,enabled,enrolled_at) "
+                  + "VALUES(?,?,?,?,1,?)")) {
+            ps.setString(1, beaconId);
+            ps.setString(2, floorId);
+            ps.setString(3, HARDWARE_BEACON_CODE);
+            ps.setString(4, sharedDeviceHash);
+            ps.setString(5, ts);
+            ps.executeUpdate();
+          }
+          try (PreparedStatement ps = c.prepareStatement(
+              "INSERT INTO zone_devices(zone_id,device_id,assigned_at) VALUES(?,?,?)")) {
+            ps.setString(1, zoneId);
+            ps.setString(2, beaconId);
             ps.setString(3, ts);
             ps.executeUpdate();
           }
