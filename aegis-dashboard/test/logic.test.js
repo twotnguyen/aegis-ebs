@@ -62,7 +62,23 @@ import {
   classifySosSource,
   parseWallboardFromSearch,
   buildWallboardUrl,
+  resolveWebClientUrls,
+  buildWebClientMagicLink,
+  buildAdminCreateUserPayload,
+  buildAdminUpdateRolePayload,
+  buildAdminResetPasswordPayload,
+  buildAdminEnrollDevicePayload,
+  buildAdminRotateDeviceSecretPayload,
+  readPanelThemePref,
+  writePanelThemePref,
+  ADMIN_DB_RESET_MODES,
+  HW_TEST_COMPONENTS,
+  buildAdminDbResetPayload,
+  buildDeviceHwTestPayload,
+  classifyHwTestOutcome,
+  formatHwTelemetryChips,
 } from '../src/logic.js';
+import { encodeQrMatrix, renderQrSvg } from '../src/qr.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -2313,4 +2329,655 @@ test('Wallboard read-only mode: parses URL params, preserves other query args, a
   assert.ok(css.includes("body[data-wallboard='true'] .sos-escalate-btn"));
   assert.ok(mainSrc.includes('parseWallboardFromSearch('));
   assert.ok(mainSrc.includes("ev.key === 'Escape'"));
+});
+
+// --- Offline ISO/IEC 18004 QR generator, Web Client LAN QR, & Admin Lifecycle ---
+
+test('QR-1: encodeQrMatrix generates valid ISO/IEC 18004 finder, timing, dark module, format & version bits', () => {
+  const shortUrl = 'http://192.168.1.10:9445/client';
+  const qrShort = encodeQrMatrix(shortUrl);
+  assert.ok(qrShort.version >= 2 && qrShort.version <= 10, `unexpected version ${qrShort.version}`);
+  assert.equal(qrShort.size, 17 + 4 * qrShort.version);
+  assert.equal(qrShort.modules.length, qrShort.size);
+  for (const row of qrShort.modules) assert.equal(row.length, qrShort.size);
+
+  const checkFinder = (m, top, left) => {
+    for (let r = 0; r < 7; r += 1) {
+      for (let c = 0; c < 7; c += 1) {
+        const edge = r === 0 || r === 6 || c === 0 || c === 6;
+        const inner = r >= 2 && r <= 4 && c >= 2 && c <= 4;
+        assert.equal(m[top + r][left + c], edge || inner ? 1 : 0, `finder (${top + r},${left + c})`);
+      }
+    }
+  };
+  checkFinder(qrShort.modules, 0, 0);
+  checkFinder(qrShort.modules, 0, qrShort.size - 7);
+  checkFinder(qrShort.modules, qrShort.size - 7, 0);
+
+  // Timing patterns along row 6 and col 6 between separators
+  for (let i = 8; i < qrShort.size - 8; i += 1) {
+    assert.equal(qrShort.modules[6][i], i % 2 === 0 ? 1 : 0, `horizontal timing at col ${i}`);
+    assert.equal(qrShort.modules[i][6], i % 2 === 0 ? 1 : 0, `vertical timing at row ${i}`);
+  }
+
+  // Dark module at (4*version + 9, 8)
+  assert.equal(qrShort.modules[4 * qrShort.version + 9][8], 1, 'dark module must be 1');
+
+  // Format information consistency between top-left and split copies
+  const readFormatTopLeft = (m) => {
+    const coords = [
+      [8, 0], [8, 1], [8, 2], [8, 3], [8, 4], [8, 5], [8, 7], [8, 8],
+      [7, 8], [5, 8], [4, 8], [3, 8], [2, 8], [1, 8], [0, 8],
+    ];
+    return coords.reduce((acc, [r, c]) => (acc << 1) | (m[r][c] ? 1 : 0), 0);
+  };
+  const readFormatSplit = (m) => {
+    const s = m.length;
+    const coords = [
+      [s - 1, 8], [s - 2, 8], [s - 3, 8], [s - 4, 8], [s - 5, 8], [s - 6, 8], [s - 7, 8],
+      [8, s - 8], [8, s - 7], [8, s - 6], [8, s - 5], [8, s - 4], [8, s - 3], [8, s - 2], [8, s - 1],
+    ];
+    return coords.reduce((acc, [r, c]) => (acc << 1) | (m[r][c] ? 1 : 0), 0);
+  };
+  const fmtA = readFormatTopLeft(qrShort.modules);
+  const fmtB = readFormatSplit(qrShort.modules);
+  assert.equal(fmtA, fmtB, 'both format info copies must be identical');
+  // Unmask BCH(15,5) format string with 0x5412 and verify zero remainder mod 0x537
+  let unmaskedFmt = fmtA ^ 0x5412;
+  let rem = unmaskedFmt;
+  for (let i = 4; i >= 0; i -= 1) {
+    if (rem & (1 << (i + 10))) rem ^= (0x537 << i);
+  }
+  assert.equal(rem, 0, 'format info must be a valid BCH(15,5) codeword');
+
+  // Long Magic Link (>= 130 chars -> Version >= 7 with Golay version info blocks)
+  const magicLink = 'http://192.168.100.25:9445/client#device=DEV-A-F05-A-15&secret=AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789';
+  const qrLong = encodeQrMatrix(magicLink);
+  assert.ok(qrLong.version >= 7 && qrLong.version <= 10, `expected V7..V10 for long magic link, got V${qrLong.version}`);
+  assert.equal(readFormatTopLeft(qrLong.modules), readFormatSplit(qrLong.modules));
+
+  // Verify Golay BCH(18,6) version info blocks match in top-right and bottom-left
+  const s = qrLong.size;
+  let verTR = 0;
+  let verBL = 0;
+  for (let i = 17; i >= 0; i -= 1) {
+    const a = Math.floor(i / 3);
+    const b = s - 11 + (i % 3);
+    verTR = (verTR << 1) | (qrLong.modules[a][b] ? 1 : 0);
+    verBL = (verBL << 1) | (qrLong.modules[b][a] ? 1 : 0);
+  }
+  assert.equal(verTR, verBL, 'top-right and bottom-left version blocks must match');
+  assert.equal(verTR >>> 12, qrLong.version, 'version info MSB must equal QR version');
+  let vRem = verTR;
+  for (let i = 5; i >= 0; i -= 1) {
+    if (vRem & (1 << (i + 12))) vRem ^= (0x1f25 << i);
+  }
+  assert.equal(vRem, 0, 'version info must be a valid Golay BCH(18,6) codeword');
+});
+
+test('QR-2: renderQrSvg outputs pure offline SVG with quiet zone and rejects empty text', () => {
+  const svg = renderQrSvg('http://192.168.1.5:9445/client', { label: 'Web Client <LAN>' });
+  assert.ok(svg.startsWith('<svg '), 'must return an <svg> element');
+  assert.ok(svg.includes('xmlns="http://www.w3.org/2000/svg"'));
+  assert.ok(svg.includes('shape-rendering="crispEdges"'));
+  assert.ok(svg.includes('aria-label="Web Client &lt;LAN&gt;"'), 'aria-label must be XML-escaped');
+  assert.ok(svg.includes('<path d="M'), 'must draw dark modules via SVG path');
+  assert.equal(/https?:\/\/(?!www\.w3\.org\/2000\/svg)/.test(svg), false, 'SVG must have zero external CDN references');
+
+  const viewBoxMatch = /viewBox="0 0 (\d+) (\d+)"/.exec(svg);
+  assert.ok(viewBoxMatch);
+  const vb = Number(viewBoxMatch[1]);
+  const qr = encodeQrMatrix('http://192.168.1.5:9445/client');
+  assert.equal(vb, qr.size + 8, 'viewBox must include 4-module quiet zone on every side');
+
+  assert.throws(() => encodeQrMatrix(''), /non-empty/i);
+});
+
+test('QR-3: independent ISO/IEC 18004 bitmap decoder verifies RS syndromes=0 and bit-exact payload across V1..V10', () => {
+  // Minimal independent GF(256) evaluator + ISO/IEC 18004 zig-zag/de-interleave decoder
+  const exp = new Uint8Array(512);
+  const log = new Uint8Array(256);
+  let x = 1;
+  for (let i = 0; i < 255; i += 1) {
+    exp[i] = x;
+    log[x] = i;
+    x = (x << 1) ^ (x & 0x80 ? 0x11d : 0);
+  }
+  for (let i = 255; i < 512; i += 1) exp[i] = exp[i - 255];
+  const mul = (a, b) => (a && b ? exp[log[a] + log[b]] : 0);
+
+  const ALIGN = [null, [], [6, 18], [6, 22], [6, 26], [6, 30], [6, 34], [6, 22, 38], [6, 24, 42], [6, 26, 46], [6, 28, 50]];
+  const EC = {
+    M: [null, [10, 1, 16, 0, 0], [16, 1, 28, 0, 0], [26, 1, 44, 0, 0], [18, 2, 32, 0, 0], [24, 2, 43, 0, 0], [16, 4, 27, 0, 0], [18, 4, 31, 0, 0], [22, 2, 38, 2, 39], [22, 3, 36, 2, 37], [26, 4, 43, 1, 44]],
+    L: [null, [7, 1, 19, 0, 0], [10, 1, 34, 0, 0], [15, 1, 55, 0, 0], [20, 1, 80, 0, 0], [26, 1, 108, 0, 0], [18, 2, 68, 0, 0], [20, 2, 78, 0, 0], [24, 2, 97, 0, 0], [30, 2, 116, 0, 0], [18, 2, 68, 2, 69]],
+  };
+  const maskFn = [
+    (r, c) => ((r + c) % 2) === 0,
+    (r) => (r % 2) === 0,
+    (_, c) => (c % 3) === 0,
+    (r, c) => ((r + c) % 3) === 0,
+    (r, c) => ((Math.floor(r / 2) + Math.floor(c / 3)) % 2) === 0,
+    (r, c) => (((r * c) % 2) + ((r * c) % 3)) === 0,
+    (r, c) => ((((r * c) % 2) + ((r * c) % 3)) % 2) === 0,
+    (r, c) => ((((r + c) % 2) + ((r * c) % 3)) % 2) === 0,
+  ];
+
+  function decodeAndVerify(qr) {
+    const { size, version, modules } = qr;
+    // Decode format bits from top-left strip
+    const coords = [[8, 0], [8, 1], [8, 2], [8, 3], [8, 4], [8, 5], [8, 7], [8, 8], [7, 8], [5, 8], [4, 8], [3, 8], [2, 8], [1, 8], [0, 8]];
+    const fmt = coords.reduce((acc, [r, c]) => (acc << 1) | modules[r][c], 0) ^ 0x5412;
+    const ecBits = (fmt >>> 13) & 0x3;
+    const mask = (fmt >>> 10) & 0x7;
+    const ecLevel = ecBits === 0b00 ? 'M' : ecBits === 0b01 ? 'L' : null;
+    assert.ok(ecLevel, `unexpected EC bits ${ecBits}`);
+
+    // Mark function modules independently
+    const func = Array.from({ length: size }, () => new Uint8Array(size));
+    const markBox = (r0, c0, h, w) => {
+      for (let r = Math.max(0, r0); r < Math.min(size, r0 + h); r += 1) {
+        for (let c = Math.max(0, c0); c < Math.min(size, c0 + w); c += 1) func[r][c] = 1;
+      }
+    };
+    markBox(0, 0, 9, 9);
+    markBox(0, size - 8, 9, 8);
+    markBox(size - 8, 0, 8, 9);
+    for (let i = 0; i < size; i += 1) { func[6][i] = 1; func[i][6] = 1; }
+    for (const cr of ALIGN[version]) {
+      for (const cc of ALIGN[version]) {
+        if ((cr === 6 && cc === 6) || (cr === 6 && cc === size - 7) || (cr === size - 7 && cc === 6)) continue;
+        markBox(cr - 2, cc - 2, 5, 5);
+      }
+    }
+    if (version >= 7) {
+      markBox(0, size - 11, 6, 3);
+      markBox(size - 11, 0, 3, 6);
+    }
+
+    // Extract raw unmasked codeword bytes
+    const rawBits = [];
+    let up = true;
+    for (let right = size - 1; right >= 1; right -= 2) {
+      if (right === 6) right = 5;
+      for (let step = 0; step < size; step += 1) {
+        const r = up ? size - 1 - step : step;
+        for (let dx = 0; dx < 2; dx += 1) {
+          const c = right - dx;
+          if (!func[r][c]) rawBits.push(modules[r][c] ^ (maskFn[mask](r, c) ? 1 : 0));
+        }
+      }
+      up = !up;
+    }
+    const [ecLen, g1B, g1D, g2B, g2D] = EC[ecLevel][version];
+    const totalCW = (g1B * g1D + g2B * g2D) + (g1B + g2B) * ecLen;
+    const cw = new Uint8Array(totalCW);
+    for (let i = 0; i < totalCW; i += 1) {
+      let b = 0;
+      for (let j = 0; j < 8; j += 1) b = (b << 1) | rawBits[i * 8 + j];
+      cw[i] = b;
+    }
+
+    // De-interleave into blocks and check every Reed-Solomon syndrome == 0
+    const blockCount = g1B + g2B;
+    const dataLens = [...Array(g1B).fill(g1D), ...Array(g2B).fill(g2D)];
+    const dataBlocks = dataLens.map((len) => new Uint8Array(len));
+    const ecBlocks = Array.from({ length: blockCount }, () => new Uint8Array(ecLen));
+    let ptr = 0;
+    const maxD = Math.max(g1D, g2D);
+    for (let i = 0; i < maxD; i += 1) {
+      for (let b = 0; b < blockCount; b += 1) {
+        if (i < dataLens[b]) dataBlocks[b][i] = cw[ptr++];
+      }
+    }
+    for (let i = 0; i < ecLen; i += 1) {
+      for (let b = 0; b < blockCount; b += 1) ecBlocks[b][i] = cw[ptr++];
+    }
+    for (let b = 0; b < blockCount; b += 1) {
+      const full = Uint8Array.from([...dataBlocks[b], ...ecBlocks[b]]);
+      for (let s = 0; s < ecLen; s += 1) {
+        const root = exp[s];
+        let evalVal = 0;
+        for (let k = 0; k < full.length; k += 1) evalVal = mul(evalVal, root) ^ full[k];
+        assert.equal(evalVal, 0, `V${version}-${ecLevel} block ${b} RS syndrome[${s}] must be 0`);
+      }
+    }
+
+    // Reassemble byte-mode payload
+    const allData = dataBlocks.flatMap((b) => [...b]);
+    const bits = [];
+    for (const byte of allData) {
+      for (let j = 7; j >= 0; j -= 1) bits.push((byte >>> j) & 1);
+    }
+    let pos = 0;
+    const readBits = (n) => {
+      let v = 0;
+      for (let i = 0; i < n; i += 1) v = (v << 1) | bits[pos++];
+      return v;
+    };
+    assert.equal(readBits(4), 0b0100, 'must be byte mode');
+    const len = readBits(version <= 9 ? 8 : 16);
+    const out = new Uint8Array(len);
+    for (let i = 0; i < len; i += 1) out[i] = readBits(8);
+    return new TextDecoder().decode(out);
+  }
+
+  const samples = [
+    'http://a:9445',                                                               // V1-M
+    'http://192.168.1.42:9445/client',                                             // V3-M
+    'http://192.168.1.42:9445/client#device=DEV-A-F05-A-15&secret=AbCdEfGhIjKlMnOpQrStUvWx', // V5/V6-M
+    `http://192.168.100.25:9445/client#device=DEV-A-F10-D-99&secret=${'S'.repeat(90)}`,      // V8-M (2 block groups!)
+    `http://192.168.100.25:9445/client#device=DEV-A-F10-D-99&secret=${'K'.repeat(135)}`,     // V10-M (16-bit count!)
+    `http://192.168.100.25:9445/client#device=DEV-A-F10-D-99&secret=${'L'.repeat(185)}`,     // V10-L auto fallback!
+  ];
+  for (const payload of samples) {
+    const qr = encodeQrMatrix(payload);
+    assert.equal(decodeAndVerify(qr), payload, `round-trip decode failed for length=${payload.length}`);
+  }
+});
+
+test('WebClient-1: resolveWebClientUrls and buildWebClientMagicLink produce clean LAN URLs and fragment links', () => {
+  const fromHealth = resolveWebClientUrls(
+    { lanUrls: ['http://127.0.0.1:9445/client', 'http://192.168.1.42:9445/client', 'http://192.168.1.42:9445/client'] },
+    { bridgeBase: 'http://localhost:9445', locationHostname: 'localhost' },
+  );
+  assert.equal(fromHealth.primary, 'http://192.168.1.42:9445/client', 'must prefer non-loopback LAN URL');
+  assert.deepEqual(fromHealth.urls, ['http://192.168.1.42:9445/client', 'http://127.0.0.1:9445/client']);
+
+  const fallbackBridge = resolveWebClientUrls(null, { bridgeBase: 'http://10.0.0.9:9445/' });
+  assert.equal(fallbackBridge.primary, 'http://10.0.0.9:9445/client');
+  assert.deepEqual(fallbackBridge.urls, ['http://10.0.0.9:9445/client']);
+
+  const fallbackHost = resolveWebClientUrls({}, { locationHostname: '192.168.43.1' });
+  assert.equal(fallbackHost.primary, 'http://192.168.43.1:9445/client');
+
+  const link = buildWebClientMagicLink('http://192.168.1.42:9445/client/', 'DEV-A-F05-A-15', 'Sec/ret+123=');
+  assert.equal(link, 'http://192.168.1.42:9445/client#device=DEV-A-F05-A-15&secret=Sec%2Fret%2B123%3D');
+  assert.equal(link.includes('?secret='), false, 'secret must NEVER be in query string');
+  assert.equal(buildWebClientMagicLink('http://192.168.1.42:9445/client', 'DEV-1', ''), null);
+  assert.equal(buildWebClientMagicLink('http://192.168.1.42:9445/client', '', 'secret1234'), null);
+});
+
+test('Admin-Lifecycle-1: buildAdminCreateUserPayload & buildAdminUpdateRolePayload enforce frozen backend contract', () => {
+  // Invalid username / role / short password
+  assert.equal(buildAdminCreateUserPayload({ username: 'ab', role: 'EMPLOYEE' }).ok, false);
+  assert.equal(buildAdminCreateUserPayload({ username: 'bad user!', role: 'EMPLOYEE' }).ok, false);
+  assert.equal(buildAdminCreateUserPayload({ username: 'dev01', role: 'DEVICE' }).ok, false);
+  assert.equal(buildAdminCreateUserPayload({ username: 'op_01', role: 'SECURITY_OPERATOR', password: 'short' }).ok, false);
+
+  // Blank password omits password field -> backend auto-generates 1-time secret
+  const autoSecOps = buildAdminCreateUserPayload({
+    username: 'secops.02',
+    role: 'SECURITY_OPERATOR',
+    password: '   ',
+    autoGrant: true,
+    buildingId: 'AEGIS-BLD-A',
+  });
+  assert.equal(autoSecOps.ok, true);
+  assert.equal('password' in autoSecOps.payload, false);
+  assert.deepEqual(autoSecOps.payload, {
+    username: 'secops.02',
+    role: 'SECURITY_OPERATOR',
+    autoGrant: true,
+    buildingId: 'AEGIS-BLD-A',
+  });
+
+  // FLOOR_MANAGER with autoGrant requires floorNumber (1..10) and attaches floorId if known
+  assert.equal(
+    buildAdminCreateUserPayload({ username: 'fm_05', role: 'FLOOR_MANAGER', autoGrant: true, floorNumber: '' }).ok,
+    false,
+  );
+  const fmOk = buildAdminCreateUserPayload({
+    username: 'fm_05',
+    role: 'FLOOR_MANAGER',
+    password: 'StrongPassword#2026',
+    autoGrant: true,
+    buildingId: 'AEGIS-BLD-A',
+    floorNumber: '5',
+    floors: [{ floorNumber: 5, floorId: 'FL-05' }],
+  });
+  assert.equal(fmOk.ok, true);
+  assert.deepEqual(fmOk.payload, {
+    username: 'fm_05',
+    role: 'FLOOR_MANAGER',
+    password: 'StrongPassword#2026',
+    autoGrant: true,
+    buildingId: 'AEGIS-BLD-A',
+    floorNumber: 5,
+    floorId: 'FL-05',
+  });
+
+  // SYSTEM_ADMIN / EMPLOYEE ignore autoGrant & floor
+  const empOk = buildAdminCreateUserPayload({
+    username: 'emp.10',
+    role: 'EMPLOYEE',
+    autoGrant: true,
+    floorNumber: 3,
+  });
+  assert.equal(empOk.ok, true);
+  assert.deepEqual(empOk.payload, { username: 'emp.10', role: 'EMPLOYEE' });
+
+  // Update role builder
+  assert.equal(buildAdminUpdateRolePayload({ username: '', role: 'EMPLOYEE' }).ok, false);
+  assert.equal(buildAdminUpdateRolePayload({ username: 'op1', role: 'FLOOR_MANAGER', autoGrant: true }).ok, false);
+  const roleUpd = buildAdminUpdateRolePayload({
+    username: 'op1',
+    role: 'FLOOR_MANAGER',
+    autoGrant: true,
+    buildingId: 'AEGIS-BLD-A',
+    floorNumber: 7,
+    floors: [{ floorNumber: 7, floorId: 'FL-07' }],
+  });
+  assert.equal(roleUpd.ok, true);
+  assert.deepEqual(roleUpd.payload, {
+    username: 'op1',
+    role: 'FLOOR_MANAGER',
+    autoGrant: true,
+    buildingId: 'AEGIS-BLD-A',
+    floorNumber: 7,
+    floorId: 'FL-07',
+  });
+});
+
+test('Admin-Lifecycle-2: reset password, enroll device (custom/auto secret), and rotate device secret payload builders', () => {
+  // Reset password: blank omits password; <8 chars rejected; >=8 accepted
+  const rpAuto = buildAdminResetPasswordPayload({ username: 'secops', password: '' });
+  assert.equal(rpAuto.ok, true);
+  assert.deepEqual(rpAuto.payload, { username: 'secops' });
+  assert.equal(buildAdminResetPasswordPayload({ username: 'secops', password: '1234567' }).ok, false);
+  const rpCustom = buildAdminResetPasswordPayload({ username: 'secops', password: 'new-strong-password' });
+  assert.equal(rpCustom.ok, true);
+  assert.deepEqual(rpCustom.payload, { username: 'secops', password: 'new-strong-password' });
+
+  // Enroll device: supports optional custom secret (>=8 chars)
+  const enAuto = buildAdminEnrollDevicePayload({ deviceCode: 'DEV-A-F05-A-15', floorNumber: 5, zoneCode: 'A', secret: '' });
+  assert.equal(enAuto.ok, true);
+  assert.deepEqual(enAuto.payload, { deviceCode: 'DEV-A-F05-A-15', floorNumber: 5, zoneCode: 'A' });
+  assert.equal(buildAdminEnrollDevicePayload({ deviceCode: 'DEV-A-F05-A-15', floorNumber: 5, zoneCode: 'A', secret: 'short' }).ok, false);
+  const enCustom = buildAdminEnrollDevicePayload({ deviceCode: 'DEV-A-F05-A-15', floorNumber: '5', zoneCode: 'b', secret: 'device-secret-99' });
+  assert.equal(enCustom.ok, true);
+  assert.deepEqual(enCustom.payload, { deviceCode: 'DEV-A-F05-A-15', floorNumber: 5, zoneCode: 'B', secret: 'device-secret-99' });
+
+  // Rotate device secret
+  const rotAuto = buildAdminRotateDeviceSecretPayload({ deviceCode: 'DEV-A-F05-A-15', secret: '  ' });
+  assert.equal(rotAuto.ok, true);
+  assert.deepEqual(rotAuto.payload, { deviceCode: 'DEV-A-F05-A-15' });
+  assert.equal(buildAdminRotateDeviceSecretPayload({ deviceCode: 'DEV-A-F05-A-15', secret: '1234567' }).ok, false);
+  const rotCustom = buildAdminRotateDeviceSecretPayload({ deviceCode: 'DEV-A-F05-A-15', secret: 'rotated-secret-2026' });
+  assert.equal(rotCustom.ok, true);
+  assert.deepEqual(rotCustom.payload, { deviceCode: 'DEV-A-F05-A-15', secret: 'rotated-secret-2026' });
+});
+
+test('Panel-Theme-1: readPanelThemePref and writePanelThemePref persist light/dark cleanly', () => {
+  const mem = new Map();
+  const fakeStorage = {
+    getItem: (k) => (mem.has(k) ? mem.get(k) : null),
+    setItem: (k, v) => mem.set(k, String(v)),
+  };
+  assert.equal(readPanelThemePref(fakeStorage), 'dark');
+  assert.equal(writePanelThemePref('light', fakeStorage), 'light');
+  assert.equal(readPanelThemePref(fakeStorage), 'light');
+  assert.equal(writePanelThemePref('dark', fakeStorage), 'dark');
+  assert.equal(readPanelThemePref(fakeStorage), 'dark');
+  assert.equal(writePanelThemePref('bogus', fakeStorage), 'dark');
+  assert.equal(readPanelThemePref(null), 'dark');
+});
+
+test('UI-Wiring-1: index.html, styles.css, main.js, and panels.js wire Web Client QR, Light/Dark theme, and Admin Lifecycle Modals', () => {
+  const html = readFileSync(fileURLToPath(new URL('../index.html', import.meta.url)), 'utf8');
+  const css = readFileSync(fileURLToPath(new URL('../src/styles.css', import.meta.url)), 'utf8');
+  const mainSrc = readFileSync(fileURLToPath(new URL('../src/main.js', import.meta.url)), 'utf8');
+  const panelsSrc = readFileSync(fileURLToPath(new URL('../src/panels.js', import.meta.url)), 'utf8');
+
+  // Top bar Web Client QR button + Light/Dark theme toggle + wallboard hiding
+  assert.ok(html.includes('id="webclient-qr-btn"'), 'index.html must include #webclient-qr-btn');
+  assert.ok(html.includes('id="webclient-qr-modal"'), 'index.html must include #webclient-qr-modal');
+  assert.ok(html.includes('id="theme-toggle"'), 'index.html must include #theme-toggle');
+  assert.ok(css.includes("body[data-wallboard='true'] #webclient-qr-btn"), 'styles.css must hide #webclient-qr-btn in wallboard mode');
+  assert.ok(css.includes("body[data-theme='light']"), 'styles.css must style Clean Light theme surface');
+  assert.ok(mainSrc.includes('readPanelThemePref('), 'main.js must wire panel theme persistence');
+
+  // New Admin audit actions
+  const selectMatch = html.match(/<select\s+id="admin-audit-action"[^>]*>([\s\S]*?)<\/select>/);
+  assert.ok(selectMatch, 'expected #admin-audit-action');
+  for (const action of ['USER_CREATED', 'USER_ROLE_UPDATED', 'USER_PASSWORD_RESET', 'DEVICE_SECRET_ROTATED']) {
+    assert.ok(selectMatch[1].includes(`value="${action}"`), `#admin-audit-action must include ${action}`);
+  }
+
+  // Admin Lifecycle modals & endpoints
+  for (const id of [
+    'admin-open-create-user',
+    'admin-open-grant',
+    'admin-open-enroll-device',
+    'admin-user-create-modal',
+    'admin-user-role-modal',
+    'admin-user-reset-modal',
+    'admin-grant-modal',
+    'admin-device-enroll-modal',
+    'admin-device-rotate-modal',
+    'admin-secret-modal',
+    'admin-enroll-secret-input',
+  ]) {
+    assert.ok(html.includes(`id="${id}"`), `index.html must include #${id}`);
+  }
+  for (const endpoint of [
+    '/api/admin/users/create',
+    '/api/admin/users/role',
+    '/api/admin/users/reset-password',
+    '/api/admin/devices/rotate-secret',
+  ]) {
+    assert.ok(panelsSrc.includes(endpoint), `panels.js must wire ${endpoint}`);
+  }
+  assert.ok(panelsSrc.includes('renderQrSvg('), 'panels.js must render offline SVG QR codes via src/qr.js');
+  assert.ok(panelsSrc.includes('buildWebClientMagicLink('), 'panels.js must build Device Magic Links via logic.js');
+
+  // Security regression (#13): oneTimeSecret must NOT be duplicated into #admin-enroll-secret,
+  // and wipeSecretModal() must scrub every secret container including #admin-enroll-secret.
+  const enrollStart = panelsSrc.indexOf("$('admin-enroll-form')?.addEventListener('submit'");
+  const enrollEnd = panelsSrc.indexOf("$('admin-device-rotate-form')?.addEventListener('submit'");
+  const enrollBlock = panelsSrc.slice(enrollStart, enrollEnd);
+  assert.equal(
+    enrollBlock.includes("$('admin-enroll-secret')"),
+    false,
+    'enroll handler must not duplicate plaintext oneTimeSecret into #admin-enroll-secret',
+  );
+  const wipeStart = panelsSrc.indexOf('function wipeSecretModal()');
+  const wipeEnd = panelsSrc.indexOf('function closeModal(');
+  const wipeBlock = panelsSrc.slice(wipeStart, wipeEnd);
+  for (const id of ['admin-secret-value', 'admin-secret-magic-link', 'admin-secret-qr-svg', 'admin-enroll-secret']) {
+    assert.ok(wipeBlock.includes(id), `wipeSecretModal() must scrub #${id}`);
+  }
+});
+
+// --- Phase 2: Clean DB Reset Modal & ESP32-S3 Board Hardware Self-Test -------
+
+test('Phase2-1: buildAdminDbResetPayload validates mode and exact RESET confirmation', () => {
+  assert.deepEqual(ADMIN_DB_RESET_MODES, ['FACTORY', 'HISTORY_ONLY']);
+
+  // Missing or wrong confirmation must fail
+  assert.equal(buildAdminDbResetPayload({ mode: 'FACTORY', confirm: '' }).ok, false);
+  assert.equal(buildAdminDbResetPayload({ mode: 'FACTORY', confirm: 'reset' }).ok, false);
+  assert.equal(buildAdminDbResetPayload({ mode: 'FACTORY', confirm: 'RESET ' }).ok, false);
+  assert.equal(buildAdminDbResetPayload({ mode: 'INVALID', confirm: 'RESET' }).ok, false);
+
+  // Default mode FACTORY + exact RESET passes
+  const factory = buildAdminDbResetPayload({ confirm: 'RESET' });
+  assert.equal(factory.ok, true);
+  assert.deepEqual(factory.payload, { mode: 'FACTORY', confirm: 'RESET' });
+
+  // HISTORY_ONLY + exact RESET passes
+  const hist = buildAdminDbResetPayload({ mode: 'HISTORY_ONLY', confirm: 'RESET' });
+  assert.equal(hist.ok, true);
+  assert.deepEqual(hist.payload, { mode: 'HISTORY_ONLY', confirm: 'RESET' });
+});
+
+test('Phase2-2: buildDeviceHwTestPayload validates canonical 13 components, deviceCode, and optional durationMs', () => {
+  assert.deepEqual(HW_TEST_COMPONENTS, [
+    'ALL', 'LED_RED', 'LED_YELLOW', 'LED_GREEN', 'LED_ALL',
+    'RGB', 'BUZZER', 'TFT', 'TOUCH', 'BUTTONS', 'SENSORS', 'FLASH', 'EXIT',
+  ]);
+
+  assert.equal(buildDeviceHwTestPayload({ deviceCode: '', component: 'ALL' }).ok, false);
+  assert.equal(buildDeviceHwTestPayload({ deviceCode: 'ESP32-01', component: 'LASER' }).ok, false);
+
+  const basic = buildDeviceHwTestPayload({ deviceCode: ' DEV-A-F05-A-02 ', component: 'all' });
+  assert.equal(basic.ok, true);
+  assert.deepEqual(basic.payload, { deviceCode: 'DEV-A-F05-A-02', component: 'ALL' });
+
+  const withDur = buildDeviceHwTestPayload({ deviceCode: 'DEV-A-F05-A-02', component: 'LED_RED', durationMs: 1500 });
+  assert.equal(withDur.ok, true);
+  assert.deepEqual(withDur.payload, { deviceCode: 'DEV-A-F05-A-02', component: 'LED_RED', durationMs: 1500 });
+});
+
+test('Phase2-3: classifyHwTestOutcome handles PASS, FAIL, DEVICE_OFFLINE, and TIMEOUT cleanly', () => {
+  const passRes = classifyHwTestOutcome({
+    ok: true,
+    passed: true,
+    component: 'ALL',
+    summary: 'All 7 checks passed',
+    durationMs: 3120,
+    details: {
+      ky026Do: 1,
+      ky026AoMv: 3280,
+      mq2AoMv: 410,
+      mq2BaselineMv: 390,
+      mq2DeltaMv: 20,
+      mq2Available: true,
+      flashOk: true,
+      flashUsedBytes: 12288,
+      flashTotalBytes: 1048576,
+      rssiDbm: -54,
+      items: [
+        { component: 'LED_ALL', passed: true, summary: 'R/Y/G ok' },
+        { component: 'FLASH', passed: true, summary: 'LittleFS RW ok' },
+      ],
+    },
+  });
+  assert.equal(passRes.status, 'pass');
+  assert.equal(passRes.badgeKey, 'admin.hwtest.badge.pass');
+  assert.equal(passRes.items.length, 2);
+  assert.equal(passRes.durationMs, 3120);
+
+  const failRes = classifyHwTestOutcome({
+    ok: true,
+    passed: false,
+    summary: 'Blocked by active emergency alert',
+  });
+  assert.equal(failRes.status, 'fail');
+  assert.equal(failRes.badgeKey, 'admin.hwtest.badge.fail');
+  assert.equal(failRes.summary, 'Blocked by active emergency alert');
+
+  const offlineErr = Object.assign(new Error('offline'), {
+    status: 409,
+    code: 'DEVICE_OFFLINE',
+    detail: 'device is not online',
+  });
+  const offlineRes = classifyHwTestOutcome(null, offlineErr);
+  assert.equal(offlineRes.status, 'offline');
+  assert.equal(offlineRes.badgeKey, 'admin.hwtest.badge.offline');
+
+  const timeoutErr = Object.assign(new Error('timeout'), {
+    name: 'AbortError',
+    isTimeout: true,
+  });
+  const timeoutRes = classifyHwTestOutcome(null, timeoutErr);
+  assert.equal(timeoutRes.status, 'timeout');
+  assert.equal(timeoutRes.badgeKey, 'admin.hwtest.badge.timeout');
+
+  const serverTimeoutErr = Object.assign(new Error('server timeout'), {
+    status: 504,
+    code: 'TIMEOUT',
+    detail: 'device did not respond within 12s',
+  });
+  assert.equal(classifyHwTestOutcome(null, serverTimeoutErr).status, 'timeout');
+});
+
+test('Phase2-4: index.html, styles.css, and panels.js wire DB Reset modal, HW Test modal, and Audit actions', () => {
+  const html = readFileSync(fileURLToPath(new URL('../index.html', import.meta.url)), 'utf8');
+  const css = readFileSync(fileURLToPath(new URL('../src/styles.css', import.meta.url)), 'utf8');
+  const panelsSrc = readFileSync(fileURLToPath(new URL('../src/panels.js', import.meta.url)), 'utf8');
+
+  // Audit filter includes DB_RESET and DEVICE_HW_TEST
+  const selectMatch = html.match(/<select\s+id="admin-audit-action"[^>]*>([\s\S]*?)<\/select>/);
+  assert.ok(selectMatch, 'expected #admin-audit-action');
+  assert.ok(selectMatch[1].includes('value="DB_RESET"'), '#admin-audit-action must include DB_RESET');
+  assert.ok(selectMatch[1].includes('value="DEVICE_HW_TEST"'), '#admin-audit-action must include DEVICE_HW_TEST');
+
+  // DB Reset & HW Test DOM hooks
+  for (const id of [
+    'admin-open-db-reset',
+    'admin-db-reset-modal',
+    'admin-db-reset-form',
+    'admin-db-reset-confirm',
+    'admin-db-reset-submit',
+    'admin-hw-test-modal',
+    'admin-hw-target',
+    'admin-hw-run-all',
+    'admin-hw-result',
+  ]) {
+    assert.ok(html.includes(`id="${id}"`), `index.html must include #${id}`);
+  }
+  for (const comp of HW_TEST_COMPONENTS) {
+    assert.ok(html.includes(`data-hw-comp="${comp}"`), `index.html must include HW test button for ${comp}`);
+  }
+
+  // Endpoints & helpers wired in panels.js
+  assert.ok(panelsSrc.includes('/api/admin/db/reset'), 'panels.js must wire POST /api/admin/db/reset');
+  assert.ok(panelsSrc.includes('/api/admin/devices/hw-test'), 'panels.js must wire POST /api/admin/devices/hw-test');
+  assert.ok(panelsSrc.includes('buildAdminDbResetPayload('), 'panels.js must use buildAdminDbResetPayload');
+  assert.ok(panelsSrc.includes('buildDeviceHwTestPayload('), 'panels.js must use buildDeviceHwTestPayload');
+  assert.ok(panelsSrc.includes('classifyHwTestOutcome('), 'panels.js must use classifyHwTestOutcome');
+  assert.ok(panelsSrc.includes('data-device-hwtest') || panelsSrc.includes('deviceHwtest'), 'panels.js must wire HW Test row button');
+
+  // Styles for DB Reset & HW Test in both dark and light modes
+  assert.ok(css.includes('.btn-danger-outline'), 'styles.css must style .btn-danger-outline');
+  assert.ok(css.includes('.hw-grid'), 'styles.css must style .hw-grid');
+  assert.ok(css.includes('.hw-result-card'), 'styles.css must style .hw-result-card');
+});
+
+test('Phase2-5 (#37): formatHwTelemetryChips renders string LOW/HIGH, numeric 0/1, booleans, and omits DO when ky026Do absent', () => {
+  // Real ESP32-S3 firmware sends ky026Do as string "LOW" (flame!) or "HIGH"
+  const flameStr = formatHwTelemetryChips({ ky026Do: 'LOW', ky026AoMv: 220 }, t);
+  assert.ok(flameStr.includes('KY-026: DO LOW (FLAME) · AO 220 mV'), `got ${JSON.stringify(flameStr)}`);
+
+  const flameLower = formatHwTelemetryChips({ ky026Do: ' low ', ky026AoMv: 180 }, t);
+  assert.ok(flameLower.includes('KY-026: DO LOW (FLAME) · AO 180 mV'), `got ${JSON.stringify(flameLower)}`);
+
+  const normalStr = formatHwTelemetryChips({ ky026Do: 'HIGH', ky026AoMv: 3134 }, t);
+  assert.ok(normalStr.includes('KY-026: DO HIGH · AO 3134 mV'), `got ${JSON.stringify(normalStr)}`);
+
+  // Numeric & boolean variants still work
+  assert.ok(formatHwTelemetryChips({ ky026Do: 0 }, t).includes('KY-026: DO LOW (FLAME)'));
+  assert.ok(formatHwTelemetryChips({ ky026Do: false }, t).includes('KY-026: DO LOW (FLAME)'));
+  assert.ok(formatHwTelemetryChips({ ky026Do: 1 }, t).includes('KY-026: DO HIGH'));
+  assert.ok(formatHwTelemetryChips({ ky026Do: true }, t).includes('KY-026: DO HIGH'));
+
+  // When ky026Do is omitted and only ky026AoMv is provided, DO must NOT be fabricated
+  const aoOnly = formatHwTelemetryChips({ ky026AoMv: 2950 }, t);
+  assert.deepEqual(aoOnly, ['KY-026: AO 2950 mV']);
+  assert.equal(aoOnly[0].includes('DO '), false);
+
+  // Full telemetry payload
+  const full = formatHwTelemetryChips({
+    ky026Do: 'HIGH',
+    ky026AoMv: 3134,
+    mq2AoMv: 410,
+    mq2BaselineMv: 390,
+    mq2DeltaMv: 20,
+    mq2Available: true,
+    flashOk: true,
+    flashUsedBytes: 12288,
+    flashTotalBytes: 3538944,
+    inboxCount: 3,
+    rssiDbm: -47,
+    freeHeap: 245760,
+    freePsram: 8371200,
+    touchCalibrated: true,
+    btnAck: 'UP',
+    btnSos: 'UP',
+    btnBoot: 'UP',
+  }, t);
+  assert.ok(full.some((c) => c.startsWith('KY-026: DO HIGH')));
+  assert.ok(full.some((c) => c.startsWith('MQ-2: 410')));
+  assert.ok(full.some((c) => c.startsWith('Flash: 12 KB/3456 KB · inbox 3')));
+  assert.ok(full.some((c) => c === 'Wi-Fi RSSI: -47 dBm'));
 });

@@ -33,7 +33,19 @@ import {
   fetchPostIncidentReport,
   presentPostIncidentBlob,
   classifySosSource,
+  resolveWebClientUrls,
+  buildWebClientMagicLink,
+  buildAdminCreateUserPayload,
+  buildAdminUpdateRolePayload,
+  buildAdminResetPasswordPayload,
+  buildAdminEnrollDevicePayload,
+  buildAdminRotateDeviceSecretPayload,
+  buildAdminDbResetPayload,
+  buildDeviceHwTestPayload,
+  classifyHwTestOutcome,
+  formatHwTelemetryChips,
 } from './logic.js';
+import { renderQrSvg } from './qr.js';
 
 const $ = (id) => document.getElementById(id);
 const timeOf = (ts) => (ts ? new Date(ts).toLocaleTimeString('en-GB', { hour12: false }) : '–');
@@ -119,10 +131,175 @@ export function createPanels(deps) {
   });
   window.addEventListener('keydown', (ev) => {
     if (document.body?.dataset?.wallboard === 'true') return;
+    if (hasOpenModal()) return;
     const tag = document.activeElement?.tagName;
     if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
     const i = Number(ev.key);
     if (i >= 1 && i <= TABS.length) setTab(TABS[i - 1]);
+  });
+
+  // --- modal manager, clipboard helper & Web Client LAN QR --------------------
+
+  const ALL_MODAL_IDS = [
+    'webclient-qr-modal',
+    'admin-user-create-modal',
+    'admin-user-role-modal',
+    'admin-user-reset-modal',
+    'admin-grant-modal',
+    'admin-device-enroll-modal',
+    'admin-device-rotate-modal',
+    'admin-secret-modal',
+    'admin-db-reset-modal',
+    'admin-hw-test-modal',
+  ];
+
+  let wcQrState = { urls: [], selected: '' };
+  let secretModalState = { kind: '', target: '', secret: '', generated: false, urls: [], selectedUrl: '' };
+  let hwTestState = { deviceCode: '', busy: false, lastComponent: '', lastOutcome: null, gen: 0 };
+
+  function hasOpenModal() {
+    return ALL_MODAL_IDS.some((id) => {
+      const el = $(id);
+      return Boolean(el && !el.hidden);
+    });
+  }
+
+  function wipeSecretModal() {
+    secretModalState = { kind: '', target: '', secret: '', generated: false, urls: [], selectedUrl: '' };
+    const valEl = $('admin-secret-value');
+    if (valEl) valEl.textContent = '';
+    const linkEl = $('admin-secret-magic-link');
+    if (linkEl) linkEl.textContent = '';
+    const svgEl = $('admin-secret-qr-svg');
+    if (svgEl) svgEl.replaceChildren();
+    const qrSec = $('admin-secret-qr-section');
+    if (qrSec) qrSec.hidden = true;
+    const legacyBox = $('admin-enroll-secret');
+    if (legacyBox) {
+      legacyBox.textContent = '';
+      legacyBox.hidden = true;
+    }
+  }
+
+  function closeModal(id) {
+    const el = $(id);
+    if (!el) return;
+    el.hidden = true;
+    if (id === 'admin-secret-modal') wipeSecretModal();
+  }
+
+  function closeAllModals() {
+    for (const id of ALL_MODAL_IDS) closeModal(id);
+  }
+
+  function openModal(id) {
+    closeAllModals();
+    const el = $(id);
+    if (!el) return;
+    el.hidden = false;
+    const focusTarget = el.querySelector('input:not([type="hidden"]):not([disabled]), select:not([disabled]), button:not(.aegis-modal-close)');
+    focusTarget?.focus?.();
+  }
+
+  for (const id of ALL_MODAL_IDS) {
+    const modal = $(id);
+    if (!modal) continue;
+    modal.addEventListener('click', (ev) => {
+      if (ev.target === modal || ev.target.closest?.('[data-modal-close]')) {
+        closeModal(id);
+      }
+    });
+  }
+
+  async function copyToClipboard(text, btn, restoreKey) {
+    if (!text) return false;
+    let ok = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        ok = true;
+      }
+    } catch { /* fallback below for plain HTTP LAN */ }
+    if (!ok && typeof document !== 'undefined') {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.left = '-9999px';
+        document.body.append(ta);
+        ta.select();
+        ok = document.execCommand('copy');
+        ta.remove();
+      } catch { ok = false; }
+    }
+    if (ok && btn) {
+      btn.textContent = t('webclient.copied');
+      btn.classList.add('btn-copied');
+      clearTimeout(btn._copyTimer);
+      btn._copyTimer = setTimeout(() => {
+        btn.textContent = t(restoreKey);
+        btn.classList.remove('btn-copied');
+      }, 1800);
+    }
+    return ok;
+  }
+
+  function renderWebClientQrModal() {
+    const modal = $('webclient-qr-modal');
+    if (!modal || modal.hidden) return;
+    const resolved = resolveWebClientUrls(opState.health, {
+      bridgeBase: BRIDGE_BASE,
+      locationHostname: globalThis.location?.hostname ?? '',
+    });
+    wcQrState.urls = resolved.urls;
+    if (!wcQrState.selected || !resolved.urls.includes(wcQrState.selected)) {
+      wcQrState.selected = resolved.primary;
+    }
+    const pickerWrap = $('wc-qr-url-picker-wrap');
+    const selectEl = $('wc-qr-url-select');
+    if (pickerWrap && selectEl) {
+      pickerWrap.hidden = resolved.urls.length <= 1;
+      selectEl.replaceChildren(
+        ...resolved.urls.map((u) => {
+          const opt = document.createElement('option');
+          opt.value = u;
+          opt.textContent = u;
+          opt.selected = u === wcQrState.selected;
+          return opt;
+        }),
+      );
+    }
+    const urlTextEl = $('wc-qr-url-text');
+    if (urlTextEl) urlTextEl.textContent = wcQrState.selected;
+    const svgBox = $('wc-qr-svg');
+    if (svgBox && wcQrState.selected) {
+      try {
+        svgBox.innerHTML = renderQrSvg(wcQrState.selected, { label: t('webclient.modalTitle') });
+      } catch {
+        svgBox.textContent = wcQrState.selected;
+      }
+    }
+  }
+
+  function openWebClientQr() {
+    if (document.body?.dataset?.wallboard === 'true') return;
+    openModal('webclient-qr-modal');
+    renderWebClientQrModal();
+    refreshHealth().then(() => {
+      if (!$('webclient-qr-modal')?.hidden) renderWebClientQrModal();
+    });
+  }
+
+  $('wc-qr-url-select')?.addEventListener('change', (ev) => {
+    wcQrState.selected = ev.target.value;
+    renderWebClientQrModal();
+  });
+  $('wc-qr-open-tab')?.addEventListener('click', () => {
+    if (wcQrState.selected) window.open(wcQrState.selected, '_blank', 'noopener');
+  });
+  $('wc-qr-copy')?.addEventListener('click', () => {
+    copyToClipboard(wcQrState.selected, $('wc-qr-copy'), 'webclient.copyLink');
   });
 
   // --- incident timeline + replay ----------------------------------------------
@@ -656,7 +833,8 @@ export function createPanels(deps) {
 
   async function opFetch(path, body, extraHeaders = {}) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 15000);
+    const timeoutMs = String(path).startsWith('/api/admin/devices/hw-test') ? 20000 : 15000;
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const init = { signal: controller.signal, headers: { Accept: 'application/json', ...extraHeaders } };
       if (body !== undefined) {
@@ -1484,7 +1662,13 @@ export function createPanels(deps) {
     auditVerify: '/api/admin/audit/verify',
     approve: '/api/admin/grants/approve',
     revoke: '/api/admin/grants/revoke',
+    createUser: '/api/admin/users/create',
+    updateUserRole: '/api/admin/users/role',
+    resetUserPassword: '/api/admin/users/reset-password',
     enroll: '/api/admin/devices/enroll',
+    rotateDeviceSecret: '/api/admin/devices/rotate-secret',
+    deviceHwTest: '/api/admin/devices/hw-test',
+    dbReset: '/api/admin/db/reset',
     toggleDevice: '/api/admin/devices/toggle',
     toggleUser: '/api/admin/users/toggle',
   };
@@ -1504,6 +1688,7 @@ export function createPanels(deps) {
   }
 
   function clearAdminViewForSignOut() {
+    closeAllModals();
     if (adminDevicesSearchTimer !== null) {
       clearTimeout(adminDevicesSearchTimer);
       adminDevicesSearchTimer = null;
@@ -1528,7 +1713,23 @@ export function createPanels(deps) {
   }
 
   function adminButtonsDisabled(disabled) {
-    for (const id of ['admin-overview-refresh', 'admin-grants-refresh', 'admin-devices-refresh', 'admin-audit-refresh', 'admin-audit-verify', 'admin-grant-submit', 'admin-enroll-submit']) {
+    for (const id of [
+      'admin-overview-refresh',
+      'admin-grants-refresh',
+      'admin-devices-refresh',
+      'admin-audit-refresh',
+      'admin-audit-verify',
+      'admin-open-create-user',
+      'admin-open-grant',
+      'admin-open-enroll-device',
+      'admin-open-db-reset',
+      'admin-grant-submit',
+      'admin-enroll-submit',
+      'admin-cu-submit',
+      'admin-ur-submit',
+      'admin-up-submit',
+      'admin-dr-submit',
+    ]) {
       const el = $(id);
       if (el) el.disabled = disabled;
     }
@@ -1625,10 +1826,11 @@ export function createPanels(deps) {
       ...rows.map((u) => {
         const tr = document.createElement('tr');
         const uname = adminText(adminPick(u, ['username', 'name']));
+        const role = adminText(adminPick(u, ['role', 'authority']));
         const enabled = u.enabled === true || u.enabled === 1;
         for (const value of [
           uname,
-          adminText(adminPick(u, ['role', 'authority'])),
+          role,
           adminBool(u.enabled),
           adminText(adminPick(u, ['created_at', 'createdAt'])),
         ]) {
@@ -1637,13 +1839,27 @@ export function createPanels(deps) {
           tr.append(td);
         }
         const act = document.createElement('td');
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'admin-row-btn';
-        btn.textContent = enabled ? t('admin.toggle.disable') : t('admin.toggle.enable');
-        btn.dataset.userToggle = uname;
-        btn.dataset.nextEnabled = enabled ? '0' : '1';
-        act.append(btn);
+        act.className = 'admin-actions-cell';
+        const roleBtn = document.createElement('button');
+        roleBtn.type = 'button';
+        roleBtn.className = 'admin-row-btn';
+        roleBtn.textContent = t('admin.user.roleBtn');
+        roleBtn.dataset.userRole = uname;
+        roleBtn.dataset.currentRole = role;
+
+        const resetBtn = document.createElement('button');
+        resetBtn.type = 'button';
+        resetBtn.className = 'admin-row-btn';
+        resetBtn.textContent = t('admin.user.resetBtn');
+        resetBtn.dataset.userReset = uname;
+
+        const toggleBtn = document.createElement('button');
+        toggleBtn.type = 'button';
+        toggleBtn.className = 'admin-row-btn';
+        toggleBtn.textContent = enabled ? t('admin.toggle.disable') : t('admin.toggle.enable');
+        toggleBtn.dataset.userToggle = uname;
+        toggleBtn.dataset.nextEnabled = enabled ? '0' : '1';
+        act.append(roleBtn, resetBtn, toggleBtn);
         tr.append(act);
         return tr;
       }),
@@ -1688,13 +1904,28 @@ export function createPanels(deps) {
           tr.append(td);
         }
         const act = document.createElement('td');
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'admin-row-btn';
-        btn.textContent = enabled ? t('admin.toggle.disable') : t('admin.toggle.enable');
-        btn.dataset.deviceToggle = d.deviceCode;
-        btn.dataset.nextEnabled = enabled ? '0' : '1';
-        act.append(btn);
+        act.className = 'admin-actions-cell';
+        const hwBtn = document.createElement('button');
+        hwBtn.type = 'button';
+        hwBtn.className = 'admin-row-btn';
+        hwBtn.textContent = t('admin.hwtest.rowBtn');
+        hwBtn.dataset.deviceHwtest = d.deviceCode;
+        hwBtn.disabled = !d.online;
+        if (!d.online) hwBtn.title = t('admin.hwtest.offlineTitle');
+
+        const rotateBtn = document.createElement('button');
+        rotateBtn.type = 'button';
+        rotateBtn.className = 'admin-row-btn';
+        rotateBtn.textContent = t('admin.devices.rotateBtn');
+        rotateBtn.dataset.deviceRotate = d.deviceCode;
+
+        const toggleBtn = document.createElement('button');
+        toggleBtn.type = 'button';
+        toggleBtn.className = 'admin-row-btn';
+        toggleBtn.textContent = enabled ? t('admin.toggle.disable') : t('admin.toggle.enable');
+        toggleBtn.dataset.deviceToggle = d.deviceCode;
+        toggleBtn.dataset.nextEnabled = enabled ? '0' : '1';
+        act.append(hwBtn, rotateBtn, toggleBtn);
         tr.append(act);
         return tr;
       }),
@@ -1703,27 +1934,34 @@ export function createPanels(deps) {
   }
 
   function adminRenderFloorOptions() {
-    const sel = $('admin-grant-floor');
-    if (!sel) return;
-    const prev = sel.value;
     const floors = opState.floors;
-    const opts = [];
-    const allOpt = document.createElement('option');
-    allOpt.value = '';
-    allOpt.textContent = t('admin.grants.allFloors');
-    opts.push(allOpt);
-    for (let n = 1; n <= 10; n++) {
-      const opt = document.createElement('option');
-      opt.value = String(n);
-      const match = floors.find((f) => Number(f?.floorNumber) === n);
-      const fid = match?.floorId ?? match?.id;
-      if (fid) opt.dataset.floorId = String(fid);
-      const extra = match?.name && !String(match.name).includes(String(n)) ? ` · ${match.name}` : '';
-      opt.textContent = `${t('hud.floorN', { n })}${extra}`;
-      opts.push(opt);
-    }
-    sel.replaceChildren(...opts);
-    if ([...sel.options].some((o) => o.value === prev)) sel.value = prev;
+    const fillFloorSelect = (selId, includeAll) => {
+      const sel = $(selId);
+      if (!sel) return;
+      const prev = sel.value;
+      const opts = [];
+      if (includeAll) {
+        const allOpt = document.createElement('option');
+        allOpt.value = '';
+        allOpt.textContent = t('admin.grants.allFloors');
+        opts.push(allOpt);
+      }
+      for (let n = 1; n <= 10; n++) {
+        const opt = document.createElement('option');
+        opt.value = String(n);
+        const match = floors.find((f) => Number(f?.floorNumber) === n);
+        const fid = match?.floorId ?? match?.id;
+        if (fid) opt.dataset.floorId = String(fid);
+        const extra = match?.name && !String(match.name).includes(String(n)) ? ` · ${match.name}` : '';
+        opt.textContent = `${t('hud.floorN', { n })}${extra}`;
+        opts.push(opt);
+      }
+      sel.replaceChildren(...opts);
+      if ([...sel.options].some((o) => o.value === prev)) sel.value = prev;
+    };
+    fillFloorSelect('admin-grant-floor', true);
+    fillFloorSelect('admin-cu-floor', false);
+    fillFloorSelect('admin-ur-floor', false);
   }
 
   function adminFloorDisplay(g, floorId) {
@@ -2149,56 +2387,673 @@ export function createPanels(deps) {
   $('admin-audit-refresh').addEventListener('click', () => adminLoadAll());
   $('admin-audit-verify')?.addEventListener('click', () => adminSingle(adminVerifyAuditChain, 'audit/verify'));
 
+  function setModalError(id, msg) {
+    const el = $(id);
+    if (!el) return;
+    if (!msg) {
+      el.hidden = true;
+      el.textContent = '';
+    } else {
+      el.hidden = false;
+      el.textContent = msg;
+    }
+  }
+
+  function syncRoleGrantFields(roleId, autoGrantWrapId, autoGrantId, floorWrapId) {
+    const role = $(roleId)?.value ?? '';
+    const autoWrap = $(autoGrantWrapId);
+    const autoChk = $(autoGrantId);
+    const floorWrap = $(floorWrapId);
+    const canGrant = role === 'SECURITY_OPERATOR' || role === 'FLOOR_MANAGER';
+    if (autoWrap) autoWrap.hidden = !canGrant;
+    if (floorWrap) floorWrap.hidden = !(role === 'FLOOR_MANAGER' && Boolean(autoChk?.checked));
+  }
+
+  function renderSecretModalQr() {
+    const qrSec = $('admin-secret-qr-section');
+    if (!qrSec) return;
+    if (secretModalState.kind !== 'device' || !secretModalState.secret) {
+      qrSec.hidden = true;
+      return;
+    }
+    const resolved = resolveWebClientUrls(opState.health, {
+      bridgeBase: BRIDGE_BASE,
+      locationHostname: globalThis.location?.hostname ?? '',
+    });
+    secretModalState.urls = resolved.urls;
+    if (!secretModalState.selectedUrl || !resolved.urls.includes(secretModalState.selectedUrl)) {
+      secretModalState.selectedUrl = resolved.primary;
+    }
+    const lanWrap = $('admin-secret-lan-wrap');
+    const lanSel = $('admin-secret-lan-select');
+    if (lanWrap && lanSel) {
+      lanWrap.hidden = resolved.urls.length <= 1;
+      lanSel.replaceChildren(
+        ...resolved.urls.map((u) => {
+          const opt = document.createElement('option');
+          opt.value = u;
+          opt.textContent = u;
+          opt.selected = u === secretModalState.selectedUrl;
+          return opt;
+        }),
+      );
+    }
+    const link = buildWebClientMagicLink(secretModalState.selectedUrl, secretModalState.target, secretModalState.secret);
+    const linkEl = $('admin-secret-magic-link');
+    const svgBox = $('admin-secret-qr-svg');
+    if (linkEl) linkEl.textContent = link ?? '';
+    if (svgBox && link) {
+      try {
+        svgBox.innerHTML = renderQrSvg(link, { label: secretModalState.target });
+      } catch {
+        svgBox.textContent = link;
+      }
+    }
+    qrSec.hidden = !link;
+  }
+
+  function showSecretModal({ kind, target, secret = '', generated = false }) {
+    openModal('admin-secret-modal');
+    secretModalState = { kind, target, secret, generated, urls: [], selectedUrl: '' };
+    const titleEl = $('admin-secret-title');
+    if (titleEl) {
+      titleEl.textContent = t(
+        kind === 'device' ? 'admin.secret.modalTitleDevice' : 'admin.secret.modalTitleUser',
+        { target },
+      );
+    }
+    const boxWrap = $('admin-secret-box-wrap');
+    const valEl = $('admin-secret-value');
+    const customNote = $('admin-secret-custom-note');
+    if (generated && secret) {
+      if (boxWrap) boxWrap.hidden = false;
+      if (valEl) valEl.textContent = secret;
+      if (customNote) customNote.hidden = true;
+    } else {
+      if (boxWrap) boxWrap.hidden = true;
+      if (valEl) valEl.textContent = '';
+      if (customNote) customNote.hidden = false;
+    }
+    renderSecretModalQr();
+    if (kind === 'device') {
+      refreshHealth().then(() => {
+        if (!$('admin-secret-modal')?.hidden && secretModalState.kind === 'device') {
+          renderSecretModalQr();
+        }
+      });
+    }
+  }
+
+  $('admin-secret-copy')?.addEventListener('click', () => {
+    copyToClipboard(secretModalState.secret, $('admin-secret-copy'), 'admin.secret.copySecret');
+  });
+  $('admin-secret-lan-select')?.addEventListener('change', (ev) => {
+    secretModalState.selectedUrl = ev.target.value;
+    renderSecretModalQr();
+  });
+  $('admin-secret-copy-link')?.addEventListener('click', () => {
+    const link = buildWebClientMagicLink(secretModalState.selectedUrl, secretModalState.target, secretModalState.secret);
+    copyToClipboard(link, $('admin-secret-copy-link'), 'webclient.copyLink');
+  });
+  $('admin-secret-open-tab')?.addEventListener('click', () => {
+    const link = buildWebClientMagicLink(secretModalState.selectedUrl, secretModalState.target, secretModalState.secret);
+    if (link) window.open(link, '_blank', 'noopener');
+  });
+
+  // Modal openers
+  $('admin-open-create-user')?.addEventListener('click', () => {
+    $('admin-user-create-form')?.reset();
+    if ($('admin-cu-autogrant')) $('admin-cu-autogrant').checked = true;
+    syncRoleGrantFields('admin-cu-role', 'admin-cu-autogrant-wrap', 'admin-cu-autogrant', 'admin-cu-floor-wrap');
+    setModalError('admin-cu-error', '');
+    openModal('admin-user-create-modal');
+  });
+  $('admin-cu-role')?.addEventListener('change', () => {
+    syncRoleGrantFields('admin-cu-role', 'admin-cu-autogrant-wrap', 'admin-cu-autogrant', 'admin-cu-floor-wrap');
+  });
+  $('admin-cu-autogrant')?.addEventListener('change', () => {
+    syncRoleGrantFields('admin-cu-role', 'admin-cu-autogrant-wrap', 'admin-cu-autogrant', 'admin-cu-floor-wrap');
+  });
+
+  $('admin-ur-role')?.addEventListener('change', () => {
+    syncRoleGrantFields('admin-ur-role', 'admin-ur-autogrant-wrap', 'admin-ur-autogrant', 'admin-ur-floor-wrap');
+  });
+  $('admin-ur-autogrant')?.addEventListener('change', () => {
+    syncRoleGrantFields('admin-ur-role', 'admin-ur-autogrant-wrap', 'admin-ur-autogrant', 'admin-ur-floor-wrap');
+  });
+
+  $('admin-open-grant')?.addEventListener('click', () => {
+    setModalError('admin-grant-error', '');
+    const bInput = $('admin-grant-building');
+    if (bInput && !bInput.value.trim() && buildingId) bInput.value = buildingId;
+    openModal('admin-grant-modal');
+  });
+
+  $('admin-open-enroll-device')?.addEventListener('click', () => {
+    setModalError('admin-enroll-error', '');
+    const secInput = $('admin-enroll-secret-input');
+    if (secInput) secInput.value = '';
+    openModal('admin-device-enroll-modal');
+  });
+
+  // --- Phase 2: Clean DB Reset Modal -----------------------------------------
+
+  function syncDbResetSubmitState() {
+    const input = $('admin-db-reset-confirm');
+    const submitBtn = $('admin-db-reset-submit');
+    if (submitBtn) {
+      submitBtn.disabled = adminState.busy || (input?.value ?? '') !== 'RESET';
+    }
+  }
+
+  function clearStaleLocalViewsAfterDbReset() {
+    stopRollCallPolling();
+    opState.lastAlertId = null;
+    opState.rcAlertId = null;
+    opState.rcAlertState = null;
+    opState.rcIsAllClear = false;
+    opState.rcLastStatus = null;
+    opRcSetFeedback(null);
+    const alertIdInput = $('op-alert-id');
+    if (alertIdInput) alertIdInput.value = '';
+    const rcTitle = $('op-rc-title');
+    if (rcTitle) rcTitle.textContent = t('operator.rollcallTitle');
+    const rcSum = $('op-rc-summary');
+    if (rcSum) rcSum.textContent = '–';
+    const rcBody = $('op-rollcall-table')?.querySelector('tbody');
+    if (rcBody) {
+      const tr = document.createElement('tr');
+      const td = document.createElement('td');
+      td.colSpan = 5;
+      td.className = 'hint';
+      td.textContent = t('operator.rc.empty');
+      tr.append(td);
+      rcBody.replaceChildren(tr);
+    }
+    if (replay.loaded) replay.stop();
+    store.clear();
+    adminState.auditVerify = null;
+    adminRenderAuditVerify();
+  }
+
+  $('admin-open-db-reset')?.addEventListener('click', () => {
+    setModalError('admin-db-reset-error', '');
+    const factoryRadio = document.querySelector('input[name="admin-db-reset-mode"][value="FACTORY"]');
+    if (factoryRadio) factoryRadio.checked = true;
+    const confirmInput = $('admin-db-reset-confirm');
+    if (confirmInput) confirmInput.value = '';
+    syncDbResetSubmitState();
+    openModal('admin-db-reset-modal');
+  });
+
+  $('admin-db-reset-confirm')?.addEventListener('input', () => {
+    setModalError('admin-db-reset-error', '');
+    syncDbResetSubmitState();
+  });
+
+  $('admin-db-reset-form')?.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    if (adminState.busy) return;
+    setModalError('admin-db-reset-error', '');
+    const checked = document.querySelector('input[name="admin-db-reset-mode"]:checked');
+    const built = buildAdminDbResetPayload({
+      mode: checked?.value ?? 'FACTORY',
+      confirm: $('admin-db-reset-confirm')?.value ?? '',
+    });
+    if (!built.ok) {
+      setModalError('admin-db-reset-error', t(built.errorKey));
+      return;
+    }
+    let res = null;
+    const submitBtn = $('admin-db-reset-submit');
+    if (submitBtn) submitBtn.disabled = true;
+    await adminSingle(async () => {
+      res = await adminFetch(ADMIN_ENDPOINTS.dbReset, built.payload);
+      clearStaleLocalViewsAfterDbReset();
+      if (res?.auditHeadHash) {
+        opState.health = { ...(opState.health ?? {}), auditHeadHash: res.auditHeadHash };
+        renderHealthPills();
+      }
+      try { await adminFetchAll(); } catch { /* best-effort refresh */ }
+    }, 'db/reset');
+    if (!res) {
+      setModalError('admin-db-reset-error', t(adminState.status.key, adminState.status.vars));
+      syncDbResetSubmitState();
+      return;
+    }
+    const confirmInput = $('admin-db-reset-confirm');
+    if (confirmInput) confirmInput.value = '';
+    const headShort = typeof res.auditHeadHash === 'string' && res.auditHeadHash
+      ? res.auditHeadHash.slice(0, 12)
+      : '–';
+    adminSetStatus('admin.dbReset.success', 'ok', {
+      mode: res.mode ?? built.payload.mode,
+      users: res.usersCount ?? adminState.users.length,
+      devices: res.devicesCount ?? adminState.devicesTotal,
+      head: headShort,
+    });
+    closeModal('admin-db-reset-modal');
+  });
+
+  // --- Phase 2: ESP32-S3 Board Hardware Self-Test Modal ----------------------
+
+  function setHwTestButtonsDisabled(disabled) {
+    const modal = $('admin-hw-test-modal');
+    if (!modal) return;
+    modal.querySelectorAll('button[data-hw-comp]').forEach((btn) => {
+      btn.disabled = disabled;
+    });
+  }
+
+  function renderHwTelemetryChips(details) {
+    const chips = formatHwTelemetryChips(details, t);
+    if (!chips.length) return null;
+    const wrap = document.createElement('div');
+    wrap.className = 'hw-section';
+    const title = document.createElement('div');
+    title.className = 'hw-section-title';
+    title.textContent = t('admin.hwtest.telemetryTitle');
+    const grid = document.createElement('div');
+    grid.className = 'hw-telemetry-grid';
+    for (const label of chips) {
+      const chip = document.createElement('span');
+      chip.className = 'hw-chip';
+      chip.textContent = label;
+      grid.append(chip);
+    }
+    wrap.append(title, grid);
+    return wrap;
+  }
+
+  function renderHwTestResult() {
+    const box = $('admin-hw-result');
+    if (!box) return;
+    if (hwTestState.busy) {
+      const row = document.createElement('div');
+      row.className = 'hw-loading-row';
+      const spin = document.createElement('span');
+      spin.className = 'hw-spinner';
+      spin.setAttribute('aria-hidden', 'true');
+      const txt = document.createElement('span');
+      txt.textContent = t('admin.hwtest.running', {
+        component: hwTestState.lastComponent,
+        device: hwTestState.deviceCode,
+      });
+      row.append(spin, txt);
+      box.replaceChildren(row);
+      return;
+    }
+    if (!hwTestState.lastOutcome) {
+      const hint = document.createElement('span');
+      hint.className = 'hint';
+      hint.textContent = t('admin.hwtest.idleHint');
+      box.replaceChildren(hint);
+      return;
+    }
+    const out = hwTestState.lastOutcome;
+    const nodes = [];
+    const head = document.createElement('div');
+    head.className = 'hw-result-head';
+    const badge = document.createElement('span');
+    badge.className = `hw-badge hw-badge-${out.status}`;
+    badge.textContent = t(out.badgeKey);
+    const meta = document.createElement('span');
+    meta.className = 'hint hw-result-meta';
+    meta.textContent = `${hwTestState.lastComponent}${out.durationMs != null ? ` · ${out.durationMs} ms` : ''}`;
+    head.append(badge, meta);
+    nodes.push(head);
+
+    if (out.summary) {
+      const sum = document.createElement('div');
+      sum.className = 'hw-summary';
+      sum.textContent = out.summary;
+      nodes.push(sum);
+    }
+
+    if (out.items.length > 0) {
+      const sec = document.createElement('div');
+      sec.className = 'hw-section';
+      const title = document.createElement('div');
+      title.className = 'hw-section-title';
+      title.textContent = t('admin.hwtest.checklistTitle');
+      const ul = document.createElement('ul');
+      ul.className = 'hw-checklist';
+      for (const item of out.items) {
+        const li = document.createElement('li');
+        li.className = 'hw-check-item';
+        const pill = document.createElement('span');
+        pill.className = `hw-badge ${item.passed ? 'hw-badge-pass' : 'hw-badge-fail'}`;
+        pill.textContent = item.passed ? 'PASS' : 'FAIL';
+        const comp = document.createElement('strong');
+        comp.textContent = String(item.component ?? '–');
+        const desc = document.createElement('span');
+        desc.className = 'hint';
+        desc.textContent = String(item.summary ?? '');
+        li.append(pill, comp, desc);
+        ul.append(li);
+      }
+      sec.append(title, ul);
+      nodes.push(sec);
+    }
+
+    const telemetry = renderHwTelemetryChips(out.details);
+    if (telemetry) nodes.push(telemetry);
+    box.replaceChildren(...nodes);
+  }
+
+  function openHwTestModal(deviceCode) {
+    hwTestState = {
+      deviceCode,
+      busy: false,
+      lastComponent: '',
+      lastOutcome: null,
+      gen: (hwTestState.gen || 0) + 1,
+    };
+    if ($('admin-hw-target')) $('admin-hw-target').textContent = deviceCode;
+    setHwTestButtonsDisabled(false);
+    renderHwTestResult();
+    openModal('admin-hw-test-modal');
+  }
+
+  async function runDeviceHwTest(component) {
+    if (hwTestState.busy || !hwTestState.deviceCode) return;
+    const built = buildDeviceHwTestPayload({
+      deviceCode: hwTestState.deviceCode,
+      component,
+    });
+    if (!built.ok) {
+      hwTestState.lastComponent = component;
+      hwTestState.lastOutcome = classifyHwTestOutcome({ ok: false, passed: false, summary: t(built.errorKey) });
+      renderHwTestResult();
+      return;
+    }
+    const reqGen = (hwTestState.gen || 0) + 1;
+    hwTestState.gen = reqGen;
+    hwTestState.busy = true;
+    hwTestState.lastComponent = built.payload.component;
+    hwTestState.lastOutcome = null;
+    setHwTestButtonsDisabled(true);
+    renderHwTestResult();
+    try {
+      const res = await adminClient.request(ADMIN_ENDPOINTS.deviceHwTest, built.payload);
+      adminState.token = adminClient.getToken();
+      if (hwTestState.gen !== reqGen) return;
+      hwTestState.lastOutcome = classifyHwTestOutcome(res, null);
+    } catch (err) {
+      adminState.token = adminClient.getToken();
+      if (hwTestState.gen !== reqGen) return;
+      hwTestState.lastOutcome = classifyHwTestOutcome(null, err);
+    } finally {
+      if (hwTestState.gen === reqGen) {
+        hwTestState.busy = false;
+        setHwTestButtonsDisabled(false);
+        renderHwTestResult();
+      }
+    }
+  }
+
+  $('admin-hw-test-modal')?.addEventListener('click', (ev) => {
+    const btn = ev.target.closest?.('button[data-hw-comp]');
+    if (!btn || hwTestState.busy) return;
+    runDeviceHwTest(btn.dataset.hwComp);
+  });
+
+  // Users table row actions: Role, Reset Password, Enable/Disable
   $('admin-users-table').querySelector('tbody').addEventListener('click', async (ev) => {
-    const btn = ev.target.closest?.('button[data-user-toggle]');
-    if (!btn || adminState.busy) return;
+    if (adminState.busy) return;
+    const roleBtn = ev.target.closest?.('button[data-user-role]');
+    if (roleBtn) {
+      const uname = roleBtn.dataset.userRole;
+      const curRole = roleBtn.dataset.currentRole || 'SECURITY_OPERATOR';
+      if ($('admin-ur-username')) $('admin-ur-username').value = uname;
+      if ($('admin-ur-target')) $('admin-ur-target').textContent = `${uname} (${curRole})`;
+      if ($('admin-ur-role')) $('admin-ur-role').value = curRole;
+      if ($('admin-ur-autogrant')) $('admin-ur-autogrant').checked = curRole === 'SECURITY_OPERATOR' || curRole === 'FLOOR_MANAGER';
+      syncRoleGrantFields('admin-ur-role', 'admin-ur-autogrant-wrap', 'admin-ur-autogrant', 'admin-ur-floor-wrap');
+      setModalError('admin-ur-error', '');
+      openModal('admin-user-role-modal');
+      return;
+    }
+    const resetBtn = ev.target.closest?.('button[data-user-reset]');
+    if (resetBtn) {
+      const uname = resetBtn.dataset.userReset;
+      if ($('admin-up-username')) $('admin-up-username').value = uname;
+      if ($('admin-up-target')) $('admin-up-target').textContent = uname;
+      if ($('admin-up-password')) $('admin-up-password').value = '';
+      setModalError('admin-up-error', '');
+      openModal('admin-user-reset-modal');
+      return;
+    }
+    const toggleBtn = ev.target.closest?.('button[data-user-toggle]');
+    if (!toggleBtn) return;
     await adminSingle(async () => {
       await adminFetch(ADMIN_ENDPOINTS.toggleUser, {
-        username: btn.dataset.userToggle,
-        enabled: btn.dataset.nextEnabled === '1',
+        username: toggleBtn.dataset.userToggle,
+        enabled: toggleBtn.dataset.nextEnabled === '1',
       });
       await adminFetchAll();
     }, 'users/toggle');
   });
 
+  // Devices table row actions: HW Test, Rotate Secret, Enable/Disable
   $('admin-devices-table')?.querySelector('tbody').addEventListener('click', async (ev) => {
-    const btn = ev.target.closest?.('button[data-device-toggle]');
-    if (!btn || adminState.busy) return;
+    if (adminState.busy) return;
+    const hwBtn = ev.target.closest?.('button[data-device-hwtest]');
+    if (hwBtn && !hwBtn.disabled) {
+      openHwTestModal(hwBtn.dataset.deviceHwtest);
+      return;
+    }
+    const rotateBtn = ev.target.closest?.('button[data-device-rotate]');
+    if (rotateBtn) {
+      const code = rotateBtn.dataset.deviceRotate;
+      if ($('admin-dr-code')) $('admin-dr-code').value = code;
+      if ($('admin-dr-target')) $('admin-dr-target').textContent = code;
+      if ($('admin-dr-secret')) $('admin-dr-secret').value = '';
+      setModalError('admin-dr-error', '');
+      openModal('admin-device-rotate-modal');
+      return;
+    }
+    const toggleBtn = ev.target.closest?.('button[data-device-toggle]');
+    if (!toggleBtn) return;
     await adminSingle(async () => {
       await adminFetch(ADMIN_ENDPOINTS.toggleDevice, {
-        deviceCode: btn.dataset.deviceToggle,
-        enabled: btn.dataset.nextEnabled === '1',
+        deviceCode: toggleBtn.dataset.deviceToggle,
+        enabled: toggleBtn.dataset.nextEnabled === '1',
       });
       await adminFetchAll();
     }, 'devices/toggle');
   });
 
+  // Create User modal submit
+  $('admin-user-create-form')?.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    if (adminState.busy) return;
+    setModalError('admin-cu-error', '');
+    const built = buildAdminCreateUserPayload({
+      username: $('admin-cu-username')?.value ?? '',
+      role: $('admin-cu-role')?.value ?? '',
+      password: $('admin-cu-password')?.value ?? '',
+      autoGrant: Boolean($('admin-cu-autogrant')?.checked),
+      buildingId: $('admin-grant-building')?.value.trim() || buildingId,
+      floorNumber: $('admin-cu-floor')?.value ?? '',
+      floors: opState.floors,
+    });
+    if (!built.ok) {
+      setModalError('admin-cu-error', t(built.errorKey));
+      return;
+    }
+    let result = null;
+    try {
+      await adminSingle(async () => {
+        result = await adminFetch(ADMIN_ENDPOINTS.createUser, built.payload);
+        try { await adminFetchAll(); } catch { /* best-effort refresh */ }
+      }, 'users/create');
+    } catch { /* error captured in adminState.status */ }
+    if (!result) {
+      setModalError('admin-cu-error', t(adminState.status.key, adminState.status.vars));
+      return;
+    }
+    if ($('admin-cu-password')) $('admin-cu-password').value = '';
+    adminSetStatus('admin.user.createdOk', 'ok', { username: built.payload.username, role: built.payload.role });
+    closeModal('admin-user-create-modal');
+    if (result.oneTimePassword) {
+      showSecretModal({
+        kind: 'user',
+        target: built.payload.username,
+        secret: result.oneTimePassword,
+        generated: true,
+      });
+    }
+  });
+
+  // Update User Role modal submit
+  $('admin-user-role-form')?.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    if (adminState.busy) return;
+    setModalError('admin-ur-error', '');
+    const built = buildAdminUpdateRolePayload({
+      username: $('admin-ur-username')?.value ?? '',
+      role: $('admin-ur-role')?.value ?? '',
+      autoGrant: Boolean($('admin-ur-autogrant')?.checked),
+      buildingId: $('admin-grant-building')?.value.trim() || buildingId,
+      floorNumber: $('admin-ur-floor')?.value ?? '',
+      floors: opState.floors,
+    });
+    if (!built.ok) {
+      setModalError('admin-ur-error', t(built.errorKey));
+      return;
+    }
+    let result = null;
+    await adminSingle(async () => {
+      result = await adminFetch(ADMIN_ENDPOINTS.updateUserRole, built.payload);
+      try { await adminFetchAll(); } catch { /* best-effort refresh */ }
+    }, 'users/role');
+    if (!result) {
+      setModalError('admin-ur-error', t(adminState.status.key, adminState.status.vars));
+      return;
+    }
+    adminSetStatus('admin.user.roleUpdatedOk', 'ok', { username: built.payload.username, role: built.payload.role });
+    closeModal('admin-user-role-modal');
+  });
+
+  // Reset User Password modal submit
+  $('admin-user-reset-form')?.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    if (adminState.busy) return;
+    setModalError('admin-up-error', '');
+    const built = buildAdminResetPasswordPayload({
+      username: $('admin-up-username')?.value ?? '',
+      password: $('admin-up-password')?.value ?? '',
+    });
+    if (!built.ok) {
+      setModalError('admin-up-error', t(built.errorKey));
+      return;
+    }
+    let result = null;
+    await adminSingle(async () => {
+      result = await adminFetch(ADMIN_ENDPOINTS.resetUserPassword, built.payload);
+      try { await adminFetchAll(); } catch { /* best-effort refresh */ }
+    }, 'users/reset-password');
+    if (!result) {
+      setModalError('admin-up-error', t(adminState.status.key, adminState.status.vars));
+      return;
+    }
+    if ($('admin-up-password')) $('admin-up-password').value = '';
+    adminSetStatus('admin.user.passwordResetOk', 'ok', { username: built.payload.username });
+    closeModal('admin-user-reset-modal');
+    if (result.oneTimePassword) {
+      showSecretModal({
+        kind: 'user',
+        target: built.payload.username,
+        secret: result.oneTimePassword,
+        generated: true,
+      });
+    }
+  });
+
+  // Enroll Device modal submit (supports optional custom secret + QR Magic Link)
   $('admin-enroll-form')?.addEventListener('submit', async (ev) => {
     ev.preventDefault();
-    const deviceCode = $('admin-enroll-code').value.trim();
-    const floorNumber = Number($('admin-enroll-floor').value);
-    const zoneCode = $('admin-enroll-zone').value;
-    if (!deviceCode) return;
+    if (adminState.busy) return;
+    setModalError('admin-enroll-error', '');
+    const rawCustomSecret = $('admin-enroll-secret-input')?.value ?? '';
+    const built = buildAdminEnrollDevicePayload({
+      deviceCode: $('admin-enroll-code')?.value ?? '',
+      floorNumber: $('admin-enroll-floor')?.value ?? '',
+      zoneCode: $('admin-enroll-zone')?.value ?? '',
+      secret: rawCustomSecret,
+    });
+    if (!built.ok) {
+      setModalError('admin-enroll-error', t(built.errorKey));
+      return;
+    }
+    let res = null;
     await adminSingle(async () => {
-      const res = await adminFetch(ADMIN_ENDPOINTS.enroll, { deviceCode, floorNumber, zoneCode });
-      const box = $('admin-enroll-secret');
-      if (box && res?.oneTimeSecret) {
-        box.hidden = false;
-        box.textContent = `${t('admin.devices.secretOnce', { code: deviceCode })}: ${res.oneTimeSecret}`;
-      }
-      await adminFetchAll();
+      res = await adminFetch(ADMIN_ENDPOINTS.enroll, built.payload);
+      try { await adminFetchAll(); } catch { /* best-effort refresh */ }
     }, 'devices/enroll');
+    if (!res) {
+      setModalError('admin-enroll-error', t(adminState.status.key, adminState.status.vars));
+      return;
+    }
+    if ($('admin-enroll-secret-input')) $('admin-enroll-secret-input').value = '';
+    adminSetStatus('admin.devices.enrolledOk', 'ok', { code: built.payload.deviceCode });
+    closeModal('admin-device-enroll-modal');
+    const effectiveSecret = res.oneTimeSecret || built.payload.secret || '';
+    showSecretModal({
+      kind: 'device',
+      target: built.payload.deviceCode,
+      secret: effectiveSecret,
+      generated: Boolean(res.oneTimeSecret),
+    });
   });
+
+  // Rotate Device Secret modal submit (supports optional custom secret + QR Magic Link)
+  $('admin-device-rotate-form')?.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    if (adminState.busy) return;
+    setModalError('admin-dr-error', '');
+    const built = buildAdminRotateDeviceSecretPayload({
+      deviceCode: $('admin-dr-code')?.value ?? '',
+      secret: $('admin-dr-secret')?.value ?? '',
+    });
+    if (!built.ok) {
+      setModalError('admin-dr-error', t(built.errorKey));
+      return;
+    }
+    let res = null;
+    await adminSingle(async () => {
+      res = await adminFetch(ADMIN_ENDPOINTS.rotateDeviceSecret, built.payload);
+      try { await adminFetchAll(); } catch { /* best-effort refresh */ }
+    }, 'devices/rotate-secret');
+    if (!res) {
+      setModalError('admin-dr-error', t(adminState.status.key, adminState.status.vars));
+      return;
+    }
+    if ($('admin-dr-secret')) $('admin-dr-secret').value = '';
+    adminSetStatus('admin.devices.rotatedOk', 'ok', { code: built.payload.deviceCode });
+    closeModal('admin-device-rotate-modal');
+    const effectiveSecret = res.oneTimeSecret || built.payload.secret || '';
+    showSecretModal({
+      kind: 'device',
+      target: built.payload.deviceCode,
+      secret: effectiveSecret,
+      generated: Boolean(res.oneTimeSecret),
+    });
+  });
+
   for (const id of ['admin-audit-action', 'admin-audit-outcome', 'admin-audit-limit']) {
     $(id).addEventListener('change', () => adminSingle(adminLoadAudit, 'audit'));
   }
 
-  $('admin-grant-form').addEventListener('submit', (ev) => {
+  $('admin-grant-form').addEventListener('submit', async (ev) => {
     ev.preventDefault();
+    setModalError('admin-grant-error', '');
     const targetUsername = $('admin-grant-username').value.trim();
     const bId = $('admin-grant-building').value.trim() || buildingId;
     const floorValue = $('admin-grant-floor').value;
     if (!targetUsername || !bId) {
+      setModalError('admin-grant-error', t('admin.grants.missing'));
       adminSetStatus('admin.grants.missing', 'error');
       renderAdmin();
       return;
@@ -2210,7 +3065,12 @@ export function createPanels(deps) {
       floors: opState.floors,
       scope: 'PUBLISH',
     });
-    adminGrant('approve', adminGrantBody(payload));
+    await adminGrant('approve', adminGrantBody(payload));
+    if (adminState.status.kind === 'ok') {
+      closeModal('admin-grant-modal');
+    } else {
+      setModalError('admin-grant-error', t(adminState.status.key, adminState.status.vars));
+    }
   });
 
   $('admin-grants-table').querySelector('tbody').addEventListener('click', (ev) => {
@@ -2256,9 +3116,21 @@ export function createPanels(deps) {
       adminSetStatus(adminState.status.key, adminState.status.kind, adminState.status.vars);
     }
     adminRenderFloorOptions();
+    adminRenderUsers();
     adminRenderDevices();
     adminRenderAuditVerify();
     renderAdminSession();
+    if (!$('admin-hw-test-modal')?.hidden) renderHwTestResult();
+    if (!$('webclient-qr-modal')?.hidden) renderWebClientQrModal();
+    if (!$('admin-secret-modal')?.hidden && secretModalState.target) {
+      const titleEl = $('admin-secret-title');
+      if (titleEl) {
+        titleEl.textContent = t(
+          secretModalState.kind === 'device' ? 'admin.secret.modalTitleDevice' : 'admin.secret.modalTitleUser',
+          { target: secretModalState.target },
+        );
+      }
+    }
   });
 
   setTab('twin');
@@ -2274,6 +3146,9 @@ export function createPanels(deps) {
     refreshIfActive,
     refreshHealth,
     updateCursor,
+    openWebClientQr,
+    hasOpenModal,
+    closeAllModals,
     get activeTab() {
       return activeTab;
     },

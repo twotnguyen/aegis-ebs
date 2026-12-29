@@ -259,3 +259,126 @@ test('Phase 3 VI/EN parity: Post-Incident Report & Sensor SOS keys match placeho
   assert.equal(DICT.vi['sos.badge.sensorGas'], '💨 Cảm biến khí/khói MQ-2');
   assert.equal(DICT.en['sos.badge.sensorGas'], '💨 Gas/Smoke Sensor MQ-2');
 });
+
+test('Web Client QR, Light/Dark theme, and Admin Lifecycle VI/EN parity with matching placeholders', () => {
+  const viDiacritic = /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i;
+  const requiredKeys = [
+    'theme.toLight',
+    'theme.toDark',
+    'theme.toggleAria',
+    'webclient.btn',
+    'webclient.btnTitle',
+    'webclient.modalTitle',
+    'webclient.modalDesc',
+    'webclient.urlLabel',
+    'webclient.openTab',
+    'webclient.copyLink',
+    'webclient.copied',
+    'webclient.scanHint',
+    'disclosure.operatorTech',
+    'disclosure.sensorPolicy',
+    'disclosure.bridgeLog',
+    'disclosure.adminTech',
+    'admin.user.createBtn',
+    'admin.user.createTitle',
+    'admin.user.username',
+    'admin.user.role',
+    'admin.user.passwordOpt',
+    'admin.user.passwordPlaceholder',
+    'admin.user.autoGrant',
+    'admin.user.grantFloor',
+    'admin.user.createSubmit',
+    'admin.user.roleBtn',
+    'admin.user.roleTitle',
+    'admin.user.roleSubmit',
+    'admin.user.resetBtn',
+    'admin.user.resetTitle',
+    'admin.user.resetSubmit',
+    'admin.user.createdOk',
+    'admin.user.roleUpdatedOk',
+    'admin.user.passwordResetOk',
+    'admin.grant.openBtn',
+    'admin.devices.openEnrollBtn',
+    'admin.devices.secretOpt',
+    'admin.devices.secretPlaceholder',
+    'admin.devices.rotateBtn',
+    'admin.devices.rotateTitle',
+    'admin.devices.rotateSubmit',
+    'admin.devices.enrolledOk',
+    'admin.devices.rotatedOk',
+    'admin.secret.modalTitleUser',
+    'admin.secret.modalTitleDevice',
+    'admin.secret.warningOnce',
+    'admin.secret.copySecret',
+    'admin.secret.magicLinkLabel',
+    'admin.secret.openNewTab',
+    'admin.secret.customNotice',
+    'admin.validation.username',
+    'admin.validation.role',
+    'admin.validation.passwordLen',
+    'admin.validation.floorRequired',
+    'admin.validation.deviceCode',
+    'admin.validation.secretLen',
+    'common.cancel',
+    'common.close',
+  ];
+  const placeholders = (str) => [...str.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort();
+  for (const key of requiredKeys) {
+    assert.ok(Object.hasOwn(DICT.vi, key), `missing DICT.vi.${key}`);
+    assert.ok(Object.hasOwn(DICT.en, key), `missing DICT.en.${key}`);
+    assert.deepEqual(placeholders(DICT.vi[key]), placeholders(DICT.en[key]), `placeholder mismatch for ${key}`);
+    assert.equal(viDiacritic.test(DICT.en[key]), false, `DICT.en.${key} leaked Vietnamese diacritics: ${DICT.en[key]}`);
+  }
+});
+
+test('Phase 2 VI/EN parity: DB Reset & Board Hardware Self-Test modal keys match placeholders with zero diacritics in EN', () => {
+  const viDiacritic = /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i;
+  const phase2Keys = [
+    'admin.dbReset.openBtn',
+    'admin.dbReset.title',
+    'admin.dbReset.warning',
+    'admin.dbReset.modeFactory',
+    'admin.dbReset.modeFactoryDesc',
+    'admin.dbReset.modeHistory',
+    'admin.dbReset.modeHistoryDesc',
+    'admin.dbReset.confirmLabel',
+    'admin.dbReset.confirmPlaceholder',
+    'admin.dbReset.submit',
+    'admin.dbReset.success',
+    'admin.dbReset.errMode',
+    'admin.dbReset.errConfirm',
+    'admin.hwtest.rowBtn',
+    'admin.hwtest.offlineTitle',
+    'admin.hwtest.title',
+    'admin.hwtest.desc',
+    'admin.hwtest.runAll',
+    'admin.hwtest.running',
+    'admin.hwtest.idleHint',
+    'admin.hwtest.badge.pass',
+    'admin.hwtest.badge.fail',
+    'admin.hwtest.badge.offline',
+    'admin.hwtest.badge.timeout',
+    'admin.hwtest.comp.LED_RED',
+    'admin.hwtest.comp.LED_YELLOW',
+    'admin.hwtest.comp.LED_GREEN',
+    'admin.hwtest.comp.LED_ALL',
+    'admin.hwtest.comp.RGB',
+    'admin.hwtest.comp.BUZZER',
+    'admin.hwtest.comp.TFT',
+    'admin.hwtest.comp.TOUCH',
+    'admin.hwtest.comp.BUTTONS',
+    'admin.hwtest.comp.SENSORS',
+    'admin.hwtest.comp.FLASH',
+    'admin.hwtest.comp.EXIT',
+    'admin.hwtest.errComponent',
+    'admin.hwtest.telemetryTitle',
+    'admin.hwtest.checklistTitle',
+  ];
+  const placeholders = (str) => [...str.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort();
+  for (const key of phase2Keys) {
+    assert.ok(Object.hasOwn(DICT.vi, key), `missing DICT.vi.${key}`);
+    assert.ok(Object.hasOwn(DICT.en, key), `missing DICT.en.${key}`);
+    assert.deepEqual(placeholders(DICT.vi[key]), placeholders(DICT.en[key]), `placeholder mismatch for ${key}`);
+    assert.equal(viDiacritic.test(DICT.en[key]), false, `DICT.en.${key} leaked Vietnamese diacritics: ${DICT.en[key]}`);
+  }
+});

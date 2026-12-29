@@ -47,6 +47,8 @@ import {
   classifySosSource,
   parseWallboardFromSearch,
   buildWallboardUrl,
+  readPanelThemePref,
+  writePanelThemePref,
 } from './logic.js';
 
 // --- 3D modules (foundation + 9 base modules + extras) -----------------------
@@ -88,8 +90,11 @@ const healthPillsEl = $('health-pills');
 const sensorCountdownBarEl = $('sensor-countdown-bar');
 const wallboardToggleEl = $('wallboard-toggle');
 const wallboardBadgeEl = $('wallboard-badge');
+const themeToggleEl = $('theme-toggle');
+const webclientQrBtnEl = $('webclient-qr-btn');
 let lastHealth = null;
 let wallboardMode = false;
+let panelTheme = readPanelThemePref();
 let pendingSensorCountdowns = [];
 let sensorCountdownTickTimer = null;
 
@@ -929,8 +934,9 @@ function applyWallboardUi() {
 
 function setWallboardMode(next, { syncUrl = true } = {}) {
   wallboardMode = Boolean(next);
-  if (wallboardMode && panels?.activeTab !== 'twin') {
-    panels?.setTab('twin');
+  if (wallboardMode) {
+    panels?.closeAllModals?.();
+    if (panels?.activeTab !== 'twin') panels?.setTab('twin');
   }
   applyWallboardUi();
   if (syncUrl && typeof window !== 'undefined' && window.history?.replaceState) {
@@ -944,9 +950,37 @@ function setWallboardMode(next, { syncUrl = true } = {}) {
 }
 
 wallboardToggleEl?.addEventListener('click', () => setWallboardMode(!wallboardMode));
+webclientQrBtnEl?.addEventListener('click', () => panels?.openWebClientQr?.());
+
+// --- panel surface theme toggle (Clean Light / Refined Dark) -----------------
+function applyPanelThemeUi() {
+  document.body.dataset.theme = panelTheme;
+  if (themeToggleEl) {
+    const isLight = panelTheme === 'light';
+    themeToggleEl.setAttribute('aria-pressed', String(isLight));
+    themeToggleEl.classList.toggle('active', isLight);
+    themeToggleEl.textContent = t(isLight ? 'theme.toDark' : 'theme.toLight');
+    themeToggleEl.title = t('theme.toggleAria');
+  }
+}
+
+function setPanelTheme(next) {
+  panelTheme = writePanelThemePref(next);
+  applyPanelThemeUi();
+}
+
+themeToggleEl?.addEventListener('click', () => {
+  setPanelTheme(panelTheme === 'light' ? 'dark' : 'light');
+});
+applyPanelThemeUi();
+
 window.addEventListener('keydown', (ev) => {
-  if (ev.key === 'Escape' && wallboardMode) {
-    setWallboardMode(false);
+  if (ev.key === 'Escape') {
+    if (panels?.hasOpenModal?.()) {
+      panels.closeAllModals();
+      return;
+    }
+    if (wallboardMode) setWallboardMode(false);
   }
 });
 setWallboardMode(parseWallboardFromSearch(window.location.search), { syncUrl: false });
@@ -960,6 +994,7 @@ function syncLangToggle() {
 subscribe(() => {
   applyStatic(document);   // static nodes first
   syncLangToggle();
+  applyPanelThemeUi();     // restore Light/Dark button label
   applyWallboardUi();      // restore Wallboard button & badge label
   setMode(lastMode);       // restore dynamic top-bar text
   renderTopHealthPills();  // restore top-bar HA/DB/TLS pills

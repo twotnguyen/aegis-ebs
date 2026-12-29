@@ -1189,3 +1189,430 @@ export function buildWallboardUrl(href, enabled) {
     return String(href ?? '');
   }
 }
+
+// --- Web Client LAN QR, Magic Link, Panel Theme & Admin Lifecycle Helpers ----
+
+export const PANEL_THEME_STORAGE_KEY = 'aegis.panelTheme';
+export const ADMIN_USER_ROLES = Object.freeze([
+  'SYSTEM_ADMIN',
+  'SECURITY_OPERATOR',
+  'FLOOR_MANAGER',
+  'EMPLOYEE',
+]);
+const ADMIN_USERNAME_RE = /^[A-Za-z0-9._-]{3,48}$/;
+const VALID_ZONES = new Set(['A', 'B', 'C', 'D']);
+
+function isLoopbackUrl(urlStr) {
+  try {
+    const host = new URL(urlStr).hostname.toLowerCase();
+    return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
+  } catch {
+    return false;
+  }
+}
+
+function normalizeClientUrl(raw) {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!/^https?:\/\//i.test(trimmed)) return '';
+  return trimmed.replace(/#.*$/, '').replace(/\/+$/, '');
+}
+
+/**
+ * Resolve live Web Client LAN URLs from `/api/health` (`lanUrls`), preferring
+ * non-loopback LAN addresses first, with safe fallback to `bridgeBase/client`
+ * or `http://${locationHostname}:9445/client`.
+ */
+export function resolveWebClientUrls(health, { bridgeBase = '', locationHostname = '' } = {}) {
+  const rawList = Array.isArray(health?.lanUrls) ? health.lanUrls : [];
+  const unique = [];
+  const seen = new Set();
+  for (const item of rawList) {
+    const clean = normalizeClientUrl(item);
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      unique.push(clean);
+    }
+  }
+  const lanFirst = [
+    ...unique.filter((u) => !isLoopbackUrl(u)),
+    ...unique.filter((u) => isLoopbackUrl(u)),
+  ];
+  if (lanFirst.length > 0) {
+    return { primary: lanFirst[0], urls: lanFirst };
+  }
+  const cleanBridge = normalizeClientUrl(bridgeBase);
+  if (cleanBridge) {
+    const url = cleanBridge.endsWith('/client') ? cleanBridge : `${cleanBridge}/client`;
+    return { primary: url, urls: [url] };
+  }
+  const host = String(locationHostname || globalThis.location?.hostname || 'localhost').trim() || 'localhost';
+  const fallback = `http://${host}:9445/client`;
+  return { primary: fallback, urls: [fallback] };
+}
+
+/**
+ * Build an offline Web Client Magic Link with credentials strictly in the
+ * URL fragment (`#device=...&secret=...`), never in query parameters.
+ */
+export function buildWebClientMagicLink(clientUrl, deviceCode, secret) {
+  const base = normalizeClientUrl(clientUrl);
+  const code = String(deviceCode ?? '').trim();
+  const sec = String(secret ?? '').trim();
+  if (!base || !code || !sec) return null;
+  return `${base}#device=${encodeURIComponent(code)}&secret=${encodeURIComponent(sec)}`;
+}
+
+function resolveFloorMeta(floorNumber, floors) {
+  const raw = String(floorNumber ?? '').trim();
+  if (!raw) return null;
+  const num = Number(raw);
+  if (!Number.isInteger(num) || num < 1 || num > 100) return null;
+  const out = { floorNumber: num };
+  if (Array.isArray(floors)) {
+    const match = floors.find((f) => Number(f?.floorNumber) === num);
+    const fid = match?.floorId ?? match?.id;
+    if (typeof fid === 'string' && fid.trim()) out.floorId = fid.trim();
+  }
+  return out;
+}
+
+/**
+ * Validate and build POST /api/admin/users/create payload.
+ */
+export function buildAdminCreateUserPayload({
+  username,
+  role,
+  password = '',
+  autoGrant = false,
+  buildingId = '',
+  floorNumber = '',
+  floors = [],
+} = {}) {
+  const uname = String(username ?? '').trim();
+  if (!ADMIN_USERNAME_RE.test(uname)) {
+    return { ok: false, errorKey: 'admin.validation.username' };
+  }
+  const cleanRole = String(role ?? '').trim().toUpperCase();
+  if (!ADMIN_USER_ROLES.includes(cleanRole)) {
+    return { ok: false, errorKey: 'admin.validation.role' };
+  }
+  const rawPass = String(password ?? '');
+  const trimmedPass = rawPass.trim();
+  if (trimmedPass.length > 0 && (rawPass.length < 8 || rawPass.length > 128)) {
+    return { ok: false, errorKey: 'admin.validation.passwordLen' };
+  }
+
+  const payload = { username: uname, role: cleanRole };
+  if (trimmedPass.length > 0) payload.password = rawPass;
+
+  const wantGrant = Boolean(autoGrant);
+  if (wantGrant && (cleanRole === 'SECURITY_OPERATOR' || cleanRole === 'FLOOR_MANAGER')) {
+    payload.autoGrant = true;
+    const bId = String(buildingId ?? '').trim();
+    if (bId) payload.buildingId = bId;
+    if (cleanRole === 'FLOOR_MANAGER') {
+      const floor = resolveFloorMeta(floorNumber, floors);
+      if (!floor) return { ok: false, errorKey: 'admin.validation.floorRequired' };
+      payload.floorNumber = floor.floorNumber;
+      if (floor.floorId) payload.floorId = floor.floorId;
+    }
+  }
+  return { ok: true, payload };
+}
+
+/**
+ * Validate and build POST /api/admin/users/role payload.
+ */
+export function buildAdminUpdateRolePayload({
+  username,
+  role,
+  autoGrant = false,
+  buildingId = '',
+  floorNumber = '',
+  floors = [],
+} = {}) {
+  const uname = String(username ?? '').trim();
+  if (!uname) return { ok: false, errorKey: 'admin.validation.username' };
+  const cleanRole = String(role ?? '').trim().toUpperCase();
+  if (!ADMIN_USER_ROLES.includes(cleanRole)) {
+    return { ok: false, errorKey: 'admin.validation.role' };
+  }
+  const payload = { username: uname, role: cleanRole };
+  const wantGrant = Boolean(autoGrant);
+  if (wantGrant && (cleanRole === 'SECURITY_OPERATOR' || cleanRole === 'FLOOR_MANAGER')) {
+    payload.autoGrant = true;
+    const bId = String(buildingId ?? '').trim();
+    if (bId) payload.buildingId = bId;
+    if (cleanRole === 'FLOOR_MANAGER') {
+      const floor = resolveFloorMeta(floorNumber, floors);
+      if (!floor) return { ok: false, errorKey: 'admin.validation.floorRequired' };
+      payload.floorNumber = floor.floorNumber;
+      if (floor.floorId) payload.floorId = floor.floorId;
+    }
+  }
+  return { ok: true, payload };
+}
+
+/**
+ * Validate and build POST /api/admin/users/reset-password payload.
+ */
+export function buildAdminResetPasswordPayload({ username, password = '' } = {}) {
+  const uname = String(username ?? '').trim();
+  if (!uname) return { ok: false, errorKey: 'admin.validation.username' };
+  const rawPass = String(password ?? '');
+  const trimmedPass = rawPass.trim();
+  if (trimmedPass.length > 0 && (rawPass.length < 8 || rawPass.length > 128)) {
+    return { ok: false, errorKey: 'admin.validation.passwordLen' };
+  }
+  const payload = { username: uname };
+  if (trimmedPass.length > 0) payload.password = rawPass;
+  return { ok: true, payload };
+}
+
+/**
+ * Validate and build POST /api/admin/devices/enroll payload (with optional custom secret).
+ */
+export function buildAdminEnrollDevicePayload({
+  deviceCode,
+  floorNumber,
+  zoneCode,
+  secret = '',
+  buildingId = '',
+} = {}) {
+  const code = String(deviceCode ?? '').trim();
+  if (!code) return { ok: false, errorKey: 'admin.validation.deviceCode' };
+  const floor = Number(floorNumber);
+  if (!Number.isInteger(floor) || floor < 1 || floor > 100) {
+    return { ok: false, errorKey: 'admin.validation.floorRequired' };
+  }
+  const zone = String(zoneCode ?? '').trim().toUpperCase();
+  if (!VALID_ZONES.has(zone)) {
+    return { ok: false, errorKey: 'admin.validation.deviceCode' };
+  }
+  const rawSec = String(secret ?? '');
+  const trimmedSec = rawSec.trim();
+  if (trimmedSec.length > 0 && (rawSec.length < 8 || rawSec.length > 128)) {
+    return { ok: false, errorKey: 'admin.validation.secretLen' };
+  }
+  const payload = { deviceCode: code, floorNumber: floor, zoneCode: zone };
+  const bId = String(buildingId ?? '').trim();
+  if (bId) payload.buildingId = bId;
+  if (trimmedSec.length > 0) payload.secret = rawSec;
+  return { ok: true, payload };
+}
+
+/**
+ * Validate and build POST /api/admin/devices/rotate-secret payload.
+ */
+export function buildAdminRotateDeviceSecretPayload({ deviceCode, secret = '' } = {}) {
+  const code = String(deviceCode ?? '').trim();
+  if (!code) return { ok: false, errorKey: 'admin.validation.deviceCode' };
+  const rawSec = String(secret ?? '');
+  const trimmedSec = rawSec.trim();
+  if (trimmedSec.length > 0 && (rawSec.length < 8 || rawSec.length > 128)) {
+    return { ok: false, errorKey: 'admin.validation.secretLen' };
+  }
+  const payload = { deviceCode: code };
+  if (trimmedSec.length > 0) payload.secret = rawSec;
+  return { ok: true, payload };
+}
+
+/** Read dashboard panel surface theme ('light' | 'dark'; default 'dark'). */
+export function readPanelThemePref(storage) {
+  try {
+    const store = storage === undefined ? globalThis.localStorage : storage;
+    const raw = store?.getItem?.(PANEL_THEME_STORAGE_KEY);
+    if (raw === 'light' || raw === 'dark') return raw;
+  } catch { /* storage unavailable */ }
+  return 'dark';
+}
+
+/** Persist dashboard panel surface theme ('light' | 'dark'). */
+export function writePanelThemePref(theme, storage) {
+  const next = theme === 'light' ? 'light' : 'dark';
+  try {
+    const store = storage === undefined ? globalThis.localStorage : storage;
+    store?.setItem?.(PANEL_THEME_STORAGE_KEY, next);
+  } catch { /* storage unavailable */ }
+  return next;
+}
+
+// --- Phase 2: Clean DB Reset & ESP32-S3 Board Hardware Self-Test Helpers -----
+
+export const ADMIN_DB_RESET_MODES = Object.freeze(['FACTORY', 'HISTORY_ONLY']);
+
+export const HW_TEST_COMPONENTS = Object.freeze([
+  'ALL',
+  'LED_RED',
+  'LED_YELLOW',
+  'LED_GREEN',
+  'LED_ALL',
+  'RGB',
+  'BUZZER',
+  'TFT',
+  'TOUCH',
+  'BUTTONS',
+  'SENSORS',
+  'FLASH',
+  'EXIT',
+]);
+
+/**
+ * Validate and build POST /api/admin/db/reset payload.
+ * Requires exact case-sensitive `confirm === 'RESET'`.
+ */
+export function buildAdminDbResetPayload({ mode = 'FACTORY', confirm = '' } = {}) {
+  const cleanMode = String(mode ?? 'FACTORY').trim().toUpperCase();
+  if (!ADMIN_DB_RESET_MODES.includes(cleanMode)) {
+    return { ok: false, errorKey: 'admin.dbReset.errMode' };
+  }
+  if (String(confirm ?? '') !== 'RESET') {
+    return { ok: false, errorKey: 'admin.dbReset.errConfirm' };
+  }
+  return { ok: true, payload: { mode: cleanMode, confirm: 'RESET' } };
+}
+
+/**
+ * Validate and build POST /api/admin/devices/hw-test payload.
+ */
+export function buildDeviceHwTestPayload({ deviceCode = '', component = '', durationMs } = {}) {
+  const code = String(deviceCode ?? '').trim();
+  if (!code) return { ok: false, errorKey: 'admin.validation.deviceCode' };
+  const comp = String(component ?? '').trim().toUpperCase();
+  if (!HW_TEST_COMPONENTS.includes(comp)) {
+    return { ok: false, errorKey: 'admin.hwtest.errComponent' };
+  }
+  const payload = { deviceCode: code, component: comp };
+  if (durationMs !== undefined && durationMs !== null && durationMs !== '') {
+    const num = Number(durationMs);
+    if (Number.isFinite(num) && num > 0) {
+      payload.durationMs = Math.max(200, Math.min(10000, Math.trunc(num)));
+    }
+  }
+  return { ok: true, payload };
+}
+
+/**
+ * Normalize a resolved POST /api/admin/devices/hw-test response or caught error
+ * into a deterministic UI view model (`pass` | `fail` | `offline` | `timeout`).
+ */
+export function classifyHwTestOutcome(result, err = null) {
+  const data = (result && typeof result === 'object')
+    ? result
+    : (err?.data && typeof err.data === 'object' ? err.data : null);
+  const code = String(data?.code ?? err?.code ?? '').trim().toUpperCase();
+  const isTimeout = Boolean(err?.isTimeout || err?.name === 'AbortError' || code === 'TIMEOUT' || err?.status === 504);
+  const isOffline = code === 'DEVICE_OFFLINE';
+  const details = data?.details && typeof data.details === 'object' ? data.details : null;
+  const items = Array.isArray(details?.items) ? details.items : [];
+  const durationMs = Number.isFinite(Number(data?.durationMs)) ? Number(data.durationMs) : null;
+  const summary = String(
+    data?.summary ?? data?.message ?? data?.error ?? err?.detail ?? err?.message ?? '',
+  ).trim();
+
+  if (isOffline) {
+    return {
+      status: 'offline',
+      badgeKey: 'admin.hwtest.badge.offline',
+      summary,
+      durationMs,
+      details,
+      items,
+    };
+  }
+  if (isTimeout) {
+    return {
+      status: 'timeout',
+      badgeKey: 'admin.hwtest.badge.timeout',
+      summary,
+      durationMs,
+      details,
+      items,
+    };
+  }
+  if (data && data.ok !== false && data.passed === true) {
+    return {
+      status: 'pass',
+      badgeKey: 'admin.hwtest.badge.pass',
+      summary,
+      durationMs,
+      details,
+      items,
+    };
+  }
+  return {
+    status: 'fail',
+    badgeKey: 'admin.hwtest.badge.fail',
+    summary,
+    durationMs,
+    details,
+    items,
+  };
+}
+
+function formatKy026DoLabel(raw) {
+  if (raw === undefined || raw === null || raw === '') return null;
+  if (raw === 0 || raw === false) return 'LOW (FLAME)';
+  if (raw === 1 || raw === true) return 'HIGH';
+  if (typeof raw === 'string') {
+    const up = raw.trim().toUpperCase();
+    if (!up) return null;
+    if (up === 'LOW' || up === '0' || up === 'FALSE' || up === 'FLAME') return 'LOW (FLAME)';
+    if (up === 'HIGH' || up === '1' || up === 'TRUE') return 'HIGH';
+    return up;
+  }
+  return String(raw);
+}
+
+/**
+ * Format ESP32-S3 hardware self-test `details` into concise telemetry chip strings.
+ * Handles string ("LOW"/"HIGH"), numeric (0/1), boolean, and omitted `ky026Do`.
+ */
+export function formatHwTelemetryChips(details, translate = (k) => k) {
+  if (!details || typeof details !== 'object') return [];
+  const chips = [];
+
+  const doLabel = formatKy026DoLabel(details.ky026Do);
+  const hasAo = details.ky026AoMv !== undefined && details.ky026AoMv !== null;
+  if (doLabel !== null || hasAo) {
+    const parts = [];
+    if (doLabel !== null) parts.push(`DO ${doLabel}`);
+    if (hasAo) parts.push(`AO ${details.ky026AoMv} mV`);
+    chips.push(`KY-026: ${parts.join(' · ')}`);
+  }
+
+  if (details.mq2AoMv !== undefined || details.mq2Available === false) {
+    if (details.mq2Available === false) {
+      chips.push('MQ-2: N/A');
+    } else {
+      const basePart = details.mq2BaselineMv != null ? ` / base ${details.mq2BaselineMv}` : '';
+      const deltaPart = details.mq2DeltaMv != null ? ` (Δ ${details.mq2DeltaMv} mV)` : '';
+      chips.push(`MQ-2: ${details.mq2AoMv ?? '–'}${basePart} mV${deltaPart}`);
+    }
+  }
+
+  if (details.flashTotalBytes != null || details.flashOk !== undefined) {
+    const usedKb = details.flashUsedBytes != null ? `${Math.round(Number(details.flashUsedBytes) / 1024)} KB` : '–';
+    const totalKb = details.flashTotalBytes != null ? `${Math.round(Number(details.flashTotalBytes) / 1024)} KB` : '–';
+    const inboxPart = details.inboxCount != null ? ` · inbox ${details.inboxCount}` : '';
+    chips.push(`Flash: ${usedKb}/${totalKb}${inboxPart}`);
+  }
+
+  if (details.rssiDbm != null) chips.push(`Wi-Fi RSSI: ${details.rssiDbm} dBm`);
+
+  if (details.freeHeap != null) {
+    const psram = details.freePsram != null ? ` · PSRAM ${Math.round(Number(details.freePsram) / 1024)} KB` : '';
+    chips.push(`Heap: ${Math.round(Number(details.freeHeap) / 1024)} KB${psram}`);
+  }
+
+  if (details.touchCalibrated !== undefined) {
+    chips.push(`Touch Cal: ${details.touchCalibrated ? translate('admin.yes') : translate('admin.no')}`);
+  }
+
+  if (details.btnAck !== undefined || details.btnSos !== undefined || details.btnBoot !== undefined) {
+    chips.push(`BTN: ACK=${details.btnAck ?? '–'} · SOS=${details.btnSos ?? '–'} · BOOT=${details.btnBoot ?? '–'}`);
+  }
+
+  return chips;
+}
