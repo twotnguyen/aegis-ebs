@@ -116,6 +116,9 @@ class _UpdateDialogState extends State<UpdateDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final p = AegisPalette.of(context);
+    final okFg = p.semanticText(AegisColors.ok);
+    final critFg = p.semanticText(AegisColors.critical);
     final res = _result;
     final hasUpdate = res != null && res.hasUpdate;
     final dialogW = math.min(520.0, math.max(280.0, MediaQuery.sizeOf(context).width - 48));
@@ -125,13 +128,13 @@ class _UpdateDialogState extends State<UpdateDialog> {
         children: [
           Icon(
             hasUpdate ? Icons.system_update_alt : Icons.verified_outlined,
-            color: hasUpdate ? AegisColors.ok : AegisColors.info,
+            color: hasUpdate ? okFg : p.brand,
           ),
           const SizedBox(width: 10),
-          const Expanded(
+          Expanded(
             child: Text(
               'Cập nhật ứng dụng AEGIS-EBS',
-              style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16.5),
+              style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16.5, color: p.text),
             ),
           ),
         ],
@@ -143,28 +146,27 @@ class _UpdateDialogState extends State<UpdateDialog> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // Current version + channel info
               Container(
                 width: double.infinity,
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
-                  color: AegisColors.surfaceHigh,
+                  color: p.surfaceHigh,
                   borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: AegisColors.border),
+                  border: Border.all(color: p.border),
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
                       'Phiên bản đang cài: ${AppVersion.display}  ·  ${_platformDisplayName()}',
-                      style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+                      style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: p.text),
                     ),
                     const SizedBox(height: 4),
                     Text(
                       widget.lanServerHost != null && widget.lanServerHost!.isNotEmpty
                           ? 'Kênh ưu tiên: LAN Server (http://${widget.lanServerHost}:9447/updates/) → Dự phòng: GitHub Releases'
                           : 'Kênh kiểm tra: GitHub Releases (${AppVersion.githubRepo})',
-                      style: const TextStyle(color: AegisColors.muted, fontSize: 12),
+                      style: TextStyle(color: p.muted, fontSize: 12),
                     ),
                   ],
                 ),
@@ -172,20 +174,20 @@ class _UpdateDialogState extends State<UpdateDialog> {
               const SizedBox(height: 12),
 
               if (_checking)
-                const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 18),
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 18),
                   child: Row(
                     children: [
-                      SizedBox(
+                      const SizedBox(
                         width: 20,
                         height: 20,
                         child: CircularProgressIndicator(strokeWidth: 2.2),
                       ),
-                      SizedBox(width: 12),
+                      const SizedBox(width: 12),
                       Expanded(
                         child: Text(
                           'Đang kiểm tra bản mới từ LAN Server (:9447) và GitHub Releases...',
-                          style: TextStyle(fontSize: 13),
+                          style: TextStyle(fontSize: 13, color: p.textSecondary),
                         ),
                       ),
                     ],
@@ -197,9 +199,9 @@ class _UpdateDialogState extends State<UpdateDialog> {
                     width: double.infinity,
                     padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
-                      color: AegisColors.ok.withValues(alpha: 0.12),
+                      color: AegisColors.ok.withValues(alpha: p.isDark ? 0.14 : 0.08),
                       borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: AegisColors.ok),
+                      border: Border.all(color: AegisColors.ok.withValues(alpha: 0.55)),
                     ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -209,37 +211,24 @@ class _UpdateDialogState extends State<UpdateDialog> {
                           runSpacing: 6,
                           crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
-                            const Icon(Icons.new_releases, color: AegisColors.ok, size: 19),
+                            Icon(Icons.new_releases, color: okFg, size: 19),
                             Text(
                               'Có phiên bản mới: v${res.latestVersion}'
                               '${res.latestBuild > 0 ? '+${res.latestBuild}' : ''}',
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontWeight: FontWeight.w800,
                                 fontSize: 14,
-                                color: AegisColors.ok,
+                                color: okFg,
                               ),
                             ),
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                              decoration: BoxDecoration(
-                                color: (res.source == UpdateSource.lanServer
-                                        ? AegisColors.ok
-                                        : AegisColors.info)
-                                    .withValues(alpha: 0.18),
-                                borderRadius: BorderRadius.circular(999),
-                              ),
-                              child: Text(
-                                res.source == UpdateSource.lanServer
-                                    ? 'LAN Offline :9447'
-                                    : 'GitHub Releases',
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w700,
-                                  color: res.source == UpdateSource.lanServer
-                                      ? AegisColors.ok
-                                      : AegisColors.info,
-                                ),
-                              ),
+                            AegisStatusBadge(
+                              label: res.source == UpdateSource.lanServer
+                                  ? 'LAN Offline :9447'
+                                  : 'GitHub Releases',
+                              color: res.source == UpdateSource.lanServer
+                                  ? AegisColors.ok
+                                  : AegisColors.info,
+                              compact: true,
                             ),
                           ],
                         ),
@@ -247,17 +236,17 @@ class _UpdateDialogState extends State<UpdateDialog> {
                           const SizedBox(height: 8),
                           Text(
                             'Gói cài đặt: ${res.asset!.fileName} (${_formatSize(res.asset!.sizeBytes)})',
-                            style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                            style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: p.text),
                           ),
                           if (res.asset!.sha256 != null)
                             Padding(
                               padding: const EdgeInsets.only(top: 3),
                               child: Text(
                                 'SHA-256: ${res.asset!.sha256!.substring(0, 24)}… (tự động đối chiếu trước khi cài)',
-                                style: const TextStyle(
+                                style: TextStyle(
                                   fontFamily: 'monospace',
                                   fontSize: 11,
-                                  color: AegisColors.muted,
+                                  color: p.muted,
                                 ),
                               ),
                             ),
@@ -267,9 +256,9 @@ class _UpdateDialogState extends State<UpdateDialog> {
                   ),
                   if (res.notes.isNotEmpty) ...[
                     const SizedBox(height: 10),
-                    const Text(
+                    Text(
                       'Ghi chú thay đổi:',
-                      style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12.5),
+                      style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12.5, color: p.text),
                     ),
                     const SizedBox(height: 4),
                     Container(
@@ -277,14 +266,14 @@ class _UpdateDialogState extends State<UpdateDialog> {
                       constraints: const BoxConstraints(maxHeight: 140),
                       padding: const EdgeInsets.all(10),
                       decoration: BoxDecoration(
-                        color: const Color(0xFF060B14),
+                        color: p.codeBg,
                         borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: AegisColors.border),
+                        border: Border.all(color: p.border),
                       ),
                       child: SingleChildScrollView(
                         child: SelectableText(
                           res.notes,
-                          style: const TextStyle(fontSize: 12, height: 1.45),
+                          style: TextStyle(fontSize: 12, height: 1.45, color: p.codeText),
                         ),
                       ),
                     ),
@@ -295,10 +284,11 @@ class _UpdateDialogState extends State<UpdateDialog> {
                     padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
                       color: (res.error == null ? AegisColors.info : AegisColors.warning)
-                          .withValues(alpha: 0.12),
+                          .withValues(alpha: p.isDark ? 0.14 : 0.08),
                       borderRadius: BorderRadius.circular(10),
                       border: Border.all(
-                        color: res.error == null ? AegisColors.info : AegisColors.warning,
+                        color: (res.error == null ? AegisColors.info : AegisColors.warning)
+                            .withValues(alpha: 0.5),
                       ),
                     ),
                     child: Column(
@@ -310,14 +300,14 @@ class _UpdateDialogState extends State<UpdateDialog> {
                               : 'Chưa phát hiện bản cập nhật mới.',
                           style: TextStyle(
                             fontWeight: FontWeight.w700,
-                            color: res.error == null ? AegisColors.info : AegisColors.warning,
+                            color: p.semanticText(res.error == null ? AegisColors.info : AegisColors.warning),
                           ),
                         ),
                         const SizedBox(height: 4),
                         Text(
                           res.error ??
                               'Nguồn kiểm tra: ${res.sourceLabel} (bản mới nhất: v${res.latestVersion}).',
-                          style: const TextStyle(fontSize: 12, color: AegisColors.muted),
+                          style: TextStyle(fontSize: 12, color: p.muted),
                         ),
                       ],
                     ),
@@ -331,7 +321,7 @@ class _UpdateDialogState extends State<UpdateDialog> {
                 const SizedBox(height: 6),
                 Text(
                   _stage,
-                  style: const TextStyle(fontSize: 12, color: AegisColors.info),
+                  style: TextStyle(fontSize: 12, color: p.brand),
                 ),
               ],
 
@@ -341,13 +331,13 @@ class _UpdateDialogState extends State<UpdateDialog> {
                   width: double.infinity,
                   padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
-                    color: AegisColors.ok.withValues(alpha: 0.12),
+                    color: AegisColors.ok.withValues(alpha: p.isDark ? 0.14 : 0.08),
                     borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: AegisColors.ok),
+                    border: Border.all(color: AegisColors.ok.withValues(alpha: 0.5)),
                   ),
                   child: Text(
                     _statusMessage!,
-                    style: const TextStyle(fontSize: 12.5, color: AegisColors.ok),
+                    style: TextStyle(fontSize: 12.5, color: okFg),
                   ),
                 ),
               ],
@@ -358,13 +348,13 @@ class _UpdateDialogState extends State<UpdateDialog> {
                   width: double.infinity,
                   padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
-                    color: AegisColors.critical.withValues(alpha: 0.12),
+                    color: AegisColors.critical.withValues(alpha: p.isDark ? 0.14 : 0.08),
                     borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: AegisColors.critical),
+                    border: Border.all(color: AegisColors.critical.withValues(alpha: 0.5)),
                   ),
                   child: Text(
                     _errorMessage!,
-                    style: const TextStyle(fontSize: 12, color: AegisColors.critical),
+                    style: TextStyle(fontSize: 12, color: critFg),
                   ),
                 ),
               ],
@@ -382,7 +372,7 @@ class _UpdateDialogState extends State<UpdateDialog> {
           FilledButton.icon(
             style: FilledButton.styleFrom(
               backgroundColor: AegisColors.ok,
-              foregroundColor: Colors.black,
+              foregroundColor: Colors.white,
             ),
             onPressed: _applying ? null : _applyNow,
             icon: Icon(

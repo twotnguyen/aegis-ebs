@@ -37,11 +37,35 @@ class _AlertOverlayLayerState extends State<AlertOverlayLayer> with SingleTicker
     _pulse = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 950),
-    )..repeat(reverse: true);
+    );
+    widget.engine.addListener(_syncPulseAnimation);
+    _syncPulseAnimation();
+  }
+
+  @override
+  void didUpdateWidget(covariant AlertOverlayLayer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.engine != widget.engine) {
+      oldWidget.engine.removeListener(_syncPulseAnimation);
+      widget.engine.addListener(_syncPulseAnimation);
+      _syncPulseAnimation();
+    }
+  }
+
+  void _syncPulseAnimation() {
+    final needsPulse =
+        widget.engine.activeOverlayAlert?.presentationMode == AlertPresentationMode.fullscreenCritical;
+    if (needsPulse && !_pulse.isAnimating) {
+      _pulse.repeat(reverse: true);
+    } else if (!needsPulse && _pulse.isAnimating) {
+      _pulse.stop();
+      _pulse.value = 0;
+    }
   }
 
   @override
   void dispose() {
+    widget.engine.removeListener(_syncPulseAnimation);
     _pulse.dispose();
     super.dispose();
   }
@@ -109,7 +133,7 @@ class _AlertOverlayLayerState extends State<AlertOverlayLayer> with SingleTicker
       ),
       onPressed: () => widget.onAcknowledge(alert),
       icon: const Icon(Icons.verified_user, size: 22),
-      label: Text(
+      label: const Text(
         'XÁC NHẬN ĐÃ ĐỌC & SƠ TÁN (ACK_USER)',
         textAlign: TextAlign.center,
       ),
@@ -136,8 +160,8 @@ class _AlertOverlayLayerState extends State<AlertOverlayLayer> with SingleTicker
         animation: _pulse,
         builder: (context, child) {
           final bg = Color.lerp(
-            const Color(0xFF4C0A0A),
-            const Color(0xFF991B1B),
+            const Color(0xFF7F1D1D),
+            const Color(0xFFB91C1C),
             _pulse.value,
           )!;
           return Material(
@@ -157,7 +181,6 @@ class _AlertOverlayLayerState extends State<AlertOverlayLayer> with SingleTicker
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    // Severity pill — strictly overflow-safe on 360dp phones
                     Container(
                       constraints: const BoxConstraints(maxWidth: 640),
                       padding: EdgeInsets.symmetric(
@@ -235,7 +258,7 @@ class _AlertOverlayLayerState extends State<AlertOverlayLayer> with SingleTicker
                       width: double.infinity,
                       padding: EdgeInsets.all(isNarrow ? 18 : 24),
                       decoration: BoxDecoration(
-                        color: Colors.black.withValues(alpha: 0.36),
+                        color: Colors.black.withValues(alpha: 0.34),
                         borderRadius: BorderRadius.circular(16),
                         border: Border.all(color: Colors.white.withValues(alpha: 0.38), width: 1.5),
                       ),
@@ -283,9 +306,11 @@ class _AlertOverlayLayerState extends State<AlertOverlayLayer> with SingleTicker
   }
 
   Widget _buildEmergencyCenter(BuildContext context, AlertItem alert, bool isNarrow) {
+    final p = AegisPalette.of(context);
+    final emergencyFg = p.semanticText(AegisColors.emergency);
     return Positioned.fill(
       child: Material(
-        color: Colors.black.withValues(alpha: 0.76),
+        color: Colors.black.withValues(alpha: p.isDark ? 0.74 : 0.52),
         child: SafeArea(
           child: Center(
             child: SingleChildScrollView(
@@ -295,12 +320,12 @@ class _AlertOverlayLayerState extends State<AlertOverlayLayer> with SingleTicker
                 child: Container(
                   padding: EdgeInsets.all(isNarrow ? 18 : 24),
                   decoration: BoxDecoration(
-                    color: AegisColors.surface,
+                    color: p.surface,
                     borderRadius: BorderRadius.circular(18),
                     border: Border.all(color: AegisColors.emergency, width: 2),
                     boxShadow: [
                       BoxShadow(
-                        color: AegisColors.emergency.withValues(alpha: 0.32),
+                        color: AegisColors.emergency.withValues(alpha: p.isDark ? 0.30 : 0.22),
                         blurRadius: 28,
                       ),
                     ],
@@ -314,17 +339,17 @@ class _AlertOverlayLayerState extends State<AlertOverlayLayer> with SingleTicker
                           Container(
                             padding: const EdgeInsets.all(8),
                             decoration: BoxDecoration(
-                              color: AegisColors.emergency.withValues(alpha: 0.16),
+                              color: AegisColors.emergency.withValues(alpha: 0.14),
                               borderRadius: BorderRadius.circular(10),
                             ),
-                            child: const Icon(Icons.emergency_share, color: AegisColors.emergency, size: 22),
+                            child: Icon(Icons.emergency_share, color: emergencyFg, size: 22),
                           ),
                           const SizedBox(width: 10),
                           Expanded(
                             child: Text(
                               'KHẨN CẤP · EMERGENCY (Rev ${alert.revision})',
-                              style: const TextStyle(
-                                color: AegisColors.emergency,
+                              style: TextStyle(
+                                color: emergencyFg,
                                 fontWeight: FontWeight.w800,
                                 fontSize: 13.5,
                               ),
@@ -338,6 +363,7 @@ class _AlertOverlayLayerState extends State<AlertOverlayLayer> with SingleTicker
                         style: TextStyle(
                           fontSize: isNarrow ? 19 : 22,
                           fontWeight: FontWeight.w800,
+                          color: p.text,
                           height: 1.25,
                         ),
                       ),
@@ -346,16 +372,16 @@ class _AlertOverlayLayerState extends State<AlertOverlayLayer> with SingleTicker
                         width: double.infinity,
                         padding: const EdgeInsets.all(14),
                         decoration: BoxDecoration(
-                          color: AegisColors.bg,
+                          color: p.surfaceHigh,
                           borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: AegisColors.border),
+                          border: Border.all(color: p.border),
                         ),
                         child: Text(
                           alert.instruction,
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 14.5,
                             height: 1.48,
-                            color: AegisColors.textSecondary,
+                            color: p.textSecondary,
                           ),
                         ),
                       ),
@@ -396,6 +422,8 @@ class _AlertOverlayLayerState extends State<AlertOverlayLayer> with SingleTicker
   }
 
   Widget _buildWarningCorner(BuildContext context, AlertItem alert, double maxWidth) {
+    final p = AegisPalette.of(context);
+    final warnFg = p.semanticText(AegisColors.warning);
     return Material(
       color: Colors.transparent,
       child: ConstrainedBox(
@@ -403,10 +431,16 @@ class _AlertOverlayLayerState extends State<AlertOverlayLayer> with SingleTicker
         child: Container(
           padding: const EdgeInsets.all(15),
           decoration: BoxDecoration(
-            color: AegisColors.surfaceElevated,
+            color: p.surface,
             borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: AegisColors.warning, width: 1.8),
-            boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 20, offset: Offset(0, 8))],
+            border: Border.all(color: AegisColors.warning, width: 1.6),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: p.isDark ? 0.45 : 0.14),
+                blurRadius: 20,
+                offset: const Offset(0, 8),
+              ),
+            ],
           ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -414,15 +448,15 @@ class _AlertOverlayLayerState extends State<AlertOverlayLayer> with SingleTicker
             children: [
               Row(
                 children: [
-                  const Icon(Icons.warning_rounded, color: AegisColors.warning, size: 19),
+                  Icon(Icons.warning_rounded, color: warnFg, size: 19),
                   const SizedBox(width: 8),
-                  const Expanded(
+                  Expanded(
                     child: Text(
                       'CẢNH BÁO VẬN HÀNH · WARNING',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        color: AegisColors.warning,
+                        color: warnFg,
                         fontWeight: FontWeight.w800,
                         fontSize: 12,
                       ),
@@ -431,27 +465,30 @@ class _AlertOverlayLayerState extends State<AlertOverlayLayer> with SingleTicker
                   IconButton(
                     padding: EdgeInsets.zero,
                     constraints: const BoxConstraints(),
-                    icon: const Icon(Icons.close, size: 18, color: AegisColors.muted),
+                    icon: Icon(Icons.close, size: 18, color: p.muted),
                     onPressed: widget.engine.deferNonCriticalOverlay,
                   ),
                 ],
               ),
               const SizedBox(height: 7),
-              Text(alert.title, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5)),
+              Text(
+                alert.title,
+                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5, color: p.text),
+              ),
               const SizedBox(height: 4),
               Text(
                 alert.instruction,
                 maxLines: 4,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(color: AegisColors.textSecondary, fontSize: 12.5, height: 1.4),
+                style: TextStyle(color: p.textSecondary, fontSize: 12.5, height: 1.4),
               ),
               const SizedBox(height: 12),
               Align(
                 alignment: Alignment.centerRight,
-                child: FilledButton.tonalIcon(
+                child: FilledButton.icon(
                   style: FilledButton.styleFrom(
-                    backgroundColor: AegisColors.warning.withValues(alpha: 0.2),
-                    foregroundColor: AegisColors.warning,
+                    backgroundColor: AegisColors.warning,
+                    foregroundColor: Colors.white,
                   ),
                   onPressed: () => widget.onAcknowledge(alert),
                   icon: const Icon(Icons.done_all, size: 16),
@@ -479,7 +516,9 @@ class _CornerToastCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final accent = toast.isAllClear || toast.isSuccess ? AegisColors.ok : AegisColors.info;
+    final p = AegisPalette.of(context);
+    final accentBase = toast.isAllClear || toast.isSuccess ? AegisColors.ok : AegisColors.info;
+    final accentFg = p.semanticText(accentBase);
     return Material(
       color: Colors.transparent,
       child: ConstrainedBox(
@@ -487,17 +526,23 @@ class _CornerToastCard extends StatelessWidget {
         child: Container(
           padding: const EdgeInsets.all(13),
           decoration: BoxDecoration(
-            color: AegisColors.surfaceElevated,
+            color: p.surface,
             borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: accent.withValues(alpha: 0.8), width: 1.4),
-            boxShadow: const [BoxShadow(color: Colors.black45, blurRadius: 18, offset: Offset(0, 6))],
+            border: Border.all(color: accentBase.withValues(alpha: 0.7), width: 1.4),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: p.isDark ? 0.42 : 0.12),
+                blurRadius: 18,
+                offset: const Offset(0, 6),
+              ),
+            ],
           ),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Icon(
                 toast.isAllClear ? Icons.verified_user : Icons.notifications_active,
-                color: accent,
+                color: accentFg,
                 size: 19,
               ),
               const SizedBox(width: 10),
@@ -510,14 +555,14 @@ class _CornerToastCard extends StatelessWidget {
                       toast.title,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: accent),
+                      style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: accentFg),
                     ),
                     const SizedBox(height: 3),
                     Text(
                       toast.body,
                       maxLines: 3,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 12, color: AegisColors.text, height: 1.35),
+                      style: TextStyle(fontSize: 12, color: p.textSecondary, height: 1.35),
                     ),
                   ],
                 ),
@@ -527,7 +572,7 @@ class _CornerToastCard extends StatelessWidget {
                 padding: EdgeInsets.zero,
                 constraints: const BoxConstraints(),
                 onPressed: onDismiss,
-                icon: const Icon(Icons.close, size: 16, color: AegisColors.muted),
+                icon: Icon(Icons.close, size: 16, color: p.muted),
               ),
             ],
           ),

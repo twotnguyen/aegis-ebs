@@ -62,18 +62,21 @@ class _SosReportDialogState extends State<SosReportDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final p = AegisPalette.of(context);
+    final critFg = p.semanticText(AegisColors.critical);
+    final warnFg = p.semanticText(AegisColors.warning);
     final screenW = MediaQuery.sizeOf(context).width;
     final dialogW = math.min(480.0, math.max(280.0, screenW - 48));
 
     return AlertDialog(
-      title: const Row(
+      title: Row(
         children: [
-          Icon(Icons.sos, color: AegisColors.critical, size: 26),
-          SizedBox(width: 10),
+          Icon(Icons.sos, color: critFg, size: 26),
+          const SizedBox(width: 10),
           Expanded(
             child: Text(
               'Gửi báo khẩn sinh mạng (SOS)',
-              style: TextStyle(color: AegisColors.critical, fontWeight: FontWeight.w800, fontSize: 17),
+              style: TextStyle(color: critFg, fontWeight: FontWeight.w800, fontSize: 17),
             ),
           ),
         ],
@@ -87,7 +90,7 @@ class _SosReportDialogState extends State<SosReportDialog> {
             children: [
               Text(
                 'Vị trí xác thực từ phiên TLS: ${widget.senderLocation}',
-                style: const TextStyle(fontSize: 12.5, color: AegisColors.muted),
+                style: TextStyle(fontSize: 12.5, color: p.muted),
               ),
               if (!widget.isOnline) ...[
                 const SizedBox(height: 8),
@@ -95,30 +98,38 @@ class _SosReportDialogState extends State<SosReportDialog> {
                   width: double.infinity,
                   padding: const EdgeInsets.all(9),
                   decoration: BoxDecoration(
-                    color: AegisColors.warning.withValues(alpha: 0.14),
+                    color: AegisColors.warning.withValues(alpha: p.isDark ? 0.14 : 0.10),
                     borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: AegisColors.warning.withValues(alpha: 0.5)),
+                    border: Border.all(color: AegisColors.warning.withValues(alpha: 0.45)),
                   ),
-                  child: const Text(
+                  child: Text(
                     'Đang ngoại tuyến — SOS sẽ được xếp hàng đợi cục bộ và gửi ngay khi nối lại mạng.',
-                    style: TextStyle(fontSize: 12, color: AegisColors.warning),
+                    style: TextStyle(fontSize: 12, color: warnFg, fontWeight: FontWeight.w600),
                   ),
                 ),
               ],
               const SizedBox(height: 14),
-              const Text('Loại tình huống khẩn cấp:', style: TextStyle(fontWeight: FontWeight.w600)),
+              Text('Loại tình huống khẩn cấp:', style: TextStyle(fontWeight: FontWeight.w700, color: p.text)),
               const SizedBox(height: 8),
               Wrap(
                 spacing: 8,
                 runSpacing: 8,
-                children: _kinds
-                    .map((k) => ChoiceChip(
-                          label: Text(k.$2),
-                          selected: _selectedKind == k.$1,
-                          selectedColor: AegisColors.critical.withValues(alpha: 0.32),
-                          onSelected: (_) => setState(() => _selectedKind = k.$1),
-                        ))
-                    .toList(),
+                children: _kinds.map((k) {
+                  final selected = _selectedKind == k.$1;
+                  return ChoiceChip(
+                    label: Text(
+                      k.$2,
+                      style: TextStyle(
+                        color: selected ? Colors.white : p.text,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    selected: selected,
+                    showCheckmark: false,
+                    selectedColor: AegisColors.critical,
+                    onSelected: (_) => setState(() => _selectedKind = k.$1),
+                  );
+                }).toList(),
               ),
               const SizedBox(height: 14),
               TextField(
@@ -214,6 +225,9 @@ class _FacilityReportDialogState extends State<FacilityReportDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final p = AegisPalette.of(context);
+    final warnFg = p.semanticText(AegisColors.warning);
+    final offlineAccent = p.isDark ? const Color(0xFFD8B4FE) : const Color(0xFF7E22CE);
     final screenW = MediaQuery.sizeOf(context).width;
     final dialogW = math.min(540.0, math.max(280.0, screenW - 48));
     final isNarrow = dialogW < 420;
@@ -271,12 +285,12 @@ class _FacilityReportDialogState extends State<FacilityReportDialog> {
       contentPadding: EdgeInsets.fromLTRB(isNarrow ? 16 : 22, 8, isNarrow ? 16 : 22, 12),
       title: Row(
         children: [
-          const Icon(Icons.build_circle_outlined, color: AegisColors.warning, size: 24),
+          Icon(Icons.build_circle_outlined, color: warnFg, size: 24),
           const SizedBox(width: 9),
           Expanded(
             child: Text(
               'Báo cáo sự cố vận hành (Facility Report)',
-              style: TextStyle(fontSize: isNarrow ? 15.5 : 17.5, fontWeight: FontWeight.w800),
+              style: TextStyle(fontSize: isNarrow ? 15.5 : 17.5, fontWeight: FontWeight.w800, color: p.text),
             ),
           ),
         ],
@@ -290,7 +304,7 @@ class _FacilityReportDialogState extends State<FacilityReportDialog> {
             children: [
               Text(
                 'Máy gửi (xác thực TLS): ${widget.senderLocation}',
-                style: const TextStyle(fontSize: 12.5, color: AegisColors.muted),
+                style: TextStyle(fontSize: 12.5, color: p.muted),
               ),
               if (!widget.isOnline) ...[
                 const SizedBox(height: 8),
@@ -298,18 +312,18 @@ class _FacilityReportDialogState extends State<FacilityReportDialog> {
                   width: double.infinity,
                   padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
-                    color: const Color(0xFFA855F7).withValues(alpha: 0.14),
+                    color: const Color(0xFF9333EA).withValues(alpha: p.isDark ? 0.16 : 0.08),
                     borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: const Color(0xFFA855F7)),
+                    border: Border.all(color: const Color(0xFF9333EA).withValues(alpha: 0.5)),
                   ),
-                  child: const Text(
+                  child: Text(
                     'Máy đang ngoại tuyến (mất mạng LAN) — báo cáo sẽ được lưu vào hàng đợi cục bộ và tự gửi ngay khi kết nối lại.',
-                    style: TextStyle(fontSize: 12, color: Color(0xFFD8B4FE)),
+                    style: TextStyle(fontSize: 12, color: offlineAccent, fontWeight: FontWeight.w600),
                   ),
                 ),
               ],
               const SizedBox(height: 14),
-              const Text('1. Loại sự cố:', style: TextStyle(fontWeight: FontWeight.w600)),
+              Text('1. Loại sự cố:', style: TextStyle(fontWeight: FontWeight.w700, color: p.text)),
               const SizedBox(height: 8),
               Wrap(
                 spacing: 8,
@@ -323,9 +337,9 @@ class _FacilityReportDialogState extends State<FacilityReportDialog> {
                     .toList(),
               ),
               const SizedBox(height: 14),
-              const Text(
+              Text(
                 '2. Khu vực / phòng bị sự cố (có thể chọn phòng khác nếu báo hộ máy mất mạng):',
-                style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: p.text),
               ),
               const SizedBox(height: 8),
               if (isNarrow) ...[

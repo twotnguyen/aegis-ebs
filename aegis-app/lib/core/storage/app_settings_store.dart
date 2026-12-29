@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -24,6 +25,7 @@ class AppSettingsStore {
   static const _kSoundEnabled = 'aegis_sound_enabled_v1';
   static const _kRepoPath = 'aegis_repo_path_v1';
   static const _kOperatorUser = 'aegis_last_operator_user_v1';
+  static const _kThemeMode = 'aegis_theme_mode_v1';
 
   static Future<AppSettingsStore> open() async {
     final prefs = await SharedPreferences.getInstance();
@@ -35,6 +37,11 @@ class AppSettingsStore {
     } catch (_) {}
     return AppSettingsStore._(prefs, credFile);
   }
+
+  /// Pure SharedPreferences-backed store for fast deterministic widget/unit tests (no filesystem I/O).
+  @visibleForTesting
+  factory AppSettingsStore.fromPreferences(SharedPreferences prefs) =>
+      AppSettingsStore._(prefs, null);
 
   // ---- Server Network Profiles --------------------------------------------
 
@@ -138,4 +145,26 @@ class AppSettingsStore {
 
   String loadLastOperatorUser() => _prefs.getString(_kOperatorUser) ?? 'admin';
   Future<void> saveLastOperatorUser(String user) => _prefs.setString(_kOperatorUser, user);
+
+  /// Clean Light is the default for projector & mobile legibility; users can toggle Dark in 1 click.
+  ThemeMode loadThemeMode() {
+    switch (_prefs.getString(_kThemeMode)) {
+      case 'dark':
+        return ThemeMode.dark;
+      case 'system':
+        return ThemeMode.system;
+      case 'light':
+      default:
+        return ThemeMode.light;
+    }
+  }
+
+  Future<void> saveThemeMode(ThemeMode mode) {
+    final wire = switch (mode) {
+      ThemeMode.dark => 'dark',
+      ThemeMode.system => 'system',
+      ThemeMode.light => 'light',
+    };
+    return _prefs.setString(_kThemeMode, wire);
+  }
 }

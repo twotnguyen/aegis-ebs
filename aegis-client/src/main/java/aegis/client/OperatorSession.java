@@ -16,9 +16,13 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.Socket;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -399,12 +403,113 @@ public final class OperatorSession implements AutoCloseable {
     return request("ADMIN_GRANT_REVOKE", MAPPER.createObjectNode().put("grantId", grantId)).payload();
   }
 
+  /** Default HTTP port for WebBridgeServer hosting `/client`. */
+  public static final int DEFAULT_WEB_BRIDGE_PORT = 9445;
+
+  /** Default per-request reply timeout over EBSP/2.0 TLS. */
+  public static final long DEFAULT_REQUEST_TIMEOUT_SECONDS = 15L;
+
+  /** Extended timeout (>= 16s) for long-running admin ops (DEVICE_HW_TEST 12s board wait / ADMIN_DB_RESET). */
+  public static final long HW_TEST_REQUEST_TIMEOUT_SECONDS = 18L;
+
+  /** Canonical hardware self-test component IDs accepted by DEVICE_HW_TEST. */
+  public static final List<String> HW_TEST_COMPONENTS = List.of(
+      "ALL", "LED_RED", "LED_YELLOW", "LED_GREEN", "LED_ALL", "RGB",
+      "BUZZER", "TFT", "TOUCH", "BUTTONS", "SENSORS", "FLASH", "EXIT");
+
+  /**
+   * Builds a copyable Web Client Magic Link pointing to {@code /client#device=...}
+   * (and {@code &secret=...} when {@code secret} is non-blank), URL-encoding fragment values.
+   */
+  public static String buildWebClientMagicLink(String host, int bridgePort, String deviceCode, String secret) {
+    String cleanHost = (host == null || host.isBlank()) ? "127.0.0.1" : host.trim();
+    if (cleanHost.contains(":") && !cleanHost.startsWith("[")) {
+      cleanHost = "[" + cleanHost + "]";
+    }
+    int effectivePort = bridgePort > 0 ? bridgePort : DEFAULT_WEB_BRIDGE_PORT;
+    String cleanDevice = deviceCode == null ? "" : deviceCode.trim();
+    StringBuilder url = new StringBuilder()
+        .append("http://")
+        .append(cleanHost)
+        .append(':')
+        .append(effectivePort)
+        .append("/client#device=")
+        .append(urlEncodeFragmentValue(cleanDevice));
+    if (secret != null && !secret.isBlank()) {
+      url.append("&secret=").append(urlEncodeFragmentValue(secret));
+    }
+    return url.toString();
+  }
+
+  private static String urlEncodeFragmentValue(String value) {
+    return URLEncoder.encode(value == null ? "" : value, StandardCharsets.UTF_8)
+        .replace("+", "%20");
+  }
+
+  public JsonNode createUser(String username, String role, String customPassword,
+                             boolean autoGrant, Integer floorNumber)
+      throws IOException, FrameException {
+    ObjectNode p = MAPPER.createObjectNode()
+        .put("username", username == null ? "" : username.trim())
+        .put("role", role == null ? "" : role.trim())
+        .put("autoGrant", autoGrant);
+    if (customPassword != null && !customPassword.isBlank()) {
+      p.put("password", customPassword);
+    }
+    if (floorNumber != null) {
+      p.put("floorNumber", floorNumber);
+    }
+    return request("ADMIN_USER_CREATE", p).payload();
+  }
+
+  public JsonNode updateUserRole(String userIdOrUsername, String role,
+                                 boolean autoGrant, Integer floorNumber)
+      throws IOException, FrameException {
+    ObjectNode p = MAPPER.createObjectNode()
+        .put("username", userIdOrUsername == null ? "" : userIdOrUsername.trim())
+        .put("role", role == null ? "" : role.trim())
+        .put("autoGrant", autoGrant);
+    if (floorNumber != null) {
+      p.put("floorNumber", floorNumber);
+    }
+    return request("ADMIN_USER_UPDATE_ROLE", p).payload();
+  }
+
+  public JsonNode resetUserPassword(String userIdOrUsername, String customPassword)
+      throws IOException, FrameException {
+    ObjectNode p = MAPPER.createObjectNode()
+        .put("username", userIdOrUsername == null ? "" : userIdOrUsername.trim());
+    if (customPassword != null && !customPassword.isBlank()) {
+      p.put("password", customPassword);
+    }
+    return request("ADMIN_USER_RESET_PASSWORD", p).payload();
+  }
+
   public JsonNode enrollDevice(String deviceCode, int floorNumber, String zoneCode)
       throws IOException, FrameException {
-    return request("ADMIN_DEVICE_ENROLL", MAPPER.createObjectNode()
-        .put("deviceCode", deviceCode)
+    return enrollDevice(deviceCode, floorNumber, zoneCode, null);
+  }
+
+  public JsonNode enrollDevice(String deviceCode, int floorNumber, String zoneCode, String customSecret)
+      throws IOException, FrameException {
+    ObjectNode p = MAPPER.createObjectNode()
+        .put("deviceCode", deviceCode == null ? "" : deviceCode.trim())
         .put("floorNumber", floorNumber)
-        .put("zoneCode", zoneCode)).payload();
+        .put("zoneCode", zoneCode == null ? "" : zoneCode.trim());
+    if (customSecret != null && !customSecret.isBlank()) {
+      p.put("secret", customSecret);
+    }
+    return request("ADMIN_DEVICE_ENROLL", p).payload();
+  }
+
+  public JsonNode rotateDeviceSecret(String deviceIdOrCode, String customSecret)
+      throws IOException, FrameException {
+    ObjectNode p = MAPPER.createObjectNode()
+        .put("deviceCode", deviceIdOrCode == null ? "" : deviceIdOrCode.trim());
+    if (customSecret != null && !customSecret.isBlank()) {
+      p.put("secret", customSecret);
+    }
+    return request("ADMIN_DEVICE_ROTATE_SECRET", p).payload();
   }
 
   public JsonNode toggleDevice(String deviceIdOrCode, boolean enabled) throws IOException, FrameException {
@@ -419,16 +524,51 @@ public final class OperatorSession implements AutoCloseable {
         .put("enabled", enabled)).payload();
   }
 
+  /**
+   * Executes {@code ADMIN_DB_RESET} ({@code mode}: {@code FACTORY} or {@code HISTORY_ONLY};
+   * {@code confirm} must be exact {@code "RESET"}).
+   */
+  public JsonNode resetDatabase(String mode, String confirm) throws IOException, FrameException {
+    ObjectNode p = MAPPER.createObjectNode();
+    if (mode != null && !mode.isBlank()) {
+      p.put("mode", mode.trim().toUpperCase(Locale.ROOT));
+    }
+    if (confirm != null) {
+      p.put("confirm", confirm);
+    }
+    return request("ADMIN_DB_RESET", p, HW_TEST_REQUEST_TIMEOUT_SECONDS).payload();
+  }
+
+  /**
+   * Triggers a remote hardware component self-test ({@code DEVICE_HW_TEST}) on an online board.
+   * Uses {@link #HW_TEST_REQUEST_TIMEOUT_SECONDS} (>= 16s) to accommodate the server's 12s board timeout.
+   */
+  public JsonNode runDeviceHwTest(String deviceCode, String component, Integer durationMs)
+      throws IOException, FrameException {
+    ObjectNode p = MAPPER.createObjectNode()
+        .put("deviceCode", deviceCode == null ? "" : deviceCode.trim())
+        .put("component", component == null ? "" : component.trim().toUpperCase(Locale.ROOT));
+    if (durationMs != null && durationMs > 0) {
+      p.put("durationMs", durationMs);
+    }
+    return request("DEVICE_HW_TEST", p, HW_TEST_REQUEST_TIMEOUT_SECONDS).payload();
+  }
+
   // ---- wire I/O --------------------------------------------------------------
 
   public Envelope request(String type, JsonNode payload) throws IOException, FrameException {
+    return request(type, payload, DEFAULT_REQUEST_TIMEOUT_SECONDS);
+  }
+
+  public Envelope request(String type, JsonNode payload, long timeoutSeconds) throws IOException, FrameException {
     if (!isOpen()) throw new IOException("operator session closed");
+    long effectiveTimeout = timeoutSeconds > 0 ? timeoutSeconds : DEFAULT_REQUEST_TIMEOUT_SECONDS;
     String msgId = "op-" + UUID.randomUUID();
     CompletableFuture<Envelope> fut = new CompletableFuture<>();
     waiters.put(msgId, fut);
     try {
       sendEnvelope(new Envelope(Protocol.VERSION, type, msgId, null, Instant.now().toString(), payload));
-      return fut.get(15, TimeUnit.SECONDS);
+      return fut.get(effectiveTimeout, TimeUnit.SECONDS);
     } catch (TimeoutException te) {
       throw new IOException("timeout waiting reply for " + type);
     } catch (InterruptedException ie) {

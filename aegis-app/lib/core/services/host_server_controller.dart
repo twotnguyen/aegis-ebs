@@ -93,6 +93,8 @@ class HostServerController extends ChangeNotifier {
   bool? _tamperDemoOk;
   String _lanUpdateStatus = '';
   bool? _lanUpdateOk;
+  String _dbWipeStatus = '';
+  bool? _dbWipeOk;
   DateTime? _lastPreFlightAt;
   List<PreFlightCheckItem> _preFlightItems;
   final List<String> _logs = [];
@@ -113,6 +115,8 @@ class HostServerController extends ChangeNotifier {
   bool? get tamperDemoOk => _tamperDemoOk;
   String get lanUpdateStatus => _lanUpdateStatus;
   bool? get lanUpdateOk => _lanUpdateOk;
+  String get dbWipeStatus => _dbWipeStatus;
+  bool? get dbWipeOk => _dbWipeOk;
   DateTime? get lastPreFlightAt => _lastPreFlightAt;
   List<PreFlightCheckItem> get preFlightItems => List.unmodifiable(_preFlightItems);
   List<String> get logs => List.unmodifiable(_logs);
@@ -124,6 +128,14 @@ class HostServerController extends ChangeNotifier {
       _preFlightItems.length == 6 && preFlightPassCount == 6;
 
   String get primaryLanIp => _lanIps.isNotEmpty ? _lanIps.first : '127.0.0.1';
+
+  /// LAN URL for the built-in browser Web Client (`http://<IP>:9445/client`).
+  String get webClientUrl => buildWebClientUrl(primaryLanIp);
+
+  static String buildWebClientUrl(String host, {int bridgePort = 9445}) {
+    final cleanHost = host.trim().isEmpty ? '127.0.0.1' : host.trim();
+    return 'http://$cleanHost:$bridgePort/client';
+  }
 
   /// True when every active LAN IP on this Mac is already present in `aegis-server.crt` SAN.
   bool get allLanIpsInCertSan {
@@ -610,6 +622,32 @@ class HostServerController extends ChangeNotifier {
     }
   }
 
+  /// Builds exact `/bin/bash` launch arguments for `startServer()` (pure & unit-testable).
+  static List<String> buildStartServerArgs({
+    required String repoPath,
+    required bool startDashboard,
+    required bool lanStatus,
+    required bool wsTls,
+    required bool requireMtls,
+  }) {
+    if (startDashboard) {
+      return <String>[
+        p.join(repoPath, 'run'),
+        lanStatus ? '--lan-status' : '--loopback-only',
+        if (wsTls) '--ws-tls',
+        if (requireMtls) '--require-mtls',
+      ];
+    }
+    return <String>[
+      '-lc',
+      'cd "${repoPath.replaceAll('"', '\\"')}" && '
+          'mvn -q -pl aegis-server exec:java -Dexec.mainClass=aegis.server.ServerMain '
+          '-Dexec.args="--db aegis.db --keystore certs/aegis-server.p12 --storepass aegis-demo '
+          '--truststore certs/aegis-truststore.p12 --trustpass aegis-demo --bridge-port 9445'
+          '${lanStatus ? ' --lan-status' : ''}${wsTls ? ' --ws-tls' : ''}${requireMtls ? ' --require-mtls' : ''}"',
+    ];
+  }
+
   Future<void> startServer() async {
     if (_running || _busy) return;
     if (_repoPath.isEmpty || !await File(p.join(_repoPath, 'run')).exists()) {
@@ -631,23 +669,13 @@ class HostServerController extends ChangeNotifier {
         }
       }
 
-      final args = <String>[];
-      if (_startDashboard) {
-        args.add(p.join(_repoPath, 'run'));
-        if (_lanStatus) args.add('--lan-status');
-        if (_wsTls) args.add('--ws-tls');
-        if (_requireMtls) args.add('--require-mtls');
-      } else {
-        // Pure Java Edge SQLite server without Vite dev server
-        args.addAll([
-          '-lc',
-          'cd "${_repoPath.replaceAll('"', '\\"')}" && '
-              'mvn -q -pl aegis-server exec:java -Dexec.mainClass=aegis.server.ServerMain '
-              '-Dexec.args="--db aegis.db --keystore certs/aegis-server.p12 --storepass aegis-demo '
-              '--truststore certs/aegis-truststore.p12 --trustpass aegis-demo --bridge-port 9445'
-              '${_lanStatus ? ' --lan-status' : ''}${_wsTls ? ' --ws-tls' : ''}${_requireMtls ? ' --require-mtls' : ''}"',
-        ]);
-      }
+      final args = buildStartServerArgs(
+        repoPath: _repoPath,
+        startDashboard: _startDashboard,
+        lanStatus: _lanStatus,
+        wsTls: _wsTls,
+        requireMtls: _requireMtls,
+      );
 
       _appendLog('🚀 Khởi động AEGIS-EBS Server (SQLite WAL · LAN IP: $primaryLanIp)...');
       final proc = await Process.start(
@@ -708,6 +736,14 @@ class HostServerController extends ChangeNotifier {
     }
   }
 
+  Future<void> openWebClient() async {
+    try {
+      await Process.run('open', [webClientUrl]);
+    } catch (e) {
+      _appendLog('✕ Không mở được Web Client: $e');
+    }
+  }
+
   Future<void> runVerifyAudit() async {
     if (_repoPath.isEmpty) return;
     _busy = true;
@@ -721,6 +757,70 @@ class HostServerController extends ChangeNotifier {
       _appendLog('🔍 Verify Audit SHA-256: $_auditStatus');
     } catch (e) {
       _auditStatus = 'Lỗi kiểm tra: $e';
+    } finally {
+      _busy = false;
+      notifyListeners();
+    }
+  }
+
+  /// Builds `/bin/bash` arguments for `./run demo wipe [--history-only]` (pure & unit-testable).
+  static List<String> buildWipeArgs({
+    required String repoPath,
+    bool historyOnly = false,
+  }) {
+    return <String>[
+      p.join(repoPath, 'run'),
+      'demo',
+      'wipe',
+      if (historyOnly) '--history-only',
+    ];
+  }
+
+  /// Runs `./run demo wipe [--history-only]` so macOS Host Server can reset the DB cleanly
+  /// whether `aegis-server` is currently running (via TLS) or stopped (rebuilding clean 26-table DB).
+  Future<bool> runFullDatabaseWipe({bool historyOnly = false}) async {
+    if (_repoPath.isEmpty || !await File(p.join(_repoPath, 'run')).exists()) {
+      _dbWipeOk = false;
+      _dbWipeStatus = 'Chưa tìm thấy thư mục dự án aegis-ebs chứa ./run.';
+      _appendLog('✕ Database Wipe: $_dbWipeStatus');
+      notifyListeners();
+      return false;
+    }
+    _busy = true;
+    _dbWipeOk = null;
+    final modeLabel = historyOnly ? 'HISTORY_ONLY' : 'FACTORY';
+    _dbWipeStatus = 'Đang xóa sạch Database ($modeLabel)...';
+    notifyListeners();
+    try {
+      final args = buildWipeArgs(repoPath: _repoPath, historyOnly: historyOnly);
+      _appendLog('🧹 Xóa sạch Database ($modeLabel): ./run demo wipe${historyOnly ? ' --history-only' : ''}');
+      final res = await Process.run(
+        '/bin/bash',
+        args,
+        workingDirectory: _repoPath,
+        environment: _hostEnv(),
+      );
+      final combined = '${res.stdout}\n${res.stderr}';
+      final lines = combined
+          .split('\n')
+          .map((l) => l.trim())
+          .where((l) => l.isNotEmpty)
+          .toList();
+      for (final line in lines) {
+        _appendLog(line);
+      }
+      final ok = res.exitCode == 0;
+      _dbWipeOk = ok;
+      final summaryLine = lines.isNotEmpty ? lines.last : '';
+      _dbWipeStatus = ok
+          ? 'Đã xóa sạch Database ($modeLabel) thành công.${summaryLine.isNotEmpty ? ' ($summaryLine)' : ''}'
+          : 'Xóa sạch Database thất bại (exit ${res.exitCode})${summaryLine.isNotEmpty ? ' — $summaryLine' : ''}';
+      return ok;
+    } catch (e) {
+      _dbWipeOk = false;
+      _dbWipeStatus = 'Lỗi chạy ./run demo wipe: $e';
+      _appendLog('✕ $_dbWipeStatus');
+      return false;
     } finally {
       _busy = false;
       notifyListeners();

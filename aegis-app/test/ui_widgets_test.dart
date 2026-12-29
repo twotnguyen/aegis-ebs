@@ -2,16 +2,20 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:aegis_app/core/audio/alarm_sound_service.dart';
 import 'package:aegis_app/core/models/alert_item.dart';
 import 'package:aegis_app/core/models/building_topology.dart';
 import 'package:aegis_app/core/models/field_report.dart';
 import 'package:aegis_app/core/models/server_profile.dart';
+import 'package:aegis_app/core/protocol/ebsp_envelope.dart';
 import 'package:aegis_app/core/services/app_update_service.dart';
 import 'package:aegis_app/core/services/host_server_controller.dart';
 import 'package:aegis_app/core/services/operator_engine.dart';
 import 'package:aegis_app/core/services/workstation_engine.dart';
+import 'package:aegis_app/core/storage/app_settings_store.dart';
+import 'package:aegis_app/main.dart';
 import 'package:aegis_app/ui/screens/command_console_screen.dart';
 import 'package:aegis_app/ui/screens/host_server_screen.dart';
 import 'package:aegis_app/ui/screens/onboarding_screen.dart';
@@ -19,6 +23,7 @@ import 'package:aegis_app/ui/screens/workstation_screen.dart';
 import 'package:aegis_app/ui/theme/aegis_theme.dart';
 import 'package:aegis_app/ui/widgets/alert_overlay_manager.dart';
 import 'package:aegis_app/ui/widgets/facility_report_dialog.dart';
+import 'package:aegis_app/ui/widgets/qr_dialog.dart';
 import 'package:aegis_app/ui/widgets/server_switcher_sheet.dart';
 import 'package:aegis_app/ui/widgets/update_dialog.dart';
 
@@ -51,7 +56,10 @@ void main() {
           senderLocation: 'DEV-A-F05-B-01 (Tầng 5 · F05-B)',
           senderFloor: 5,
           senderZone: 'F05-B',
-          floors: [FloorInfo(floorId: 'f5', floorNumber: 5, label: 'Tầng 5'), FloorInfo(floorId: 'f6', floorNumber: 6, label: 'Tầng 6')],
+          floors: [
+            FloorInfo(floorId: 'f5', floorNumber: 5, label: 'Tầng 5'),
+            FloorInfo(floorId: 'f6', floorNumber: 6, label: 'Tầng 6'),
+          ],
           zones: [
             ZoneInfo(floorNumber: 5, floorId: 'f5', zoneCode: 'F05-B', label: 'Văn phòng Kinh doanh'),
             ZoneInfo(floorNumber: 6, floorId: 'f6', zoneCode: 'F06-A', label: 'Phòng Kỹ thuật 6A'),
@@ -107,7 +115,7 @@ void main() {
     expect(find.byType(Container), findsNWidgets(2));
   });
 
-  testWidgets('HostServerScreen renders 6-item Pre-Flight checklist and Audit Tamper Sandbox button cleanly', (tester) async {
+  testWidgets('HostServerScreen shows Web Client URL/QR hero and reveals 6-point Pre-Flight on 1 click', (tester) async {
     tester.view.physicalSize = const Size(1280, 900);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
@@ -117,7 +125,7 @@ void main() {
     addTearDown(ctrl.dispose);
 
     await tester.pumpWidget(MaterialApp(
-      theme: buildAegisTheme(),
+      theme: buildAegisLightTheme(),
       home: Scaffold(
         body: HostServerScreen(
           controller: ctrl,
@@ -127,9 +135,19 @@ void main() {
       ),
     ));
 
+    expect(find.text('Khởi động Server'), findsOneWidget);
+    expect(find.text('http://127.0.0.1:9445/client'), findsOneWidget);
+    expect(find.text('Hiện QR Web Client (Trình duyệt)'), findsOneWidget);
+    expect(find.text('Chi tiết kỹ thuật & Nhật ký'), findsOneWidget);
+    // Technical 6-point Pre-Flight details stay cleanly collapsed by default
+    expect(find.text('1. IP LAN máy Mac'), findsNothing);
+
+    // 1-click expands technical details & reveals all 6 Pre-Flight lights + Tamper Sandbox
+    await tester.tap(find.text('Chi tiết kỹ thuật & Nhật ký'));
+    await tester.pumpAndSettle();
+
     expect(find.text('Kiểm tra sẵn sàng (Pre-Flight 6 đèn xanh)'), findsOneWidget);
     expect(find.text('Demo sửa 1 byte Audit (Sandbox)'), findsOneWidget);
-    expect(find.text('0 / 6 đèn xanh'), findsOneWidget);
     expect(find.text('1. IP LAN máy Mac'), findsOneWidget);
     expect(find.text('2. TLS SAN & Root CA'), findsOneWidget);
     expect(find.text('3. Server :9443 & Bridge :9445'), findsOneWidget);
@@ -258,164 +276,451 @@ void main() {
     expect(dismissedId, 'rep-fire-1');
   });
 
-  testWidgets('Mobile 360x780 renders Workstation, Onboarding, Command login, and Dialogs with zero overflow',
-      (tester) async {
-    tester.view.physicalSize = const Size(360, 780);
+  testWidgets('QrShareDialog switches smoothly between Web Client Magic Link QR and Native JSON QR', (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      theme: buildAegisLightTheme(),
+      home: const Scaffold(
+        body: QrShareDialog(
+          title: 'Đã đăng ký DEV-A-F05-B-99',
+          primaryTabLabel: 'Web Client (Trình duyệt)',
+          subtitle: 'Quét bằng điện thoại để mở Web Client',
+          payload: 'http://192.168.1.50:9445/client#device=DEV-A-F05-B-99&secret=demo-sec',
+          copyLabel: 'Sao chép Magic Link',
+          secondaryTabLabel: 'App Native (JSON)',
+          secondarySubtitle: 'Quét vào app Native',
+          secondaryPayload: '{"v":1,"host":"192.168.1.50","port":9443}',
+          secondaryCopyLabel: 'Sao chép JSON',
+        ),
+      ),
+    ));
+
+    expect(find.text('Sao chép Magic Link'), findsOneWidget);
+    expect(find.text('Quét bằng điện thoại để mở Web Client'), findsOneWidget);
+
+    await tester.tap(find.text('App Native (JSON)'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Sao chép JSON'), findsOneWidget);
+    expect(find.text('Quét vào app Native'), findsOneWidget);
+  });
+
+  testWidgets('AegisEbsApp toggles Clean Light <-> Refined Dark in 1 click and persists preference', (tester) async {
+    tester.view.physicalSize = const Size(1280, 860);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await tester.runAsync(SharedPreferences.getInstance);
+    final store = AppSettingsStore.fromPreferences(prefs!);
+
+    await tester.pumpWidget(AegisEbsApp(
+      settings: store,
+      caPemBytes: Uint8List(0),
+      enablePlatformBootstrap: false,
+    ));
+    await tester.pumpAndSettle();
+
+    expect(store.loadThemeMode(), ThemeMode.light);
+    expect(find.byKey(const ValueKey('theme_toggle_btn')), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('theme_toggle_btn')));
+    await tester.pumpAndSettle();
+
+    expect(store.loadThemeMode(), ThemeMode.dark);
+    final matApp = tester.widget<MaterialApp>(find.byType(MaterialApp));
+    expect(matApp.themeMode, ThemeMode.dark);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Admin Tab exercises all 5 Admin Account Lifecycle modals (One-Time Password & Dual QR)', (tester) async {
+    tester.view.physicalSize = const Size(1280, 860);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
 
     final presets = ServerProfile.defaultPresets();
-    final alarm = AlarmSoundService()..enabled = false;
-    final ws = WorkstationEngine(caPemBytes: Uint8List(0), alarmSound: alarm);
-    final op = OperatorEngine(caPemBytes: Uint8List(0));
-    addTearDown(() {
-      ws.dispose();
-      op.dispose();
-      alarm.dispose();
-    });
+    final sent = <String>[];
+    final opAdmin = OperatorEngine(caPemBytes: Uint8List(0));
+    addTearDown(opAdmin.dispose);
 
-    // 1. Workstation mobile layout
-    await tester.pumpWidget(MaterialApp(
-      theme: buildAegisTheme(),
-      home: Scaffold(
-        body: WorkstationScreen(
-          engine: ws,
-          alarmSound: alarm,
-          savedDevices: const [DeviceProfile(deviceCode: 'DEV-A-F05-B-01', secret: 's')],
-          launchAtLogin: false,
-          onToggleLaunchAtLogin: (_) async {},
-          onOpenServerSwitcher: () {},
-          onOpenQuickSos: () {},
-          onOpenFacilityReport: () {},
-          onSwitchDevice: (_) async {},
-          onAddNewDevice: () {},
-          onAcknowledge: (_) async {},
-        ),
-      ),
-    ));
-    expect(tester.takeException(), isNull);
-    expect(find.text('BÁO KHẨN SOS'), findsOneWidget);
-    expect(find.text('Báo sự cố'), findsOneWidget);
+    opAdmin.attachTestSession(
+      username: 'admin',
+      role: 'SYSTEM_ADMIN',
+      host: '192.168.1.50',
+      users: const [
+        {'userId': 'u-1', 'username': 'admin', 'role': 'SYSTEM_ADMIN', 'enabled': true},
+        {'userId': 'u-2', 'username': 'floor7', 'role': 'FLOOR_MANAGER', 'enabled': true},
+      ],
+      devices: const [
+        {
+          'deviceId': 'd-1',
+          'deviceCode': 'DEV-A-F05-B-01',
+          'floorNumber': 5,
+          'zoneCode': 'F05-B',
+          'zoneLabel': 'Kinh doanh 5B',
+          'enabled': true,
+          'online': true,
+        },
+      ],
+      onRequest: (type, payload) async {
+        sent.add(type);
+        if (type == 'ADMIN_USER_CREATE') {
+          return EbspEnvelope(
+            version: 2,
+            type: 'COMMAND_RESULT',
+            messageId: 'm1',
+            sentAt: '2026-12-28T10:00:00Z',
+            payload: {
+              'ok': true,
+              'generated': true,
+              'oneTimePassword': 'OTP-GEN-9876543210',
+              'user': {'userId': 'u-9', 'username': payload['username'], 'role': payload['role'], 'enabled': true},
+            },
+          );
+        }
+        if (type == 'ADMIN_USER_UPDATE_ROLE') {
+          return EbspEnvelope(
+            version: 2,
+            type: 'COMMAND_RESULT',
+            messageId: 'm1b',
+            sentAt: '2026-12-28T10:00:00Z',
+            payload: {
+              'ok': true,
+              'clearedGrants': 1,
+              'user': {'userId': 'u-2', 'username': payload['username'], 'role': payload['role'], 'enabled': true},
+            },
+          );
+        }
+        if (type == 'ADMIN_USER_RESET_PASSWORD') {
+          return EbspEnvelope(
+            version: 2,
+            type: 'COMMAND_RESULT',
+            messageId: 'm1c',
+            sentAt: '2026-12-28T10:00:00Z',
+            payload: const {
+              'ok': true,
+              'generated': true,
+              'oneTimePassword': 'OTP-RESET-55555555',
+              'username': 'floor7',
+            },
+          );
+        }
+        if (type == 'ADMIN_DEVICE_ENROLL') {
+          return EbspEnvelope(
+            version: 2,
+            type: 'COMMAND_RESULT',
+            messageId: 'm2',
+            sentAt: '2026-12-28T10:00:00Z',
+            payload: {
+              'ok': true,
+              'generated': true,
+              'oneTimeSecret': 'DEV-OTP-SECRET-1234',
+              'device': {'deviceId': 'd-99', 'deviceCode': payload['deviceCode']},
+            },
+          );
+        }
+        if (type == 'ADMIN_DEVICE_ROTATE_SECRET') {
+          return EbspEnvelope(
+            version: 2,
+            type: 'COMMAND_RESULT',
+            messageId: 'm2b',
+            sentAt: '2026-12-28T10:00:00Z',
+            payload: const {
+              'ok': true,
+              'generated': true,
+              'oneTimeSecret': 'DEV-ROTATED-SEC-9999',
+              'deviceCode': 'DEV-A-F05-B-01',
+            },
+          );
+        }
+        return EbspEnvelope(
+          version: 2,
+          type: 'COMMAND_RESULT',
+          messageId: 'm3',
+          sentAt: '2026-12-28T10:00:00Z',
+          payload: const {
+            'ok': true,
+            'users': [
+              {'userId': 'u-1', 'username': 'admin', 'role': 'SYSTEM_ADMIN', 'enabled': true},
+              {'userId': 'u-2', 'username': 'floor7', 'role': 'FLOOR_MANAGER', 'enabled': true},
+            ],
+            'grants': [],
+            'devices': [
+              {
+                'deviceId': 'd-1',
+                'deviceCode': 'DEV-A-F05-B-01',
+                'floorNumber': 5,
+                'zoneCode': 'F05-B',
+                'zoneLabel': 'Kinh doanh 5B',
+                'enabled': true,
+                'online': true,
+              },
+            ],
+          },
+        );
+      },
+    );
 
-    // 2. Onboarding mobile layout
     await tester.pumpWidget(MaterialApp(
-      theme: buildAegisTheme(),
-      home: Scaffold(
-        body: OnboardingScreen(
-          serverProfiles: presets,
-          activeServer: presets[1],
-          caPemBytes: Uint8List(0),
-          onServerUpdated: (_, _) async {},
-          onDeviceConfigured: (_) async {},
-          onJumpToCommandConsole: () {},
-        ),
-      ),
-    ));
-    expect(tester.takeException(), isNull);
-
-    // 3. Command Console login mobile layout
-    await tester.pumpWidget(MaterialApp(
-      theme: buildAegisTheme(),
+      theme: buildAegisLightTheme(),
       home: Scaffold(
         body: CommandConsoleScreen(
-          engine: op,
-          activeServer: presets[0],
+          engine: opAdmin,
+          activeServer: presets[1],
           lastUsername: 'admin',
           onSaveUsername: (_) async {},
           onOpenServerSwitcher: () {},
         ),
       ),
     ));
-    expect(tester.takeException(), isNull);
 
-    // 4. ServerSwitcherDialog mobile layout
-    await tester.pumpWidget(MaterialApp(
-      theme: buildAegisTheme(),
-      home: Scaffold(
-        body: ServerSwitcherDialog(
-          profiles: presets,
-          activeProfile: presets[1],
-          caPemBytes: Uint8List(0),
-        ),
-      ),
-    ));
-    expect(tester.takeException(), isNull);
+    await tester.tap(find.text('Quản trị'));
+    await tester.pumpAndSettle();
 
-    // 5. SensorCountdownBanner mobile layout
-    await tester.pumpWidget(MaterialApp(
-      theme: buildAegisTheme(),
-      home: Scaffold(
-        body: SensorCountdownBanner(
-          countdowns: [
-            PendingSensorCountdown(
-              reportId: 'rep-m1',
-              deviceCode: 'DEV-A-F05-A-02',
-              category: 'SENSOR_FIRE',
-              floorNumber: 5,
-              zoneCode: 'F05-A',
-              zoneLabel: 'Hành lang Tầng 5A',
-              note: 'KY-026 flame detected',
-              triggerAt: DateTime.now().toUtc().add(const Duration(seconds: 9)),
-              remainingSeconds: 9,
-              totalSeconds: 10,
-              targetPriority: 'CRITICAL',
-              targetScope: 'BUILDING',
-            ),
-          ],
-          onFireNow: (_) {},
-          onDismiss: (_) {},
-        ),
-      ),
-    ));
+    // 1. Create User modal -> shows one-time password dialog
+    await tester.tap(find.text('+ Tạo tài khoản'));
+    await tester.pumpAndSettle();
+    final userDialogField = find.descendant(
+      of: find.byType(AlertDialog),
+      matching: find.byType(TextField),
+    );
+    await tester.enterText(userDialogField.first, 'floor5.demo');
+    await tester.tap(find.text('Tạo tài khoản'));
+    await tester.pumpAndSettle();
+
+    expect(sent, contains('ADMIN_USER_CREATE'));
+    expect(find.text('OTP-GEN-9876543210'), findsOneWidget);
+    await tester.tap(find.text('Đã lưu lại'));
+    await tester.pumpAndSettle();
+
+    // 2. Update User Role modal on floor7
+    final menuButtons = find.byTooltip('Thao tác tài khoản');
+    await tester.tap(menuButtons.last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Đổi quyền'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Lưu quyền mới'));
+    await tester.pumpAndSettle();
+    expect(sent, contains('ADMIN_USER_UPDATE_ROLE'));
+
+    // 3. Reset User Password modal on floor7 -> shows one-time password dialog
+    await tester.tap(menuButtons.last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Đặt lại mật khẩu'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.descendant(of: find.byType(AlertDialog), matching: find.text('Đặt lại mật khẩu')));
+    await tester.pumpAndSettle();
+    expect(sent, contains('ADMIN_USER_RESET_PASSWORD'));
+    expect(find.text('OTP-RESET-55555555'), findsOneWidget);
+    await tester.tap(find.text('Đã lưu lại'));
+    await tester.pumpAndSettle();
+
+    // 4. Enroll Device modal -> shows Dual QR dialog with Web Client Magic Link + Native JSON tabs
+    await tester.tap(find.text('+ Đăng ký thiết bị'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Đăng ký & Hiện QR'));
+    await tester.pumpAndSettle();
+
+    expect(sent, contains('ADMIN_DEVICE_ENROLL'));
+    expect(find.text('Web Client (Trình duyệt)'), findsOneWidget);
+    expect(find.text('App Native (JSON)'), findsOneWidget);
+    expect(find.textContaining('DEV-OTP-SECRET-1234'), findsOneWidget);
+    await tester.tap(find.text('Đóng'));
+    await tester.pumpAndSettle();
+
+    // 5. Rotate Device Secret modal -> shows Dual QR dialog
+    await tester.tap(find.byTooltip('Xoay secret thiết bị').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Xoay secret & Hiện QR'));
+    await tester.pumpAndSettle();
+
+    expect(sent, contains('ADMIN_DEVICE_ROTATE_SECRET'));
+    expect(find.textContaining('DEV-ROTATED-SEC-9999'), findsOneWidget);
+    expect(find.text('Web Client (Trình duyệt)'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('Desktop 1440x900 renders split Workstation cockpit cleanly with zero overflow', (tester) async {
-    tester.view.physicalSize = const Size(1440, 900);
-    tester.view.devicePixelRatio = 1.0;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
-
-    final alarm = AlarmSoundService()..enabled = false;
-    final ws = WorkstationEngine(caPemBytes: Uint8List(0), alarmSound: alarm);
-    addTearDown(() {
-      ws.dispose();
-      alarm.dispose();
-    });
-
-    await tester.pumpWidget(MaterialApp(
-      theme: buildAegisTheme(),
-      home: Scaffold(
-        body: Stack(
-          children: [
-            WorkstationScreen(
-              engine: ws,
-              alarmSound: alarm,
-              savedDevices: const [DeviceProfile(deviceCode: 'DEV-A-F05-C-01', secret: 's')],
-              launchAtLogin: true,
-              onToggleLaunchAtLogin: (_) async {},
-              onOpenServerSwitcher: () {},
-              onOpenQuickSos: () {},
-              onOpenFacilityReport: () {},
-              onSwitchDevice: (_) async {},
-              onAddNewDevice: () {},
-              onAcknowledge: (_) async {},
-            ),
-            AlertOverlayLayer(
-              engine: ws,
-              alarmSound: alarm,
-              onAcknowledge: (_) async {},
-            ),
+  testWidgets(
+    'Smoke matrix: all 4 screens render with zero RenderFlex overflow in Light & Dark at 390px mobile and 1280px desktop',
+    (tester) async {
+      final presets = ServerProfile.defaultPresets();
+      final alarm = AlarmSoundService()..enabled = false;
+      final ws = WorkstationEngine(caPemBytes: Uint8List(0), alarmSound: alarm);
+      final opLogin = OperatorEngine(caPemBytes: Uint8List(0));
+      final opAdmin = OperatorEngine(caPemBytes: Uint8List(0))
+        ..attachTestSession(
+          username: 'admin',
+          role: 'SYSTEM_ADMIN',
+          host: '192.168.1.50',
+          overview: const {
+            'devicesOnline': 4,
+            'devicesTotal': 40,
+            'activeAlerts': 1,
+            'users': 3,
+            'grants': 2,
+            'audit': 18,
+            'auditHeadHash': '9f86d081884c7d659a2feaa0c55ad015',
+          },
+          users: const [
+            {'userId': 'u-1', 'username': 'admin', 'role': 'SYSTEM_ADMIN', 'enabled': true},
+            {'userId': 'u-2', 'username': 'secops', 'role': 'SECURITY_OPERATOR', 'enabled': true},
+            {'userId': 'u-3', 'username': 'floor7', 'role': 'FLOOR_MANAGER', 'enabled': true},
           ],
-        ),
-      ),
-    ));
-    expect(tester.takeException(), isNull);
-    expect(find.text('Báo cáo về Trung tâm chỉ huy'), findsOneWidget);
-    expect(find.text('BÁO KHẨN SOS'), findsOneWidget);
-    expect(find.text('Báo sự cố (Mất mạng / Điện / Nước...)'), findsOneWidget);
-    // Reference AlertPriority so import stays exercised cleanly
-    expect(AlertPriority.critical.wire, 'CRITICAL');
-  });
+          grants: const [
+            {'grantId': 'g-1', 'username': 'floor7', 'scope': 'PUBLISH', 'floorNumber': 7},
+          ],
+          devices: const [
+            {
+              'deviceId': 'd-1',
+              'deviceCode': 'DEV-A-F05-B-01',
+              'floorNumber': 5,
+              'zoneCode': 'F05-B',
+              'zoneLabel': 'Kinh doanh 5B',
+              'enabled': true,
+              'online': true,
+            },
+          ],
+          audit: const [
+            {
+              'occurredAt': '2026-12-28T09:00:00Z',
+              'outcome': 'ALLOW',
+              'action': 'USER_CREATED',
+              'scope': 'AEGIS-BLD-A',
+              'actor': 'admin',
+            },
+          ],
+        );
+      final hostCtrl = HostServerController();
+      addTearDown(() {
+        ws.dispose();
+        opLogin.dispose();
+        opAdmin.dispose();
+        hostCtrl.dispose();
+        alarm.dispose();
+      });
+
+      final viewports = <Size>[
+        const Size(390, 844), // Mobile
+        const Size(1280, 860), // Desktop
+      ];
+      final themes = <ThemeData>[
+        buildAegisLightTheme(),
+        buildAegisDarkTheme(),
+      ];
+
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      for (final size in viewports) {
+        tester.view.physicalSize = size;
+        tester.view.devicePixelRatio = 1.0;
+
+        for (final theme in themes) {
+          // 1. OnboardingScreen
+          await tester.pumpWidget(MaterialApp(
+            theme: theme,
+            home: Scaffold(
+              body: OnboardingScreen(
+                serverProfiles: presets,
+                activeServer: presets[1],
+                caPemBytes: Uint8List(0),
+                onServerUpdated: (_, _) async {},
+                onDeviceConfigured: (_) async {},
+                onJumpToCommandConsole: () {},
+              ),
+            ),
+          ));
+          expect(tester.takeException(), isNull, reason: 'Onboarding $size ${theme.brightness}');
+
+          // 2. WorkstationScreen + AlertOverlayLayer
+          await tester.pumpWidget(MaterialApp(
+            theme: theme,
+            home: Scaffold(
+              body: Stack(
+                children: [
+                  WorkstationScreen(
+                    engine: ws,
+                    alarmSound: alarm,
+                    savedDevices: const [DeviceProfile(deviceCode: 'DEV-A-F05-B-01', secret: 's')],
+                    launchAtLogin: false,
+                    onToggleLaunchAtLogin: (_) async {},
+                    onOpenServerSwitcher: () {},
+                    onOpenQuickSos: () {},
+                    onOpenFacilityReport: () {},
+                    onSwitchDevice: (_) async {},
+                    onAddNewDevice: () {},
+                    onAcknowledge: (_) async {},
+                  ),
+                  AlertOverlayLayer(
+                    engine: ws,
+                    alarmSound: alarm,
+                    onAcknowledge: (_) async {},
+                  ),
+                ],
+              ),
+            ),
+          ));
+          expect(tester.takeException(), isNull, reason: 'Workstation $size ${theme.brightness}');
+          expect(find.text('BÁO KHẨN SOS'), findsOneWidget);
+          expect(find.text('Báo sự cố'), findsOneWidget);
+          expect(find.text('Chi tiết kỹ thuật & Cài đặt'), findsOneWidget);
+
+          // 3a. CommandConsoleScreen (Login)
+          await tester.pumpWidget(MaterialApp(
+            theme: theme,
+            home: Scaffold(
+              body: CommandConsoleScreen(
+                engine: opLogin,
+                activeServer: presets[0],
+                lastUsername: 'admin',
+                onSaveUsername: (_) async {},
+                onOpenServerSwitcher: () {},
+              ),
+            ),
+          ));
+          expect(tester.takeException(), isNull, reason: 'CommandLogin $size ${theme.brightness}');
+
+          // 3b. CommandConsoleScreen (Logged-in SYSTEM_ADMIN + Admin tab + Create User modal)
+          await tester.pumpWidget(MaterialApp(
+            theme: theme,
+            home: Scaffold(
+              body: CommandConsoleScreen(
+                engine: opAdmin,
+                activeServer: presets[1],
+                lastUsername: 'admin',
+                onSaveUsername: (_) async {},
+                onOpenServerSwitcher: () {},
+              ),
+            ),
+          ));
+          expect(tester.takeException(), isNull, reason: 'CommandAdminTab1 $size ${theme.brightness}');
+
+          // Switch to Admin tab and verify Admin lifecycle buttons render cleanly
+          await tester.tap(find.text('Quản trị'));
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull, reason: 'CommandAdminTab3 $size ${theme.brightness}');
+          expect(find.text('+ Tạo tài khoản'), findsOneWidget);
+          expect(find.text('+ Đăng ký thiết bị'), findsOneWidget);
+
+          // 4. HostServerScreen
+          await tester.pumpWidget(MaterialApp(
+            theme: theme,
+            home: Scaffold(
+              body: HostServerScreen(
+                controller: hostCtrl,
+                onSaveRepoPath: (_) async {},
+                onApplyLocalIpToClient: (_) async {},
+              ),
+            ),
+          ));
+          expect(tester.takeException(), isNull, reason: 'HostServer $size ${theme.brightness}');
+          expect(find.text('Hiện QR Web Client (Trình duyệt)'), findsOneWidget);
+        }
+      }
+
+      // Reference AlertPriority so import stays exercised cleanly
+      expect(AlertPriority.critical.wire, 'CRITICAL');
+    },
+  );
 }

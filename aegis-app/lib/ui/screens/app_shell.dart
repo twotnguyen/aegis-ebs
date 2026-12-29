@@ -30,10 +30,16 @@ class AppShell extends StatefulWidget {
     super.key,
     required this.settings,
     required this.caPemBytes,
+    this.themeMode = ThemeMode.light,
+    this.onToggleThemeMode,
+    this.enablePlatformBootstrap = true,
   });
 
   final AppSettingsStore settings;
   final Uint8List caPemBytes;
+  final ThemeMode themeMode;
+  final VoidCallback? onToggleThemeMode;
+  final bool enablePlatformBootstrap;
 
   @override
   State<AppShell> createState() => _AppShellState();
@@ -93,7 +99,11 @@ class _AppShellState extends State<AppShell> {
       },
     );
 
-    unawaited(_bootstrap());
+    if (widget.enablePlatformBootstrap) {
+      unawaited(_bootstrap());
+    } else {
+      _showOnboarding = true;
+    }
   }
 
   Future<void> _bootstrap() async {
@@ -316,22 +326,24 @@ class _AppShellState extends State<AppShell> {
 
   @override
   Widget build(BuildContext context) {
+    final p = AegisPalette.of(context);
     final screenW = MediaQuery.sizeOf(context).width;
     final isWide = screenW >= 760;
     final isCompactMobile = screenW < 420;
+    final isDark = p.isDark || widget.themeMode == ThemeMode.dark;
     final serverLabel = _activeServer.autoDiscover
         ? 'AUTO :${_activeServer.port}'
         : '${_activeServer.host}:${_activeServer.port}';
 
     return Scaffold(
       appBar: AppBar(
-        backgroundColor: AegisColors.surface,
+        backgroundColor: p.surface,
         elevation: 0,
         toolbarHeight: isWide ? 58 : 54,
         titleSpacing: isWide ? 16 : 12,
-        bottom: const PreferredSize(
-          preferredSize: Size.fromHeight(1),
-          child: Divider(height: 1, thickness: 1, color: AegisColors.border),
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(1),
+          child: Divider(height: 1, thickness: 1, color: p.border),
         ),
         title: Row(
           children: [
@@ -339,18 +351,18 @@ class _AppShellState extends State<AppShell> {
               borderRadius: BorderRadius.circular(8),
               child: Image.asset(
                 'assets/icons/app_logo_mark.png',
-                width: 32,
-                height: 32,
+                width: 30,
+                height: 30,
                 filterQuality: FilterQuality.medium,
                 errorBuilder: (_, _, _) => Container(
-                  width: 32,
-                  height: 32,
+                  width: 30,
+                  height: 30,
                   decoration: BoxDecoration(
-                    color: AegisColors.info.withValues(alpha: 0.14),
+                    color: p.brandSoft,
                     borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: AegisColors.info.withValues(alpha: 0.4)),
+                    border: Border.all(color: p.brand.withValues(alpha: 0.35)),
                   ),
-                  child: const Icon(Icons.shield_rounded, color: AegisColors.info, size: 18),
+                  child: Icon(Icons.shield_rounded, color: p.brand, size: 17),
                 ),
               ),
             ),
@@ -358,9 +370,10 @@ class _AppShellState extends State<AppShell> {
             Text(
               'AEGIS-EBS',
               style: TextStyle(
-                fontWeight: FontWeight.w900,
-                fontSize: isCompactMobile ? 16 : 18,
-                letterSpacing: 0.4,
+                fontWeight: FontWeight.w800,
+                fontSize: isCompactMobile ? 15.5 : 17,
+                letterSpacing: 0.2,
+                color: p.text,
               ),
             ),
             if (isWide) ...[
@@ -376,13 +389,13 @@ class _AppShellState extends State<AppShell> {
                   const ButtonSegment(
                     value: AppMode.commandConsole,
                     icon: Icon(Icons.admin_panel_settings_outlined, size: 16),
-                    label: Text('Điều hành / Admin'),
+                    label: Text('Điều hành'),
                   ),
                   if (_canHostServer)
                     const ButtonSegment(
                       value: AppMode.hostServer,
                       icon: Icon(Icons.dns_outlined, size: 16),
-                      label: Text('Máy chủ Mac'),
+                      label: Text('Máy chủ'),
                     ),
                 ],
                 selected: {_mode},
@@ -393,9 +406,20 @@ class _AppShellState extends State<AppShell> {
         ),
         actions: [
           IconButton(
+            key: const ValueKey('theme_toggle_btn'),
+            tooltip: isDark ? 'Chuyển sang giao diện Sáng' : 'Chuyển sang giao diện Tối',
+            visualDensity: isCompactMobile ? VisualDensity.compact : VisualDensity.standard,
+            onPressed: widget.onToggleThemeMode,
+            icon: Icon(
+              isDark ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
+              size: 19,
+              color: p.muted,
+            ),
+          ),
+          IconButton(
             tooltip: _availableUpdate != null && _availableUpdate!.hasUpdate
                 ? 'Có bản cập nhật mới v${_availableUpdate!.latestVersion} — bấm để xem'
-                : 'Kiểm tra cập nhật ứng dụng (${AppVersion.display})',
+                : 'Kiểm tra cập nhật (${AppVersion.display})',
             visualDensity: isCompactMobile ? VisualDensity.compact : VisualDensity.standard,
             onPressed: _openUpdateDialog,
             icon: Badge(
@@ -406,8 +430,8 @@ class _AppShellState extends State<AppShell> {
                 Icons.system_update_alt,
                 size: 19,
                 color: _availableUpdate != null && _availableUpdate!.hasUpdate
-                    ? AegisColors.ok
-                    : AegisColors.muted,
+                    ? p.semanticText(AegisColors.ok)
+                    : p.muted,
               ),
             ),
           ),
@@ -419,23 +443,23 @@ class _AppShellState extends State<AppShell> {
               return Padding(
                 padding: EdgeInsets.only(right: isWide ? 14 : 10, left: 2),
                 child: Tooltip(
-                  message: 'Bấm để đổi IP Server (Ở nhà ↔ Hotspot Trường) & Test kết nối 4 bước',
+                  message: 'Đổi IP Server & Kiểm tra kết nối 4 bước',
                   child: InkWell(
                     borderRadius: BorderRadius.circular(10),
                     onTap: _openServerSwitcher,
                     child: Container(
-                      constraints: BoxConstraints(maxWidth: isCompactMobile ? 168 : 240),
+                      constraints: BoxConstraints(maxWidth: isCompactMobile ? 146 : 220),
                       padding: EdgeInsets.symmetric(
                         horizontal: isCompactMobile ? 8 : 10,
                         vertical: 6,
                       ),
                       decoration: BoxDecoration(
-                        color: AegisColors.bg,
+                        color: p.surfaceHigh,
                         borderRadius: BorderRadius.circular(10),
                         border: Border.all(
                           color: online
                               ? AegisColors.ok.withValues(alpha: 0.45)
-                              : AegisColors.borderStrong,
+                              : p.borderStrong,
                         ),
                       ),
                       child: Row(
@@ -449,7 +473,7 @@ class _AppShellState extends State<AppShell> {
                               shape: BoxShape.circle,
                             ),
                           ),
-                          const SizedBox(width: 7),
+                          const SizedBox(width: 6),
                           Flexible(
                             child: Text(
                               serverLabel,
@@ -458,12 +482,13 @@ class _AppShellState extends State<AppShell> {
                               style: TextStyle(
                                 fontSize: isCompactMobile ? 11.5 : 12,
                                 fontWeight: FontWeight.w700,
+                                color: p.text,
                                 fontFeatures: const [FontFeature.tabularFigures()],
                               ),
                             ),
                           ),
-                          const SizedBox(width: 4),
-                          const Icon(Icons.unfold_more, size: 14, color: AegisColors.muted),
+                          const SizedBox(width: 3),
+                          Icon(Icons.unfold_more, size: 14, color: p.muted),
                         ],
                       ),
                     ),
@@ -477,8 +502,8 @@ class _AppShellState extends State<AppShell> {
       bottomNavigationBar: isWide
           ? null
           : Container(
-              decoration: const BoxDecoration(
-                border: Border(top: BorderSide(color: AegisColors.border)),
+              decoration: BoxDecoration(
+                border: Border(top: BorderSide(color: p.border)),
               ),
               child: NavigationBar(
                 selectedIndex: _mode.index,
@@ -512,43 +537,47 @@ class _AppShellState extends State<AppShell> {
                   listenable: _workstation,
                   builder: (_, _) {
                     final upd = _availableUpdate;
-                    // Never compete with an active CRITICAL/EMERGENCY evacuation alert.
                     if (upd == null ||
                         !upd.hasUpdate ||
                         _updateBannerDismissed ||
                         _workstation.hasUnackedEmergency) {
                       return const SizedBox.shrink();
                     }
+                    final okFg = p.semanticText(AegisColors.ok);
                     return Material(
-                      color: AegisColors.ok.withValues(alpha: 0.14),
+                      color: AegisColors.ok.withValues(alpha: p.isDark ? 0.14 : 0.10),
                       child: Container(
                         width: double.infinity,
                         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-                        decoration: const BoxDecoration(
-                          border: Border(bottom: BorderSide(color: AegisColors.ok)),
+                        decoration: BoxDecoration(
+                          border: Border(
+                            bottom: BorderSide(color: AegisColors.ok.withValues(alpha: 0.45)),
+                          ),
                         ),
                         child: Row(
                           children: [
-                            const Icon(Icons.system_update_alt, color: AegisColors.ok, size: 18),
+                            Icon(Icons.system_update_alt, color: okFg, size: 18),
                             const SizedBox(width: 8),
                             Expanded(
                               child: Text(
-                                'Có bản cập nhật mới v${upd.latestVersion} (${upd.source == UpdateSource.lanServer ? 'LAN :9447' : 'GitHub Releases'}) — hiện tại ${AppVersion.display}',
-                                style: const TextStyle(
+                                'Có bản cập nhật mới v${upd.latestVersion} (${upd.source == UpdateSource.lanServer ? 'LAN :9447' : 'GitHub'}) — hiện tại ${AppVersion.display}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
                                   fontSize: 12.5,
                                   fontWeight: FontWeight.w700,
-                                  color: AegisColors.ok,
+                                  color: okFg,
                                 ),
                               ),
                             ),
                             TextButton(
                               onPressed: _openUpdateDialog,
-                              child: const Text('Cập nhật ngay'),
+                              child: const Text('Cập nhật'),
                             ),
                             IconButton(
                               tooltip: 'Ẩn thông báo này',
                               visualDensity: VisualDensity.compact,
-                              icon: const Icon(Icons.close, size: 16, color: AegisColors.muted),
+                              icon: Icon(Icons.close, size: 16, color: p.muted),
                               onPressed: () => setState(() => _updateBannerDismissed = true),
                             ),
                           ],

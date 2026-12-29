@@ -40,7 +40,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   static const _demoPresets = [
     ('DEV-A-F05-B-01', 'device-demo-secret', 'Tầng 5 · Kinh doanh'),
     ('DEV-A-F05-C-01', 'device-demo-secret', 'Tầng 5 · Phòng họp 5C'),
-    ('DEV-A-F07-A-01', 'device-demo-secret', 'Tầng 7 · Kỹ thuật (RBAC)'),
+    ('DEV-A-F07-A-01', 'device-demo-secret', 'Tầng 7 · Kỹ thuật'),
     ('DEV-A-F01-A-01', 'device-demo-secret', 'Tầng 1 · Sảnh lễ tân'),
   ];
 
@@ -73,12 +73,12 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     final raw = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Nhập chuỗi QR từ Admin / Host Server'),
+        title: const Text('Nạp cấu hình từ chuỗi QR'),
         content: TextField(
           controller: ctrl,
           maxLines: 3,
           decoration: const InputDecoration(
-            hintText: 'Dán JSON QR (chứa IP server + Device Code + One-time Secret)',
+            hintText: 'Dán JSON QR (IP server + Device Code + Secret)',
           ),
         ),
         actions: [
@@ -87,6 +87,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
         ],
       ),
     );
+    ctrl.dispose();
     if (raw == null || raw.trim().isEmpty) return;
     final parsed = OnboardingQrPayload.tryParse(raw);
     if (parsed == null) {
@@ -137,17 +138,18 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final p = AegisPalette.of(context);
     final srv = widget.activeServer;
     final isNarrow = MediaQuery.sizeOf(context).width < 540;
 
     return Center(
       child: SingleChildScrollView(
-        padding: EdgeInsets.all(isNarrow ? 14 : 24),
+        padding: EdgeInsets.all(isNarrow ? 14 : 28),
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 620),
+          constraints: const BoxConstraints(maxWidth: 560),
           child: Card(
             child: Padding(
-              padding: EdgeInsets.all(isNarrow ? 16 : 24),
+              padding: EdgeInsets.all(isNarrow ? 18 : 28),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
@@ -157,17 +159,18 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                         borderRadius: BorderRadius.circular(12),
                         child: Image.asset(
                           'assets/icons/app_logo_mark.png',
-                          width: 48,
-                          height: 48,
+                          width: 44,
+                          height: 44,
                           filterQuality: FilterQuality.medium,
                           errorBuilder: (_, _, _) => Container(
-                            padding: const EdgeInsets.all(10),
+                            width: 44,
+                            height: 44,
                             decoration: BoxDecoration(
-                              color: AegisColors.info.withValues(alpha: 0.14),
+                              color: p.brandSoft,
                               borderRadius: BorderRadius.circular(12),
-                              border: Border.all(color: AegisColors.info.withValues(alpha: 0.35)),
+                              border: Border.all(color: p.brand.withValues(alpha: 0.35)),
                             ),
-                            child: const Icon(Icons.shield_outlined, color: AegisColors.info, size: 26),
+                            child: Icon(Icons.shield_outlined, color: p.brand, size: 24),
                           ),
                         ),
                       ),
@@ -177,38 +180,39 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              'Thiết lập Máy trạm AEGIS-EBS',
+                              'Kết nối Máy trạm AEGIS-EBS',
                               style: TextStyle(
                                 fontSize: isNarrow ? 17 : 20,
                                 fontWeight: FontWeight.w800,
+                                color: p.text,
                               ),
                             ),
                             const SizedBox(height: 2),
-                            const Text(
-                              'Internal Root CA nhúng sẵn · Kết nối trực tiếp TLS 1.3 :9443',
-                              style: TextStyle(color: AegisColors.muted, fontSize: 12),
+                            Text(
+                              'Root CA tích hợp sẵn · Mã hóa TLS 1.3 :9443',
+                              style: TextStyle(color: p.muted, fontSize: 12.5),
                             ),
                           ],
                         ),
                       ),
                     ],
                   ),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 20),
 
-                  // Server target card — stacks cleanly on narrow phones
+                  // Compact Server target pill
                   Container(
-                    padding: const EdgeInsets.all(13),
+                    padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 11),
                     decoration: BoxDecoration(
-                      color: AegisColors.bg,
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: AegisColors.border),
+                      color: p.surfaceHigh,
+                      borderRadius: BorderRadius.circular(11),
+                      border: Border.all(color: p.border),
                     ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Row(
                           children: [
-                            const Icon(Icons.dns_outlined, color: AegisColors.ok, size: 20),
+                            Icon(Icons.dns_outlined, color: p.semanticText(AegisColors.ok), size: 19),
                             const SizedBox(width: 10),
                             Expanded(
                               child: Column(
@@ -218,15 +222,19 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                                     srv.name,
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.w700,
+                                      fontSize: 13.5,
+                                      color: p.text,
+                                    ),
                                   ),
                                   Text(
                                     srv.autoDiscover
-                                        ? 'Tự động quét LAN UDP :9999 → TLS :${srv.port}'
+                                        ? 'Tự động tìm Server trên LAN (UDP :9999)'
                                         : '${srv.host}:${srv.port} (TLS 1.3)',
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(color: AegisColors.muted, fontSize: 12),
+                                    style: TextStyle(color: p.muted, fontSize: 12),
                                   ),
                                 ],
                               ),
@@ -248,21 +256,21 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                             child: OutlinedButton.icon(
                               onPressed: _openServerSwitcher,
                               icon: const Icon(Icons.tune, size: 16),
-                              label: const Text('Đổi IP Server & Test 4 bước'),
+                              label: const Text('Đổi IP Server & Test kết nối'),
                             ),
                           ),
                         ],
                       ],
                     ),
                   ),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 18),
 
                   TextField(
                     controller: _codeCtrl,
                     decoration: const InputDecoration(
                       labelText: 'Mã thiết bị (Device Code)',
                       hintText: 'VD: DEV-A-F05-B-01',
-                      prefixIcon: Icon(Icons.computer),
+                      prefixIcon: Icon(Icons.computer_outlined),
                     ),
                   ),
                   const SizedBox(height: 12),
@@ -273,7 +281,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                       labelText: 'Mã bí mật thiết bị (Secret)',
                       prefixIcon: const Icon(Icons.vpn_key_outlined),
                       suffixIcon: IconButton(
-                        icon: Icon(_obscure ? Icons.visibility : Icons.visibility_off),
+                        icon: Icon(_obscure ? Icons.visibility_outlined : Icons.visibility_off_outlined),
                         onPressed: () => setState(() => _obscure = !_obscure),
                       ),
                     ),
@@ -286,16 +294,19 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                       prefixIcon: Icon(Icons.label_outline),
                     ),
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 10),
 
+                  // Quick demo presets tucked cleanly inside collapsed disclosure
                   Theme(
                     data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
                     child: ExpansionTile(
                       tilePadding: EdgeInsets.zero,
                       childrenPadding: const EdgeInsets.only(bottom: 6),
-                      title: const Text(
-                        'Chọn nhanh thiết bị Demo (Lab / Bảo vệ)',
-                        style: TextStyle(fontSize: 13, color: AegisColors.info, fontWeight: FontWeight.w600),
+                      iconColor: p.muted,
+                      collapsedIconColor: p.muted,
+                      title: Text(
+                        'Chọn nhanh thiết bị Demo',
+                        style: TextStyle(fontSize: 13, color: p.brand, fontWeight: FontWeight.w600),
                       ),
                       children: [
                         Align(
@@ -329,7 +340,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                       ),
                       onPressed: _submitting ? null : _connect,
                       icon: const Icon(Icons.power_settings_new),
-                      label: const Text('Lưu & Kết nối chạy nền ngay'),
+                      label: const Text('Kết nối & Chạy nền ngay'),
                     ),
                     const SizedBox(height: 8),
                     OutlinedButton.icon(
@@ -348,7 +359,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                             ),
                             onPressed: _submitting ? null : _connect,
                             icon: const Icon(Icons.power_settings_new),
-                            label: const Text('Lưu & Kết nối chạy nền ngay'),
+                            label: const Text('Kết nối & Chạy nền ngay'),
                           ),
                         ),
                         const SizedBox(width: 10),
@@ -365,7 +376,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                         ),
                       ],
                     ),
-                  const Divider(height: 26),
+                  const Divider(height: 28),
                   Wrap(
                     spacing: 8,
                     runSpacing: 4,
@@ -378,7 +389,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                       if (widget.onJumpToHostServer != null)
                         TextButton.icon(
                           onPressed: widget.onJumpToHostServer,
-                          icon: const Icon(Icons.developer_board, size: 18),
+                          icon: const Icon(Icons.dns_outlined, size: 18),
                           label: const Text('Khởi chạy Máy chủ Mac'),
                         ),
                     ],

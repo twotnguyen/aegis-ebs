@@ -13,7 +13,6 @@ import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.Node;
 import javafx.scene.Scene;
-import javafx.scene.control.Alert;
 import javafx.scene.control.Button;
 import javafx.scene.control.ButtonType;
 import javafx.scene.control.CheckBox;
@@ -23,6 +22,7 @@ import javafx.scene.control.Label;
 import javafx.scene.control.Labeled;
 import javafx.scene.control.ListCell;
 import javafx.scene.control.PasswordField;
+import javafx.scene.control.RadioButton;
 import javafx.scene.control.ScrollPane;
 import javafx.scene.control.SplitPane;
 import javafx.scene.control.Tab;
@@ -31,6 +31,10 @@ import javafx.scene.control.TableColumn;
 import javafx.scene.control.TableView;
 import javafx.scene.control.TextArea;
 import javafx.scene.control.TextField;
+import javafx.scene.control.ToggleGroup;
+import javafx.scene.control.Tooltip;
+import javafx.scene.input.Clipboard;
+import javafx.scene.input.ClipboardContent;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.GridPane;
 import javafx.scene.layout.HBox;
@@ -46,6 +50,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
@@ -54,6 +59,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
+import java.util.regex.Pattern;
 
 /**
  * Pure-Java Desktop Operator &amp; Admin Command Console (JavaFX) over EBSP/2.0 TLS (:9443).
@@ -118,6 +124,7 @@ public class OperatorApp extends Application {
 
   private final ExecutorService bg = Executors.newVirtualThreadPerTaskExecutor();
   private volatile OperatorSession session;
+  private Stage primaryStage;
   private Timeline poller;
 
   record LaunchArgs(
@@ -176,8 +183,7 @@ public class OperatorApp extends Application {
   private TableView<UserRow> usersTable;
   private TableView<GrantRow> grantsTable;
   private TableView<DeviceRow> devicesTable;
-  private ComboBox<String> grantUserBox, grantFloorBox, enrollFloorBox, enrollZoneBox, auditActionBox, auditOutcomeBox;
-  private TextField enrollCodeField;
+  private ComboBox<String> grantUserBox, grantFloorBox, auditActionBox, auditOutcomeBox;
   private TextField deviceSearchField;
   private ComboBox<String> deviceFloorFilterBox;
   private PauseTransition deviceSearchDebounce;
@@ -191,6 +197,7 @@ public class OperatorApp extends Application {
 
   @Override
   public void start(Stage stage) {
+    this.primaryStage = stage;
     parseArgs(getParameters().getRaw());
 
     BorderPane root = new BorderPane();
@@ -497,10 +504,13 @@ public class OperatorApp extends Application {
     ovAudit = statBox("Audit", "–", "#334155");
     Button refreshAll = accentBtn("Làm mới toàn bộ Admin", "#0284c7");
     refreshAll.setOnAction(e -> refreshAdminAll(true));
+    Button resetDbBtn = accentBtn("Xóa sạch DB (Demo lại)", "#dc2626");
+    resetDbBtn.setTooltip(new Tooltip("Xóa sạch lịch sử hoặc đưa Database về mặc định (ADMIN_DB_RESET)"));
+    resetDbBtn.setOnAction(e -> openResetDatabaseDialog());
     adminFeedback = new Label("Chỉ SYSTEM_ADMIN truy cập được (xác thực qua EBSP/2.0 TLS).");
     adminFeedback.setStyle("-fx-text-fill:#93c5fd;");
     adminFeedback.setWrapText(true);
-    HBox ovBar = new HBox(8, ovUsers, ovGrants, ovDevices, ovOnline, ovAlerts, ovAudit, refreshAll);
+    HBox ovBar = new HBox(8, ovUsers, ovGrants, ovDevices, ovOnline, ovAlerts, ovAudit, refreshAll, resetDbBtn);
     ovBar.setAlignment(Pos.CENTER_LEFT);
     ovBar.setMinHeight(Region.USE_PREF_SIZE);
     ovBar.setPadding(new Insets(4, 0, 4, 0));
@@ -514,6 +524,12 @@ public class OperatorApp extends Application {
         col("Role", 150, UserRow::role),
         col("Trạng thái", 95, r -> r.enabled() ? "ĐANG BẬT" : "ĐÃ KHÓA"),
         col("Tạo lúc", 180, UserRow::createdAt)));
+    Button createUserBtn = accentBtn("+ Tạo tài khoản (User)", "#16a34a");
+    createUserBtn.setOnAction(e -> openCreateUserDialog());
+    Button updateRoleBtn = accentBtn("Đổi quyền", "#2563eb");
+    updateRoleBtn.setOnAction(e -> openUpdateUserRoleDialog());
+    Button resetPwBtn = accentBtn("Đặt lại mật khẩu", "#7c3aed");
+    resetPwBtn.setOnAction(e -> openResetPasswordDialog());
     Button toggleUserBtn = accentBtn("Khóa / Mở tài khoản đang chọn", "#d97706");
     toggleUserBtn.setOnAction(e -> doToggleUser());
 
@@ -539,13 +555,13 @@ public class OperatorApp extends Application {
         col("Cấp lúc", 170, GrantRow::grantedAt)));
 
     // Devices & Enrollment
-    enrollCodeField = styledField("DEV-A-F05-A-15", 160);
-    enrollFloorBox = new ComboBox<>(FXCollections.observableArrayList("1", "2", "3", "4", "5", "6", "7", "8", "9", "10"));
-    enrollFloorBox.setValue("5");
-    enrollZoneBox = new ComboBox<>(FXCollections.observableArrayList("A", "B", "C", "D"));
-    enrollZoneBox.setValue("A");
-    Button enrollBtn = accentBtn("+ Đăng ký thiết bị mới (cấp mật khẩu riêng)", "#16a34a");
-    enrollBtn.setOnAction(e -> doEnrollDevice());
+    Button enrollBtn = accentBtn("+ Đăng ký thiết bị", "#16a34a");
+    enrollBtn.setOnAction(e -> openEnrollDeviceDialog());
+    Button rotateSecretBtn = accentBtn("Xoay secret", "#7c3aed");
+    rotateSecretBtn.setOnAction(e -> openRotateDeviceSecretDialog());
+    Button hwTestBtn = accentBtn("Test mạch Board", "#0284c7");
+    hwTestBtn.setTooltip(new Tooltip("Chạy kiểm tra phần cứng từ xa (DEVICE_HW_TEST) trên thiết bị đang ONLINE"));
+    hwTestBtn.setOnAction(e -> openDeviceHwTestDialog());
     Button toggleDevBtn = accentBtn("Bật / Khóa thiết bị đang chọn", "#d97706");
     toggleDevBtn.setOnAction(e -> doToggleDevice());
     onlyEnabledBox = noMnemonicCheckBox("Chỉ hiện thiết bị đang bật");
@@ -592,9 +608,7 @@ public class OperatorApp extends Application {
       refreshAdminDevices();
     });
 
-    HBox enrollRow = new HBox(8,
-        fixedLabel("Mã mới:"), enrollCodeField, fixedLabel("Tầng:"), enrollFloorBox,
-        fixedLabel("Zone:"), enrollZoneBox, enrollBtn, toggleDevBtn);
+    HBox enrollRow = new HBox(8, enrollBtn, rotateSecretBtn, hwTestBtn, toggleDevBtn);
     enrollRow.setAlignment(Pos.CENTER_LEFT);
 
     HBox deviceFilterRow = new HBox(8,
@@ -618,9 +632,7 @@ public class OperatorApp extends Application {
         col("Đăng ký lúc", 170, DeviceRow::enrolledAt)));
 
     // Audit Log
-    auditActionBox = new ComboBox<>(FXCollections.observableArrayList(
-        "ALL", "PUBLISH", "UPDATE", "CANCEL", "ACK_RECEIVED", "ACK_USER", "DEVICE_SOS",
-        "DEVICE_ENROLLED", "DEVICE_DISABLED", "USER_DISABLED", "OPERATOR_GRANT_APPROVED", "OPERATOR_GRANT_REVOKED"));
+    auditActionBox = new ComboBox<>(FXCollections.observableArrayList(auditActionChoices()));
     auditActionBox.setValue("ALL");
     auditOutcomeBox = new ComboBox<>(FXCollections.observableArrayList("ALL", "OK", "FORBIDDEN", "DENIED", "FAILED", "DUPLICATE"));
     auditOutcomeBox.setValue("ALL");
@@ -639,7 +651,7 @@ public class OperatorApp extends Application {
     VBox content = new VBox(12,
         card("Tổng quan hệ thống (ADMIN_QUERY qua TLS)", ovBar, adminFeedback),
         card("Người dùng & Phân quyền RBAC",
-            new HBox(8, toggleUserBtn), usersTable,
+            new HBox(8, createUserBtn, updateRoleBtn, resetPwBtn, toggleUserBtn), usersTable,
             new HBox(8, muted("User:"), grantUserBox, muted("Tầng:"), grantFloorBox, approveGrantBtn, revokeGrantBtn),
             grantsTable),
         card("Quản lý & Cấp phát thiết bị (Per-device Argon2id Secret)",
@@ -1110,6 +1122,254 @@ public class OperatorApp extends Application {
     return trimmed.isEmpty() ? null : trimmed;
   }
 
+  private static final Pattern ACCOUNT_IDENT_RE = Pattern.compile("^[A-Za-z0-9._-]{3,48}$");
+  private static final int MIN_SECRET_LEN = 8;
+  private static final int MAX_SECRET_LEN = 128;
+
+  static List<String> userRoleChoices() {
+    return List.of("SYSTEM_ADMIN", "SECURITY_OPERATOR", "FLOOR_MANAGER", "EMPLOYEE");
+  }
+
+  static List<String> auditActionChoices() {
+    return List.of(
+        "ALL", "PUBLISH", "UPDATE", "CANCEL", "ACK_RECEIVED", "ACK_USER", "DEVICE_SOS",
+        "DEVICE_ENROLLED", "DEVICE_SECRET_ROTATED", "DEVICE_HW_TEST", "DEVICE_DISABLED", "DEVICE_ENABLED",
+        "USER_CREATED", "USER_ROLE_UPDATED", "USER_PASSWORD_RESET", "USER_DISABLED", "USER_ENABLED",
+        "OPERATOR_GRANT_APPROVED", "OPERATOR_GRANT_REVOKED", "DB_RESET");
+  }
+
+  static boolean isResetConfirmationValid(String input) {
+    return "RESET".equals(input);
+  }
+
+  static String classifyHwTestOutcome(JsonNode res) {
+    if (res == null || !res.isObject()) return "ERROR";
+    if (res.path("ok").asBoolean(false)) {
+      return res.path("passed").asBoolean(false) ? "PASS" : "FAIL";
+    }
+    String code = res.path("code").asText("");
+    return switch (code) {
+      case "DEVICE_OFFLINE" -> "OFFLINE";
+      case "TIMEOUT" -> "TIMEOUT";
+      case "HW_TEST_BLOCKED" -> "BLOCKED";
+      default -> "FAIL";
+    };
+  }
+
+  static String formatKy026Do(JsonNode node) {
+    if (node == null || node.isNull() || node.isMissingNode()) return "—";
+    if (node.isTextual()) {
+      String s = node.asText("").trim().toUpperCase(Locale.ROOT);
+      if ("LOW".equals(s) || "0".equals(s) || "FALSE".equals(s) || "FLAME".equals(s)) {
+        return "LOW (FLAME)";
+      }
+      if ("HIGH".equals(s) || "1".equals(s) || "TRUE".equals(s) || "OK".equals(s)) {
+        return "HIGH (OK)";
+      }
+      return s.isEmpty() ? "—" : s;
+    }
+    if (node.isBoolean()) {
+      return node.asBoolean() ? "HIGH (OK)" : "LOW (FLAME)";
+    }
+    if (node.isNumber()) {
+      return node.asInt(1) == 0 ? "LOW (FLAME)" : "HIGH (OK)";
+    }
+    return "—";
+  }
+
+  static String formatButtonState(JsonNode node) {
+    if (node == null || node.isNull() || node.isMissingNode()) return "—";
+    if (node.isBoolean()) {
+      return node.asBoolean() ? "PRESSED" : "UP";
+    }
+    if (node.isTextual()) {
+      String s = node.asText("").trim().toUpperCase(Locale.ROOT);
+      if ("PRESSED".equals(s) || "LOW".equals(s) || "TRUE".equals(s) || "1".equals(s)) {
+        return "PRESSED";
+      }
+      if ("UP".equals(s) || "RELEASED".equals(s) || "HIGH".equals(s) || "FALSE".equals(s) || "0".equals(s)) {
+        return "UP";
+      }
+      return s.isEmpty() ? "—" : s;
+    }
+    if (node.isNumber()) {
+      return node.asInt(1) == 0 ? "PRESSED" : "UP";
+    }
+    return "—";
+  }
+
+  static List<String> formatHwTelemetryLines(JsonNode details) {
+    List<String> lines = new ArrayList<>();
+    if (details == null || !details.isObject()) return lines;
+    if (details.has("ky026Do") || details.has("ky026AoMv")) {
+      String doStr = details.has("ky026Do") ? formatKy026Do(details.get("ky026Do")) : "—";
+      String aoStr = details.has("ky026AoMv") ? (details.path("ky026AoMv").asInt() + " mV") : "—";
+      lines.add("KY-026 Flame : DO=" + doStr + " | AO=" + aoStr);
+    }
+    if (details.has("mq2AoMv") || details.has("mq2BaselineMv") || details.has("mq2Available")) {
+      StringBuilder mq = new StringBuilder("MQ-2 Gas     : ");
+      mq.append("AO=").append(details.has("mq2AoMv") ? details.path("mq2AoMv").asInt() + " mV" : "—");
+      if (details.has("mq2BaselineMv")) {
+        mq.append(" | Base=").append(details.path("mq2BaselineMv").asInt()).append(" mV");
+      }
+      if (details.has("mq2DeltaMv")) {
+        mq.append(" | Delta=").append(details.path("mq2DeltaMv").asInt()).append(" mV");
+      }
+      if (details.has("mq2Available")) {
+        mq.append(" | Avail=").append(details.path("mq2Available").asBoolean() ? "YES" : "NO");
+      }
+      lines.add(mq.toString());
+    }
+    if (details.has("flashOk") || details.has("flashUsedBytes") || details.has("inboxCount")) {
+      StringBuilder fl = new StringBuilder("LittleFS     : ");
+      fl.append(details.path("flashOk").asBoolean(false) ? "OK" : "CHECK");
+      if (details.has("flashUsedBytes") && details.has("flashTotalBytes")) {
+        fl.append(" (").append(details.path("flashUsedBytes").asLong())
+            .append(" / ").append(details.path("flashTotalBytes").asLong()).append(" B)");
+      }
+      if (details.has("inboxCount")) {
+        fl.append(" | Inbox=").append(details.path("inboxCount").asInt());
+      }
+      lines.add(fl.toString());
+    }
+    if (details.has("rssiDbm") || details.has("freeHeap") || details.has("freePsram")) {
+      StringBuilder sys = new StringBuilder("Wi-Fi / RAM  : ");
+      boolean first = true;
+      if (details.has("rssiDbm")) {
+        sys.append("RSSI=").append(details.path("rssiDbm").asInt()).append(" dBm");
+        first = false;
+      }
+      if (details.has("freeHeap")) {
+        if (!first) sys.append(" | ");
+        sys.append("Heap=").append(details.path("freeHeap").asLong()).append(" B");
+        first = false;
+      }
+      if (details.has("freePsram")) {
+        if (!first) sys.append(" | ");
+        sys.append("PSRAM=").append(details.path("freePsram").asLong()).append(" B");
+      }
+      lines.add(sys.toString());
+    }
+    if (details.has("touchCalibrated") || details.has("btnAck") || details.has("btnSos") || details.has("btnBoot")) {
+      StringBuilder io = new StringBuilder("Touch / Keys : ");
+      boolean first = true;
+      if (details.has("touchCalibrated")) {
+        io.append("TouchCal=").append(details.path("touchCalibrated").asBoolean() ? "YES" : "NO");
+        first = false;
+      }
+      if (details.has("btnAck") || details.has("btnSos") || details.has("btnBoot")) {
+        if (!first) io.append(" | ");
+        io.append("ACK=").append(formatButtonState(details.get("btnAck")))
+            .append(" SOS=").append(formatButtonState(details.get("btnSos")))
+            .append(" BOOT=").append(formatButtonState(details.get("btnBoot")));
+      }
+      lines.add(io.toString());
+    }
+    return lines;
+  }
+
+  static String formatHwTestReport(JsonNode res) {
+    if (res == null || !res.isObject()) return "Không nhận được phản hồi từ máy chủ.";
+    String outcome = classifyHwTestOutcome(res);
+    StringBuilder sb = new StringBuilder();
+    sb.append("Trạng thái   : ").append(outcome);
+    if (!res.path("code").asText("").isBlank()) {
+      sb.append(" [").append(res.path("code").asText()).append("]");
+    }
+    if (!res.path("component").asText("").isBlank()) {
+      sb.append(" · Component=").append(res.path("component").asText());
+    }
+    if (res.has("durationMs")) {
+      sb.append(" · ").append(res.path("durationMs").asInt()).append(" ms");
+    }
+    sb.append("\n");
+    String summary = res.path("summary").asText("");
+    if (summary.isBlank()) summary = res.path("message").asText("");
+    if (!summary.isBlank()) {
+      sb.append("Tóm tắt      : ").append(summary).append("\n");
+    }
+    JsonNode details = res.path("details");
+    if (details.isObject()) {
+      JsonNode items = details.path("items");
+      if (items.isArray() && !items.isEmpty()) {
+        sb.append("\n--- Checklist hạng mục ---\n");
+        for (JsonNode it : items) {
+          boolean p = it.path("passed").asBoolean(false);
+          sb.append(p ? "[PASS] " : "[FAIL] ")
+              .append(it.path("component").asText("?"))
+              .append(" — ")
+              .append(it.path("summary").asText(""))
+              .append("\n");
+        }
+      }
+      List<String> telemetry = formatHwTelemetryLines(details);
+      if (!telemetry.isEmpty()) {
+        sb.append("\n--- Telemetry phần cứng trực tiếp ---\n");
+        for (String line : telemetry) {
+          sb.append(line).append("\n");
+        }
+      }
+    }
+    return sb.toString().trim();
+  }
+
+  static boolean roleSupportsAutoGrant(String role) {
+    return "SECURITY_OPERATOR".equals(role) || "FLOOR_MANAGER".equals(role);
+  }
+
+  static boolean roleRequiresFloorForAutoGrant(String role) {
+    return "FLOOR_MANAGER".equals(role);
+  }
+
+  static Optional<String> validateOptionalSecret(String secret, String label) {
+    if (secret == null || secret.isBlank()) return Optional.empty();
+    if (secret.length() < MIN_SECRET_LEN || secret.length() > MAX_SECRET_LEN) {
+      return Optional.of(label + " phải từ 8 đến 128 ký tự (hoặc để trống để tự sinh 1 lần).");
+    }
+    return Optional.empty();
+  }
+
+  static Optional<String> validateNewUserInput(String username, String role, String password,
+                                               boolean autoGrant, Integer floorNumber) {
+    String cleanUser = username == null ? "" : username.trim();
+    if (!ACCOUNT_IDENT_RE.matcher(cleanUser).matches()) {
+      return Optional.of("Username phải gồm 3–48 ký tự [A-Za-z0-9._-].");
+    }
+    if (role == null || !userRoleChoices().contains(role)) {
+      return Optional.of("Vai trò không hợp lệ (SYSTEM_ADMIN, SECURITY_OPERATOR, FLOOR_MANAGER, EMPLOYEE).");
+    }
+    Optional<String> pwErr = validateOptionalSecret(password, "Mật khẩu");
+    if (pwErr.isPresent()) return pwErr;
+    if (autoGrant && roleRequiresFloorForAutoGrant(role)) {
+      if (floorNumber == null || floorNumber < 1 || floorNumber > 10) {
+        return Optional.of("FLOOR_MANAGER có auto-grant cần chọn tầng từ 1 đến 10.");
+      }
+    }
+    return Optional.empty();
+  }
+
+  static Optional<String> validateDeviceEnrollInput(String deviceCode, Integer floorNumber,
+                                                    String zoneCode, String customSecret) {
+    String cleanCode = deviceCode == null ? "" : deviceCode.trim();
+    if (!ACCOUNT_IDENT_RE.matcher(cleanCode).matches()) {
+      return Optional.of("Mã thiết bị phải gồm 3–48 ký tự [A-Za-z0-9._-].");
+    }
+    if (floorNumber == null || floorNumber < 1 || floorNumber > 10) {
+      return Optional.of("Tầng phải nằm trong khoảng 1–10.");
+    }
+    if (zoneCode == null || zoneCode.isBlank()) {
+      return Optional.of("Hãy chọn Zone (A, B, C, D).");
+    }
+    return validateOptionalSecret(customSecret, "Secret thiết bị");
+  }
+
+  static String resolveEffectiveSecret(JsonNode reply, String submittedCustomSecret) {
+    if (reply != null && reply.path("generated").asBoolean(false)) {
+      return reply.path("oneTimeSecret").asText("");
+    }
+    return submittedCustomSecret == null ? "" : submittedCustomSecret;
+  }
+
   static String formatDevicesStatusHint(JsonNode res) {
     if (res == null || !res.isObject()) return "";
     int shown = res.has("returnedCount")
@@ -1229,12 +1489,31 @@ public class OperatorApp extends Application {
   }
 
   private void applyUsers(JsonNode res) {
+    UserRow prev = usersTable == null ? null : usersTable.getSelectionModel().getSelectedItem();
+    String prevId = prev == null ? null : prev.userId();
     List<UserRow> rows = new ArrayList<>();
+    List<String> grantCandidates = new ArrayList<>();
     for (JsonNode u : res.path("users")) {
-      rows.add(new UserRow(u.path("userId").asText(), u.path("username").asText(),
-          u.path("role").asText(), u.path("enabled").asBoolean(), u.path("createdAt").asText()));
+      String uname = u.path("username").asText();
+      String urole = u.path("role").asText();
+      rows.add(new UserRow(u.path("userId").asText(), uname,
+          urole, u.path("enabled").asBoolean(), u.path("createdAt").asText()));
+      if (roleSupportsAutoGrant(urole) || "SYSTEM_ADMIN".equals(urole)) {
+        grantCandidates.add(uname);
+      }
     }
     usersData.setAll(rows);
+    if (usersTable != null) {
+      int idx = findIndexById(usersData, UserRow::userId, prevId);
+      if (idx >= 0) usersTable.getSelectionModel().select(idx);
+    }
+    if (grantUserBox != null && !grantCandidates.isEmpty()) {
+      String typed = grantUserBox.getEditor().getText();
+      grantUserBox.setItems(FXCollections.observableArrayList(grantCandidates));
+      if (typed != null && !typed.isBlank()) {
+        grantUserBox.getEditor().setText(typed);
+      }
+    }
   }
 
   private void applyGrants(JsonNode res) {
@@ -1249,6 +1528,8 @@ public class OperatorApp extends Application {
   }
 
   private void applyDevices(JsonNode res) {
+    DeviceRow prev = devicesTable == null ? null : devicesTable.getSelectionModel().getSelectedItem();
+    String prevId = prev == null ? null : prev.deviceId();
     List<DeviceRow> rows = new ArrayList<>();
     for (JsonNode d : res.path("devices")) {
       rows.add(new DeviceRow(d.path("deviceId").asText(), d.path("deviceCode").asText(),
@@ -1257,6 +1538,10 @@ public class OperatorApp extends Application {
           d.path("online").asBoolean(), d.path("enrolledAt").asText()));
     }
     devicesData.setAll(rows);
+    if (devicesTable != null) {
+      int idx = findIndexById(devicesData, DeviceRow::deviceId, prevId);
+      if (idx >= 0) devicesTable.getSelectionModel().select(idx);
+    }
     if (devicesStatusLabel != null) {
       String hint = formatDevicesStatusHint(res);
       boolean truncated = res != null && (res.path("truncated").asBoolean(false)
@@ -1277,10 +1562,584 @@ public class OperatorApp extends Application {
     auditData.setAll(rows);
   }
 
+  private void openResetDatabaseDialog() {
+    OperatorSession s = session;
+    if (s == null || !s.isAdmin()) return;
+
+    ToggleGroup modeGroup = new ToggleGroup();
+    RadioButton factoryRb = noMnemonicRadio(
+        "FACTORY — Đưa về mặc định ban đầu (4 user mẫu, toàn bộ thiết bị sạch, xóa lịch sử)", modeGroup);
+    factoryRb.setSelected(true);
+    RadioButton historyRb = noMnemonicRadio(
+        "HISTORY_ONLY — Chỉ xóa lịch sử (Alerts, Incidents, SOS, Metrics, Audit), giữ user & thiết bị", modeGroup);
+
+    TextField confirmField = styledField("", 300);
+    confirmField.setPromptText("Nhập chính xác RESET để xác nhận");
+
+    Label errLabel = dialogNote("", "#f87171");
+    Button confirmBtn = accentBtn("Xác nhận xóa sạch DB", "#dc2626");
+    confirmBtn.setDisable(true);
+    Button cancelBtn = accentBtn("Hủy", "#475569");
+
+    confirmField.textProperty().addListener((obs, oldVal, newVal) ->
+        confirmBtn.setDisable(!isResetConfirmationValid(newVal)));
+
+    HBox buttons = new HBox(8, confirmBtn, cancelBtn);
+    buttons.setAlignment(Pos.CENTER_RIGHT);
+
+    VBox body = new VBox(12,
+        dialogHeading("Xóa sạch Database để Demo lại (ADMIN_DB_RESET)"),
+        dialogNote("⚠ Hành động không thể hoàn tác. Server sẽ xóa nguyên tử trong 1 transaction, "
+            + "giữ nguyên trigger append-only và tạo bản ghi SHA-256 genesis DB_RESET (seq=1).", "#fbbf24"),
+        fixedLabel("Chế độ xóa:"),
+        factoryRb,
+        historyRb,
+        fixedLabel("Xác nhận an toàn (gõ chính xác RESET):"),
+        confirmField,
+        errLabel,
+        buttons);
+    body.setPrefWidth(560);
+
+    Stage dlg = createModalDialog("Xóa sạch DB (Demo lại)", body);
+    cancelBtn.setOnAction(e -> dlg.close());
+    confirmBtn.setOnAction(e -> {
+      if (!isResetConfirmationValid(confirmField.getText())) return;
+      String mode = factoryRb.isSelected() ? "FACTORY" : "HISTORY_ONLY";
+      confirmBtn.setDisable(true);
+      errLabel.setText("Đang thực thi ADMIN_DB_RESET (" + mode + ") qua TLS...");
+      errLabel.setStyle("-fx-text-fill:#93c5fd;-fx-font-size:12;");
+      bg.execute(() -> {
+        try {
+          JsonNode r = s.resetDatabase(mode, "RESET");
+          Platform.runLater(() -> {
+            if (r.path("ok").asBoolean(false)) {
+              dlg.close();
+              clearLiveCommandStateAfterReset();
+              String head = r.path("auditHeadHash").asText("");
+              String shortHead = head.length() > 12 ? head.substring(0, 12) : head;
+              setFeedback(adminFeedback, "Đã xóa sạch DB (" + r.path("mode").asText(mode) + ") · "
+                  + r.path("usersCount").asInt() + " users · "
+                  + r.path("devicesCount").asInt() + " devices · auditHead=" + shortHead, "#4ade80");
+              showDbResetResultDialog(r);
+              if (session == s && s.isOpen()) {
+                refreshAdminAll();
+                pollLive();
+              }
+            } else {
+              confirmBtn.setDisable(!isResetConfirmationValid(confirmField.getText()));
+              errLabel.setText("[" + r.path("code").asText("ERROR") + "] " + r.path("message").asText());
+              errLabel.setStyle("-fx-text-fill:#f87171;-fx-font-size:12;-fx-font-weight:bold;");
+            }
+          });
+        } catch (Exception ex) {
+          Platform.runLater(() -> {
+            confirmBtn.setDisable(!isResetConfirmationValid(confirmField.getText()));
+            errLabel.setText("Lỗi kết nối: " + ex.getMessage());
+            errLabel.setStyle("-fx-text-fill:#f87171;-fx-font-size:12;-fx-font-weight:bold;");
+          });
+        }
+      });
+    });
+    dlg.show();
+  }
+
+  private void clearLiveCommandStateAfterReset() {
+    activeAlerts.clear();
+    unconfirmed.clear();
+    publishedScopes.clear();
+    sosRows.clear();
+    if (alertIdField != null) alertIdField.clear();
+    if (statTargeted != null) statTargeted.setText("Mục tiêu\n0");
+    if (statReceived != null) statReceived.setText("Máy đã nhận\n0");
+    if (statAcked != null) statAcked.setText("Người xác nhận\n0");
+    if (statFailed != null) statFailed.setText("Thất bại\n0");
+    if (rollCallListLabel != null) rollCallListLabel.setText(rollCallHeading("ACTIVE"));
+    if (sosTab != null) sosTab.setText("2. Báo cáo SOS (0)");
+    if (cmdFeedback != null) {
+      setFeedback(cmdFeedback, "Database đã được làm sạch (ADMIN_DB_RESET) — sẵn sàng cho phiên demo mới.", "#4ade80");
+    }
+  }
+
+  private void showDbResetResultDialog(JsonNode res) {
+    TextArea summary = new TextArea(
+        "Chế độ (Mode)   : " + res.path("mode").asText() + "\n"
+            + "Users           : " + res.path("usersCount").asInt() + "\n"
+            + "Devices         : " + res.path("devicesCount").asInt() + "\n"
+            + "Active Alerts   : " + res.path("activeAlerts").asInt() + "\n"
+            + "Audit ID        : " + res.path("auditId").asText() + "\n"
+            + "Audit Head Hash : " + res.path("auditHeadHash").asText() + "\n"
+            + "Thông báo       : " + res.path("message").asText("Database reset complete"));
+    summary.setEditable(false);
+    summary.setWrapText(true);
+    summary.setPrefRowCount(7);
+    summary.setStyle("-fx-font-family:monospace;");
+
+    Button closeBtn = accentBtn("Đóng", "#475569");
+    HBox footer = new HBox(closeBtn);
+    footer.setAlignment(Pos.CENTER_RIGHT);
+
+    VBox body = new VBox(10,
+        dialogHeading("Đã xóa sạch Database thành công"),
+        dialogNote("Chuỗi kiểm toán SHA-256 bắt đầu lại hợp lệ (VALID 1/1) và Dashboard 3D đã nhận STATUS_SNAPSHOT mới.", "#4ade80"),
+        summary,
+        footer);
+    body.setPrefWidth(540);
+
+    Stage dlg = createModalDialog("Kết quả xóa sạch Database", body);
+    closeBtn.setOnAction(e -> dlg.close());
+    dlg.show();
+  }
+
+  private void openDeviceHwTestDialog() {
+    OperatorSession s = session;
+    if (s == null || !s.isAdmin()) return;
+    DeviceRow sel = devicesTable.getSelectionModel().getSelectedItem();
+    if (sel == null) {
+      setFeedback(adminFeedback, "Hãy chọn một thiết bị ONLINE trong bảng Thiết bị trước khi Test mạch Board.", "#fbbf24");
+      return;
+    }
+    if (!sel.online()) {
+      setFeedback(adminFeedback, "Thiết bị " + sel.deviceCode()
+          + " hiện đang offline — cần thiết bị ONLINE để chạy Test mạch Board.", "#fbbf24");
+      return;
+    }
+
+    AtomicBoolean inFlight = new AtomicBoolean(false);
+    AtomicBoolean closed = new AtomicBoolean(false);
+    List<Button> allActionBtns = new ArrayList<>();
+
+    Label statusBadge = new Label("SẴN SÀNG");
+    statusBadge.setMnemonicParsing(false);
+    statusBadge.setStyle("-fx-background-color:#334155;-fx-text-fill:white;-fx-font-weight:bold;-fx-padding:4 10;-fx-background-radius:6;");
+    Label summaryLbl = dialogNote("Chọn hạng mục bên trên để gửi lệnh DEVICE_HW_TEST trực tiếp tới board qua TLS.", TEXT_MUTED);
+    TextArea reportArea = new TextArea("Chưa chạy bài kiểm tra nào.");
+    reportArea.setEditable(false);
+    reportArea.setWrapText(true);
+    reportArea.setPrefRowCount(11);
+    reportArea.setStyle("-fx-font-family:monospace;-fx-font-size:12;");
+
+    java.util.function.Consumer<String> runComponent = component -> {
+      if (!inFlight.compareAndSet(false, true)) return;
+      for (Button b : allActionBtns) b.setDisable(true);
+      statusBadge.setText("ĐANG CHẠY · " + component);
+      statusBadge.setStyle("-fx-background-color:#1d4ed8;-fx-text-fill:white;-fx-font-weight:bold;-fx-padding:4 10;-fx-background-radius:6;");
+      summaryLbl.setText("Đang chờ phản hồi phần cứng từ " + sel.deviceCode() + " (tối đa 12s)...");
+      summaryLbl.setStyle("-fx-text-fill:#93c5fd;-fx-font-size:12;");
+      bg.execute(() -> {
+        try {
+          JsonNode r = s.runDeviceHwTest(sel.deviceCode(), component, 1500);
+          Platform.runLater(() -> {
+            inFlight.set(false);
+            if (closed.get()) return;
+            for (Button b : allActionBtns) b.setDisable(false);
+            String outcome = classifyHwTestOutcome(r);
+            String badgeColor = switch (outcome) {
+              case "PASS" -> "#15803d";
+              case "OFFLINE", "TIMEOUT" -> "#d97706";
+              default -> "#b91c1c";
+            };
+            statusBadge.setText(outcome + " · " + component);
+            statusBadge.setStyle("-fx-background-color:" + badgeColor
+                + ";-fx-text-fill:white;-fx-font-weight:bold;-fx-padding:4 10;-fx-background-radius:6;");
+            String msg = r.path("summary").asText(r.path("message").asText(outcome));
+            summaryLbl.setText(msg);
+            summaryLbl.setStyle("-fx-text-fill:" + ("PASS".equals(outcome) ? "#4ade80" : "#fbbf24")
+                + ";-fx-font-size:12;-fx-font-weight:bold;");
+            reportArea.setText(formatHwTestReport(r));
+            setFeedback(adminFeedback, "HW Test " + sel.deviceCode() + " [" + component + "]: " + outcome
+                + (msg.isBlank() ? "" : " — " + msg), "PASS".equals(outcome) ? "#4ade80" : "#fbbf24");
+          });
+        } catch (Exception ex) {
+          Platform.runLater(() -> {
+            inFlight.set(false);
+            if (closed.get()) return;
+            for (Button b : allActionBtns) b.setDisable(false);
+            statusBadge.setText("ERROR · " + component);
+            statusBadge.setStyle("-fx-background-color:#b91c1c;-fx-text-fill:white;-fx-font-weight:bold;-fx-padding:4 10;-fx-background-radius:6;");
+            summaryLbl.setText("Lỗi kết nối: " + ex.getMessage());
+            summaryLbl.setStyle("-fx-text-fill:#f87171;-fx-font-size:12;-fx-font-weight:bold;");
+            reportArea.setText("Lỗi gửi DEVICE_HW_TEST: " + ex.getMessage());
+          });
+        }
+      });
+    };
+
+    Button autoAllBtn = accentBtn("▶ Chạy Auto-Test All (ALL)", "#16a34a");
+    autoAllBtn.setMaxWidth(Double.MAX_VALUE);
+    autoAllBtn.setOnAction(e -> runComponent.accept("ALL"));
+    allActionBtns.add(autoAllBtn);
+
+    String[][] parts = {
+        {"LED Đỏ (LED_RED)", "LED_RED", "#dc2626"},
+        {"LED Vàng (LED_YELLOW)", "LED_YELLOW", "#ca8a04"},
+        {"LED Xanh (LED_GREEN)", "LED_GREEN", "#16a34a"},
+        {"3 LED tuần tự (LED_ALL)", "LED_ALL", "#0284c7"},
+        {"LED RGB (RGB)", "RGB", "#7c3aed"},
+        {"Còi Buzzer (BUZZER)", "BUZZER", "#ea580c"},
+        {"Màn hình TFT (TFT)", "TFT", "#0891b2"},
+        {"Cảm ứng (TOUCH)", "TOUCH", "#2563eb"},
+        {"Nút nhấn (BUTTONS)", "BUTTONS", "#4f46e5"},
+        {"Cảm biến Lửa/Gas (SENSORS)", "SENSORS", "#b45309"},
+        {"Flash & Wi-Fi (FLASH)", "FLASH", "#0f766e"},
+        {"Thoát test (EXIT)", "EXIT", "#475569"}
+    };
+
+    GridPane partGrid = new GridPane();
+    partGrid.setHgap(8);
+    partGrid.setVgap(8);
+    for (int i = 0; i < parts.length; i++) {
+      String label = parts[i][0];
+      String comp = parts[i][1];
+      String color = parts[i][2];
+      Button b = accentBtn(label, color);
+      b.setMaxWidth(Double.MAX_VALUE);
+      GridPane.setHgrow(b, Priority.ALWAYS);
+      b.setOnAction(e -> runComponent.accept(comp));
+      allActionBtns.add(b);
+      partGrid.add(b, i % 3, i / 3);
+    }
+
+    HBox statusRow = new HBox(10, statusBadge, summaryLbl);
+    statusRow.setAlignment(Pos.CENTER_LEFT);
+
+    Button closeBtn = accentBtn("Đóng", "#475569");
+    HBox footer = new HBox(closeBtn);
+    footer.setAlignment(Pos.CENTER_RIGHT);
+
+    VBox body = new VBox(12,
+        dialogHeading("Test mạch Board từ xa (DEVICE_HW_TEST) — " + sel.deviceCode()),
+        dialogNote("Vị trí: Tầng " + sel.floor() + " · " + sel.zone()
+            + (sel.label().isBlank() ? "" : " (" + sel.label() + ")")
+            + " · Ưu tiên WARNING (cảnh báo khẩn cấp luôn tự động ngắt test).", TEXT_MUTED),
+        autoAllBtn,
+        partGrid,
+        statusRow,
+        reportArea,
+        footer);
+    body.setPrefWidth(640);
+
+    Stage dlg = createModalDialog("Test mạch Board — " + sel.deviceCode(), body);
+    dlg.setOnHidden(ev -> closed.set(true));
+    closeBtn.setOnAction(e -> dlg.close());
+    dlg.show();
+  }
+
+  private static RadioButton noMnemonicRadio(String text, ToggleGroup group) {
+    RadioButton rb = new RadioButton(text);
+    rb.setMnemonicParsing(false);
+    rb.setToggleGroup(group);
+    rb.setWrapText(true);
+    rb.setStyle("-fx-text-fill:" + TEXT_MAIN + ";-fx-font-size:12;");
+    return rb;
+  }
+
+  private void openCreateUserDialog() {
+    OperatorSession s = session;
+    if (s == null || !s.isAdmin()) return;
+
+    TextField usernameField = styledField("", 280);
+    usernameField.setPromptText("3–48 ký tự [A-Za-z0-9._-] (vd: floor4, secops2)");
+    ComboBox<String> roleBox = new ComboBox<>(FXCollections.observableArrayList(userRoleChoices()));
+    roleBox.setValue("FLOOR_MANAGER");
+    roleBox.setMaxWidth(Double.MAX_VALUE);
+
+    PasswordField passwordField = new PasswordField();
+    passwordField.setPromptText("Tùy chọn (≥ 8 ký tự) — để trống để tự sinh 1 lần");
+    passwordField.setPrefWidth(280);
+
+    CheckBox autoGrantBox = noMnemonicCheckBox("Tự động cấp quyền PUBLISH (auto-grant)");
+    autoGrantBox.setSelected(true);
+    autoGrantBox.setStyle("-fx-text-fill:" + TEXT_MAIN + ";");
+
+    ComboBox<String> floorSelector = new ComboBox<>(FXCollections.observableArrayList(
+        "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"));
+    floorSelector.setValue("5");
+    floorSelector.setMaxWidth(Double.MAX_VALUE);
+    Label floorLbl = fixedLabel("Tầng (Floor Manager):");
+
+    Runnable syncGrantControls = () -> {
+      String role = roleBox.getValue();
+      boolean supports = roleSupportsAutoGrant(role);
+      autoGrantBox.setDisable(!supports);
+      if (!supports) autoGrantBox.setSelected(false);
+      boolean needsFloor = supports && autoGrantBox.isSelected() && roleRequiresFloorForAutoGrant(role);
+      floorSelector.setDisable(!needsFloor);
+      floorLbl.setDisable(!needsFloor);
+    };
+    roleBox.setOnAction(e -> {
+      if (roleSupportsAutoGrant(roleBox.getValue())) autoGrantBox.setSelected(true);
+      syncGrantControls.run();
+    });
+    autoGrantBox.setOnAction(e -> syncGrantControls.run());
+    syncGrantControls.run();
+
+    Label errLabel = dialogNote("", "#f87171");
+    Button submitBtn = accentBtn("Tạo tài khoản", "#16a34a");
+    Button cancelBtn = accentBtn("Hủy", "#475569");
+
+    GridPane form = new GridPane();
+    form.setHgap(10);
+    form.setVgap(10);
+    form.add(fixedLabel("Username:"), 0, 0); form.add(usernameField, 1, 0);
+    form.add(fixedLabel("Vai trò (Role):"), 0, 1); form.add(roleBox, 1, 1);
+    form.add(fixedLabel("Mật khẩu:"), 0, 2); form.add(passwordField, 1, 2);
+    form.add(autoGrantBox, 1, 3);
+    form.add(floorLbl, 0, 4); form.add(floorSelector, 1, 4);
+
+    HBox buttons = new HBox(8, submitBtn, cancelBtn);
+    buttons.setAlignment(Pos.CENTER_RIGHT);
+
+    VBox body = new VBox(12,
+        dialogHeading("Tạo tài khoản mới (ADMIN_USER_CREATE)"),
+        dialogNote("Tài khoản mới được băm Argon2id và ghi nhật ký kiểm toán Hash-Chain.", TEXT_MUTED),
+        form, errLabel, buttons);
+    body.setPrefWidth(480);
+
+    Stage dlg = createModalDialog("Tạo tài khoản mới", body);
+    dlg.setOnHidden(ev -> passwordField.clear());
+    cancelBtn.setOnAction(e -> dlg.close());
+    submitBtn.setOnAction(e -> {
+      String uname = usernameField.getText().trim();
+      String role = roleBox.getValue();
+      String pw = passwordField.getText();
+      boolean autoGrant = roleSupportsAutoGrant(role) && autoGrantBox.isSelected();
+      Integer floorNum = (autoGrant && roleRequiresFloorForAutoGrant(role))
+          ? Integer.valueOf(floorSelector.getValue()) : null;
+      Optional<String> validation = validateNewUserInput(uname, role, pw, autoGrant, floorNum);
+      if (validation.isPresent()) {
+        errLabel.setText(validation.get());
+        errLabel.setStyle("-fx-text-fill:#f87171;-fx-font-size:12;-fx-font-weight:bold;");
+        return;
+      }
+      submitBtn.setDisable(true);
+      errLabel.setText("Đang tạo tài khoản qua TLS...");
+      errLabel.setStyle("-fx-text-fill:#93c5fd;-fx-font-size:12;");
+      bg.execute(() -> {
+        try {
+          JsonNode r = s.createUser(uname, role, pw.isBlank() ? null : pw, autoGrant, floorNum);
+          Platform.runLater(() -> {
+            if (r.path("ok").asBoolean(false)) {
+              dlg.close();
+              boolean generated = r.path("generated").asBoolean(false);
+              String otp = r.path("oneTimePassword").asText("");
+              boolean hasGrant = r.has("grant") && !r.path("grant").isNull();
+              setFeedback(adminFeedback, "Đã tạo tài khoản " + uname + " (" + role + ")"
+                  + (hasGrant ? " kèm quyền PUBLISH." : "."), "#4ade80");
+              refreshAdminAll();
+              if (generated && !otp.isBlank()) {
+                showOneTimePasswordDialog("Tạo tài khoản thành công", uname, role, otp, hasGrant);
+              }
+            } else {
+              submitBtn.setDisable(false);
+              errLabel.setText("[" + r.path("code").asText("ERROR") + "] " + r.path("message").asText());
+              errLabel.setStyle("-fx-text-fill:#f87171;-fx-font-size:12;-fx-font-weight:bold;");
+            }
+          });
+        } catch (Exception ex) {
+          Platform.runLater(() -> {
+            submitBtn.setDisable(false);
+            errLabel.setText("Lỗi kết nối: " + ex.getMessage());
+            errLabel.setStyle("-fx-text-fill:#f87171;-fx-font-size:12;-fx-font-weight:bold;");
+          });
+        }
+      });
+    });
+    dlg.show();
+  }
+
+  private void openUpdateUserRoleDialog() {
+    OperatorSession s = session;
+    if (s == null || !s.isAdmin()) return;
+    UserRow sel = usersTable.getSelectionModel().getSelectedItem();
+    if (sel == null) {
+      setFeedback(adminFeedback, "Hãy chọn một tài khoản trong bảng Người dùng trước khi đổi quyền.", "#fbbf24");
+      return;
+    }
+
+    ComboBox<String> roleBox = new ComboBox<>(FXCollections.observableArrayList(userRoleChoices()));
+    roleBox.setValue(userRoleChoices().contains(sel.role()) ? sel.role() : "EMPLOYEE");
+    roleBox.setMaxWidth(Double.MAX_VALUE);
+
+    CheckBox autoGrantBox = noMnemonicCheckBox("Tự động cấp quyền PUBLISH phù hợp (auto-grant)");
+    autoGrantBox.setSelected(roleSupportsAutoGrant(roleBox.getValue()));
+    autoGrantBox.setStyle("-fx-text-fill:" + TEXT_MAIN + ";");
+
+    ComboBox<String> floorSelector = new ComboBox<>(FXCollections.observableArrayList(
+        "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"));
+    floorSelector.setValue("5");
+    floorSelector.setMaxWidth(Double.MAX_VALUE);
+    Label floorLbl = fixedLabel("Tầng (Floor Manager):");
+
+    Runnable syncGrantControls = () -> {
+      String role = roleBox.getValue();
+      boolean supports = roleSupportsAutoGrant(role);
+      autoGrantBox.setDisable(!supports);
+      if (!supports) autoGrantBox.setSelected(false);
+      boolean needsFloor = supports && autoGrantBox.isSelected() && roleRequiresFloorForAutoGrant(role);
+      floorSelector.setDisable(!needsFloor);
+      floorLbl.setDisable(!needsFloor);
+    };
+    roleBox.setOnAction(e -> {
+      if (roleSupportsAutoGrant(roleBox.getValue())) autoGrantBox.setSelected(true);
+      syncGrantControls.run();
+    });
+    autoGrantBox.setOnAction(e -> syncGrantControls.run());
+    syncGrantControls.run();
+
+    Label errLabel = dialogNote("", "#f87171");
+    Button submitBtn = accentBtn("Cập nhật quyền", "#2563eb");
+    Button cancelBtn = accentBtn("Hủy", "#475569");
+
+    GridPane form = new GridPane();
+    form.setHgap(10);
+    form.setVgap(10);
+    Label targetVal = new Label(sel.username() + " (hiện tại: " + sel.role() + ")");
+    targetVal.setMnemonicParsing(false);
+    targetVal.setStyle("-fx-text-fill:" + TEXT_MAIN + ";-fx-font-weight:bold;");
+    form.add(fixedLabel("Tài khoản:"), 0, 0); form.add(targetVal, 1, 0);
+    form.add(fixedLabel("Vai trò mới:"), 0, 1); form.add(roleBox, 1, 1);
+    form.add(autoGrantBox, 1, 2);
+    form.add(floorLbl, 0, 3); form.add(floorSelector, 1, 3);
+
+    HBox buttons = new HBox(8, submitBtn, cancelBtn);
+    buttons.setAlignment(Pos.CENTER_RIGHT);
+
+    VBox body = new VBox(12,
+        dialogHeading("Đổi quyền tài khoản (ADMIN_USER_UPDATE_ROLE)"),
+        dialogNote("Quyền PUBLISH không tương thích với vai trò mới sẽ tự động thu hồi và phiên đang mở sẽ bị ngắt kết nối.", "#fbbf24"),
+        form, errLabel, buttons);
+    body.setPrefWidth(480);
+
+    Stage dlg = createModalDialog("Đổi quyền tài khoản", body);
+    cancelBtn.setOnAction(e -> dlg.close());
+    submitBtn.setOnAction(e -> {
+      String newRole = roleBox.getValue();
+      boolean autoGrant = roleSupportsAutoGrant(newRole) && autoGrantBox.isSelected();
+      Integer floorNum = (autoGrant && roleRequiresFloorForAutoGrant(newRole))
+          ? Integer.valueOf(floorSelector.getValue()) : null;
+      submitBtn.setDisable(true);
+      errLabel.setText("Đang cập nhật quyền qua TLS...");
+      errLabel.setStyle("-fx-text-fill:#93c5fd;-fx-font-size:12;");
+      bg.execute(() -> {
+        try {
+          JsonNode r = s.updateUserRole(sel.username(), newRole, autoGrant, floorNum);
+          Platform.runLater(() -> {
+            if (r.path("ok").asBoolean(false)) {
+              dlg.close();
+              setFeedback(adminFeedback, "Đã đổi quyền " + sel.username() + ": "
+                  + r.path("oldRole").asText(sel.role()) + " → " + newRole
+                  + " (thu hồi " + r.path("clearedGrants").asInt() + " grant cũ).", "#4ade80");
+              refreshAdminAll();
+            } else {
+              submitBtn.setDisable(false);
+              errLabel.setText("[" + r.path("code").asText("ERROR") + "] " + r.path("message").asText());
+              errLabel.setStyle("-fx-text-fill:#f87171;-fx-font-size:12;-fx-font-weight:bold;");
+            }
+          });
+        } catch (Exception ex) {
+          Platform.runLater(() -> {
+            submitBtn.setDisable(false);
+            errLabel.setText("Lỗi kết nối: " + ex.getMessage());
+            errLabel.setStyle("-fx-text-fill:#f87171;-fx-font-size:12;-fx-font-weight:bold;");
+          });
+        }
+      });
+    });
+    dlg.show();
+  }
+
+  private void openResetPasswordDialog() {
+    OperatorSession s = session;
+    if (s == null || !s.isAdmin()) return;
+    UserRow sel = usersTable.getSelectionModel().getSelectedItem();
+    if (sel == null) {
+      setFeedback(adminFeedback, "Hãy chọn một tài khoản trong bảng Người dùng trước khi đặt lại mật khẩu.", "#fbbf24");
+      return;
+    }
+
+    PasswordField passwordField = new PasswordField();
+    passwordField.setPromptText("Mật khẩu mới (≥ 8 ký tự) — để trống để tự sinh 1 lần");
+    passwordField.setPrefWidth(290);
+
+    boolean isSelf = sel.username().equals(s.username());
+    Label errLabel = dialogNote("", "#f87171");
+    Button submitBtn = accentBtn("Đặt lại mật khẩu", "#7c3aed");
+    Button cancelBtn = accentBtn("Hủy", "#475569");
+
+    GridPane form = new GridPane();
+    form.setHgap(10);
+    form.setVgap(10);
+    Label targetVal = new Label(sel.username() + " (" + sel.role() + ")");
+    targetVal.setMnemonicParsing(false);
+    targetVal.setStyle("-fx-text-fill:" + TEXT_MAIN + ";-fx-font-weight:bold;");
+    form.add(fixedLabel("Tài khoản:"), 0, 0); form.add(targetVal, 1, 0);
+    form.add(fixedLabel("Mật khẩu mới:"), 0, 1); form.add(passwordField, 1, 1);
+
+    HBox buttons = new HBox(8, submitBtn, cancelBtn);
+    buttons.setAlignment(Pos.CENTER_RIGHT);
+
+    VBox body = new VBox(12,
+        dialogHeading("Đặt lại mật khẩu (ADMIN_USER_RESET_PASSWORD)"),
+        dialogNote(isSelf
+            ? "⚠ Bạn đang đặt lại mật khẩu của chính tài khoản đang đăng nhập — phiên TLS hiện tại sẽ tự đóng sau khi hoàn tất."
+            : "Mọi phiên đang đăng nhập của tài khoản này sẽ bị ngắt kết nối tức thì.", "#fbbf24"),
+        form, errLabel, buttons);
+    body.setPrefWidth(480);
+
+    Stage dlg = createModalDialog("Đặt lại mật khẩu", body);
+    dlg.setOnHidden(ev -> passwordField.clear());
+    cancelBtn.setOnAction(e -> dlg.close());
+    submitBtn.setOnAction(e -> {
+      String pw = passwordField.getText();
+      Optional<String> validation = validateOptionalSecret(pw, "Mật khẩu mới");
+      if (validation.isPresent()) {
+        errLabel.setText(validation.get());
+        errLabel.setStyle("-fx-text-fill:#f87171;-fx-font-size:12;-fx-font-weight:bold;");
+        return;
+      }
+      submitBtn.setDisable(true);
+      errLabel.setText("Đang đặt lại mật khẩu qua TLS...");
+      errLabel.setStyle("-fx-text-fill:#93c5fd;-fx-font-size:12;");
+      bg.execute(() -> {
+        try {
+          JsonNode r = s.resetUserPassword(sel.username(), pw.isBlank() ? null : pw);
+          Platform.runLater(() -> {
+            if (r.path("ok").asBoolean(false)) {
+              dlg.close();
+              boolean generated = r.path("generated").asBoolean(false);
+              String otp = r.path("oneTimePassword").asText("");
+              setFeedback(adminFeedback, "Đã đặt lại mật khẩu cho " + sel.username()
+                  + (generated ? " (mật khẩu 1 lần mới)." : " (mật khẩu tùy chọn)."), "#4ade80");
+              if (generated && !otp.isBlank()) {
+                showOneTimePasswordDialog("Đặt lại mật khẩu thành công", sel.username(), sel.role(), otp, false);
+              }
+              if (!isSelf) refreshAdminAll();
+            } else {
+              submitBtn.setDisable(false);
+              errLabel.setText("[" + r.path("code").asText("ERROR") + "] " + r.path("message").asText());
+              errLabel.setStyle("-fx-text-fill:#f87171;-fx-font-size:12;-fx-font-weight:bold;");
+            }
+          });
+        } catch (Exception ex) {
+          Platform.runLater(() -> {
+            submitBtn.setDisable(false);
+            errLabel.setText("Lỗi kết nối: " + ex.getMessage());
+            errLabel.setStyle("-fx-text-fill:#f87171;-fx-font-size:12;-fx-font-weight:bold;");
+          });
+        }
+      });
+    });
+    dlg.show();
+  }
+
   private void doToggleUser() {
     OperatorSession s = session;
     UserRow sel = usersTable.getSelectionModel().getSelectedItem();
-    if (s == null || sel == null) return;
+    if (s == null) return;
+    if (sel == null) {
+      setFeedback(adminFeedback, "Hãy chọn một tài khoản trong bảng Người dùng trước.", "#fbbf24");
+      return;
+    }
     boolean next = !sel.enabled();
     bg.execute(() -> {
       try {
@@ -1343,45 +2202,183 @@ public class OperatorApp extends Application {
     });
   }
 
-  private void doEnrollDevice() {
+  private void openEnrollDeviceDialog() {
     OperatorSession s = session;
-    if (s == null) return;
-    String code = enrollCodeField.getText().trim();
-    int floor = Integer.parseInt(enrollFloorBox.getValue());
-    String zone = enrollZoneBox.getValue();
-    bg.execute(() -> {
-      try {
-        JsonNode r = s.enrollDevice(code, floor, zone);
-        Platform.runLater(() -> {
-          if (r.path("ok").asBoolean(false)) {
-            String secret = r.path("oneTimeSecret").asText();
-            setFeedback(adminFeedback, "Đã đăng ký " + code + " với mật khẩu riêng (Argon2id).", "#4ade80");
-            Alert dlg = new Alert(Alert.AlertType.INFORMATION);
-            dlg.initModality(Modality.NONE);
-            dlg.setTitle("Cấp phát thiết bị thành công");
-            dlg.setHeaderText("Mật khẩu riêng cho " + code + " (chỉ hiển thị 1 lần duy nhất!)");
-            TextArea ta = new TextArea("Device Code : " + code + "\nOne-Time Secret: " + secret
-                + "\n\nLệnh chạy Client:\nDEVICE_SECRET=" + secret + " ./run client " + code + " auto");
-            ta.setEditable(false);
-            ta.setPrefRowCount(5);
-            dlg.getDialogPane().setContent(ta);
-            disableMnemonicParsing(dlg.getDialogPane(), ButtonType.OK);
-            dlg.show();
-            refreshAdminAll();
-          } else {
-            setFeedback(adminFeedback, "Từ chối: " + r.path("message").asText(), "#f87171");
-          }
-        });
-      } catch (Exception ex) {
-        Platform.runLater(() -> setFeedback(adminFeedback, "Lỗi: " + ex.getMessage(), "#f87171"));
+    if (s == null || !s.isAdmin()) return;
+
+    TextField codeField = styledField("DEV-A-F05-A-15", 280);
+    codeField.setPromptText("3–48 ký tự [A-Za-z0-9._-]");
+    ComboBox<String> floorSelector = new ComboBox<>(FXCollections.observableArrayList(
+        "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"));
+    floorSelector.setValue("5");
+    floorSelector.setMaxWidth(Double.MAX_VALUE);
+    ComboBox<String> zoneSelector = new ComboBox<>(FXCollections.observableArrayList("A", "B", "C", "D"));
+    zoneSelector.setValue("A");
+    zoneSelector.setMaxWidth(Double.MAX_VALUE);
+    PasswordField secretField = new PasswordField();
+    secretField.setPromptText("Tùy chọn (≥ 8 ký tự) — để trống để tự sinh 1 lần");
+    secretField.setPrefWidth(280);
+
+    Label errLabel = dialogNote("", "#f87171");
+    Button submitBtn = accentBtn("Đăng ký thiết bị", "#16a34a");
+    Button cancelBtn = accentBtn("Hủy", "#475569");
+
+    GridPane form = new GridPane();
+    form.setHgap(10);
+    form.setVgap(10);
+    form.add(fixedLabel("Mã thiết bị:"), 0, 0); form.add(codeField, 1, 0);
+    form.add(fixedLabel("Tầng:"), 0, 1); form.add(floorSelector, 1, 1);
+    form.add(fixedLabel("Zone:"), 0, 2); form.add(zoneSelector, 1, 2);
+    form.add(fixedLabel("Secret tùy chọn:"), 0, 3); form.add(secretField, 1, 3);
+
+    HBox buttons = new HBox(8, submitBtn, cancelBtn);
+    buttons.setAlignment(Pos.CENTER_RIGHT);
+
+    VBox body = new VBox(12,
+        dialogHeading("Đăng ký thiết bị mới (ADMIN_DEVICE_ENROLL)"),
+        dialogNote("Hỗ trợ secret tùy chọn (8–128 ký tự) hoặc tự sinh 24 ký tự an toàn (Argon2id) kèm Web Client Magic Link.", TEXT_MUTED),
+        form, errLabel, buttons);
+    body.setPrefWidth(480);
+
+    Stage dlg = createModalDialog("Đăng ký thiết bị mới", body);
+    dlg.setOnHidden(ev -> secretField.clear());
+    cancelBtn.setOnAction(e -> dlg.close());
+    submitBtn.setOnAction(e -> {
+      String code = codeField.getText().trim();
+      Integer floor = Integer.valueOf(floorSelector.getValue());
+      String zone = zoneSelector.getValue();
+      String customSecret = secretField.getText();
+      Optional<String> validation = validateDeviceEnrollInput(code, floor, zone, customSecret);
+      if (validation.isPresent()) {
+        errLabel.setText(validation.get());
+        errLabel.setStyle("-fx-text-fill:#f87171;-fx-font-size:12;-fx-font-weight:bold;");
+        return;
       }
+      submitBtn.setDisable(true);
+      errLabel.setText("Đang đăng ký thiết bị qua TLS...");
+      errLabel.setStyle("-fx-text-fill:#93c5fd;-fx-font-size:12;");
+      bg.execute(() -> {
+        try {
+          JsonNode r = s.enrollDevice(code, floor, zone, customSecret.isBlank() ? null : customSecret);
+          Platform.runLater(() -> {
+            if (r.path("ok").asBoolean(false)) {
+              dlg.close();
+              boolean generated = r.path("generated").asBoolean(false);
+              String oneTimeSecret = r.path("oneTimeSecret").asText("");
+              String effectiveSecret = resolveEffectiveSecret(r, customSecret);
+              String magicLink = OperatorSession.buildWebClientMagicLink(
+                  s.host(), OperatorSession.DEFAULT_WEB_BRIDGE_PORT, code, effectiveSecret);
+              setFeedback(adminFeedback, "Đã đăng ký thiết bị " + code + " với Argon2id secret.", "#4ade80");
+              showDeviceCredentialDialog("Cấp phát thiết bị thành công", code, generated, oneTimeSecret, magicLink);
+              refreshAdminAll();
+            } else {
+              submitBtn.setDisable(false);
+              errLabel.setText("[" + r.path("code").asText("ERROR") + "] " + r.path("message").asText());
+              errLabel.setStyle("-fx-text-fill:#f87171;-fx-font-size:12;-fx-font-weight:bold;");
+            }
+          });
+        } catch (Exception ex) {
+          Platform.runLater(() -> {
+            submitBtn.setDisable(false);
+            errLabel.setText("Lỗi kết nối: " + ex.getMessage());
+            errLabel.setStyle("-fx-text-fill:#f87171;-fx-font-size:12;-fx-font-weight:bold;");
+          });
+        }
+      });
     });
+    dlg.show();
+  }
+
+  private void openRotateDeviceSecretDialog() {
+    OperatorSession s = session;
+    if (s == null || !s.isAdmin()) return;
+    DeviceRow sel = devicesTable.getSelectionModel().getSelectedItem();
+    if (sel == null) {
+      setFeedback(adminFeedback, "Hãy chọn một thiết bị trong bảng Thiết bị trước khi xoay secret.", "#fbbf24");
+      return;
+    }
+
+    PasswordField secretField = new PasswordField();
+    secretField.setPromptText("Secret mới (≥ 8 ký tự) — để trống để tự sinh 1 lần");
+    secretField.setPrefWidth(290);
+
+    Label errLabel = dialogNote("", "#f87171");
+    Button submitBtn = accentBtn("Xoay secret ngay", "#7c3aed");
+    Button cancelBtn = accentBtn("Hủy", "#475569");
+
+    GridPane form = new GridPane();
+    form.setHgap(10);
+    form.setVgap(10);
+    Label targetVal = new Label(sel.deviceCode() + " (Tầng " + sel.floor() + " · " + sel.zone() + ")");
+    targetVal.setMnemonicParsing(false);
+    targetVal.setStyle("-fx-text-fill:" + TEXT_MAIN + ";-fx-font-weight:bold;");
+    form.add(fixedLabel("Thiết bị:"), 0, 0); form.add(targetVal, 1, 0);
+    form.add(fixedLabel("Secret mới:"), 0, 1); form.add(secretField, 1, 1);
+
+    HBox buttons = new HBox(8, submitBtn, cancelBtn);
+    buttons.setAlignment(Pos.CENTER_RIGHT);
+
+    VBox body = new VBox(12,
+        dialogHeading("Xoay secret thiết bị (ADMIN_DEVICE_ROTATE_SECRET)"),
+        dialogNote("Thiết bị đang kết nối sẽ bị ngắt kết nối tức thì và cần secret / Magic Link mới để đăng nhập lại.", "#fbbf24"),
+        form, errLabel, buttons);
+    body.setPrefWidth(480);
+
+    Stage dlg = createModalDialog("Xoay secret thiết bị", body);
+    dlg.setOnHidden(ev -> secretField.clear());
+    cancelBtn.setOnAction(e -> dlg.close());
+    submitBtn.setOnAction(e -> {
+      String customSecret = secretField.getText();
+      Optional<String> validation = validateOptionalSecret(customSecret, "Secret mới");
+      if (validation.isPresent()) {
+        errLabel.setText(validation.get());
+        errLabel.setStyle("-fx-text-fill:#f87171;-fx-font-size:12;-fx-font-weight:bold;");
+        return;
+      }
+      submitBtn.setDisable(true);
+      errLabel.setText("Đang xoay secret thiết bị qua TLS...");
+      errLabel.setStyle("-fx-text-fill:#93c5fd;-fx-font-size:12;");
+      bg.execute(() -> {
+        try {
+          JsonNode r = s.rotateDeviceSecret(sel.deviceCode(), customSecret.isBlank() ? null : customSecret);
+          Platform.runLater(() -> {
+            if (r.path("ok").asBoolean(false)) {
+              dlg.close();
+              boolean generated = r.path("generated").asBoolean(false);
+              String oneTimeSecret = r.path("oneTimeSecret").asText("");
+              String effectiveSecret = resolveEffectiveSecret(r, customSecret);
+              String magicLink = OperatorSession.buildWebClientMagicLink(
+                  s.host(), OperatorSession.DEFAULT_WEB_BRIDGE_PORT, sel.deviceCode(), effectiveSecret);
+              setFeedback(adminFeedback, "Đã xoay secret cho thiết bị " + sel.deviceCode()
+                  + " (phiên cũ đã bị ngắt).", "#4ade80");
+              showDeviceCredentialDialog("Xoay secret thành công", sel.deviceCode(), generated, oneTimeSecret, magicLink);
+              refreshAdminAll();
+            } else {
+              submitBtn.setDisable(false);
+              errLabel.setText("[" + r.path("code").asText("ERROR") + "] " + r.path("message").asText());
+              errLabel.setStyle("-fx-text-fill:#f87171;-fx-font-size:12;-fx-font-weight:bold;");
+            }
+          });
+        } catch (Exception ex) {
+          Platform.runLater(() -> {
+            submitBtn.setDisable(false);
+            errLabel.setText("Lỗi kết nối: " + ex.getMessage());
+            errLabel.setStyle("-fx-text-fill:#f87171;-fx-font-size:12;-fx-font-weight:bold;");
+          });
+        }
+      });
+    });
+    dlg.show();
   }
 
   private void doToggleDevice() {
     OperatorSession s = session;
     DeviceRow sel = devicesTable.getSelectionModel().getSelectedItem();
-    if (s == null || sel == null) return;
+    if (s == null) return;
+    if (sel == null) {
+      setFeedback(adminFeedback, "Hãy chọn một thiết bị trong bảng Thiết bị trước.", "#fbbf24");
+      return;
+    }
     boolean next = !sel.enabled();
     bg.execute(() -> {
       try {
@@ -1398,6 +2395,164 @@ public class OperatorApp extends Application {
         Platform.runLater(() -> setFeedback(adminFeedback, "Lỗi: " + ex.getMessage(), "#f87171"));
       }
     });
+  }
+
+  private void showOneTimePasswordDialog(String title, String username, String role,
+                                         String oneTimePassword, boolean grantCreated) {
+    TextField pwField = new TextField(oneTimePassword);
+    pwField.setEditable(false);
+    pwField.setStyle("-fx-font-family:monospace;-fx-font-size:13;-fx-font-weight:bold;");
+    HBox.setHgrow(pwField, Priority.ALWAYS);
+
+    Label copiedLbl = dialogNote("", "#4ade80");
+    Button copyPwBtn = accentBtn("Sao chép mật khẩu", "#2563eb");
+    copyPwBtn.setOnAction(e -> {
+      copyToClipboard(oneTimePassword);
+      copiedLbl.setText("✓ Đã sao chép mật khẩu 1 lần vào clipboard.");
+    });
+
+    TextArea summary = new TextArea(
+        "Username        : " + username + "\n"
+            + "Role            : " + (role == null ? "" : role) + "\n"
+            + "One-Time Pass   : " + oneTimePassword
+            + (grantCreated ? "\nPUBLISH Grant   : Đã cấp tự động (auto-grant)" : ""));
+    summary.setEditable(false);
+    summary.setPrefRowCount(4);
+    summary.setStyle("-fx-font-family:monospace;");
+
+    Button closeBtn = accentBtn("Đóng", "#475569");
+    HBox pwRow = new HBox(8, pwField, copyPwBtn);
+    pwRow.setAlignment(Pos.CENTER_LEFT);
+    Region spacer = new Region();
+    HBox.setHgrow(spacer, Priority.ALWAYS);
+    HBox footer = new HBox(8, copiedLbl, spacer, closeBtn);
+    footer.setAlignment(Pos.CENTER_LEFT);
+
+    VBox body = new VBox(10,
+        dialogHeading(title + " — " + username),
+        dialogNote("⚠ Mật khẩu 1 lần này chỉ hiển thị DUY NHẤT LẦN NÀY (máy chủ chỉ lưu băm Argon2id).", "#fbbf24"),
+        fixedLabel("Mật khẩu 1 lần:"),
+        pwRow,
+        summary,
+        footer);
+    body.setPrefWidth(520);
+
+    Stage dlg = createModalDialog(title, body);
+    dlg.setOnHidden(ev -> {
+      pwField.clear();
+      summary.clear();
+    });
+    closeBtn.setOnAction(e -> dlg.close());
+    dlg.show();
+  }
+
+  private void showDeviceCredentialDialog(String title, String deviceCode, boolean generated,
+                                          String oneTimeSecret, String magicLink) {
+    Label copiedLbl = dialogNote("", "#4ade80");
+    VBox body = new VBox(10);
+    body.setPrefWidth(580);
+    body.getChildren().add(dialogHeading(title + " — " + deviceCode));
+
+    TextField secField = null;
+    if (generated && oneTimeSecret != null && !oneTimeSecret.isBlank()) {
+      body.getChildren().add(dialogNote(
+          "⚠ Secret 1 lần này chỉ hiển thị DUY NHẤT LẦN NÀY (máy chủ chỉ lưu băm Argon2id).", "#fbbf24"));
+      secField = new TextField(oneTimeSecret);
+      secField.setEditable(false);
+      secField.setStyle("-fx-font-family:monospace;-fx-font-size:13;-fx-font-weight:bold;");
+      HBox.setHgrow(secField, Priority.ALWAYS);
+      Button copySecBtn = accentBtn("Sao chép Secret", "#2563eb");
+      copySecBtn.setOnAction(e -> {
+        copyToClipboard(oneTimeSecret);
+        copiedLbl.setText("✓ Đã sao chép One-Time Secret vào clipboard.");
+      });
+      HBox secRow = new HBox(8, secField, copySecBtn);
+      secRow.setAlignment(Pos.CENTER_LEFT);
+      body.getChildren().addAll(fixedLabel("One-Time Secret:"), secRow);
+    } else {
+      body.getChildren().add(dialogNote(
+          "Đã áp dụng secret tùy chọn do quản trị viên nhập (máy chủ không lưu plaintext).", TEXT_MUTED));
+    }
+
+    TextField linkField = new TextField(magicLink);
+    linkField.setEditable(false);
+    linkField.setStyle("-fx-font-family:monospace;-fx-font-size:12;");
+    HBox.setHgrow(linkField, Priority.ALWAYS);
+    Button copyLinkBtn = accentBtn("Sao chép Magic Link", "#16a34a");
+    copyLinkBtn.setOnAction(e -> {
+      copyToClipboard(magicLink);
+      copiedLbl.setText("✓ Đã sao chép Web Client Magic Link vào clipboard.");
+    });
+    HBox linkRow = new HBox(8, linkField, copyLinkBtn);
+    linkRow.setAlignment(Pos.CENTER_LEFT);
+
+    String cliCmd = (generated && oneTimeSecret != null && !oneTimeSecret.isBlank())
+        ? ("DEVICE_SECRET=" + oneTimeSecret + " ./run client " + deviceCode + " auto")
+        : ("DEVICE_SECRET=<your-custom-secret> ./run client " + deviceCode + " auto");
+    TextArea details = new TextArea(
+        "Device Code : " + deviceCode + "\n"
+            + "Magic Link  : " + magicLink + "\n\n"
+            + "Lệnh chạy JavaFX Client:\n" + cliCmd);
+    details.setEditable(false);
+    details.setWrapText(true);
+    details.setPrefRowCount(5);
+    details.setStyle("-fx-font-family:monospace;");
+
+    Button closeBtn = accentBtn("Đóng", "#475569");
+    Region spacer = new Region();
+    HBox.setHgrow(spacer, Priority.ALWAYS);
+    HBox footer = new HBox(8, copiedLbl, spacer, closeBtn);
+    footer.setAlignment(Pos.CENTER_LEFT);
+
+    body.getChildren().addAll(
+        fixedLabel("Web Client Magic Link (LAN / Mobile / Desktop):"),
+        linkRow,
+        details,
+        footer);
+
+    Stage dlg = createModalDialog(title, body);
+    final TextField secFieldToClear = secField;
+    dlg.setOnHidden(ev -> {
+      if (secFieldToClear != null) secFieldToClear.clear();
+      linkField.clear();
+      details.clear();
+    });
+    closeBtn.setOnAction(e -> dlg.close());
+    dlg.show();
+  }
+
+  private Stage createModalDialog(String title, VBox content) {
+    Stage dlg = new Stage();
+    if (primaryStage != null) dlg.initOwner(primaryStage);
+    dlg.initModality(Modality.WINDOW_MODAL);
+    dlg.setTitle(title);
+    content.setPadding(new Insets(16));
+    content.setStyle("-fx-background-color:" + BG_DARK + ";-fx-font-family:'SF Pro Text','Segoe UI',sans-serif;");
+    dlg.setScene(new Scene(content));
+    dlg.sizeToScene();
+    return dlg;
+  }
+
+  private static Label dialogHeading(String text) {
+    Label l = new Label(text);
+    l.setMnemonicParsing(false);
+    l.setWrapText(true);
+    l.setStyle("-fx-text-fill:" + TEXT_MAIN + ";-fx-font-size:14;-fx-font-weight:bold;");
+    return l;
+  }
+
+  private static Label dialogNote(String text, String color) {
+    Label l = new Label(text);
+    l.setMnemonicParsing(false);
+    l.setWrapText(true);
+    l.setStyle("-fx-text-fill:" + color + ";-fx-font-size:12;");
+    return l;
+  }
+
+  private static void copyToClipboard(String text) {
+    ClipboardContent cc = new ClipboardContent();
+    cc.putString(text == null ? "" : text);
+    Clipboard.getSystemClipboard().setContent(cc);
   }
 
   // ---- UI helpers ------------------------------------------------------------

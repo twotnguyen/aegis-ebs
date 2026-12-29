@@ -39,23 +39,52 @@ Future<void> main() async {
   runApp(AegisEbsApp(settings: settings, caPemBytes: caPemBytes));
 }
 
-class AegisEbsApp extends StatelessWidget {
+class AegisEbsApp extends StatefulWidget {
   const AegisEbsApp({
     super.key,
     required this.settings,
     required this.caPemBytes,
+    this.enablePlatformBootstrap = true,
   });
 
   final AppSettingsStore settings;
   final Uint8List caPemBytes;
+  final bool enablePlatformBootstrap;
+
+  @override
+  State<AegisEbsApp> createState() => _AegisEbsAppState();
+}
+
+class _AegisEbsAppState extends State<AegisEbsApp> {
+  late ThemeMode _themeMode;
+
+  @override
+  void initState() {
+    super.initState();
+    _themeMode = widget.settings.loadThemeMode();
+  }
+
+  Future<void> _toggleThemeMode() async {
+    final next = _themeMode == ThemeMode.dark ? ThemeMode.light : ThemeMode.dark;
+    setState(() => _themeMode = next);
+    await widget.settings.saveThemeMode(next);
+  }
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'AEGIS-EBS',
       debugShowCheckedModeBanner: false,
-      theme: buildAegisTheme(),
-      home: AppShell(settings: settings, caPemBytes: caPemBytes),
+      theme: buildAegisLightTheme(),
+      darkTheme: buildAegisDarkTheme(),
+      themeMode: _themeMode,
+      home: AppShell(
+        settings: widget.settings,
+        caPemBytes: widget.caPemBytes,
+        themeMode: _themeMode,
+        onToggleThemeMode: _toggleThemeMode,
+        enablePlatformBootstrap: widget.enablePlatformBootstrap,
+      ),
     );
   }
 }

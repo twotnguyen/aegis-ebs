@@ -173,6 +173,7 @@ class _ServerSwitcherDialogState extends State<ServerSwitcherDialog> {
         ],
       ),
     );
+    ctrl.dispose();
     if (raw == null || raw.trim().isEmpty) return;
     final parsed = OnboardingQrPayload.tryParse(raw);
     if (parsed == null) {
@@ -208,6 +209,7 @@ class _ServerSwitcherDialogState extends State<ServerSwitcherDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final pal = AegisPalette.of(context);
     final draft = _currentDraft();
     final screenW = MediaQuery.sizeOf(context).width;
     final dialogW = math.min(680.0, math.max(280.0, screenW - 48));
@@ -250,17 +252,17 @@ class _ServerSwitcherDialogState extends State<ServerSwitcherDialog> {
       label: Text(_testing ? 'Đang kiểm tra 4 bước...' : 'Kiểm tra kết nối (4 bước)'),
     );
 
+    final resColor = (_testResult?.ok == true) ? AegisColors.ok : AegisColors.critical;
+    final resFg = pal.semanticText(resColor);
     final resultBanner = _testResult == null
         ? null
         : Container(
             width: double.infinity,
             padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
             decoration: BoxDecoration(
-              color: (_testResult!.ok ? AegisColors.ok : AegisColors.critical).withValues(alpha: 0.14),
+              color: resColor.withValues(alpha: pal.isDark ? 0.14 : 0.10),
               borderRadius: BorderRadius.circular(10),
-              border: Border.all(
-                color: _testResult!.ok ? AegisColors.ok : AegisColors.critical,
-              ),
+              border: Border.all(color: resColor.withValues(alpha: 0.5)),
             ),
             child: Text(
               _testResult!.ok
@@ -269,7 +271,7 @@ class _ServerSwitcherDialogState extends State<ServerSwitcherDialog> {
               style: TextStyle(
                 fontSize: 12.5,
                 fontWeight: FontWeight.w600,
-                color: _testResult!.ok ? AegisColors.ok : AegisColors.critical,
+                color: resFg,
               ),
             ),
           );
@@ -279,18 +281,18 @@ class _ServerSwitcherDialogState extends State<ServerSwitcherDialog> {
       contentPadding: EdgeInsets.fromLTRB(isNarrow ? 16 : 22, 8, isNarrow ? 16 : 22, 12),
       title: Row(
         children: [
-          const Icon(Icons.router, color: AegisColors.info, size: 22),
+          Icon(Icons.router, color: pal.brand, size: 22),
           const SizedBox(width: 9),
           Expanded(
             child: Text(
               'Đổi IP Server & Kiểm tra kết nối đa mạng',
-              style: TextStyle(fontSize: isNarrow ? 15.5 : 17.5, fontWeight: FontWeight.w800),
+              style: TextStyle(fontSize: isNarrow ? 15.5 : 17.5, fontWeight: FontWeight.w800, color: pal.text),
             ),
           ),
           IconButton(
             tooltip: 'Dán QR / IP nhanh',
             onPressed: _importQrText,
-            icon: const Icon(Icons.qr_code_2),
+            icon: Icon(Icons.qr_code_2, color: pal.muted),
           ),
         ],
       ),
@@ -300,9 +302,9 @@ class _ServerSwitcherDialogState extends State<ServerSwitcherDialog> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
+              Text(
                 'Chọn nhanh hồ sơ mạng (Ở nhà / Hotspot lên trường / Localhost) hoặc nhập IP mới của máy Mac chạy server:',
-                style: TextStyle(color: AegisColors.muted, fontSize: 12.5, height: 1.35),
+                style: TextStyle(color: pal.muted, fontSize: 12.5, height: 1.35),
               ),
               const SizedBox(height: 10),
               Wrap(
@@ -351,7 +353,7 @@ class _ServerSwitcherDialogState extends State<ServerSwitcherDialog> {
                 SwitchListTile(
                   dense: true,
                   contentPadding: EdgeInsets.zero,
-                  title: const Text('Tự quét Server trên LAN (UDP :9999)', style: TextStyle(fontSize: 13)),
+                  title: Text('Tự quét Server trên LAN (UDP :9999)', style: TextStyle(fontSize: 13, color: pal.text)),
                   value: _autoDiscover,
                   onChanged: (v) {
                     setState(() {
@@ -369,7 +371,7 @@ class _ServerSwitcherDialogState extends State<ServerSwitcherDialog> {
                       child: SwitchListTile(
                         dense: true,
                         contentPadding: EdgeInsets.zero,
-                        title: const Text('Tự quét Server trên LAN (UDP :9999)', style: TextStyle(fontSize: 13)),
+                        title: Text('Tự quét Server trên LAN (UDP :9999)', style: TextStyle(fontSize: 13, color: pal.text)),
                         value: _autoDiscover,
                         onChanged: (v) {
                           setState(() {
@@ -391,7 +393,7 @@ class _ServerSwitcherDialogState extends State<ServerSwitcherDialog> {
                   runSpacing: 6,
                   children: _discovered
                       .map((d) => ActionChip(
-                            avatar: const Icon(Icons.check_circle, color: AegisColors.ok, size: 16),
+                            avatar: Icon(Icons.check_circle, color: pal.semanticText(AegisColors.ok), size: 16),
                             label: Text('Tìm thấy: ${d.serverId} (${d.serverHost}:${d.tlsPort})'),
                             onPressed: () {
                               setState(() {
@@ -427,12 +429,12 @@ class _ServerSwitcherDialogState extends State<ServerSwitcherDialog> {
                 Container(
                   padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
-                    color: AegisColors.bg,
+                    color: pal.surfaceHigh,
                     borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: AegisColors.border),
+                    border: Border.all(color: pal.border),
                   ),
                   child: Column(
-                    children: _steps.map(_buildStepRow).toList(),
+                    children: _steps.map((s) => _buildStepRow(s, pal)).toList(),
                   ),
                 ),
               ],
@@ -460,29 +462,29 @@ class _ServerSwitcherDialogState extends State<ServerSwitcherDialog> {
     );
   }
 
-  Widget _buildStepRow(ConnectionCheckStep s) {
+  Widget _buildStepRow(ConnectionCheckStep s, AegisPalette pal) {
     IconData icon;
     Color color;
     switch (s.status) {
       case StepStatus.passed:
         icon = Icons.check_circle;
-        color = AegisColors.ok;
+        color = pal.semanticText(AegisColors.ok);
         break;
       case StepStatus.failed:
         icon = Icons.cancel;
-        color = AegisColors.critical;
+        color = pal.semanticText(AegisColors.critical);
         break;
       case StepStatus.running:
         icon = Icons.hourglass_top;
-        color = AegisColors.info;
+        color = pal.brand;
         break;
       case StepStatus.skipped:
         icon = Icons.remove_circle_outline;
-        color = AegisColors.muted;
+        color = pal.muted;
         break;
       case StepStatus.pending:
         icon = Icons.radio_button_unchecked;
-        color = AegisColors.muted;
+        color = pal.muted;
         break;
     }
     return Padding(
@@ -498,7 +500,7 @@ class _ServerSwitcherDialogState extends State<ServerSwitcherDialog> {
               children: [
                 Text(s.title, style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13, color: color)),
                 const SizedBox(height: 2),
-                Text(s.detail, style: const TextStyle(color: AegisColors.muted, fontSize: 12)),
+                Text(s.detail, style: TextStyle(color: pal.muted, fontSize: 12)),
               ],
             ),
           ),

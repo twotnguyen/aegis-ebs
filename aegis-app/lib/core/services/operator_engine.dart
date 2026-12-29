@@ -6,6 +6,7 @@ import 'package:uuid/uuid.dart';
 import '../models/building_topology.dart';
 import '../models/field_report.dart';
 import '../models/server_profile.dart';
+import '../protocol/ebsp_envelope.dart';
 import '../protocol/ebsp_tls_client.dart';
 import '../protocol/udp_discovery.dart';
 
@@ -150,6 +151,7 @@ class OperatorEngine extends ChangeNotifier {
   final Uuid _uuid = const Uuid();
 
   EbspTlsClient? _client;
+  Future<EbspEnvelope> Function(String type, Map<String, dynamic> payload)? _testTransport;
   Timer? _heartbeatTimer;
   Timer? _pollTimer;
 
@@ -192,6 +194,210 @@ class OperatorEngine extends ChangeNotifier {
   String get host => _host;
   int get port => _port;
   String get lastLog => _lastLog;
+
+  bool get _hasTransport => _client != null || _testTransport != null;
+
+  Future<EbspEnvelope> _sendRequest(
+    String type,
+    Map<String, dynamic> payload, {
+    Duration timeout = const Duration(seconds: 8),
+  }) {
+    final mock = _testTransport;
+    if (mock != null) return mock(type, payload);
+    final cli = _client;
+    if (cli == null) {
+      throw const EbspTlsException('Chưa kết nối TLS tới server.', code: 'NOT_CONNECTED');
+    }
+    return cli.request(type, payload, timeout: timeout);
+  }
+
+  /// Test-only hook to attach a synthetic connected session & inspect outgoing EBSP frames.
+  @visibleForTesting
+  void attachTestSession({
+    required String username,
+    required String role,
+    String buildingId = 'AEGIS-BLD-A',
+    String host = '192.168.1.50',
+    int port = 9443,
+    Future<EbspEnvelope> Function(String type, Map<String, dynamic> payload)? onRequest,
+    Map<String, dynamic> overview = const {},
+    List<Map<String, dynamic>> users = const [],
+    List<Map<String, dynamic>> grants = const [],
+    List<Map<String, dynamic>> devices = const [],
+    List<Map<String, dynamic>> audit = const [],
+    List<ActiveAlertSummary> activeAlerts = const [],
+    List<FieldReport> sosReports = const [],
+    List<FieldReport> facilityReports = const [],
+  }) {
+    _testTransport = onRequest;
+    _connected = true;
+    _connecting = false;
+    _username = username;
+    _role = role;
+    _buildingId = buildingId;
+    _host = host;
+    _port = port;
+    _overview = overview;
+    _users = users;
+    _grants = grants;
+    _devices = devices;
+    _devicesTotal = devices.length;
+    _audit = audit;
+    _activeAlerts = activeAlerts;
+    _sosReports = sosReports;
+    _facilityReports = facilityReports;
+    notifyListeners();
+  }
+
+  // ---- Pure EBSP/2.0 Admin Lifecycle Payload Builders & Parsers ------------
+
+  static Map<String, dynamic> buildCreateUserPayload({
+    required String username,
+    required String role,
+    required String buildingId,
+    String? password,
+    bool autoGrant = false,
+    int? floorNumber,
+  }) {
+    final p = <String, dynamic>{
+      'username': username.trim(),
+      'role': role.trim().toUpperCase(),
+      'autoGrant': autoGrant,
+      'buildingId': buildingId,
+    };
+    if (password != null && password.trim().isNotEmpty) {
+      p['password'] = password;
+    }
+    if (floorNumber != null && floorNumber > 0) {
+      p['floorNumber'] = floorNumber;
+    }
+    return p;
+  }
+
+  static Map<String, dynamic> buildUpdateUserRolePayload({
+    required String username,
+    required String role,
+    required String buildingId,
+    bool autoGrant = false,
+    int? floorNumber,
+  }) {
+    final p = <String, dynamic>{
+      'username': username.trim(),
+      'role': role.trim().toUpperCase(),
+      'autoGrant': autoGrant,
+      'buildingId': buildingId,
+    };
+    if (floorNumber != null && floorNumber > 0) {
+      p['floorNumber'] = floorNumber;
+    }
+    return p;
+  }
+
+  static Map<String, dynamic> buildResetUserPasswordPayload({
+    required String username,
+    String? password,
+  }) {
+    final p = <String, dynamic>{
+      'username': username.trim(),
+    };
+    if (password != null && password.trim().isNotEmpty) {
+      p['password'] = password;
+    }
+    return p;
+  }
+
+  static Map<String, dynamic> buildEnrollDevicePayload({
+    required String deviceCode,
+    required String buildingId,
+    required int floorNumber,
+    required String zoneCode,
+    String? secret,
+  }) {
+    final p = <String, dynamic>{
+      'deviceCode': deviceCode.trim(),
+      'buildingId': buildingId,
+      'floorNumber': floorNumber,
+      'zoneCode': zoneCode.trim(),
+    };
+    if (secret != null && secret.trim().isNotEmpty) {
+      p['secret'] = secret;
+    }
+    return p;
+  }
+
+  static Map<String, dynamic> buildRotateDeviceSecretPayload({
+    required String deviceCode,
+    String? secret,
+  }) {
+    final p = <String, dynamic>{
+      'deviceCode': deviceCode.trim(),
+    };
+    if (secret != null && secret.trim().isNotEmpty) {
+      p['secret'] = secret;
+    }
+    return p;
+  }
+
+  /// Extracts any generated one-time password/secret from an admin COMMAND_RESULT payload.
+  static String? extractOneTimeCredential(Map<String, dynamic> payload) {
+    final pwd = payload['oneTimePassword']?.toString().trim();
+    if (pwd != null && pwd.isNotEmpty) return pwd;
+    final sec = payload['oneTimeSecret']?.toString().trim();
+    if (sec != null && sec.isNotEmpty) return sec;
+    return null;
+  }
+
+  /// Builds the Web Client Magic Link URL so any phone/browser on LAN can scan & connect immediately.
+  static String buildWebClientMagicLink({
+    required String host,
+    required String deviceCode,
+    required String secret,
+    int bridgePort = 9445,
+  }) {
+    final cleanHost = host.trim().isEmpty ? '127.0.0.1' : host.trim();
+    final dev = Uri.encodeComponent(deviceCode.trim());
+    final sec = Uri.encodeComponent(secret);
+    return 'http://$cleanHost:$bridgePort/client#device=$dev&secret=$sec';
+  }
+
+  static const List<String> hwTestComponents = [
+    'ALL',
+    'LED_RED',
+    'LED_YELLOW',
+    'LED_GREEN',
+    'LED_ALL',
+    'RGB',
+    'BUZZER',
+    'TFT',
+    'TOUCH',
+    'BUTTONS',
+    'SENSORS',
+    'FLASH',
+    'EXIT',
+  ];
+
+  static Map<String, dynamic> buildResetDatabasePayload({
+    String mode = 'FACTORY',
+    String confirm = 'RESET',
+  }) {
+    final normalizedMode = mode.trim().toUpperCase() == 'HISTORY_ONLY' ? 'HISTORY_ONLY' : 'FACTORY';
+    return <String, dynamic>{
+      'mode': normalizedMode,
+      'confirm': confirm.trim(),
+    };
+  }
+
+  static Map<String, dynamic> buildDeviceHwTestPayload({
+    required String deviceCode,
+    required String component,
+    int durationMs = 1500,
+  }) {
+    return <String, dynamic>{
+      'deviceCode': deviceCode.trim(),
+      'component': component.trim().toUpperCase(),
+      'durationMs': durationMs.clamp(200, 10000),
+    };
+  }
 
   List<SopTemplate> get templates => _templates;
   List<FloorInfo> get floors => _floors;
@@ -646,7 +852,7 @@ class OperatorEngine extends ChangeNotifier {
   // ---- SYSTEM_ADMIN Operations ---------------------------------------------
 
   Future<void> refreshAdminAll({String deviceQuery = '', int? deviceFloor}) async {
-    if (!isAdmin || _client == null || !_connected) return;
+    if (!isAdmin || !_hasTransport || !_connected) return;
     await Future.wait([
       refreshAdminOverview(),
       refreshAdminUsers(),
@@ -657,8 +863,8 @@ class OperatorEngine extends ChangeNotifier {
   }
 
   Future<void> refreshAdminOverview() async {
-    if (!isAdmin || _client == null) return;
-    final r = await _client!.request('ADMIN_QUERY', const {'kind': 'OVERVIEW'});
+    if (!isAdmin || !_hasTransport) return;
+    final r = await _sendRequest('ADMIN_QUERY', const {'kind': 'OVERVIEW'});
     if (r.payload['ok'] == true) {
       _overview = Map<String, dynamic>.from(r.payload);
       notifyListeners();
@@ -666,8 +872,8 @@ class OperatorEngine extends ChangeNotifier {
   }
 
   Future<void> refreshAdminUsers() async {
-    if (!isAdmin || _client == null) return;
-    final r = await _client!.request('ADMIN_QUERY', const {'kind': 'USERS'});
+    if (!isAdmin || !_hasTransport) return;
+    final r = await _sendRequest('ADMIN_QUERY', const {'kind': 'USERS'});
     if (r.payload['ok'] == true) {
       _users = (r.payload['users'] as List? ?? const []).whereType<Map<String, dynamic>>().toList();
       notifyListeners();
@@ -675,8 +881,8 @@ class OperatorEngine extends ChangeNotifier {
   }
 
   Future<void> refreshAdminGrants() async {
-    if (!isAdmin || _client == null) return;
-    final r = await _client!.request('ADMIN_QUERY', const {'kind': 'GRANTS'});
+    if (!isAdmin || !_hasTransport) return;
+    final r = await _sendRequest('ADMIN_QUERY', const {'kind': 'GRANTS'});
     if (r.payload['ok'] == true) {
       _grants =
           (r.payload['grants'] as List? ?? const []).whereType<Map<String, dynamic>>().toList();
@@ -685,11 +891,11 @@ class OperatorEngine extends ChangeNotifier {
   }
 
   Future<void> refreshAdminDevices({String query = '', int? floorNumber}) async {
-    if (!isAdmin || _client == null) return;
+    if (!isAdmin || !_hasTransport) return;
     final req = <String, dynamic>{'kind': 'DEVICES', 'limit': 150};
     if (query.trim().isNotEmpty) req['query'] = query.trim();
     if (floorNumber != null && floorNumber > 0) req['floorNumber'] = floorNumber;
-    final r = await _client!.request('ADMIN_QUERY', req);
+    final r = await _sendRequest('ADMIN_QUERY', req);
     if (r.payload['ok'] == true) {
       _devices =
           (r.payload['devices'] as List? ?? const []).whereType<Map<String, dynamic>>().toList();
@@ -700,41 +906,148 @@ class OperatorEngine extends ChangeNotifier {
   }
 
   Future<void> refreshAdminAudit({String? action}) async {
-    if (!isAdmin || _client == null) return;
+    if (!isAdmin || !_hasTransport) return;
     final req = <String, dynamic>{'kind': 'AUDIT', 'limit': 100};
     if (action != null && action.isNotEmpty && action != 'ALL') req['action'] = action;
-    final r = await _client!.request('ADMIN_QUERY', req);
+    final r = await _sendRequest('ADMIN_QUERY', req);
     if (r.payload['ok'] == true) {
       _audit = (r.payload['audit'] as List? ?? const []).whereType<Map<String, dynamic>>().toList();
       notifyListeners();
     }
   }
 
+  Future<Map<String, dynamic>> createUser({
+    required String username,
+    required String role,
+    String? password,
+    bool autoGrant = false,
+    int? floorNumber,
+  }) async {
+    if (!_hasTransport || !isAdmin) return {'ok': false, 'message': 'Cần quyền SYSTEM_ADMIN'};
+    final payload = buildCreateUserPayload(
+      username: username,
+      role: role,
+      buildingId: _buildingId,
+      password: password,
+      autoGrant: autoGrant,
+      floorNumber: floorNumber,
+    );
+    final r = await _sendRequest('ADMIN_USER_CREATE', payload);
+    if (r.payload['ok'] == true) {
+      _lastLog = 'Đã tạo tài khoản ${username.trim()} (${role.trim().toUpperCase()}).';
+      await refreshAdminUsers();
+      if (autoGrant || r.payload['grant'] != null) {
+        await refreshAdminGrants();
+      }
+      await refreshAdminOverview();
+    } else {
+      _lastLog = 'Tạo tài khoản thất bại: ${r.payload['message'] ?? r.payload['code']}';
+      notifyListeners();
+    }
+    return Map<String, dynamic>.from(r.payload);
+  }
+
+  Future<Map<String, dynamic>> updateUserRole({
+    required String username,
+    required String role,
+    bool autoGrant = false,
+    int? floorNumber,
+  }) async {
+    if (!_hasTransport || !isAdmin) return {'ok': false, 'message': 'Cần quyền SYSTEM_ADMIN'};
+    final payload = buildUpdateUserRolePayload(
+      username: username,
+      role: role,
+      buildingId: _buildingId,
+      autoGrant: autoGrant,
+      floorNumber: floorNumber,
+    );
+    final r = await _sendRequest('ADMIN_USER_UPDATE_ROLE', payload);
+    if (r.payload['ok'] == true) {
+      _lastLog = 'Đã đổi quyền ${username.trim()} → ${role.trim().toUpperCase()}.';
+      await refreshAdminUsers();
+      await refreshAdminGrants();
+      await refreshAdminOverview();
+    } else {
+      _lastLog = 'Đổi quyền thất bại: ${r.payload['message'] ?? r.payload['code']}';
+      notifyListeners();
+    }
+    return Map<String, dynamic>.from(r.payload);
+  }
+
+  Future<Map<String, dynamic>> resetUserPassword({
+    required String username,
+    String? password,
+  }) async {
+    if (!_hasTransport || !isAdmin) return {'ok': false, 'message': 'Cần quyền SYSTEM_ADMIN'};
+    final payload = buildResetUserPasswordPayload(
+      username: username,
+      password: password,
+    );
+    final r = await _sendRequest('ADMIN_USER_RESET_PASSWORD', payload);
+    if (r.payload['ok'] == true) {
+      _lastLog = 'Đã đặt lại mật khẩu cho ${username.trim()} (ngắt phiên cũ).';
+      if (username.trim() != _username) {
+        await refreshAdminUsers();
+      } else {
+        notifyListeners();
+      }
+    } else {
+      _lastLog = 'Đặt lại mật khẩu thất bại: ${r.payload['message'] ?? r.payload['code']}';
+      notifyListeners();
+    }
+    return Map<String, dynamic>.from(r.payload);
+  }
+
   Future<Map<String, dynamic>> enrollDevice({
     required String deviceCode,
     required int floorNumber,
     required String zoneCode,
+    String? secret,
   }) async {
-    final cli = _client;
-    if (cli == null || !isAdmin) return {'ok': false, 'message': 'Cần quyền SYSTEM_ADMIN'};
-    final r = await cli.request('ADMIN_DEVICE_ENROLL', {
-      'deviceCode': deviceCode.trim(),
-      'buildingId': _buildingId,
-      'floorNumber': floorNumber,
-      'zoneCode': zoneCode.trim(),
-    });
+    if (!_hasTransport || !isAdmin) return {'ok': false, 'message': 'Cần quyền SYSTEM_ADMIN'};
+    final payload = buildEnrollDevicePayload(
+      deviceCode: deviceCode,
+      buildingId: _buildingId,
+      floorNumber: floorNumber,
+      zoneCode: zoneCode,
+      secret: secret,
+    );
+    final r = await _sendRequest('ADMIN_DEVICE_ENROLL', payload);
     if (r.payload['ok'] == true) {
-      _lastLog = 'Đã cấp phát thiết bị mới $deviceCode ($zoneCode).';
+      _lastLog = 'Đã cấp phát thiết bị mới ${deviceCode.trim()} (${zoneCode.trim()}).';
       await refreshAdminDevices();
       await refreshAdminOverview();
+    } else {
+      _lastLog = 'Cấp phát thiết bị thất bại: ${r.payload['message'] ?? r.payload['code']}';
+      notifyListeners();
+    }
+    return Map<String, dynamic>.from(r.payload);
+  }
+
+  Future<Map<String, dynamic>> rotateDeviceSecret({
+    required String deviceCode,
+    String? secret,
+  }) async {
+    if (!_hasTransport || !isAdmin) return {'ok': false, 'message': 'Cần quyền SYSTEM_ADMIN'};
+    final payload = buildRotateDeviceSecretPayload(
+      deviceCode: deviceCode,
+      secret: secret,
+    );
+    final r = await _sendRequest('ADMIN_DEVICE_ROTATE_SECRET', payload);
+    if (r.payload['ok'] == true) {
+      _lastLog = 'Đã xoay mã bí mật cho ${deviceCode.trim()} (ngắt phiên cũ).';
+      await refreshAdminDevices();
+      await refreshAdminOverview();
+    } else {
+      _lastLog = 'Xoay secret thất bại: ${r.payload['message'] ?? r.payload['code']}';
+      notifyListeners();
     }
     return Map<String, dynamic>.from(r.payload);
   }
 
   Future<String> toggleDevice(String deviceId, bool enabled) async {
-    final cli = _client;
-    if (cli == null || !isAdmin) return 'Cần quyền SYSTEM_ADMIN';
-    final r = await cli.request('ADMIN_DEVICE_TOGGLE', {'deviceId': deviceId, 'enabled': enabled});
+    if (!_hasTransport || !isAdmin) return 'Cần quyền SYSTEM_ADMIN';
+    final r = await _sendRequest('ADMIN_DEVICE_TOGGLE', {'deviceId': deviceId, 'enabled': enabled});
     await refreshAdminDevices();
     await refreshAdminOverview();
     _lastLog = r.payload['ok'] == true
@@ -745,9 +1058,8 @@ class OperatorEngine extends ChangeNotifier {
   }
 
   Future<String> toggleUser(String userId, bool enabled) async {
-    final cli = _client;
-    if (cli == null || !isAdmin) return 'Cần quyền SYSTEM_ADMIN';
-    final r = await cli.request('ADMIN_USER_TOGGLE', {'userId': userId, 'enabled': enabled});
+    if (!_hasTransport || !isAdmin) return 'Cần quyền SYSTEM_ADMIN';
+    final r = await _sendRequest('ADMIN_USER_TOGGLE', {'userId': userId, 'enabled': enabled});
     await refreshAdminUsers();
     _lastLog = r.payload['ok'] == true
         ? 'Đã ${enabled ? 'mở khóa' : 'khóa tức thời'} tài khoản ${r.payload['username']}.'
@@ -757,15 +1069,14 @@ class OperatorEngine extends ChangeNotifier {
   }
 
   Future<String> approveGrant({required String username, int? floorNumber}) async {
-    final cli = _client;
-    if (cli == null || !isAdmin) return 'Cần quyền SYSTEM_ADMIN';
+    if (!_hasTransport || !isAdmin) return 'Cần quyền SYSTEM_ADMIN';
     final p = <String, dynamic>{
       'username': username.trim(),
       'buildingId': _buildingId,
       'scope': 'PUBLISH',
     };
     if (floorNumber != null && floorNumber > 0) p['floorNumber'] = floorNumber;
-    final r = await cli.request('ADMIN_GRANT_APPROVE', p);
+    final r = await _sendRequest('ADMIN_GRANT_APPROVE', p);
     await refreshAdminGrants();
     _lastLog = r.payload['ok'] == true
         ? 'Đã cấp quyền phát cho $username${floorNumber != null ? ' (Tầng $floorNumber)' : ' (Toàn tòa nhà)'}.'
@@ -775,15 +1086,171 @@ class OperatorEngine extends ChangeNotifier {
   }
 
   Future<String> revokeGrant(String grantId) async {
-    final cli = _client;
-    if (cli == null || !isAdmin) return 'Cần quyền SYSTEM_ADMIN';
-    final r = await cli.request('ADMIN_GRANT_REVOKE', {'grantId': grantId});
+    if (!_hasTransport || !isAdmin) return 'Cần quyền SYSTEM_ADMIN';
+    final r = await _sendRequest('ADMIN_GRANT_REVOKE', {'grantId': grantId});
     await refreshAdminGrants();
     _lastLog = r.payload['ok'] == true
         ? 'Đã thu hồi quyền $grantId.'
         : 'Lỗi thu hồi: ${r.payload['message']}';
     notifyListeners();
     return _lastLog;
+  }
+
+  /// Sends EBSP `ADMIN_DB_RESET {mode, confirm}` over TLS `:9443` to perform a clean demo DB wipe.
+  Future<Map<String, dynamic>> resetDatabase({
+    String mode = 'FACTORY',
+    String confirm = 'RESET',
+  }) async {
+    if (!_hasTransport || !isAdmin) {
+      return const {'ok': false, 'code': 'FORBIDDEN', 'message': 'Cần quyền SYSTEM_ADMIN'};
+    }
+    final payload = buildResetDatabasePayload(mode: mode, confirm: confirm);
+    try {
+      final r = await _sendRequest(
+        'ADMIN_DB_RESET',
+        payload,
+        timeout: const Duration(seconds: 15),
+      );
+      final data = Map<String, dynamic>.from(r.payload);
+      final ok = data['ok'] == true;
+      final resMode = (data['mode'] ?? payload['mode']).toString();
+      final head = (data['auditHeadHash'] ?? '').toString();
+      final usersCount = (data['usersCount'] as num?)?.toInt() ?? 0;
+      final devicesCount = (data['devicesCount'] as num?)?.toInt() ?? 0;
+      final message = (data['message'] ??
+              (ok
+                  ? 'Đã xóa sạch DB ($resMode) — $usersCount tài khoản, $devicesCount thiết bị.'
+                  : 'Xóa sạch DB thất bại: ${data['code'] ?? 'ERROR'}'))
+          .toString();
+
+      if (ok) {
+        _rollCall = null;
+        _selectedAlertId = null;
+        _activeAlerts = const [];
+        _sosReports = const [];
+        _facilityReports = const [];
+        _pendingSensorCountdowns = const [];
+        final shortHead = head.length > 12 ? '${head.substring(0, 12)}…' : head;
+        _lastLog =
+            'Đã reset DB ($resMode): $usersCount user, $devicesCount thiết bị${shortHead.isNotEmpty ? ' · audit=$shortHead' : ''}.';
+        notifyListeners();
+        // Best-effort live + admin refresh (safe if a custom admin session was closed by FACTORY).
+        try {
+          if (_connected) {
+            await refreshLiveStatus();
+            await refreshAdminAll();
+          }
+        } catch (_) {}
+      } else {
+        _lastLog = 'Reset DB thất bại: ${data['message'] ?? data['code']}';
+        notifyListeners();
+      }
+
+      return <String, dynamic>{
+        ...data,
+        'ok': ok,
+        'mode': resMode,
+        'auditHeadHash': head,
+        'usersCount': usersCount,
+        'devicesCount': devicesCount,
+        'message': message,
+      };
+    } catch (e) {
+      _lastLog = 'Lỗi ADMIN_DB_RESET: $e';
+      notifyListeners();
+      return <String, dynamic>{
+        'ok': false,
+        'mode': payload['mode'],
+        'auditHeadHash': '',
+        'usersCount': 0,
+        'devicesCount': 0,
+        'code': e is EbspTlsException ? (e.code ?? 'TLS_ERROR') : 'ERROR',
+        'message': e.toString(),
+      };
+    }
+  }
+
+  /// Sends EBSP `DEVICE_HW_TEST {deviceCode, component, durationMs}` over TLS `:9443`
+  /// with a 16s timeout so the server's 12s ESP32-S3 wait completes cleanly.
+  Future<Map<String, dynamic>> runDeviceHwTest({
+    required String deviceCode,
+    required String component,
+    int durationMs = 1500,
+  }) async {
+    final comp = component.trim().toUpperCase();
+    if (!_hasTransport || !isAdmin) {
+      return <String, dynamic>{
+        'ok': false,
+        'passed': false,
+        'code': 'FORBIDDEN',
+        'component': comp,
+        'summary': 'Cần quyền SYSTEM_ADMIN',
+        'durationMs': 0,
+        'details': const <String, dynamic>{},
+      };
+    }
+    final payload = buildDeviceHwTestPayload(
+      deviceCode: deviceCode,
+      component: comp,
+      durationMs: durationMs,
+    );
+    try {
+      final r = await _sendRequest(
+        'DEVICE_HW_TEST',
+        payload,
+        timeout: const Duration(seconds: 16),
+      );
+      final data = Map<String, dynamic>.from(r.payload);
+      final ok = data['ok'] == true;
+      final passed = data['passed'] == true;
+      final code = (data['code'] ?? (ok ? 'OK' : 'FAILED')).toString();
+      final resComponent = (data['component'] ?? comp).toString();
+      final summary = (data['summary'] ?? data['message'] ?? (passed ? 'PASS' : code)).toString();
+      final elapsed = (data['durationMs'] as num?)?.toInt() ?? 0;
+      final details = data['details'] is Map<String, dynamic>
+          ? Map<String, dynamic>.from(data['details'] as Map<String, dynamic>)
+          : const <String, dynamic>{};
+
+      _lastLog =
+          'Test mạch ${deviceCode.trim()} [$resComponent]: ${ok && passed ? 'PASS' : code} — $summary';
+      notifyListeners();
+
+      return <String, dynamic>{
+        ...data,
+        'ok': ok,
+        'passed': passed,
+        'code': code,
+        'component': resComponent,
+        'summary': summary,
+        'durationMs': elapsed,
+        'details': details,
+      };
+    } on EbspTlsException catch (e) {
+      final code = e.code == 'REQUEST_TIMEOUT' ? 'TIMEOUT' : (e.code ?? 'TLS_ERROR');
+      _lastLog = 'Test mạch ${deviceCode.trim()} [$comp] lỗi ($code): ${e.message}';
+      notifyListeners();
+      return <String, dynamic>{
+        'ok': false,
+        'passed': false,
+        'code': code,
+        'component': comp,
+        'summary': e.message,
+        'durationMs': 0,
+        'details': const <String, dynamic>{},
+      };
+    } catch (e) {
+      _lastLog = 'Test mạch ${deviceCode.trim()} [$comp] lỗi: $e';
+      notifyListeners();
+      return <String, dynamic>{
+        'ok': false,
+        'passed': false,
+        'code': 'ERROR',
+        'component': comp,
+        'summary': e.toString(),
+        'durationMs': 0,
+        'details': const <String, dynamic>{},
+      };
+    }
   }
 
   @override
