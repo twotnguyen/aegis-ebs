@@ -25,6 +25,8 @@ import java.time.Clock;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -34,6 +36,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.IntSupplier;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
@@ -52,10 +55,11 @@ final class WebBridgeServer {
   private static final long CLEANUP_INTERVAL_SEC = 60L;
   private static final SecureRandom RANDOM = new SecureRandom();
   private static final Pattern SECRET_RE = Pattern.compile(
-      "(?i)(\"?(?:password(?:_hash|Hash)?|credential(?:_hash|Hash)?|secret|token|api[_-]?key)\"?\\s*[=:]\\s*)(?:\"[^\"]*\"|'[^']*'|[^\\s,;}]+)");
+      "(?i)(\"?(?:one[_-]?time[_-]?)?(?:password(?:_hash|Hash)?|credential(?:_hash|Hash)?|secret|token|api[_-]?key)\"?\\s*[=:]\\s*)(?:\"[^\"]*\"|'[^']*'|[^\\s,;}]+)");
   private static final Pattern ARGON2_RE = Pattern.compile(
       "\\$argon2(?:id|i|d)\\$(?:v=\\d+\\$)?[A-Za-z0-9_=,-]+\\$[A-Za-z0-9+/=_-]+(?:\\$[A-Za-z0-9+/=_-]+)?|\\$argon2(?:id|i|d)\\$[^\\s\"';}]+");
   private static final Pattern ZONE_WITH_FLOOR_RE = Pattern.compile("(?i)^F(\\d{1,2})-[A-D]$");
+  private static final Pattern SAFE_ASSET_REL_RE = Pattern.compile("^[A-Za-z0-9._/-]+$");
 
   private final ServerConfig config;
   private final int tlsPort;
@@ -68,6 +72,7 @@ final class WebBridgeServer {
   private final Clock clock;
   private final Supplier<HaRole> roleSupplier;
   private final LongSupplier haEpochSupplier;
+  private final IntSupplier wsPortSupplier;
   private final Set<String> allowedOrigins;
   private final Map<String, AdminSession> adminSessions = new ConcurrentHashMap<>();
   static final int MAX_ADMIN_SESSIONS = 32;
@@ -86,6 +91,7 @@ final class WebBridgeServer {
 
   private SSLContext ssl;
   private JavaFleetManager fleet;
+  private WebDeviceBridgeRegistry deviceBridge;
   private HttpServer http;
   private ExecutorService executor;
   private ScheduledExecutorService janitor;
@@ -110,6 +116,14 @@ final class WebBridgeServer {
   WebBridgeServer(ServerConfig config, int tlsPort, ServerStore store, aegis.persistence.Db db,
                   AlertService alertService, StatusFeedService status, Clock clock,
                   Supplier<HaRole> roleSupplier, LongSupplier haEpochSupplier) {
+    this(config, tlsPort, store, db, alertService, status, clock, roleSupplier, haEpochSupplier,
+        config::wsPort);
+  }
+
+  WebBridgeServer(ServerConfig config, int tlsPort, ServerStore store, aegis.persistence.Db db,
+                  AlertService alertService, StatusFeedService status, Clock clock,
+                  Supplier<HaRole> roleSupplier, LongSupplier haEpochSupplier,
+                  IntSupplier wsPortSupplier) {
     this.config = config;
     this.tlsPort = tlsPort;
     this.store = store;
@@ -121,6 +135,7 @@ final class WebBridgeServer {
     this.clock = clock;
     this.roleSupplier = roleSupplier == null ? config::haRole : roleSupplier;
     this.haEpochSupplier = haEpochSupplier == null ? () -> 1L : haEpochSupplier;
+    this.wsPortSupplier = wsPortSupplier == null ? config::wsPort : wsPortSupplier;
     this.allowedOrigins = parseOrigins(config.bridgeOrigins());
     RANDOM.nextBytes(readSessionKey);
   }
@@ -170,7 +185,11 @@ final class WebBridgeServer {
     this.janitor.scheduleAtFixedRate(this::cleanupAdminSessions,
         CLEANUP_INTERVAL_SEC, CLEANUP_INTERVAL_SEC, TimeUnit.SECONDS);
     this.fleet = new JavaFleetManager(ssl, tlsPort, store, db, alertService, status, executor);
-    this.http = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), port), 64);
+    this.deviceBridge = new WebDeviceBridgeRegistry(ssl, tlsPort, clock);
+    InetSocketAddress bindAddr = config.lanStatus()
+        ? new InetSocketAddress(port)
+        : new InetSocketAddress(InetAddress.getLoopbackAddress(), port);
+    this.http = HttpServer.create(bindAddr, 64);
     this.http.setExecutor(executor);
     this.http.createContext("/", this::handle);
     this.http.start();
@@ -178,11 +197,19 @@ final class WebBridgeServer {
   }
 
   int port() { return http == null ? -1 : http.getAddress().getPort(); }
+  WebDeviceBridgeRegistry deviceBridge() { return deviceBridge; }
+
+  /** Stops any running simulation fleet and closes web device sessions after a FACTORY DB reset. */
+  void onFactoryReset() {
+    if (fleet != null) fleet.stopWithoutRestoringFlags();
+    if (deviceBridge != null) deviceBridge.closeAll();
+  }
 
   void stop() {
     if (http != null) http.stop(0);
     if (janitor != null) janitor.shutdownNow();
     if (fleet != null) fleet.stop();
+    if (deviceBridge != null) deviceBridge.closeAll();
     for (AdminSession s : adminSessions.values()) s.client().close();
     adminSessions.clear();
     for (AdminSession s : operatorSessions.values()) s.client().close();
@@ -194,6 +221,7 @@ final class WebBridgeServer {
 
   void cleanupAdminSessions() {
     long now = clock.millis();
+    if (deviceBridge != null) deviceBridge.cleanupExpired();
     for (Map.Entry<String, AdminSession> entry : adminSessions.entrySet()) {
       AdminSession s = entry.getValue();
       if (now >= s.expiresAtMs() || s.client().isClosed()) {
@@ -223,20 +251,21 @@ final class WebBridgeServer {
   private void handle(HttpExchange ex) {
     try {
       String origin = ex.getRequestHeaders().getFirst("Origin");
-      addCors(ex, origin);
+      String hostHeader = ex.getRequestHeaders().getFirst("Host");
+      addCors(ex, origin, hostHeader);
       String method = ex.getRequestMethod();
       if ("OPTIONS".equalsIgnoreCase(method)) {
         ex.sendResponseHeaders(204, -1);
         return;
       }
       String path = ex.getRequestURI().getPath();
+      String rawPath = ex.getRequestURI().getRawPath();
       Map<String, String> query = parseQuery(ex.getRequestURI().getRawQuery());
       if ("GET".equalsIgnoreCase(method)) {
-        routeGet(ex, path, query);
+        routeGet(ex, path, rawPath, query);
       } else if ("POST".equalsIgnoreCase(method)) {
         if (ex.getRequestHeaders().containsKey("Origin")) {
-          String norm = normalizeOrigin(origin);
-          if (norm.isEmpty() || !allowedOrigins.contains(norm)) {
+          if (!OriginPolicy.isAllowed(origin, hostHeader, allowedOrigins, -1)) {
             sendJson(ex, 403, Json.obj().put("ok", false).put("error", "origin not allowed"));
             return;
           }
@@ -248,6 +277,9 @@ final class WebBridgeServer {
       }
     } catch (BadRequest e) {
       safeSendJson(ex, 400, Json.obj().put("ok", false).put("error", scrub(e.getMessage())));
+    } catch (WebDeviceBridgeRegistry.CapacityExceededException e) {
+      safeSendJson(ex, 503, Json.obj().put("ok", false).put("code", "CAPACITY_EXCEEDED")
+          .put("error", scrub(e.getMessage())));
     } catch (LoopbackEbspClient.AuthFailure e) {
       int code = "RATE_LIMITED".equals(e.code) ? 429 : 401;
       ObjectNode err = Json.obj().put("ok", false).put("code", e.code)
@@ -264,7 +296,20 @@ final class WebBridgeServer {
 
   // ---- GET routes ------------------------------------------------------------
 
-  private void routeGet(HttpExchange ex, String path, Map<String, String> query) throws Exception {
+  private void routeGet(HttpExchange ex, String path, String rawPath, Map<String, String> query) throws Exception {
+    if ("/".equals(path)) {
+      ex.getResponseHeaders().set("Location", "/client");
+      ex.sendResponseHeaders(302, -1);
+      return;
+    }
+    if ("/client".equals(path) || "/client/".equals(path)) {
+      serveWebClientAsset(ex, "index.html", rawPath);
+      return;
+    }
+    if (path != null && path.startsWith("/client/")) {
+      serveWebClientAsset(ex, path.substring("/client/".length()), rawPath);
+      return;
+    }
     switch (path) {
       case "/api/health" -> {
         String auditHead = null;
@@ -273,21 +318,38 @@ final class WebBridgeServer {
         } catch (Exception e) {
           LOG.debug("bridge /api/health audit headHash read failed: {}", e.toString());
         }
+        int boundBridgePort = port();
         ObjectNode h = Json.obj()
             .put("ok", true)
             .put("mode", "java-ebsp-bridge")
             .put("tlsPort", tlsPort)
             .put("tlsOpen", true)
-            .put("bridgePort", port())
+            .put("bridgePort", boundBridgePort)
+            .put("wsPort", wsPortSupplier.getAsInt())
+            .put("lanStatus", config.lanStatus())
+            .put("buildingId", config.buildingId())
+            .put("deviceSessions", deviceBridge == null ? 0 : deviceBridge.sessionCount())
             .put("fleetCount", fleet.activeCount())
             .put("haRole", roleSupplier.get().name())
             .put("haEpoch", haEpochSupplier.getAsLong())
             .put("dbDialect", db.dialect().name())
             .put("wsTls", config.wsTls())
             .put("mtlsRequired", config.requireMtls());
+        var lanUrls = Json.MAPPER.createArrayNode();
+        for (String url : buildLanClientUrls(boundBridgePort)) {
+          lanUrls.add(url);
+        }
+        h.set("lanUrls", lanUrls);
         if (auditHead != null) h.put("auditHeadHash", auditHead);
         sendJson(ex, 200, h);
       }
+      case "/api/client/topology" -> {
+        ObjectNode o = Json.obj().put("ok", true).put("buildingId", config.buildingId());
+        o.set("floors", store.listFloors(config.buildingId()));
+        o.set("zones", store.listZones(config.buildingId()));
+        sendJson(ex, 200, o);
+      }
+      case "/api/device/reports" -> handleDeviceReports(ex, query);
       case "/api/fleet/stats" -> sendJson(ex, 200, fleet.stats());
       case "/api/templates" -> {
         ObjectNode o = Json.obj().put("ok", true).put("buildingId", config.buildingId());
@@ -381,16 +443,62 @@ final class WebBridgeServer {
       case "/api/admin/grants/approve" -> forwardAdminCommand(ex, "ADMIN_GRANT_APPROVE", buildGrantApprove(body));
       case "/api/admin/grants/revoke" -> forwardAdminCommand(ex, "ADMIN_GRANT_REVOKE",
           Json.obj().put("grantId", reqText(body, "grantId")));
-      case "/api/admin/devices/enroll" -> forwardAdminCommand(ex, "ADMIN_DEVICE_ENROLL", Json.obj()
-          .put("deviceCode", reqText(body, "deviceCode"))
-          .put("buildingId", optText(body, "buildingId", config.buildingId()))
-          .put("floorNumber", intField(body, "floorNumber", 0, 1, 10))
-          .put("zoneCode", reqText(body, "zoneCode")));
+      case "/api/admin/devices/enroll" -> {
+        ObjectNode p = Json.obj()
+            .put("deviceCode", reqText(body, "deviceCode"))
+            .put("buildingId", optText(body, "buildingId", config.buildingId()))
+            .put("floorNumber", intField(body, "floorNumber", 0, 1, 10))
+            .put("zoneCode", reqText(body, "zoneCode"));
+        String customSecret = optText(body, "secret", null);
+        if (customSecret != null) p.put("secret", customSecret);
+        forwardAdminCommand(ex, "ADMIN_DEVICE_ENROLL", p);
+      }
+      case "/api/admin/devices/rotate-secret" -> {
+        ObjectNode p = Json.obj();
+        if (body.hasNonNull("deviceId") && !body.get("deviceId").asText().isBlank()) {
+          p.put("deviceId", body.get("deviceId").asText());
+        } else {
+          p.put("deviceCode", reqText(body, "deviceCode"));
+        }
+        String customSecret = optText(body, "secret", null);
+        if (customSecret != null) p.put("secret", customSecret);
+        forwardAdminCommand(ex, "ADMIN_DEVICE_ROTATE_SECRET", p);
+      }
+      case "/api/admin/devices/hw-test" -> {
+        ObjectNode p = Json.obj()
+            .put("deviceCode", reqText(body, "deviceCode"))
+            .put("component", reqText(body, "component"));
+        if (body.hasNonNull("durationMs")) {
+          p.put("durationMs", intField(body, "durationMs", 1500, 100, 10_000));
+        }
+        forwardAdminCommand(ex, "DEVICE_HW_TEST", p);
+      }
+      case "/api/admin/db/reset" -> {
+        ObjectNode p = Json.obj();
+        String mode = optText(body, "mode", null);
+        if (mode != null) p.put("mode", mode);
+        String confirm = optText(body, "confirm", null);
+        if (confirm != null) p.put("confirm", confirm);
+        forwardAdminCommand(ex, "ADMIN_DB_RESET", p);
+      }
       case "/api/admin/devices/toggle" -> {
         ObjectNode p = Json.obj().put("enabled", reqBool(body, "enabled"));
         if (body.hasNonNull("deviceId")) p.put("deviceId", body.get("deviceId").asText());
         else p.put("deviceCode", reqText(body, "deviceCode"));
         forwardAdminCommand(ex, "ADMIN_DEVICE_TOGGLE", p);
+      }
+      case "/api/admin/users/create" -> forwardAdminCommand(ex, "ADMIN_USER_CREATE", buildUserCreate(body));
+      case "/api/admin/users/role" -> forwardAdminCommand(ex, "ADMIN_USER_UPDATE_ROLE", buildUserUpdateRole(body));
+      case "/api/admin/users/reset-password" -> {
+        ObjectNode p = Json.obj();
+        if (body.hasNonNull("userId") && !body.get("userId").asText().isBlank()) {
+          p.put("userId", body.get("userId").asText());
+        } else {
+          p.put("username", reqText(body, "username"));
+        }
+        String customPassword = optText(body, "password", null);
+        if (customPassword != null) p.put("password", customPassword);
+        forwardAdminCommand(ex, "ADMIN_USER_RESET_PASSWORD", p);
       }
       case "/api/admin/users/toggle" -> {
         ObjectNode p = Json.obj().put("enabled", reqBool(body, "enabled"));
@@ -398,6 +506,11 @@ final class WebBridgeServer {
         else p.put("username", reqText(body, "username"));
         forwardAdminCommand(ex, "ADMIN_USER_TOGGLE", p);
       }
+      case "/api/device/login" -> handleDeviceLogin(ex, body);
+      case "/api/device/logout" -> handleDeviceLogout(ex);
+      case "/api/device/ack" -> handleDeviceAck(ex, body);
+      case "/api/device/sos" -> handleDeviceSos(ex, body);
+      case "/api/device/sync" -> handleDeviceSync(ex, body);
       case "/api/publish" -> handlePublish(ex, body);
       case "/api/update" -> handleUpdate(ex, body);
       case "/api/cancel" -> handleCancel(ex, body);
@@ -1057,6 +1170,225 @@ final class WebBridgeServer {
     return p;
   }
 
+  private ObjectNode buildUserCreate(JsonNode body) {
+    ObjectNode p = Json.obj()
+        .put("username", reqText(body, "username"))
+        .put("role", reqText(body, "role"))
+        .put("buildingId", optText(body, "buildingId", config.buildingId()));
+    String password = optText(body, "password", null);
+    if (password != null) p.put("password", password);
+    if (body.hasNonNull("autoGrant") && body.get("autoGrant").isBoolean()) {
+      p.put("autoGrant", body.get("autoGrant").asBoolean());
+    }
+    String floorId = optText(body, "floorId", null);
+    if (floorId != null) {
+      p.put("floorId", floorId);
+    } else {
+      Integer floorNumber = optFloor(body.get("floorNumber"));
+      if (floorNumber == null) floorNumber = optFloor(body.get("floor"));
+      if (floorNumber != null) p.put("floorNumber", floorNumber);
+    }
+    return p;
+  }
+
+  private ObjectNode buildUserUpdateRole(JsonNode body) {
+    ObjectNode p = Json.obj()
+        .put("role", reqText(body, "role"))
+        .put("buildingId", optText(body, "buildingId", config.buildingId()));
+    if (body.hasNonNull("userId") && !body.get("userId").asText().isBlank()) {
+      p.put("userId", body.get("userId").asText());
+    } else {
+      p.put("username", reqText(body, "username"));
+    }
+    if (body.hasNonNull("autoGrant") && body.get("autoGrant").isBoolean()) {
+      p.put("autoGrant", body.get("autoGrant").asBoolean());
+    }
+    String floorId = optText(body, "floorId", null);
+    if (floorId != null) {
+      p.put("floorId", floorId);
+    } else {
+      Integer floorNumber = optFloor(body.get("floorNumber"));
+      if (floorNumber == null) floorNumber = optFloor(body.get("floor"));
+      if (floorNumber != null) p.put("floorNumber", floorNumber);
+    }
+    return p;
+  }
+
+  // ---- Real-Time Device Bridge REST routes -----------------------------------
+
+  private WebDeviceBridgeRegistry.DeviceSession requireDeviceSession(HttpExchange ex) throws IOException {
+    String token = extractBearerToken(ex);
+    if (token == null || token.isEmpty()) {
+      sendJson(ex, 401, Json.obj().put("ok", false).put("error", "device login required"));
+      return null;
+    }
+    WebDeviceBridgeRegistry.DeviceSession s = deviceBridge == null ? null : deviceBridge.requireSession(token);
+    if (s == null) {
+      sendJson(ex, 401, Json.obj().put("ok", false).put("error", "device session expired"));
+      return null;
+    }
+    return s;
+  }
+
+  private void handleDeviceLogin(HttpExchange ex, JsonNode body) throws Exception {
+    String deviceCode = reqText(body, "deviceCode");
+    String secret = reqText(body, "secret");
+    WebDeviceBridgeRegistry.DeviceSession session = deviceBridge.login(deviceCode, secret);
+    ObjectNode out = Json.obj()
+        .put("ok", true)
+        .put("token", session.token)
+        .put("wsPort", wsPortSupplier.getAsInt())
+        .put("wsTls", config.wsTls());
+    out.set("device", session.deviceJson());
+    sendJson(ex, 200, out);
+  }
+
+  private void handleDeviceLogout(HttpExchange ex) throws IOException {
+    String token = extractBearerToken(ex);
+    if (token == null || token.isEmpty()) {
+      sendJson(ex, 401, Json.obj().put("ok", false).put("error", "device login required"));
+      return;
+    }
+    if (deviceBridge != null) deviceBridge.logout(token);
+    sendJson(ex, 200, Json.obj().put("ok", true));
+  }
+
+  private void handleDeviceAck(HttpExchange ex, JsonNode body) throws Exception {
+    WebDeviceBridgeRegistry.DeviceSession s = requireDeviceSession(ex);
+    if (s == null) return;
+    String kind = reqText(body, "kind");
+    String alertId = reqText(body, "alertId");
+    int revision = intField(body, "revision", 0, 1, Integer.MAX_VALUE);
+    String deliveryId = optText(body, "deliveryId", null);
+    Envelope rep;
+    try {
+      rep = deviceBridge.sendAck(s, kind, alertId, revision, deliveryId);
+    } catch (IllegalArgumentException bad) {
+      throw new BadRequest(bad.getMessage());
+    } catch (IOException | aegis.protocol.FrameException e) {
+      deviceBridge.logout(s.token);
+      sendJson(ex, 401, Json.obj().put("ok", false).put("error", "device session expired"));
+      return;
+    }
+    forwardCommandReply(ex, rep);
+  }
+
+  private void handleDeviceSos(HttpExchange ex, JsonNode body) throws Exception {
+    WebDeviceBridgeRegistry.DeviceSession s = requireDeviceSession(ex);
+    if (s == null) return;
+    Envelope rep;
+    try {
+      rep = deviceBridge.sendSos(s, body);
+    } catch (IllegalArgumentException bad) {
+      throw new BadRequest(bad.getMessage());
+    } catch (IOException | aegis.protocol.FrameException e) {
+      deviceBridge.logout(s.token);
+      sendJson(ex, 401, Json.obj().put("ok", false).put("error", "device session expired"));
+      return;
+    }
+    forwardCommandReply(ex, rep);
+  }
+
+  private void handleDeviceReports(HttpExchange ex, Map<String, String> query) throws Exception {
+    WebDeviceBridgeRegistry.DeviceSession s = requireDeviceSession(ex);
+    if (s == null) return;
+    Envelope rep;
+    try {
+      rep = deviceBridge.listReports(s, query);
+    } catch (IOException | aegis.protocol.FrameException e) {
+      deviceBridge.logout(s.token);
+      sendJson(ex, 401, Json.obj().put("ok", false).put("error", "device session expired"));
+      return;
+    }
+    forwardCommandReply(ex, rep);
+  }
+
+  private void handleDeviceSync(HttpExchange ex, JsonNode body) throws Exception {
+    WebDeviceBridgeRegistry.DeviceSession s = requireDeviceSession(ex);
+    if (s == null) return;
+    JsonNode known = body.has("knownLatestRevisionByAlert")
+        ? body.get("knownLatestRevisionByAlert")
+        : body.get("knownRevisions");
+    ObjectNode res;
+    try {
+      res = deviceBridge.sync(s, known);
+    } catch (IOException | aegis.protocol.FrameException e) {
+      deviceBridge.logout(s.token);
+      sendJson(ex, 401, Json.obj().put("ok", false).put("error", "device session expired"));
+      return;
+    }
+    if (!res.path("ok").asBoolean(false)) {
+      sendJson(ex, 400, res);
+      return;
+    }
+    sendJson(ex, 200, res);
+  }
+
+  // ---- Static /client asset serving & LAN URL discovery ----------------------
+
+  private void serveWebClientAsset(HttpExchange ex, String rel, String rawPath) throws IOException {
+    String rawLower = rawPath == null ? "" : rawPath.toLowerCase(Locale.ROOT);
+    if (rel == null || rel.isEmpty()
+        || rel.contains("..") || rel.contains("//")
+        || rel.startsWith("/") || rel.endsWith("/")
+        || rawLower.contains("..") || rawLower.contains("%2e")
+        || rawLower.contains("%2f") || rawLower.contains("%5c")
+        || rawLower.contains("\\")
+        || !SAFE_ASSET_REL_RE.matcher(rel).matches()) {
+      sendJson(ex, 400, Json.obj().put("ok", false).put("error", "invalid asset path"));
+      return;
+    }
+    String mime = staticMimeType(rel);
+    if (mime == null) {
+      sendJson(ex, 404, Json.obj().put("ok", false).put("error", "asset not found"));
+      return;
+    }
+    try (InputStream is = WebBridgeServer.class.getResourceAsStream("/webclient/" + rel)) {
+      if (is == null) {
+        sendJson(ex, 404, Json.obj().put("ok", false).put("error", "web client asset not found"));
+        return;
+      }
+      byte[] bytes = is.readAllBytes();
+      ex.getResponseHeaders().set("Content-Type", mime);
+      ex.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
+      ex.getResponseHeaders().set("Cache-Control", "no-store");
+      ex.sendResponseHeaders(200, bytes.length);
+      try (OutputStream os = ex.getResponseBody()) {
+        os.write(bytes);
+      }
+    }
+  }
+
+  private static String staticMimeType(String path) {
+    String lower = path.toLowerCase(Locale.ROOT);
+    if (lower.endsWith(".html")) return "text/html; charset=utf-8";
+    if (lower.endsWith(".css")) return "text/css; charset=utf-8";
+    if (lower.endsWith(".js") || lower.endsWith(".mjs")) return "application/javascript; charset=utf-8";
+    if (lower.endsWith(".svg")) return "image/svg+xml";
+    if (lower.endsWith(".png")) return "image/png";
+    if (lower.endsWith(".json")) return "application/json; charset=utf-8";
+    if (lower.endsWith(".ico")) return "image/x-icon";
+    return null;
+  }
+
+  private List<String> buildLanClientUrls(int boundPort) {
+    LinkedHashSet<String> hosts = new LinkedHashSet<>();
+    String adv = config.advertiseHost();
+    if (adv != null && !adv.isBlank() && !"127.0.0.1".equals(adv.trim())
+        && !"localhost".equalsIgnoreCase(adv.trim())) {
+      hosts.add(adv.trim());
+    }
+    hosts.addAll(AegisServer.detectLanAddresses());
+    if (hosts.isEmpty()) {
+      hosts.add("127.0.0.1");
+    }
+    List<String> urls = new java.util.ArrayList<>(hosts.size());
+    for (String host : hosts) {
+      urls.add("http://" + host + ":" + boundPort + "/client");
+    }
+    return urls;
+  }
+
   private void forwardCommandReply(HttpExchange ex, Envelope reply) throws IOException {
     JsonNode p = reply.payload();
     if ("ERROR".equals(reply.type()) || !p.path("ok").asBoolean(false)) {
@@ -1072,22 +1404,34 @@ final class WebBridgeServer {
     int status = switch (code) {
       case "FORBIDDEN" -> 403;
       case "NOT_FOUND" -> 404;
-      case "CONFLICT" -> 409;
+      case "CONFLICT", "DEVICE_OFFLINE", "HW_TEST_BLOCKED" -> 409;
       case "BAD_REQUEST", "BAD_PAYLOAD", "NO_TARGETS" -> 400;
       case "RATE_LIMITED" -> 429;
+      case "TIMEOUT" -> 504;
       default -> 500;
     };
     ObjectNode err = Json.obj()
         .put("ok", false)
         .put("code", code)
         .put("error", scrub(p.path("message").asText(code)));
+    if (p.has("passed") && p.get("passed").isBoolean()) err.put("passed", p.get("passed").asBoolean());
+    if (p.hasNonNull("summary")) err.put("summary", scrub(p.get("summary").asText()));
+    if (p.hasNonNull("component")) err.put("component", p.get("component").asText());
+    if (p.hasNonNull("deviceCode")) err.put("deviceCode", p.get("deviceCode").asText());
+    if (p.hasNonNull("testId")) err.put("testId", p.get("testId").asText());
+    if (p.hasNonNull("durationMs") && p.get("durationMs").isIntegralNumber()) {
+      err.put("durationMs", p.get("durationMs").asInt());
+    }
+    if (p.hasNonNull("details")) err.set("details", p.get("details"));
+    if (p.hasNonNull("auditId")) err.put("auditId", p.get("auditId").asText());
     sendJson(ex, status, err);
   }
 
   // ---- HTTP helpers ----------------------------------------------------------
 
-  private void addCors(HttpExchange ex, String origin) {
-    if (origin != null && !origin.isBlank() && allowedOrigins.contains(normalizeOrigin(origin))) {
+  private void addCors(HttpExchange ex, String origin, String hostHeader) {
+    if (origin != null && !origin.isBlank()
+        && OriginPolicy.isAllowed(origin, hostHeader, allowedOrigins, -1)) {
       ex.getResponseHeaders().set("Access-Control-Allow-Origin", origin);
       ex.getResponseHeaders().set("Vary", "Origin");
     }

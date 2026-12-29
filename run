@@ -21,7 +21,7 @@ Commands:
   client [args...]             JavaFX employee device client (scripts/demo-zone-client.sh)
   operator-ui [args...]        JavaFX desktop Operator & Admin Console (e.g. ./run operator-ui auto)
   operator <cmd> [args...]     Java CLI operator: publish | cancel | status
-  demo <cmd> [args...]         Demo helpers: reset | revoke | audit | tamper-check
+  demo <cmd> [args...]         Demo helpers: reset | wipe [--history-only] | revoke | audit | tamper-check
   rmi [args...]                Read-only RMI stats of running server (TLS truststore default)
   verify-audit [args...]       Verify SHA-256 tamper-evident audit hash-chain (AuditVerifyMain)
   archive [args...]            Fetch/inspect JEP 290 TLS serialized alert archive (AlertArchiveMain)

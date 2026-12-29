@@ -419,6 +419,15 @@ public final class SensorAutoEscalator {
     pendingByReportId.clear();
   }
 
+  /** Cancels active sensor countdowns and clears cooldown timers (used by ADMIN_DB_RESET). */
+  public void resetState() {
+    for (ScheduledEntry entry : pendingByReportId.values()) {
+      if (entry.future != null) entry.future.cancel(false);
+    }
+    pendingByReportId.clear();
+    lastEscalatedBySensorKey.clear();
+  }
+
   private void cancelAllPending(String reason, String actorUserId, String actorUsername) {
     for (String reportId : List.copyOf(pendingByReportId.keySet())) {
       ScheduledEntry entry = pendingByReportId.remove(reportId);

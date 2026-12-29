@@ -82,8 +82,10 @@ public final class ServerMain {
           : "udp :" + server.discoveryPort()));
       System.out.println("  http api     : " + (server.httpPort() < 0 ? "off"
           : "http://localhost:" + server.httpPort() + "/cap/active · /metrics · /healthz"));
+      String bridgeHost = config.lanStatus() ? AegisServer.detectLanAddress() : "127.0.0.1";
       System.out.println("  web bridge   : " + (server.bridgePort() < 0 ? "off"
-          : "http://127.0.0.1:" + server.bridgePort() + " (Java -> loopback TLS :" + server.tlsPort() + ")"));
+          : "http://" + bridgeHost + ":" + server.bridgePort()
+              + "/client (Java -> loopback TLS :" + server.tlsPort() + ")"));
       System.out.println("  rmi stats    : " + (server.rmiPort() < 0 ? "off"
           : "rmi+tls://127.0.0.1:" + server.rmiPort() + "/" + EbsStatsService.NAME + " (read-only)"));
       System.out.println("  alert archive: " + (server.archivePort() < 0 ? "off"

@@ -222,6 +222,31 @@ class FrameCodecValidationTest {
     }
   }
 
+  @Test void adminAccountLifecycleMessageTypesRoundTrip() throws Exception {
+    for (String type : new String[]{
+        "ADMIN_USER_CREATE",
+        "ADMIN_USER_UPDATE_ROLE",
+        "ADMIN_USER_RESET_PASSWORD",
+        "ADMIN_DEVICE_ROTATE_SECRET"
+    }) {
+      Envelope e = new Envelope(Protocol.VERSION, type, "m-" + type, "c-" + type,
+          "2026-12-28T12:00:00Z", M.createObjectNode().put("username", "op1"));
+      assertEquals(e, codec.decode(codec.encode(e)));
+    }
+  }
+
+  @Test void dbResetAndHwTestMessageTypesRoundTrip() throws Exception {
+    for (String type : new String[]{
+        "ADMIN_DB_RESET",
+        "DEVICE_HW_TEST",
+        "DEVICE_HW_TEST_RESULT"
+    }) {
+      Envelope e = new Envelope(Protocol.VERSION, type, "m-" + type, "c-" + type,
+          "2026-12-29T18:00:00Z", M.createObjectNode().put("component", "ALL"));
+      assertEquals(e, codec.decode(codec.encode(e)));
+    }
+  }
+
   @Test void rejectsMalformedSentAtOnDecodeAndEncode() throws Exception {
     byte[] wire = mutated(n -> n.put("sentAt", "not-a-timestamp"));
     assertThrows(FrameException.class, () -> codec.decode(wire));

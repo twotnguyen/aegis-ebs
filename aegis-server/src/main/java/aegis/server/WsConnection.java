@@ -4,8 +4,10 @@ import java.io.DataInputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Minimal RFC6455 WebSocket connection (server side, text frames only).
@@ -31,7 +33,7 @@ public final class WsConnection {
   private final Object writeLock = new Object();
   private final LinkedBlockingQueue<String> outQueue = new LinkedBlockingQueue<>(OUT_QUEUE_CAP);
   private final Thread writer;
-  private volatile boolean closed = false;
+  private final AtomicBoolean closed = new AtomicBoolean(false);
 
   public WsConnection(Socket socket) throws IOException {
     this.socket = socket;
@@ -46,7 +48,7 @@ public final class WsConnection {
    * unsubscribes/closes it. Never blocks the broadcast/timer thread on a slow peer.
    */
   public boolean sendText(String text) {
-    if (closed) return false;
+    if (closed.get()) return false;
     if (!outQueue.offer(text)) {
       // Slow subscriber: backlog full. Drop it instead of blocking the feed (H4).
       close();
@@ -58,7 +60,7 @@ public final class WsConnection {
   /** Drains the outbound queue on a dedicated thread; blocking writes live here only. */
   private void writeLoop() {
     try {
-      while (!closed) {
+      while (!closed.get()) {
         String text = outQueue.take();
         if (!writeFrame(text)) return;
       }
@@ -69,28 +71,57 @@ public final class WsConnection {
 
   /** Writes one unmasked text frame (blocking); false when the peer is gone. */
   private boolean writeFrame(String text) {
-    byte[] payload = text.getBytes(StandardCharsets.UTF_8);
     try {
       synchronized (writeLock) {
-        if (closed) return false;
-        out.write(0x81); // FIN + text opcode
-        if (payload.length < 126) {
-          out.write(payload.length);
-        } else if (payload.length < 65536) {
-          out.write(126);
-          out.write((payload.length >>> 8) & 0xFF);
-          out.write(payload.length & 0xFF);
-        } else {
-          out.write(127);
-          for (int i = 7; i >= 0; i--) out.write((int) ((long) payload.length >>> (8 * i)) & 0xFF);
-        }
-        out.write(payload);
+        if (closed.get()) return false;
+        writeRawTextFrame(text);
         out.flush();
       }
       return true;
     } catch (IOException e) {
       close();
       return false;
+    }
+  }
+
+  private void writeRawTextFrame(String text) throws IOException {
+    byte[] payload = text.getBytes(StandardCharsets.UTF_8);
+    out.write(0x81); // FIN + text opcode
+    if (payload.length < 126) {
+      out.write(payload.length);
+    } else if (payload.length < 65536) {
+      out.write(126);
+      out.write((payload.length >>> 8) & 0xFF);
+      out.write(payload.length & 0xFF);
+    } else {
+      out.write(127);
+      for (int i = 7; i >= 0; i--) out.write((int) ((long) payload.length >>> (8 * i)) & 0xFF);
+    }
+    out.write(payload);
+  }
+
+  /**
+   * Sends one final text frame followed by an RFC6455 Close frame and shuts down the socket.
+   * Ensures terminal messages (e.g. {@code DISCONNECTED} / {@code AUTH_FAILED}) are flushed
+   * to the peer before closing instead of being dropped in the async writer queue.
+   */
+  public void closeWithText(String text) {
+    if (!closed.compareAndSet(false, true)) return;
+    writer.interrupt();
+    try {
+      synchronized (writeLock) {
+        if (text != null) {
+          writeRawTextFrame(text);
+        }
+        out.write(0x88);
+        out.write(0);
+        out.flush();
+        try { socket.shutdownOutput(); } catch (IOException ignored) { }
+      }
+    } catch (IOException ignored) {
+      // peer already gone
+    } finally {
+      try { socket.close(); } catch (IOException ignored) { }
     }
   }
 
@@ -104,7 +135,7 @@ public final class WsConnection {
     }
     try {
       synchronized (writeLock) {
-        if (closed) return;
+        if (closed.get()) return;
         out.write(0x8A); // FIN + pong
         out.write(payload.length); // guaranteed <= 125 per RFC 6455 §5.5
         out.write(payload);
@@ -118,7 +149,7 @@ public final class WsConnection {
   private void sendClose() {
     try {
       synchronized (writeLock) {
-        if (closed) return;
+        if (closed.get()) return;
         out.write(0x88);
         out.write(0);
         out.flush();
@@ -131,7 +162,7 @@ public final class WsConnection {
   private void sendClose(int statusCode) {
     try {
       synchronized (writeLock) {
-        if (closed) return;
+        if (closed.get()) return;
         out.write(0x88);
         out.write(2);
         out.write((statusCode >>> 8) & 0xFF);
@@ -145,13 +176,71 @@ public final class WsConnection {
   }
 
   /**
+   * Reads a single text frame within {@code timeoutMs} (used for first-frame {@code AUTH}
+   * on {@code /device}). Answers pings automatically; returns null on timeout, close, or error.
+   */
+  public String readTextFrame(int timeoutMs) {
+    long deadline = System.currentTimeMillis() + Math.max(50, timeoutMs);
+    try {
+      while (!closed.get()) {
+        long rem = deadline - System.currentTimeMillis();
+        if (rem <= 0) return null;
+        socket.setSoTimeout((int) Math.min(Integer.MAX_VALUE, rem));
+        int b0 = in.read();
+        if (b0 < 0) return null;
+        int b1 = in.read();
+        if (b1 < 0) return null;
+        boolean fin = (b0 & 0x80) != 0;
+        int opcode = b0 & 0x0F;
+        boolean masked = (b1 & 0x80) != 0;
+        long len = b1 & 0x7F;
+        if (len == 126) {
+          len = in.readUnsignedShort();
+        } else if (len == 127) {
+          len = in.readLong();
+        }
+        boolean isControl = (opcode & 0x08) != 0;
+        if (isControl && (len < 0 || len > MAX_CONTROL_PAYLOAD || !fin)) {
+          sendClose(1002);
+          return null;
+        }
+        if (len < 0 || len > MAX_FRAME) {
+          return null;
+        }
+        byte[] mask = new byte[4];
+        if (masked) in.readFully(mask);
+        byte[] payload = new byte[(int) len];
+        in.readFully(payload);
+        if (masked) {
+          for (int i = 0; i < payload.length; i++) payload[i] ^= mask[i & 3];
+        }
+        switch (opcode) {
+          case 0x8 -> { sendClose(); return null; }
+          case 0x9 -> sendPong(payload);
+          case 0xA -> { /* ignore pong */ }
+          case 0x1 -> {
+            socket.setSoTimeout(0);
+            return new String(payload, StandardCharsets.UTF_8);
+          }
+          default -> { return null; }
+        }
+      }
+      return null;
+    } catch (SocketTimeoutException e) {
+      return null;
+    } catch (IOException e) {
+      return null;
+    }
+  }
+
+  /**
    * Blocking read loop. Returns when the peer closes or the link breaks.
    * Text frames from the client are ignored except "resync" (contract: the
    * server snapshots again after a resync request).
    */
   public void readLoop(java.util.function.Consumer<String> onText) {
     try {
-      while (!closed) {
+      while (!closed.get()) {
         int b0 = in.read();
         if (b0 < 0) return;
         int b1 = in.read();
@@ -202,8 +291,7 @@ public final class WsConnection {
   }
 
   public void close() {
-    if (closed) return;
-    closed = true;
+    if (!closed.compareAndSet(false, true)) return;
     writer.interrupt(); // wake the writer if parked on outQueue.take()
     try {
       socket.close(); // also unblocks a writer parked on out.write
@@ -212,5 +300,5 @@ public final class WsConnection {
     }
   }
 
-  public boolean isClosed() { return closed; }
+  public boolean isClosed() { return closed.get(); }
 }

@@ -125,6 +125,18 @@ final class JavaFleetManager {
     }
   }
 
+  /** Stops virtual fleet devices without modifying device enabled flags (used after FACTORY DB reset). */
+  void stopWithoutRestoringFlags() {
+    synchronized (lock) {
+      for (VirtualDevice d : active.values()) {
+        d.close();
+      }
+      active.clear();
+      silentCode = null;
+      temporarilyEnabledIds.clear();
+    }
+  }
+
   String silentCode() { return silentCode; }
 
   int activeCount() {

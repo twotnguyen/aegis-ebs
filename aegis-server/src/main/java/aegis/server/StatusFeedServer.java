@@ -1,5 +1,8 @@
 package aegis.server;
 
+import aegis.protocol.Envelope;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -25,6 +28,8 @@ import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.IntSupplier;
 
 /**
  * Plain-WebSocket status feed endpoint (ws://localhost:9444, status/1
@@ -45,6 +50,7 @@ public final class StatusFeedServer {
   /** Subscriber cap (S-05): bounds memory/threads of the unauthenticated read plane. */
   static final int MAX_SUBSCRIBERS = 64;
   static final int DEFAULT_HANDSHAKE_TIMEOUT_MS = 10_000;
+  static final int DEVICE_AUTH_TIMEOUT_MS = 5_000;
   /** Bounds HTTP upgrade header parsing against unbounded-header DoS (P2-D). */
   static final int MAX_HEADER_LINES = 64;
   static final int MAX_HEADER_BYTES = 16 * 1024;
@@ -56,6 +62,9 @@ public final class StatusFeedServer {
   private final int handshakeTimeoutMs;
   private final Set<String> allowedOrigins;
   private final SSLContext tlsContext;
+  private final AtomicInteger activeDeviceWs = new AtomicInteger();
+  private volatile WebDeviceBridgeRegistry deviceBridge;
+  private volatile IntSupplier bridgePortSupplier = () -> -1;
   private volatile ServerSocket serverSocket;
   private volatile boolean running = false;
 
@@ -105,6 +114,12 @@ public final class StatusFeedServer {
   }
 
   public boolean isTls() { return tlsContext != null; }
+
+  /** Attaches the real-time Web Device Bridge registry and actual bound bridge port for {@code /device}. */
+  void setDeviceBridge(WebDeviceBridgeRegistry bridge, IntSupplier bridgePortSupplier) {
+    this.deviceBridge = bridge;
+    this.bridgePortSupplier = bridgePortSupplier == null ? () -> -1 : bridgePortSupplier;
+  }
 
   public void start() throws IOException {
     // no authentication on this feed: loopback only unless --lan-status
@@ -206,6 +221,7 @@ public final class StatusFeedServer {
         return;
       }
       if (headerLines.isEmpty()) { socket.close(); return; }
+      String path = parseRequestPath(headerLines.get(0));
       Map<String, String> headers = new HashMap<>();
       for (int i = 1; i < headerLines.size(); i++) {
         String line = headerLines.get(i);
@@ -215,8 +231,9 @@ public final class StatusFeedServer {
         }
       }
       if (headers.containsKey("origin")) {
-        String origin = normalizeOrigin(headers.get("origin"));
-        if (origin.isEmpty() || !allowedOrigins.contains(origin)) {
+        int extraBridgePort = bridgePortSupplier.getAsInt();
+        if (!OriginPolicy.isAllowed(headers.get("origin"), headers.get("host"),
+            allowedOrigins, extraBridgePort)) {
           sendHttpErrorAndClose(socket, "HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
           return;
         }
@@ -227,21 +244,16 @@ public final class StatusFeedServer {
         sendHttpErrorAndClose(socket, "HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
         return;
       }
+      if ("/device".equals(path)) {
+        handleDeviceWs(socket, key);
+        return;
+      }
       if (feed.subscriberCount() >= MAX_SUBSCRIBERS) {
         // S-05: bound the unauthenticated read plane; reject before the upgrade.
         sendHttpErrorAndClose(socket, "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n");
         return;
       }
-      String accept = Base64.getEncoder().encodeToString(
-          MessageDigest.getInstance("SHA-1").digest((key + WS_GUID).getBytes(StandardCharsets.UTF_8)));
-      OutputStream out = socket.getOutputStream();
-      String response = "HTTP/1.1 101 Switching Protocols\r\n"
-          + "Upgrade: websocket\r\n"
-          + "Connection: Upgrade\r\n"
-          + "Sec-WebSocket-Accept: " + accept + "\r\n\r\n";
-      out.write(response.getBytes(StandardCharsets.UTF_8));
-      out.flush();
-      socket.setSoTimeout(0);
+      completeUpgrade(socket, key);
 
       conn = new WsConnection(socket);
       feed.subscribe(conn); // sends STATUS_SNAPSHOT immediately
@@ -260,6 +272,156 @@ public final class StatusFeedServer {
       } else {
         try { socket.close(); } catch (IOException ignored) { }
       }
+    }
+  }
+
+  private static String parseRequestPath(String requestLine) {
+    if (requestLine == null) return "/";
+    String[] parts = requestLine.trim().split("\\s+");
+    String target = parts.length >= 2 ? parts[1] : "/";
+    int q = target.indexOf('?');
+    return q >= 0 ? target.substring(0, q) : target;
+  }
+
+  private static void completeUpgrade(Socket socket, String key) throws Exception {
+    String accept = Base64.getEncoder().encodeToString(
+        MessageDigest.getInstance("SHA-1").digest((key + WS_GUID).getBytes(StandardCharsets.UTF_8)));
+    OutputStream out = socket.getOutputStream();
+    String response = "HTTP/1.1 101 Switching Protocols\r\n"
+        + "Upgrade: websocket\r\n"
+        + "Connection: Upgrade\r\n"
+        + "Sec-WebSocket-Accept: " + accept + "\r\n\r\n";
+    out.write(response.getBytes(StandardCharsets.UTF_8));
+    out.flush();
+    socket.setSoTimeout(0);
+  }
+
+  private void handleDeviceWs(Socket socket, String key) {
+    WebDeviceBridgeRegistry bridge = this.deviceBridge;
+    if (bridge == null) {
+      try {
+        sendHttpErrorAndClose(socket, "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n");
+      } catch (IOException ignored) { }
+      return;
+    }
+    if (activeDeviceWs.incrementAndGet() > WebDeviceBridgeRegistry.MAX_DEVICE_SESSIONS) {
+      activeDeviceWs.decrementAndGet();
+      try {
+        sendHttpErrorAndClose(socket, "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n");
+      } catch (IOException ignored) { }
+      return;
+    }
+    WsConnection conn = null;
+    WebDeviceBridgeRegistry.DeviceSession session = null;
+    try {
+      completeUpgrade(socket, key);
+      conn = new WsConnection(socket);
+      String first = conn.readTextFrame(DEVICE_AUTH_TIMEOUT_MS);
+      if (first == null || first.isBlank()) {
+        conn.closeWithText(Json.write(Json.obj()
+            .put("type", "ERROR").put("code", "AUTH_TIMEOUT").put("message", "AUTH frame required")));
+        return;
+      }
+      JsonNode authMsg;
+      try {
+        authMsg = Json.MAPPER.readTree(first);
+      } catch (Exception badJson) {
+        conn.closeWithText(Json.write(Json.obj()
+            .put("type", "ERROR").put("code", "BAD_PAYLOAD").put("message", "invalid AUTH JSON")));
+        return;
+      }
+      if (!"AUTH".equalsIgnoreCase(authMsg.path("type").asText(""))) {
+        conn.closeWithText(Json.write(Json.obj()
+            .put("type", "ERROR").put("code", "AUTH_REQUIRED").put("message", "first frame must be AUTH")));
+        return;
+      }
+      String token = authMsg.path("token").asText("");
+      session = bridge.attachWs(token, conn);
+      if (session == null) {
+        conn.closeWithText(Json.write(Json.obj()
+            .put("type", "ERROR").put("code", "AUTH_FAILED").put("message", "invalid or expired device token")));
+        return;
+      }
+      final WebDeviceBridgeRegistry.DeviceSession activeSession = session;
+      final WsConnection activeConn = conn;
+      conn.readLoop(text -> handleDeviceWsCommand(bridge, activeSession, activeConn, text));
+    } catch (Exception e) {
+      LOG.debug("device ws connection ended: {}", e.toString());
+    } finally {
+      if (session != null && conn != null) {
+        bridge.onWsClosed(session, conn);
+      }
+      if (conn != null) {
+        conn.close();
+      } else {
+        try { socket.close(); } catch (IOException ignored) { }
+      }
+      activeDeviceWs.decrementAndGet();
+    }
+  }
+
+  private void handleDeviceWsCommand(WebDeviceBridgeRegistry bridge,
+                                     WebDeviceBridgeRegistry.DeviceSession session,
+                                     WsConnection conn, String text) {
+    JsonNode msg;
+    try {
+      msg = Json.MAPPER.readTree(text);
+    } catch (Exception e) {
+      conn.sendText(Json.write(Json.obj()
+          .put("type", "ERROR").put("code", "BAD_PAYLOAD").put("message", "invalid JSON")));
+      return;
+    }
+    String type = msg.path("type").asText("").trim().toUpperCase();
+    try {
+      switch (type) {
+        case "PING" -> conn.sendText("{\"type\":\"PONG\"}");
+        case "ACK" -> {
+          String kind = msg.path("kind").asText("");
+          String alertId = msg.path("alertId").asText("");
+          int revision = msg.path("revision").asInt(0);
+          String deliveryId = msg.hasNonNull("deliveryId") ? msg.get("deliveryId").asText("") : null;
+          Envelope rep = bridge.sendAck(session, kind, alertId, revision, deliveryId);
+          if ("ERROR".equals(rep.type()) || !rep.payload().path("ok").asBoolean(false)) {
+            conn.sendText(Json.write(Json.obj()
+                .put("type", "ERROR")
+                .put("code", rep.payload().path("code").asText("ERROR"))
+                .put("message", rep.payload().path("message").asText("ack rejected"))));
+          } else {
+            conn.sendText(Json.write(Json.obj()
+                .put("type", "ACK_RESULT")
+                .put("ok", true)
+                .put("kind", kind.trim().toUpperCase())
+                .put("alertId", alertId)
+                .put("revision", revision)
+                .put("deliveryId", rep.payload().path("deliveryId").asText(deliveryId == null ? "" : deliveryId))));
+          }
+        }
+        case "SYNC" -> {
+          JsonNode known = msg.has("knownLatestRevisionByAlert")
+              ? msg.get("knownLatestRevisionByAlert")
+              : msg.get("knownRevisions");
+          ObjectNode synced = bridge.sync(session, known);
+          if (!synced.path("ok").asBoolean(false)) {
+            conn.sendText(Json.write(Json.obj()
+                .put("type", "ERROR")
+                .put("code", synced.path("code").asText("ERROR"))
+                .put("message", synced.path("message").asText("sync failed"))));
+          } else {
+            ObjectNode out = Json.obj().put("type", "SYNC_RESULT");
+            out.set("alerts", synced.get("alerts"));
+            out.set("tombstones", synced.get("tombstones"));
+            conn.sendText(Json.write(out));
+          }
+        }
+        default -> conn.sendText(Json.write(Json.obj()
+            .put("type", "ERROR").put("code", "UNSUPPORTED").put("message", "unsupported WS type: " + type)));
+      }
+    } catch (IllegalArgumentException bad) {
+      conn.sendText(Json.write(Json.obj()
+          .put("type", "ERROR").put("code", "BAD_REQUEST").put("message", bad.getMessage())));
+    } catch (Exception io) {
+      LOG.debug("device ws command failed ({}): {}", type, io.toString());
+      conn.close();
     }
   }
 

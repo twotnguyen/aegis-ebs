@@ -68,4 +68,18 @@ public final class MetricsRegistry {
   public long slowClientDrops() { return slowClientDrops.get(); }
   public long slowClientDisconnects() { return slowClientDisconnects.get(); }
   public int sampleCount() { synchronized (latencies) { return latencies.size(); } }
+
+  /** Resets all counters and clears the latency reservoir (used by ADMIN_DB_RESET). */
+  public void reset() {
+    synchronized (latencies) {
+      latencies.clear();
+    }
+    retryCount.set(0);
+    publishedCount.set(0);
+    ackReceivedCount.set(0);
+    ackUserCount.set(0);
+    failedCount.set(0);
+    slowClientDrops.set(0);
+    slowClientDisconnects.set(0);
+  }
 }

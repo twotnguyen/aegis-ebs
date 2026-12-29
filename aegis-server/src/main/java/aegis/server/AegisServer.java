@@ -291,6 +291,7 @@ public final class AegisServer implements AutoCloseable {
           new AdminService(openedDb, clock, hasher), AuthRateLimiter.defaults(), hintSigner.publicKeyBase64());
       msgRouter.setSensorAutoEscalator(sensorAuto);
       msgRouter.setStateChangeHook(this::notifyHaStateChanged);
+      msgRouter.setPostDbResetHook(this::onDatabaseReset);
 
       TlsGateway tlsGw = new TlsGateway(config, sessions, msgRouter, ioExecutor, clock, auditSvc, metrics, statusSvc);
       SSLContext wsSsl = config.wsTls() ? TlsGateway.sslContext(config) : null;
@@ -435,9 +436,12 @@ public final class AegisServer implements AutoCloseable {
     if (config.bridgeEnabled()) {
       try {
         webBridge = new WebBridgeServer(config, gateway.port(), store, db, alertService, status, clock,
-            this::haRole, this::haEpoch);
-        LOG.info("Java HTTP command bridge on http://127.0.0.1:{} (-> loopback TLS :{})",
-            webBridge.start(config.bridgePort()), gateway.port());
+            this::haRole, this::haEpoch, this::wsPort);
+        int boundBridgePort = webBridge.start(config.bridgePort());
+        feedServer.setDeviceBridge(webBridge.deviceBridge(), this::bridgePort);
+        String bindHost = config.lanStatus() ? "0.0.0.0" : "127.0.0.1";
+        LOG.info("Java HTTP command bridge on http://{}:{} (-> loopback TLS :{})",
+            bindHost, boundBridgePort, gateway.port());
       } catch (Exception e) {
         LOG.warn("Java HTTP bridge disabled: {}", e.toString());
       }
@@ -509,6 +513,42 @@ public final class AegisServer implements AutoCloseable {
     if (ha != null) ha.notifyStateChanged();
   }
 
+  /** Resets all in-memory server runtime state immediately after ADMIN_DB_RESET commits. */
+  private void onDatabaseReset(String mode) {
+    WebBridgeServer bridge = this.webBridge;
+    if ("FACTORY".equals(mode) && bridge != null) {
+      bridge.onFactoryReset();
+    }
+    FanoutEngine eng = this.engine;
+    if (eng != null) eng.resetState();
+    SensorAutoEscalator esc = this.sensorEscalator;
+    if (esc != null) esc.resetState();
+    metrics.reset();
+    AlertService as = this.alertService;
+    if (as != null) {
+      try {
+        as.refreshTargets();
+      } catch (SQLException e) {
+        LOG.warn("refreshTargets after DB reset failed: {}", e.toString());
+      }
+    }
+    StatusFeedService sf = this.status;
+    if (sf != null) {
+      try {
+        sf.resetAndBroadcastSnapshot();
+      } catch (SQLException e) {
+        LOG.warn("resetAndBroadcastSnapshot after DB reset failed: {}", e.toString());
+      }
+    }
+    notifyHaStateChanged();
+  }
+
+  /** Test hook to shorten DEVICE_HW_TEST timeout in integration tests. */
+  void setHwTestTimeoutMsForTest(long timeoutMs) {
+    MessageRouter r = this.router;
+    if (r != null) r.setHwTestTimeoutMs(timeoutMs);
+  }
+
   /**
    * Bài 7 + Bài 8 on the main path: UDP discovery lets clients find the TLS endpoint, and every
    * committed publish/update emits ONE multicast ALERT_HINT so clients wake up and SYNC over TLS
@@ -555,18 +595,27 @@ public final class AegisServer implements AutoCloseable {
 
   /** First up, non-virtual, site-local IPv4 (skips loopback, utun/Tailscale, Linux/Docker bridges); else loopback. */
   static String detectLanAddress() {
+    List<String> all = detectLanAddresses();
+    return all.isEmpty() ? "127.0.0.1" : all.get(0);
+  }
+
+  /** All up, non-virtual, site-local IPv4 addresses (skips loopback, utun/Tailscale, Docker/Linux bridges). */
+  static List<String> detectLanAddresses() {
+    java.util.LinkedHashSet<String> out = new java.util.LinkedHashSet<>();
     try {
       for (NetworkInterface ni : Collections.list(NetworkInterface.getNetworkInterfaces())) {
         if (!ni.isUp() || ni.isLoopback() || ni.isVirtual()
             || isVirtualOrIgnoredInterface(ni.getName(), ni.getDisplayName())) continue;
         for (InetAddress a : Collections.list(ni.getInetAddresses())) {
-          if (a instanceof Inet4Address && a.isSiteLocalAddress()) return a.getHostAddress();
+          if (a instanceof Inet4Address && a.isSiteLocalAddress()) {
+            out.add(a.getHostAddress());
+          }
         }
       }
     } catch (Exception e) {
       LOG.warn("LAN address detection failed: {}", e.toString());
     }
-    return "127.0.0.1";
+    return List.copyOf(out);
   }
 
   static boolean isVirtualOrIgnoredInterface(String name, String displayName) {

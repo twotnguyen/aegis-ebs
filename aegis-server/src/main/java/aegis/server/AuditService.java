@@ -21,11 +21,17 @@ public final class AuditService {
 
   public void append(String actorId, String action, String scope, String outcome,
                      String correlationId, JsonNode payload) {
+    appendReturningId(actorId, action, scope, outcome, correlationId, payload);
+  }
+
+  public String appendReturningId(String actorId, String action, String scope, String outcome,
+                                  String correlationId, JsonNode payload) {
     try {
-      repo.append(actorId, action, scope, outcome, correlationId,
-          payload == null ? null : Json.write(payload));
+      return repo.append(actorId, action, scope, outcome, correlationId,
+          payload == null ? null : Json.write(payload)).id();
     } catch (SQLException e) {
       LOG.warn("audit append failed action={} correlation={}: {}", action, correlationId, e.toString());
+      return null;
     }
   }
 

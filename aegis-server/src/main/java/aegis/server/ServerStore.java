@@ -1683,6 +1683,127 @@ public final class ServerStore {
     }
   }
 
+  /**
+   * Re-seeds default users (preserving {@code existingAdminId} if non-null), default PUBLISH
+   * grants, default enabled devices/zone_devices, and SOP templates inside a caller-owned
+   * write transaction (used by {@link AdminService#resetDatabase}).
+   */
+  static void reseedFactoryDefaultsOn(Connection c, String buildingId, int devicesPerZone,
+                                      String existingAdminId, String adminHash, String secopsHash,
+                                      String floor7Hash, String employeeHash,
+                                      String sharedDeviceHash, Instant now) throws SQLException {
+    String[] letters = {"A", "B", "C", "D"};
+    boolean hasBuilding = false;
+    try (PreparedStatement ps = c.prepareStatement("SELECT 1 FROM buildings WHERE id=?")) {
+      ps.setString(1, buildingId);
+      try (ResultSet rs = ps.executeQuery()) {
+        hasBuilding = rs.next();
+      }
+    }
+    if (!hasBuilding) {
+      try (PreparedStatement ps = c.prepareStatement(
+          "INSERT INTO buildings(id,code,name) VALUES(?,?,?)")) {
+        ps.setString(1, buildingId);
+        ps.setString(2, "A");
+        ps.setString(3, "AEGIS Tower A");
+        ps.executeUpdate();
+      }
+    }
+    String ts = Json.ts(now);
+    String floor7Id = null;
+    for (int f = 1; f <= 10; f++) {
+      String floorId = null;
+      try (PreparedStatement ps = c.prepareStatement(
+          "SELECT id FROM floors WHERE building_id=? AND floor_number=?")) {
+        ps.setString(1, buildingId);
+        ps.setInt(2, f);
+        try (ResultSet rs = ps.executeQuery()) {
+          if (rs.next()) floorId = rs.getString(1);
+        }
+      }
+      if (floorId == null) {
+        floorId = UUID.randomUUID().toString();
+        try (PreparedStatement ps = c.prepareStatement(
+            "INSERT INTO floors(id,building_id,floor_number,label) VALUES(?,?,?,?)")) {
+          ps.setString(1, floorId);
+          ps.setString(2, buildingId);
+          ps.setInt(3, f);
+          ps.setString(4, "Floor " + f);
+          ps.executeUpdate();
+        }
+      }
+      if (f == 7) floor7Id = floorId;
+      for (String letter : letters) {
+        String zoneCode = String.format("F%02d-%s", f, letter);
+        String zoneId = null;
+        try (PreparedStatement ps = c.prepareStatement(
+            "SELECT id FROM zones WHERE floor_id=? AND zone_code=?")) {
+          ps.setString(1, floorId);
+          ps.setString(2, zoneCode);
+          try (ResultSet rs = ps.executeQuery()) {
+            if (rs.next()) zoneId = rs.getString(1);
+          }
+        }
+        if (zoneId == null) {
+          zoneId = UUID.randomUUID().toString();
+          try (PreparedStatement ps = c.prepareStatement(
+              "INSERT INTO zones(id,floor_id,zone_code,label) VALUES(?,?,?,?)")) {
+            ps.setString(1, zoneId);
+            ps.setString(2, floorId);
+            ps.setString(3, zoneCode);
+            ps.setString(4, officeZoneLabel(f, letter));
+            ps.executeUpdate();
+          }
+        }
+        for (int d = 1; d <= devicesPerZone; d++) {
+          String deviceId = UUID.randomUUID().toString();
+          String code = String.format("DEV-A-F%02d-%s-%02d", f, letter, d);
+          try (PreparedStatement ps = c.prepareStatement(
+              "INSERT INTO devices(id,floor_id,device_code,credential_hash,enabled,enrolled_at) "
+                  + "VALUES(?,?,?,?,1,?)")) {
+            ps.setString(1, deviceId);
+            ps.setString(2, floorId);
+            ps.setString(3, code);
+            ps.setString(4, sharedDeviceHash);
+            ps.setString(5, ts);
+            ps.executeUpdate();
+          }
+          try (PreparedStatement ps = c.prepareStatement(
+              "INSERT INTO zone_devices(zone_id,device_id,assigned_at) VALUES(?,?,?)")) {
+            ps.setString(1, zoneId);
+            ps.setString(2, deviceId);
+            ps.setString(3, ts);
+            ps.executeUpdate();
+          }
+        }
+      }
+    }
+    String adminId = (existingAdminId != null && !existingAdminId.isBlank())
+        ? existingAdminId : UUID.randomUUID().toString();
+    insertUserWithId(c, adminId, "admin", adminHash, Role.SYSTEM_ADMIN, now);
+    String secopsId = seedUser(c, "secops", secopsHash, Role.SECURITY_OPERATOR, now);
+    String floor7UserId = seedUser(c, "floor7", floor7Hash, Role.FLOOR_MANAGER, now);
+    seedUser(c, "employee", employeeHash, Role.EMPLOYEE, now);
+    seedGrant(c, secopsId, buildingId, null, now);
+    if (floor7Id != null) {
+      seedGrant(c, floor7UserId, buildingId, floor7Id, now);
+    }
+    seedTemplatesOn(c);
+  }
+
+  private static void insertUserWithId(Connection c, String id, String username, String hash,
+                                       Role role, Instant now) throws SQLException {
+    try (PreparedStatement ps = c.prepareStatement(
+        "INSERT INTO users(id,username,password_hash,role,enabled,created_at) VALUES(?,?,?,?,1,?)")) {
+      ps.setString(1, id);
+      ps.setString(2, username);
+      ps.setString(3, hash);
+      ps.setString(4, role.name());
+      ps.setString(5, Json.ts(now));
+      ps.executeUpdate();
+    }
+  }
+
   private static String seedUser(Connection c, String username, String hash, Role role, Instant now)
       throws SQLException {
     String id = UUID.randomUUID().toString();

@@ -32,6 +32,7 @@ Usage: bash scripts/demo-web.sh [--build] [ServerMain flags...]
 
 Options:
   --build                    Force Maven reactor rebuild before launching
+  --loopback-only            Bind WS/HTTP/Bridge strictly to 127.0.0.1 (disable default --lan-status)
   --ws-tls                   Enable WSS (TLS) on status WebSocket feed
   --require-mtls             Require client certificates (mTLS) on EBSP TLS gateway
   --unique-device-secrets    Generate unique per-device secrets when seeding demo DB
@@ -62,6 +63,8 @@ WS_TLS=0
 REQUIRE_MTLS=0
 NO_BRIDGE=0
 NO_HTTP=0
+LOOPBACK_ONLY=0
+HAS_LAN_STATUS=0
 HA_ROLE=""
 HAS_DB_FLAG=0
 HAS_KEYSTORE_FLAG=0
@@ -156,7 +159,16 @@ while [ $# -gt 0 ]; do
       EXTRA_SERVER_ARGS+=("$1")
       shift
       ;;
-    --unique-device-secrets|--lan-status|--no-seed|--no-multicast|--no-discovery|--no-rmi|--no-archive)
+    --loopback-only)
+      LOOPBACK_ONLY=1
+      shift
+      ;;
+    --lan-status)
+      HAS_LAN_STATUS=1
+      EXTRA_SERVER_ARGS+=("$1")
+      shift
+      ;;
+    --unique-device-secrets|--no-seed|--no-multicast|--no-discovery|--no-rmi|--no-archive)
       EXTRA_SERVER_ARGS+=("$1")
       shift
       ;;
@@ -209,6 +221,7 @@ while [ "$_i" -lt "${#EXTRA_SERVER_ARGS[@]}" ]; do
     --no-http) NO_HTTP=1 ;;
     --ws-tls) WS_TLS=1 ;;
     --require-mtls) REQUIRE_MTLS=1 ;;
+    --lan-status) HAS_LAN_STATUS=1 ;;
     --ha-role) [ -n "$_nxt" ] && HA_ROLE="$_nxt" ;;
     --db) HAS_DB_FLAG=1 ;;
     --keystore) HAS_KEYSTORE_FLAG=1 ;;
@@ -424,6 +437,9 @@ SERVER_ARGS+=(
   --bridge-port "$BRIDGE_PORT"
   --bridge-origins "$WEB_BRIDGE_ORIGINS"
 )
+if [ "$LOOPBACK_ONLY" = "0" ] && [ "$HAS_LAN_STATUS" = "0" ]; then
+  SERVER_ARGS+=(--lan-status)
+fi
 if { [ "$REQUIRE_MTLS" = "1" ] || [ "$HA_ROLE_LC" = "standby" ]; } && [ -f "$REPO/certs/aegis-truststore.p12" ]; then
   if [ "$HAS_TRUSTSTORE_FLAG" = "0" ]; then
     SERVER_ARGS+=(--truststore "$JREPO/certs/aegis-truststore.p12")
@@ -482,6 +498,42 @@ if [ "$WS_TLS" = "1" ]; then
   DASH_URL="http://localhost:$DASH_PORT/?ws=wss://localhost:$WS_PORT"
 fi
 
+detect_lan_ip() {
+  python3 - "$BRIDGE_PORT" "$NO_BRIDGE" <<'PY'
+import json, re, socket, subprocess, sys, urllib.request
+bridge_port, no_bridge = sys.argv[1], sys.argv[2]
+# 1) Prefer server's own /api/health lanUrls (already filtered by AegisServer.isVirtualOrIgnoredInterface)
+if no_bridge == "0":
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{bridge_port}/api/health", timeout=2) as r:
+            data = json.loads(r.read().decode("utf-8"))
+            for u in data.get("lanUrls") or []:
+                m = re.match(r"^https?://([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+):", str(u))
+                if m and not m.group(1).startswith("127."):
+                    print(m.group(1))
+                    sys.exit(0)
+    except Exception:
+        pass
+# 2) Fallback: default-route local IPv4 via non-sending UDP connect
+try:
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.connect(("10.255.255.255", 1))
+    ip = s.getsockname()[0]
+    s.close()
+    if ip and not ip.startswith("127."):
+        print(ip)
+        sys.exit(0)
+except Exception:
+    pass
+print("127.0.0.1")
+PY
+}
+
+LAN_IP="127.0.0.1"
+if [ "$LOOPBACK_ONLY" = "0" ]; then
+  LAN_IP="$(detect_lan_ip)"
+fi
+
 echo ""
 echo "AEGIS EBS READY (100% Java backend — no Python runtime required)"
 echo "  Dashboard   : $DASH_URL   (Twin 3D · Operator · Admin)"
@@ -489,9 +541,10 @@ if [ "$WS_TLS" = "1" ]; then
   echo "  WSS CA Note : --ws-tls enabled — import certs/aegis-ca.crt into browser/OS truststore"
   echo "                (or open https://localhost:$WS_PORT once to accept) so WSS connects."
 fi
-echo "  Status Feed : ${WS_SCHEME}://localhost:$WS_PORT/   (status/1)"
+echo "  Status Feed : ${WS_SCHEME}://${LAN_IP}:$WS_PORT/   (status/1 · /device)"
 if [ "$NO_BRIDGE" = "0" ]; then
-  echo "  Java Bridge : http://127.0.0.1:$BRIDGE_PORT/api/health  (-> loopback TLS :$TLS_PORT)"
+  echo "  Web Client  : http://${LAN_IP}:$BRIDGE_PORT/client  (Desktop & Mobile multi-tab)"
+  echo "  Java Bridge : http://${LAN_IP}:$BRIDGE_PORT/api/health  (-> loopback TLS :$TLS_PORT)"
 fi
 if [ "$NO_HTTP" = "0" ]; then
   echo "  CAP 1.2     : http://localhost:$HTTP_PORT/cap/active   (Atom + CAP XML, status=Exercise)"

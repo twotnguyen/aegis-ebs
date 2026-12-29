@@ -85,8 +85,8 @@ public final class FanoutEngine implements DeliveryEnqueuer {
   /** Per-device index parallel to {@link #tracked} so resumeDevice(deviceId) is O(k) (P2-E). */
   private final Map<String, Set<String>> trackedByDevice = new ConcurrentHashMap<>();
   private final Map<String, Integer> generations = new ConcurrentHashMap<>();
-  private final DedupIndex dedup = new DedupIndex();
-  private final AckLedger ledger = new AckLedger();
+  private volatile DedupIndex dedup = new DedupIndex();
+  private volatile AckLedger ledger = new AckLedger();
   private final Set<String> receivedCounted = ConcurrentHashMap.newKeySet();
   private final Set<String> userAckCounted = ConcurrentHashMap.newKeySet();
   private final Set<String> failedCounted = ConcurrentHashMap.newKeySet();
@@ -619,6 +619,24 @@ public final class FanoutEngine implements DeliveryEnqueuer {
   public AckLedger ledger() { return ledger; }
   public int trackedCount() { return tracked.size(); }
   int trackedDeviceCount() { return trackedByDevice.size(); }
+
+  /** Clears all in-memory queues, dedup index, ack ledger, and pending retry generations (ADMIN_DB_RESET). */
+  public void resetState() {
+    tracked.clear();
+    trackedByDevice.clear();
+    generations.clear();
+    for (Shard shard : shards) {
+      while (shard.scheduler.poll().isPresent()) {
+        // drain
+      }
+      shard.signal.drainPermits();
+    }
+    this.dedup = new DedupIndex();
+    this.ledger = new AckLedger();
+    receivedCounted.clear();
+    userAckCounted.clear();
+    failedCounted.clear();
+  }
 
   public void shutdown() {
     running.set(false);

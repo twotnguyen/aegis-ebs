@@ -111,6 +111,37 @@ public final class StatusFeedService implements StatusNotifier {
     this.topology = new Topology(info, codes, totals, labels);
   }
 
+  /**
+   * Clears in-memory zone counters &amp; SOS/Facility reports, reloads topology and empty
+   * active alerts from the reset DB, and immediately pushes a fresh {@code STATUS_SNAPSHOT}
+   * to all connected dashboard WebSocket subscribers (used by {@code ADMIN_DB_RESET}).
+   */
+  public void resetAndBroadcastSnapshot() throws SQLException {
+    counters.clear();
+    synchronized (reportLock) {
+      sosReports.clear();
+      facilityReports.clear();
+    }
+    Map<Integer, List<String>> rawFloors = store.zonesByFloor(buildingId);
+    Map<Integer, List<String>> orderedFloors = new LinkedHashMap<>();
+    for (Map.Entry<Integer, List<String>> entry : rawFloors.entrySet()) {
+      orderedFloors.put(entry.getKey(), List.copyOf(entry.getValue()));
+    }
+    this.zonesByFloor = Collections.unmodifiableMap(orderedFloors);
+    refreshTopology();
+    long gen = alertsGeneration.incrementAndGet();
+    rebuildAlertCache();
+    cacheGeneration.accumulateAndGet(gen, (cur, seen) -> cur < seen ? seen : cur);
+    ObjectNode snap = snapshot();
+    lastBroadcast = snap;
+    String text = Json.write(snap);
+    for (WsConnection conn : subscribers) {
+      if (!conn.sendText(text)) {
+        unsubscribe(conn);
+      }
+    }
+  }
+
   /** Rebuilds in-memory sosReports and facilityReports from audit_events after restart. */
   private void restoreSosReports() throws SQLException {
     synchronized (reportLock) {

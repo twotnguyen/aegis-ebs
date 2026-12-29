@@ -24,5 +24,19 @@ public enum MessageType {
   /** Operator/Admin updates status of a field report (OPEN->ACKNOWLEDGED->IN_PROGRESS->RESOLVED/ESCALATED). Additive, still EBSP/2.0. */
   REPORT_STATUS_UPDATE,
   /** Server pushes live status updates of a field report back to the submitting Device. Additive, still EBSP/2.0. */
-  REPORT_UPDATE
+  REPORT_UPDATE,
+  /** SYSTEM_ADMIN creates a new user account with Argon2id password and optional auto-grant. Additive, still EBSP/2.0. */
+  ADMIN_USER_CREATE,
+  /** SYSTEM_ADMIN updates a user's role, clears incompatible grants, and kicks downgraded sessions. Additive, still EBSP/2.0. */
+  ADMIN_USER_UPDATE_ROLE,
+  /** SYSTEM_ADMIN resets a user's password (custom or generated one-time secret) and kicks sessions. Additive, still EBSP/2.0. */
+  ADMIN_USER_RESET_PASSWORD,
+  /** SYSTEM_ADMIN rotates a device's Argon2id secret and disconnects active sessions. Additive, still EBSP/2.0. */
+  ADMIN_DEVICE_ROTATE_SECRET,
+  /** SYSTEM_ADMIN resets the database (FACTORY or HISTORY_ONLY) and runtime state. Additive, still EBSP/2.0. */
+  ADMIN_DB_RESET,
+  /** SYSTEM_ADMIN triggers an integrated hardware component self-test on an online device. Additive, still EBSP/2.0. */
+  DEVICE_HW_TEST,
+  /** Device reports structured pass/fail telemetry for a requested DEVICE_HW_TEST. Additive, still EBSP/2.0. */
+  DEVICE_HW_TEST_RESULT
 }

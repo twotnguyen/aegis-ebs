@@ -1,0 +1,616 @@
+<!doctype html>
+<html lang="vi" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AEGIS — Trạm Cảnh Báo Khẩn Cấp</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M16 2L4 7v8c0 7.7 5.1 13.8 12 15 6.9-1.2 12-7.3 12-15V7L16 2z' fill='%230284C7'/%3E%3Cpath d='M16 8l-6 12h4l2-4 2 4h4L16 8z' fill='%23FFFFFF'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/client/styles.css" />
+</head>
+<body>
+  <header class="topbar" role="banner">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 28 28" width="24" height="24" fill="none">
+            <path d="M14 2L3.5 6.2v7.2c0 6.5 4.4 11.7 10.5 12.6 6.1-.9 10.5-6.1 10.5-12.6V6.2L14 2z" fill="currentColor" opacity="0.14" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            <path d="M14 8.5v7.5M14 19.2h.01" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+          </svg>
+        </span>
+        <div class="brand-text">
+          <span class="brand-name" data-i18n="brandName">AEGIS</span>
+          <span class="brand-sub" data-i18n="brandSubtitle">Hệ thống cảnh báo tòa nhà</span>
+        </div>
+      </div>
+
+      <nav class="mode-switch" role="tablist" aria-label="Workspace mode">
+        <button id="mode-btn-device" type="button" class="mode-pill is-active" role="tab" aria-selected="true" data-mode="device">
+          <span id="device-nav-dot" class="nav-dot" hidden></span>
+          <span data-i18n="modeDevice">Thiết bị</span>
+          <span id="device-nav-badge" class="nav-alert-badge" hidden>0</span>
+        </button>
+        <button id="mode-btn-command" type="button" class="mode-pill" role="tab" aria-selected="false" data-mode="command">
+          <span data-i18n="modeCommand">Điều hành &amp; Quản trị</span>
+        </button>
+      </nav>
+
+      <div class="topbar-actions">
+        <button id="btn-new-tab" type="button" class="btn btn-quiet btn-sm" data-i18n="btnNewTab">+ Tab mới</button>
+        <button id="btn-lan-qr" type="button" class="btn btn-quiet btn-sm" data-i18n="btnLanQr">QR LAN</button>
+        <button id="btn-theme" type="button" class="btn btn-quiet btn-sm" aria-label="Toggle theme">
+          <span id="theme-icon" aria-hidden="true">☾</span>
+          <span id="theme-label" data-i18n="btnThemeDark">Tối</span>
+        </button>
+        <button id="btn-lang" type="button" class="btn btn-quiet btn-sm" data-i18n="langSwitch">EN</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Pinned live emergency strip when an unconfirmed alert is active in background or minimized -->
+  <div id="bg-emergency-bar" class="emergency-strip" role="alert" hidden>
+    <div class="emergency-strip-inner">
+      <div class="emergency-strip-text">
+        <span class="signal-pulse" aria-hidden="true"></span>
+        <span id="bg-emergency-text"></span>
+      </div>
+      <button id="btn-open-emergency" type="button" class="btn btn-invert btn-sm" data-i18n="bgAlertOpen">Mở cảnh báo ngay</button>
+    </div>
+  </div>
+
+  <main class="main" role="main">
+    <!-- ==================== DEVICE VIEW ==================== -->
+    <section id="view-device" class="view">
+      <!-- Disconnected / Login state -->
+      <div id="device-login-view" class="device-login-shell">
+        <div id="device-disconnect-banner" class="notice-banner" role="alert" hidden>
+          <div class="notice-banner-body">
+            <strong id="device-disconnect-title"></strong>
+            <p id="device-disconnect-desc"></p>
+          </div>
+          <button id="btn-dismiss-disconnect" type="button" class="btn btn-quiet btn-sm" data-i18n="btnClose">Đóng</button>
+        </div>
+
+        <div id="magic-connecting-banner" class="notice-banner is-info" hidden>
+          <div class="notice-banner-body">
+            <span id="magic-connecting-text"></span>
+          </div>
+        </div>
+
+        <div class="login-grid">
+          <div class="panel panel-form">
+            <h1 class="page-title" data-i18n="deviceLoginTitle">Kết nối thiết bị vào tòa nhà</h1>
+            <p class="page-lead" data-i18n="deviceLoginSubtitle">Đăng nhập bằng mã thiết bị và khóa xác thực để nhận cảnh báo khẩn cấp theo thời gian thực qua TLS.</p>
+
+            <form id="device-login-form" class="form-stack" novalidate>
+              <div class="field">
+                <label for="input-device-code" data-i18n="deviceCodeLabel">Mã thiết bị</label>
+                <input id="input-device-code" class="input mono" type="text" autocomplete="username" spellcheck="false" required data-i18n-placeholder="deviceCodePlaceholder" placeholder="Ví dụ: DEV-A-F05-A-01" />
+              </div>
+              <div class="field">
+                <label for="input-device-secret" data-i18n="deviceSecretLabel">Khóa thiết bị (Secret)</label>
+                <div class="input-with-toggle">
+                  <input id="input-device-secret" class="input mono" type="password" autocomplete="current-password" required data-i18n-placeholder="deviceSecretPlaceholder" placeholder="Nhập khóa bí mật của thiết bị" />
+                  <button id="btn-toggle-device-secret" type="button" class="icon-btn" aria-label="Show secret">👁</button>
+                </div>
+              </div>
+              <div id="device-login-error" class="form-error" role="alert" hidden></div>
+              <button id="btn-device-connect" type="submit" class="btn btn-primary btn-lg" data-i18n="btnDeviceConnect">Kết nối thiết bị</button>
+            </form>
+          </div>
+
+          <aside class="panel panel-directory" aria-label="Room directory">
+            <h2 class="section-heading" data-i18n="roomDirectoryTitle">Chọn nhanh phòng theo sơ đồ tòa nhà</h2>
+            <p class="section-note" data-i18n="roomDirectoryHint">Chọn tầng và phòng để điền sẵn mã thiết bị gợi ý; bạn vẫn cần nhập đúng khóa xác thực.</p>
+            <div class="directory-controls">
+              <label class="sr-only" for="dir-floor-select" data-i18n="floorLabel">Tầng</label>
+              <select id="dir-floor-select" class="select"></select>
+            </div>
+            <div id="dir-room-list" class="room-grid"></div>
+            <p id="dir-status" class="muted-note" hidden></p>
+          </aside>
+        </div>
+      </div>
+
+      <!-- Connected Workstation state -->
+      <div id="device-workstation-view" class="workstation-shell" hidden>
+        <div class="panel hero-workstation">
+          <div class="hero-top">
+            <div class="hero-badges">
+              <span id="dev-conn-pill" class="status-pill is-ok">
+                <span class="status-dot" aria-hidden="true"></span>
+                <span id="dev-conn-text" data-i18n="statusOnline">Trực tuyến</span>
+              </span>
+              <span class="tag-quiet" data-i18n="badgeSimulation">Mô phỏng</span>
+            </div>
+            <button id="btn-sound-toggle" type="button" class="btn btn-quiet btn-sm" aria-pressed="true">
+              <span id="sound-icon" aria-hidden="true">🔊</span>
+              <span id="sound-label" data-i18n="soundOn">Âm thanh: Bật</span>
+            </button>
+          </div>
+
+          <div class="hero-identity">
+            <h1 id="dev-room-title" class="workstation-room">—</h1>
+            <div class="workstation-meta">
+              <span id="dev-floor-label">—</span>
+              <span class="meta-sep" aria-hidden="true">/</span>
+              <code id="dev-code-label" class="code-chip">—</code>
+            </div>
+          </div>
+
+          <div class="hero-actions">
+            <button id="btn-open-sos" type="button" class="action-tile is-sos">
+              <span class="action-tile-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
+                  <line x1="12" y1="9" x2="12" y2="13"/>
+                  <line x1="12" y1="17" x2="12.01" y2="17"/>
+                </svg>
+              </span>
+              <span class="action-tile-copy">
+                <strong data-i18n="btnSos">Báo khẩn SOS</strong>
+                <span data-i18n="btnSosSub">Yêu cầu ứng cứu khẩn cấp tại khu vực này</span>
+              </span>
+            </button>
+
+            <button id="btn-open-facility" type="button" class="action-tile is-facility">
+              <span class="action-tile-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>
+                </svg>
+              </span>
+              <span class="action-tile-copy">
+                <strong data-i18n="btnFacility">Báo sự cố cơ sở vật chất</strong>
+                <span data-i18n="btnFacilitySub">Điện, nước, mạng, thang máy hoặc thiết bị phòng</span>
+              </span>
+            </button>
+          </div>
+        </div>
+
+        <div class="workstation-columns">
+          <section class="panel" aria-labelledby="active-alerts-heading">
+            <div class="panel-header">
+              <h2 id="active-alerts-heading" class="section-heading" data-i18n="activeAlertsTitle">Cảnh báo đang hoạt động</h2>
+              <span id="active-alerts-count" class="count-pill tabular">0</span>
+            </div>
+            <div id="device-alerts-list" class="feed-list"></div>
+          </section>
+
+          <section class="panel" aria-labelledby="my-reports-heading">
+            <div class="panel-header">
+              <h2 id="my-reports-heading" class="section-heading" data-i18n="myReportsTitle">Báo cáo đã gửi từ thiết bị này</h2>
+              <span id="my-reports-count" class="count-pill tabular">0</span>
+            </div>
+            <div id="device-reports-list" class="feed-list"></div>
+          </section>
+        </div>
+
+        <!-- Collapsible Technical Details (closed by default) -->
+        <details id="tech-drawer" class="panel tech-drawer">
+          <summary class="tech-drawer-summary">
+            <span data-i18n="techDrawerTitle">Chi tiết kỹ thuật &amp; đổi thiết bị</span>
+          </summary>
+          <div class="tech-drawer-body">
+            <dl class="kv-grid">
+              <div class="kv-item">
+                <dt data-i18n="techHost">Máy chủ Bridge</dt>
+                <dd id="tech-host" class="mono">—</dd>
+              </div>
+              <div class="kv-item">
+                <dt data-i18n="techWsBridge">Kênh đẩy WebSocket</dt>
+                <dd id="tech-ws" class="mono">—</dd>
+              </div>
+              <div class="kv-item">
+                <dt data-i18n="techSessionId">Mã phiên TLS</dt>
+                <dd id="tech-session" class="mono">—</dd>
+              </div>
+              <div class="kv-item">
+                <dt data-i18n="techBuilding">Tòa nhà</dt>
+                <dd id="tech-building" class="mono">—</dd>
+              </div>
+              <div class="kv-item">
+                <dt data-i18n="techHaRole">Vai trò HA</dt>
+                <dd id="tech-ha" class="tabular">—</dd>
+              </div>
+              <div class="kv-item">
+                <dt data-i18n="techDbDialect">Cơ sở dữ liệu</dt>
+                <dd id="tech-db">—</dd>
+              </div>
+              <div class="kv-item">
+                <dt data-i18n="techIndexedDb">Hộp thư bền vững (IndexedDB)</dt>
+                <dd id="tech-idb" class="tabular">—</dd>
+              </div>
+            </dl>
+            <div class="drawer-actions">
+              <button id="btn-device-resync" type="button" class="btn btn-quiet" data-i18n="btnResync">Đồng bộ lại</button>
+              <button id="btn-device-disconnect" type="button" class="btn btn-danger-outline" data-i18n="btnDeviceDisconnect">Ngắt kết nối &amp; đổi thiết bị</button>
+            </div>
+          </div>
+        </details>
+      </div>
+    </section>
+
+    <!-- ==================== COMMAND & ADMIN VIEW ==================== -->
+    <section id="view-command" class="view" hidden>
+      <!-- Operator / Admin Login -->
+      <div id="cmd-login-view" class="cmd-login-shell">
+        <div class="panel panel-form">
+          <h1 class="page-title" data-i18n="cmdLoginTitle">Đăng nhập Điều hành &amp; Quản trị</h1>
+          <p class="page-lead" data-i18n="cmdLoginSubtitle">Dùng tài khoản Quản trị hệ thống, Trực ban An ninh hoặc Quản lý tầng. Kết nối Thiết bị ở tab này vẫn giữ nguyên.</p>
+          <form id="cmd-login-form" class="form-stack" novalidate>
+            <div class="field">
+              <label for="input-cmd-user" data-i18n="usernameLabel">Tên đăng nhập</label>
+              <input id="input-cmd-user" class="input" type="text" autocomplete="username" spellcheck="false" required data-i18n-placeholder="usernamePlaceholder" placeholder="Ví dụ: admin hoặc secops1" />
+            </div>
+            <div class="field">
+              <label for="input-cmd-pass" data-i18n="passwordLabel">Mật khẩu</label>
+              <div class="input-with-toggle">
+                <input id="input-cmd-pass" class="input" type="password" autocomplete="current-password" required data-i18n-placeholder="passwordPlaceholder" placeholder="Nhập mật khẩu" />
+                <button id="btn-toggle-cmd-pass" type="button" class="icon-btn" aria-label="Show password">👁</button>
+              </div>
+            </div>
+            <div id="cmd-login-error" class="form-error" role="alert" hidden></div>
+            <button id="btn-cmd-login" type="submit" class="btn btn-primary btn-lg" data-i18n="btnCmdLogin">Đăng nhập</button>
+          </form>
+        </div>
+      </div>
+
+      <!-- Authenticated Command Console -->
+      <div id="cmd-console-view" class="console-shell" hidden>
+        <div class="console-bar">
+          <div class="console-user">
+            <span class="muted-label" data-i18n="signedInAs">Đang đăng nhập</span>
+            <strong id="cmd-user-name">—</strong>
+            <span id="cmd-user-role" class="role-badge">—</span>
+          </div>
+
+          <div class="subtab-bar" role="tablist">
+            <button id="subtab-broadcast" type="button" class="subtab is-active" role="tab" aria-selected="true" data-subtab="broadcast" data-i18n="subTabBroadcast">Phát cảnh báo</button>
+            <button id="subtab-reports" type="button" class="subtab" role="tab" aria-selected="false" data-subtab="reports">
+              <span data-i18n="subTabReports">Báo cáo SOS &amp; Sự cố</span>
+              <span id="cmd-reports-open-badge" class="count-pill tabular" hidden>0</span>
+            </button>
+            <button id="subtab-admin" type="button" class="subtab" role="tab" aria-selected="false" data-subtab="admin" data-i18n="subTabAdmin" hidden>Quản trị SQLite</button>
+          </div>
+
+          <button id="btn-cmd-logout" type="button" class="btn btn-quiet btn-sm" data-i18n="btnLogout">Đăng xuất</button>
+        </div>
+
+        <!-- Sub-view 1: Broadcast + Roll-Call -->
+        <div id="panel-broadcast" class="subview">
+          <div class="broadcast-grid">
+            <div class="panel">
+              <h2 class="section-heading" data-i18n="broadcastTitle">Soạn &amp; phát cảnh báo</h2>
+              <div id="escalate-banner" class="notice-banner is-info compact" hidden>
+                <span id="escalate-banner-text"></span>
+                <button id="btn-clear-escalate" type="button" class="btn btn-quiet btn-xs" data-i18n="btnCancel">Hủy</button>
+              </div>
+              <form id="broadcast-form" class="form-stack" novalidate>
+                <div class="field-row">
+                  <div class="field">
+                    <label for="bc-template" data-i18n="templateLabel">Mẫu kịch bản SOP</label>
+                    <select id="bc-template" class="select"></select>
+                  </div>
+                  <div class="field">
+                    <label for="bc-priority" data-i18n="priorityLabel">Mức độ ưu tiên</label>
+                    <select id="bc-priority" class="select">
+                      <option value="CRITICAL">CRITICAL</option>
+                      <option value="EMERGENCY">EMERGENCY</option>
+                      <option value="WARNING">WARNING</option>
+                      <option value="INFO">INFO</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="field-row">
+                  <div class="field">
+                    <label for="bc-category" data-i18n="categoryLabel">Phân loại</label>
+                    <select id="bc-category" class="select">
+                      <option value="FIRE">FIRE</option>
+                      <option value="GAS_LEAK">GAS_LEAK</option>
+                      <option value="SECURITY">SECURITY</option>
+                      <option value="MEDICAL">MEDICAL</option>
+                      <option value="POWER_OUTAGE">POWER_OUTAGE</option>
+                      <option value="NETWORK_OUTAGE">NETWORK_OUTAGE</option>
+                      <option value="WATER_LEAK">WATER_LEAK</option>
+                      <option value="MAINTENANCE">MAINTENANCE</option>
+                      <option value="ALL_CLEAR">ALL_CLEAR</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="bc-expires" data-i18n="expiresLabel">Tự hết hiệu lực (phút, để trống = không giới hạn)</label>
+                    <input id="bc-expires" class="input tabular" type="number" min="1" max="1440" placeholder="15" />
+                  </div>
+                </div>
+
+                <div class="field-row">
+                  <div class="field">
+                    <label for="bc-floor" data-i18n="scopeFloorLabel">Phạm vi tầng</label>
+                    <select id="bc-floor" class="select"></select>
+                  </div>
+                  <div class="field">
+                    <label for="bc-zone" data-i18n="scopeZoneLabel">Phạm vi phòng / khu</label>
+                    <select id="bc-zone" class="select"></select>
+                  </div>
+                </div>
+
+                <div class="field">
+                  <label for="bc-title" data-i18n="alertTitleLabel">Tiêu đề cảnh báo</label>
+                  <input id="bc-title" class="input" type="text" maxlength="200" required data-i18n-placeholder="alertTitlePlaceholder" />
+                </div>
+
+                <div class="field">
+                  <label for="bc-instruction" data-i18n="alertBodyLabel">Hướng dẫn hành động</label>
+                  <textarea id="bc-instruction" class="textarea" rows="4" maxlength="1000" required data-i18n-placeholder="alertBodyPlaceholder"></textarea>
+                </div>
+
+                <label class="checkbox-row">
+                  <input id="bc-simulation" type="checkbox" checked />
+                  <span data-i18n="simulationCheck">Gắn nhãn Mô phỏng diễn tập (SIMULATION)</span>
+                </label>
+
+                <div id="broadcast-error" class="form-error" role="alert" hidden></div>
+
+                <div class="action-bar">
+                  <button id="btn-publish" type="submit" class="btn btn-primary" data-i18n="btnPublishAlert">Phát cảnh báo</button>
+                  <button id="btn-update-alert" type="button" class="btn btn-quiet" data-i18n="btnUpdateAlert" hidden>Cập nhật cảnh báo</button>
+                  <button id="btn-all-clear" type="button" class="btn btn-ok-outline" data-i18n="btnAllClear">Báo Đã an toàn (All-Clear)</button>
+                  <button id="btn-cancel-alert" type="button" class="btn btn-danger-outline" data-i18n="btnCancelAlert" hidden>Hủy cảnh báo</button>
+                </div>
+              </form>
+            </div>
+
+            <!-- Live Roll-Call -->
+            <div class="panel">
+              <div class="panel-header">
+                <h2 class="section-heading" data-i18n="rollCallTitle">Kiểm đếm xác nhận (Roll-Call)</h2>
+                <button id="btn-rollcall-refresh" type="button" class="btn btn-quiet btn-xs" data-i18n="btnRefresh">Làm mới</button>
+              </div>
+
+              <div class="inline-lookup">
+                <input id="rollcall-alert-id" class="input mono" type="text" data-i18n-placeholder="rollCallAlertIdPlaceholder" placeholder="Nhập mã alertId để tra cứu" />
+                <button id="btn-rollcall-load" type="button" class="btn btn-quiet btn-sm" data-i18n="btnLoadRollCall">Tra cứu</button>
+              </div>
+
+              <div id="recent-alerts-chips" class="chip-row" hidden></div>
+              <div id="rollcall-body" class="rollcall-body"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Sub-view 2: Field Reports (SOS & Facility) -->
+        <div id="panel-reports" class="subview" hidden>
+          <div class="panel">
+            <div class="toolbar">
+              <h2 class="section-heading" data-i18n="reportsTitle">Báo cáo SOS &amp; Sự cố hiện trường</h2>
+              <div class="toolbar-controls">
+                <div class="seg-group" role="group">
+                  <button type="button" class="seg-btn is-active" data-rep-type="ALL" data-i18n="filterAll">Tất cả</button>
+                  <button type="button" class="seg-btn" data-rep-type="SOS" data-i18n="filterSos">SOS khẩn</button>
+                  <button type="button" class="seg-btn" data-rep-type="FACILITY" data-i18n="filterFacility">Cơ sở vật chất</button>
+                </div>
+                <select id="rep-status-filter" class="select select-sm">
+                  <option value="ALL" data-i18n="filterAll">Tất cả</option>
+                  <option value="OPEN">OPEN</option>
+                  <option value="ACKNOWLEDGED">ACKNOWLEDGED</option>
+                  <option value="IN_PROGRESS">IN_PROGRESS</option>
+                  <option value="RESOLVED">RESOLVED</option>
+                  <option value="ESCALATED">ESCALATED</option>
+                </select>
+                <button id="btn-reports-refresh" type="button" class="btn btn-quiet btn-sm" data-i18n="btnRefresh">Làm mới</button>
+              </div>
+            </div>
+            <div id="cmd-reports-list" class="report-cards"></div>
+          </div>
+        </div>
+
+        <!-- Sub-view 3: Admin SQLite -->
+        <div id="panel-admin" class="subview" hidden>
+          <div class="kpi-strip">
+            <div class="kpi-cell">
+              <span class="kpi-label" data-i18n="kpiUsers">Tài khoản</span>
+              <strong id="kpi-users" class="kpi-value tabular">—</strong>
+            </div>
+            <div class="kpi-cell">
+              <span class="kpi-label" data-i18n="kpiDevicesOnline">Thiết bị trực tuyến</span>
+              <strong id="kpi-devices" class="kpi-value tabular">—</strong>
+            </div>
+            <div class="kpi-cell">
+              <span class="kpi-label" data-i18n="kpiGrants">Quyền phát</span>
+              <strong id="kpi-grants" class="kpi-value tabular">—</strong>
+            </div>
+            <div class="kpi-cell">
+              <span class="kpi-label" data-i18n="kpiActiveAlerts">Cảnh báo đang mở</span>
+              <strong id="kpi-alerts" class="kpi-value tabular">—</strong>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="admin-nav">
+              <div class="subtab-bar" role="tablist">
+                <button type="button" class="subtab is-active" data-admintab="users" data-i18n="adminTabUsers">Tài khoản</button>
+                <button type="button" class="subtab" data-admintab="devices" data-i18n="adminTabDevices">Thiết bị</button>
+                <button type="button" class="subtab" data-admintab="grants" data-i18n="adminTabGrants">Quyền phát</button>
+                <button type="button" class="subtab" data-admintab="audit" data-i18n="adminTabAudit">Nhật ký Audit</button>
+              </div>
+              <div class="admin-nav-actions">
+                <button id="btn-admin-refresh" type="button" class="btn btn-quiet btn-sm" data-i18n="btnRefresh">Làm mới</button>
+                <button id="btn-open-db-reset" type="button" class="btn btn-danger-outline btn-sm" data-i18n="btnResetDb">Xóa sạch DB (Demo lại)</button>
+              </div>
+            </div>
+
+            <!-- Admin: Users -->
+            <div id="admin-pane-users" class="admin-pane">
+              <div class="toolbar">
+                <div></div>
+                <button id="btn-open-create-user" type="button" class="btn btn-primary btn-sm" data-i18n="btnCreateUser">+ Tạo tài khoản</button>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th data-i18n="colUsername">Tài khoản</th>
+                      <th data-i18n="colRole">Vai trò</th>
+                      <th data-i18n="colStatus">Trạng thái</th>
+                      <th data-i18n="colActions">Thao tác</th>
+                    </tr>
+                  </thead>
+                  <tbody id="admin-users-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- Admin: Devices -->
+            <div id="admin-pane-devices" class="admin-pane" hidden>
+              <div class="toolbar">
+                <div class="toolbar-controls wrap">
+                  <input id="admin-dev-search" class="input input-sm" type="search" data-i18n-placeholder="searchDevicePlaceholder" placeholder="Tìm theo mã thiết bị, khu vực hoặc tên phòng..." />
+                  <select id="admin-dev-floor" class="select select-sm"></select>
+                  <label class="checkbox-inline">
+                    <input id="admin-dev-only-enabled" type="checkbox" />
+                    <span data-i18n="onlyEnabledLabel">Chỉ hiện thiết bị đang bật</span>
+                  </label>
+                  <span id="admin-dev-count" class="muted-note tabular"></span>
+                </div>
+                <button id="btn-open-enroll-device" type="button" class="btn btn-primary btn-sm" data-i18n="btnEnrollDevice">+ Đăng ký thiết bị</button>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th data-i18n="colDeviceCode">Mã thiết bị</th>
+                      <th data-i18n="colLocation">Vị trí</th>
+                      <th data-i18n="colStatus">Trạng thái</th>
+                      <th data-i18n="colActions">Thao tác</th>
+                    </tr>
+                  </thead>
+                  <tbody id="admin-devices-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- Admin: Grants -->
+            <div id="admin-pane-grants" class="admin-pane" hidden>
+              <div class="toolbar">
+                <div></div>
+                <button id="btn-open-approve-grant" type="button" class="btn btn-primary btn-sm" data-i18n="btnApproveGrant">+ Cấp quyền phát</button>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th data-i18n="colUsername">Tài khoản</th>
+                      <th data-i18n="colRole">Vai trò</th>
+                      <th data-i18n="colScope">Phạm vi</th>
+                      <th data-i18n="colActions">Thao tác</th>
+                    </tr>
+                  </thead>
+                  <tbody id="admin-grants-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- Admin: Audit -->
+            <div id="admin-pane-audit" class="admin-pane" hidden>
+              <div class="toolbar">
+                <div class="toolbar-controls wrap">
+                  <select id="admin-audit-action" class="select select-sm">
+                    <option value="ALL" data-i18n="filterAll">Tất cả</option>
+                    <option value="PUBLISH">PUBLISH</option>
+                    <option value="UPDATE">UPDATE</option>
+                    <option value="CANCEL">CANCEL</option>
+                    <option value="ALERT_PUBLISH">ALERT_PUBLISH</option>
+                    <option value="ALERT_UPDATE">ALERT_UPDATE</option>
+                    <option value="ACK_USER">ACK_USER</option>
+                    <option value="DEVICE_SOS">DEVICE_SOS</option>
+                    <option value="REPORT_STATUS_UPDATE">REPORT_STATUS_UPDATE</option>
+                    <option value="USER_CREATED">USER_CREATED</option>
+                    <option value="USER_ROLE_UPDATED">USER_ROLE_UPDATED</option>
+                    <option value="USER_PASSWORD_RESET">USER_PASSWORD_RESET</option>
+                    <option value="USER_DISABLED">USER_DISABLED</option>
+                    <option value="USER_ENABLED">USER_ENABLED</option>
+                    <option value="OPERATOR_GRANT_APPROVED">OPERATOR_GRANT_APPROVED</option>
+                    <option value="OPERATOR_GRANT_REVOKED">OPERATOR_GRANT_REVOKED</option>
+                    <option value="DEVICE_ENROLLED">DEVICE_ENROLLED</option>
+                    <option value="DEVICE_SECRET_ROTATED">DEVICE_SECRET_ROTATED</option>
+                    <option value="DEVICE_DISABLED">DEVICE_DISABLED</option>
+                    <option value="DEVICE_ENABLED">DEVICE_ENABLED</option>
+                    <option value="DEVICE_HW_TEST">DEVICE_HW_TEST</option>
+                    <option value="DB_RESET">DB_RESET</option>
+                  </select>
+                  <select id="admin-audit-outcome" class="select select-sm">
+                    <option value="ALL" data-i18n="filterAll">Tất cả</option>
+                    <option value="OK">OK</option>
+                    <option value="FORBIDDEN">FORBIDDEN</option>
+                    <option value="DUPLICATE">DUPLICATE</option>
+                  </select>
+                </div>
+                <button id="btn-verify-audit" type="button" class="btn btn-ok-outline btn-sm" data-i18n="btnVerifyAudit">Kiểm tra SHA-256 Audit</button>
+              </div>
+              <div id="audit-verify-banner" class="notice-banner compact" hidden></div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th data-i18n="colTime">Thời điểm</th>
+                      <th data-i18n="colActor">Chủ thể</th>
+                      <th data-i18n="colAction">Hành động</th>
+                      <th data-i18n="colScope">Phạm vi</th>
+                      <th data-i18n="colOutcome">Kết quả</th>
+                    </tr>
+                  </thead>
+                  <tbody id="admin-audit-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ==================== FULL-SCREEN EMERGENCY OVERLAY ==================== -->
+  <div id="emergency-overlay" class="emergency-overlay" role="alertdialog" aria-modal="true" aria-labelledby="ov-title" hidden>
+    <div class="emergency-sheet">
+      <div class="emergency-header">
+        <div class="emergency-header-left">
+          <span class="signal-pulse" aria-hidden="true"></span>
+          <span id="ov-priority-label" class="ov-priority">CRITICAL</span>
+          <span id="ov-sim-badge" class="ov-sim-tag" data-i18n="overlaySimTag">MÔ PHỎNG DIỄN TẬP</span>
+        </div>
+        <div class="emergency-header-right">
+          <button id="btn-ov-sound" type="button" class="btn btn-invert-ghost btn-sm">🔊</button>
+          <button id="btn-ov-minimize" type="button" class="btn btn-invert-ghost btn-sm" data-i18n="overlayMinimize">Ẩn tạm (chưa xác nhận)</button>
+        </div>
+      </div>
+      <div class="emergency-body">
+        <p id="ov-zone-meta" class="ov-meta"></p>
+        <h2 id="ov-title" class="ov-title"></h2>
+        <p id="ov-instruction" class="ov-instruction"></p>
+        <p id="ov-time" class="ov-time tabular"></p>
+        <p id="ov-audio-hint" class="ov-audio-hint" data-i18n="overlayAudioBlocked" hidden></p>
+      </div>
+      <div class="emergency-footer">
+        <button id="btn-ov-confirm" type="button" class="btn-confirm-safe" data-i18n="overlayConfirmCta">
+          TÔI ĐÃ ĐỌC &amp; XÁC NHẬN AN TOÀN
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL CONTAINER ==================== -->
+  <div id="modal-backdrop" class="modal-backdrop" hidden>
+    <div id="modal-dialog" class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <div class="modal-head">
+        <h3 id="modal-title" class="modal-title"></h3>
+        <button id="btn-modal-close" type="button" class="icon-btn" aria-label="Close">✕</button>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- ==================== TOAST LIVE REGION ==================== -->
+  <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="true"></div>
+
+  <script type="module" src="/client/app.js"></script>
+</body>
+</html>

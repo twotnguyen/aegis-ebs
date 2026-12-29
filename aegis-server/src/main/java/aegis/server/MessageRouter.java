@@ -23,8 +23,14 @@ import org.slf4j.LoggerFactory;
 
 import java.sql.SQLException;
 import java.time.Clock;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 
 /**
  * Inbound EBSP/2.0 command router. Enforces the auth gate (only HELLO/AUTH_*
@@ -64,7 +70,25 @@ public final class MessageRouter {
   private final AuthRateLimiter authLimiter;
   private final String hintPublicKey;
   private volatile Runnable stateChangeHook = () -> { };
+  private volatile Consumer<String> postDbResetHook = mode -> { };
   private volatile SensorAutoEscalator sensorEscalator;
+  private volatile long hwTestTimeoutMs = 12_000L;
+
+  static final Set<String> HW_TEST_COMPONENTS = Set.of(
+      "ALL", "LED_RED", "LED_YELLOW", "LED_GREEN", "LED_ALL",
+      "RGB", "BUZZER", "TFT", "TOUCH", "BUTTONS", "SENSORS", "FLASH", "EXIT");
+
+  private record PendingHwTest(
+      String testId,
+      String deviceId,
+      String deviceCode,
+      String component,
+      String adminUserId,
+      ClientSession adminSession,
+      Envelope requestEnvelope,
+      CompletableFuture<JsonNode> future) {}
+
+  private final ConcurrentHashMap<String, PendingHwTest> pendingHwTests = new ConcurrentHashMap<>();
 
   public MessageRouter(ServerConfig config, AuthService auth, RbacService rbac,
                        AlertService alertService, IncidentService incidents, SyncService sync,
@@ -94,6 +118,14 @@ public final class MessageRouter {
 
   void setStateChangeHook(Runnable hook) {
     this.stateChangeHook = hook == null ? () -> { } : hook;
+  }
+
+  void setPostDbResetHook(Consumer<String> hook) {
+    this.postDbResetHook = hook == null ? mode -> { } : hook;
+  }
+
+  void setHwTestTimeoutMs(long timeoutMs) {
+    this.hwTestTimeoutMs = Math.max(100L, timeoutMs);
   }
 
   void setSensorAutoEscalator(SensorAutoEscalator escalator) {
@@ -152,6 +184,13 @@ public final class MessageRouter {
             case ADMIN_DEVICE_ENROLL -> adminDeviceEnroll(session, env);
             case ADMIN_DEVICE_TOGGLE -> adminDeviceToggle(session, env);
             case ADMIN_USER_TOGGLE -> adminUserToggle(session, env);
+            case ADMIN_USER_CREATE -> adminUserCreate(session, env);
+            case ADMIN_USER_UPDATE_ROLE -> adminUserUpdateRole(session, env);
+            case ADMIN_USER_RESET_PASSWORD -> adminUserResetPassword(session, env);
+            case ADMIN_DEVICE_ROTATE_SECRET -> adminDeviceRotateSecret(session, env);
+            case ADMIN_DB_RESET -> adminDbReset(session, env);
+            case DEVICE_HW_TEST -> deviceHwTest(session, env);
+            case DEVICE_HW_TEST_RESULT -> deviceHwTestResult(session, env);
             case DEVICE_SOS -> deviceSos(session, env);
             case REPORT_LIST -> reportList(session, env);
             case REPORT_STATUS_UPDATE -> reportStatusUpdate(session, env);
@@ -1246,18 +1285,350 @@ public final class MessageRouter {
     String buildingId = Json.optText(p, "buildingId", config.buildingId());
     int floorNumber = Json.optInt(p, "floorNumber", 0);
     String zoneCode = Json.text(p, "zoneCode");
+    String customSecret = Json.optText(p, "secret", null);
     AdminService.EnrollOutcome o = admin.enrollDevice(session.userId(), deviceCode, buildingId,
-        floorNumber, zoneCode);
+        floorNumber, zoneCode, customSecret);
     if (o.ok()) {
       alertService.refreshTargets();
       status.refreshTopology();
       notifyStateChanged();
     }
     ObjectNode extra = Json.obj();
+    if (o.ok()) extra.put("generated", o.generated());
     if (o.device() != null) extra.set("device", o.device());
     if (o.oneTimeSecret() != null) extra.put("oneTimeSecret", o.oneTimeSecret());
     if (o.auditId() != null) extra.put("auditId", o.auditId());
     replyOutcome(session, env, o.ok(), o.code(), o.message(), extra);
+  }
+
+  private void adminDeviceRotateSecret(ClientSession session, Envelope env) throws SQLException {
+    requireOperator(session);
+    if (session.role() != Role.SYSTEM_ADMIN) {
+      forbidden(session, env, config.buildingId(), "ADMIN_DEVICE_ROTATE_SECRET");
+      return;
+    }
+    JsonNode p = env.payload();
+    String target = Json.optText(p, "deviceId", null);
+    if (target == null || target.isBlank()) target = Json.optText(p, "deviceCode", null);
+    String customSecret = Json.optText(p, "secret", null);
+    AdminService.DeviceRotateOutcome o = admin.rotateDeviceSecret(session.userId(), target, customSecret);
+    if (o.ok()) {
+      sessions.closeDevice(o.deviceId());
+      status.connectivityChanged();
+      notifyStateChanged();
+    }
+    ObjectNode extra = Json.obj();
+    if (o.ok()) {
+      extra.put("deviceId", o.deviceId())
+          .put("deviceCode", o.deviceCode())
+          .put("generated", o.generated())
+          .put("auditId", o.auditId());
+      if (o.oneTimeSecret() != null) extra.put("oneTimeSecret", o.oneTimeSecret());
+    }
+    replyOutcome(session, env, o.ok(), o.code(), o.message(), extra);
+  }
+
+  private void adminUserCreate(ClientSession session, Envelope env) throws SQLException {
+    requireOperator(session);
+    if (session.role() != Role.SYSTEM_ADMIN) {
+      forbidden(session, env, config.buildingId(), "ADMIN_USER_CREATE");
+      return;
+    }
+    JsonNode p = env.payload();
+    String username = Json.text(p, "username");
+    String role = Json.text(p, "role");
+    String password = Json.optText(p, "password", null);
+    boolean autoGrant = Json.optBool(p, "autoGrant", false);
+    String buildingId = Json.optText(p, "buildingId", config.buildingId());
+    String floorId = Json.optText(p, "floorId", null);
+    Integer floorNumber = p.hasNonNull("floorNumber") ? Json.optInt(p, "floorNumber", 0) : null;
+    AdminService.UserCreateOutcome o = admin.createUser(session.userId(), username, role, password,
+        autoGrant, buildingId, floorNumber, floorId);
+    if (o.ok()) {
+      notifyStateChanged();
+    }
+    ObjectNode extra = Json.obj();
+    if (o.ok()) {
+      extra.set("user", o.user());
+      extra.put("generated", o.generated());
+      if (o.oneTimePassword() != null) extra.put("oneTimePassword", o.oneTimePassword());
+      if (o.grant() != null) extra.set("grant", o.grant());
+      if (o.auditId() != null) extra.put("auditId", o.auditId());
+    }
+    replyOutcome(session, env, o.ok(), o.code(), o.message(), extra);
+  }
+
+  private void adminUserUpdateRole(ClientSession session, Envelope env) throws SQLException {
+    requireOperator(session);
+    if (session.role() != Role.SYSTEM_ADMIN) {
+      forbidden(session, env, config.buildingId(), "ADMIN_USER_UPDATE_ROLE");
+      return;
+    }
+    JsonNode p = env.payload();
+    String target = Json.optText(p, "userId", null);
+    if (target == null || target.isBlank()) target = Json.optText(p, "username", null);
+    String role = Json.text(p, "role");
+    boolean autoGrant = Json.optBool(p, "autoGrant", false);
+    String buildingId = Json.optText(p, "buildingId", config.buildingId());
+    String floorId = Json.optText(p, "floorId", null);
+    Integer floorNumber = p.hasNonNull("floorNumber") ? Json.optInt(p, "floorNumber", 0) : null;
+    AdminService.UserRoleOutcome o = admin.updateUserRole(session.userId(), target, role,
+        autoGrant, buildingId, floorNumber, floorId);
+    if (o.ok()) {
+      String uid = o.user().path("userId").asText("");
+      String newRole = o.user().path("role").asText("");
+      if (!uid.isBlank() && ("EMPLOYEE".equals(newRole) || !newRole.equals(o.oldRole()))) {
+        sessions.closeUser(uid);
+      }
+      notifyStateChanged();
+    }
+    ObjectNode extra = Json.obj();
+    if (o.ok()) {
+      extra.set("user", o.user());
+      extra.put("oldRole", o.oldRole());
+      extra.put("clearedGrants", o.clearedGrants());
+      if (o.grant() != null) extra.set("grant", o.grant());
+      if (o.auditId() != null) extra.put("auditId", o.auditId());
+    }
+    replyOutcome(session, env, o.ok(), o.code(), o.message(), extra);
+  }
+
+  private void adminUserResetPassword(ClientSession session, Envelope env) throws SQLException {
+    requireOperator(session);
+    if (session.role() != Role.SYSTEM_ADMIN) {
+      forbidden(session, env, config.buildingId(), "ADMIN_USER_RESET_PASSWORD");
+      return;
+    }
+    JsonNode p = env.payload();
+    String target = Json.optText(p, "userId", null);
+    if (target == null || target.isBlank()) target = Json.optText(p, "username", null);
+    String password = Json.optText(p, "password", null);
+    AdminService.PasswordResetOutcome o = admin.resetUserPassword(session.userId(), target, password);
+    ObjectNode extra = Json.obj();
+    if (o.ok()) {
+      notifyStateChanged();
+      extra.put("userId", o.userId())
+          .put("username", o.username())
+          .put("generated", o.generated())
+          .put("auditId", o.auditId());
+      if (o.oneTimePassword() != null) extra.put("oneTimePassword", o.oneTimePassword());
+      boolean selfReset = o.userId().equals(session.userId());
+      if (!selfReset) {
+        sessions.closeUser(o.userId());
+      }
+      replyOutcome(session, env, true, null, null, extra);
+      if (selfReset) {
+        String targetUid = o.userId();
+        CompletableFuture.delayedExecutor(150, TimeUnit.MILLISECONDS)
+            .execute(() -> sessions.closeUser(targetUid));
+      }
+      return;
+    }
+    replyOutcome(session, env, false, o.code(), o.message(), extra);
+  }
+
+  private void adminDbReset(ClientSession session, Envelope env) throws SQLException {
+    requireOperator(session);
+    if (session.role() != Role.SYSTEM_ADMIN) {
+      forbidden(session, env, config.buildingId(), "ADMIN_DB_RESET");
+      return;
+    }
+    JsonNode p = env.payload();
+    String mode = Json.optText(p, "mode", "FACTORY");
+    String confirm = Json.optText(p, "confirm", null);
+    if (!"RESET".equals(confirm)) {
+      replyOutcome(session, env, false, "BAD_REQUEST", "confirm must equal exact string 'RESET'", null);
+      return;
+    }
+    String normMode = (mode == null || mode.isBlank()) ? "FACTORY" : mode.trim().toUpperCase(Locale.ROOT);
+    if (!"FACTORY".equals(normMode) && !"HISTORY_ONLY".equals(normMode)) {
+      replyOutcome(session, env, false, "BAD_REQUEST", "mode must be FACTORY or HISTORY_ONLY", null);
+      return;
+    }
+
+    // Quiesce in-flight fanout retries & sensor countdowns BEFORE wiping DB so no stale
+    // pre-reset RETRY/DELIVERY_FAILED audit row races with the genesis DB_RESET row.
+    engine.resetState();
+    SensorAutoEscalator esc = this.sensorEscalator;
+    if (esc != null) esc.resetState();
+
+    AdminService.DbResetOutcome o = admin.resetDatabase(
+        session.userId(), normMode, confirm, config.buildingId(), config.devicesPerZone());
+    if (!o.ok()) {
+      replyOutcome(session, env, false, o.code(), o.message(), null);
+      return;
+    }
+
+    // Clear router transient SOS dedup state
+    lastSosAt.clear();
+    lastSosId.clear();
+
+    boolean callerDeleted = false;
+    if ("FACTORY".equals(o.mode())) {
+      // Close sessions of deleted devices & deleted users (defer caller if caller itself was deleted)
+      for (ClientSession s : sessions.all()) {
+        if (s.isClosed() || !s.isAuthenticated()) continue;
+        if (s.kind() == ClientSession.Kind.DEVICE) {
+          if (!o.survivingDeviceIds().contains(s.deviceId())) {
+            s.close();
+          }
+        } else if (s.kind() == ClientSession.Kind.OPERATOR) {
+          if (!o.survivingUserIds().contains(s.userId())) {
+            if (s.userId().equals(session.userId())) {
+              callerDeleted = true;
+            } else {
+              s.close();
+            }
+          }
+        }
+      }
+    }
+
+    // Reset FanoutEngine, SensorAutoEscalator, MetricsRegistry, TargetResolver, StatusFeedService + push fresh STATUS_SNAPSHOT
+    try {
+      postDbResetHook.accept(o.mode());
+    } catch (RuntimeException e) {
+      LOG.warn("postDbResetHook failed: {}", e.toString());
+    }
+
+    String msg = "Database reset (" + o.mode() + "): " + o.usersCount() + " users, "
+        + o.devicesCount() + " devices, 0 active alerts";
+    ObjectNode extra = Json.obj()
+        .put("mode", o.mode())
+        .put("auditId", o.auditId())
+        .put("auditHeadHash", o.auditHeadHash())
+        .put("usersCount", o.usersCount())
+        .put("devicesCount", o.devicesCount())
+        .put("activeAlerts", 0)
+        .put("message", msg);
+    replyOutcome(session, env, true, null, null, extra);
+
+    if (callerDeleted) {
+      String deletedCallerId = session.userId();
+      CompletableFuture.delayedExecutor(150, TimeUnit.MILLISECONDS)
+          .execute(() -> sessions.closeUser(deletedCallerId));
+    }
+  }
+
+  private void deviceHwTest(ClientSession session, Envelope env) throws SQLException {
+    requireOperator(session);
+    if (session.role() != Role.SYSTEM_ADMIN) {
+      forbidden(session, env, config.buildingId(), "DEVICE_HW_TEST");
+      return;
+    }
+    JsonNode p = env.payload();
+    String deviceCode = Json.text(p, "deviceCode").trim();
+    String component = Json.text(p, "component").trim().toUpperCase(Locale.ROOT);
+    if (!HW_TEST_COMPONENTS.contains(component)) {
+      replyOutcome(session, env, false, "BAD_REQUEST", "unsupported hw-test component: " + component, null);
+      return;
+    }
+    int durationMs = Json.optInt(p, "durationMs", 1500);
+    if (durationMs < 100 || durationMs > 10_000) {
+      replyOutcome(session, env, false, "BAD_REQUEST", "durationMs must be 100..10000", null);
+      return;
+    }
+
+    Optional<String> deviceIdOpt = store.deviceIdByCode(deviceCode);
+    ClientSession devSession = deviceIdOpt.map(sessions::deviceSession).orElse(null);
+    if (devSession == null || devSession.isClosed()) {
+      replyOutcome(session, env, false, "DEVICE_OFFLINE", "device is not online",
+          Json.obj().put("deviceCode", deviceCode).put("component", component));
+      return;
+    }
+
+    String testId = Json.uuid();
+    CompletableFuture<JsonNode> fut = new CompletableFuture<>();
+    PendingHwTest pending = new PendingHwTest(testId, deviceIdOpt.get(), deviceCode, component,
+        session.userId(), session, env, fut);
+    pendingHwTests.put(testId, pending);
+
+    ObjectNode devPayload = Json.obj()
+        .put("testId", testId)
+        .put("component", component)
+        .put("durationMs", durationMs);
+    devSession.send(Priority.WARNING, new Envelope(Protocol.VERSION, "DEVICE_HW_TEST",
+        Json.uuid(), env.messageId(), Json.ts(clock.instant()), devPayload));
+
+    long timeoutMs = this.hwTestTimeoutMs;
+    fut.orTimeout(timeoutMs, TimeUnit.MILLISECONDS).whenCompleteAsync((resultNode, err) -> {
+      pendingHwTests.remove(testId, pending);
+      if (err != null) {
+        String timeoutSec = timeoutMs >= 1000 ? (timeoutMs / 1000) + "s" : timeoutMs + "ms";
+        audit.append(pending.adminUserId(), "DEVICE_HW_TEST", pending.deviceCode(), "TIMEOUT",
+            pending.requestEnvelope().messageId(),
+            Json.obj().put("testId", testId).put("deviceCode", pending.deviceCode())
+                .put("component", pending.component()).put("passed", false)
+                .put("summary", "device did not respond within " + timeoutSec));
+        if (!pending.adminSession().isClosed()) {
+          replyOutcome(pending.adminSession(), pending.requestEnvelope(), false, "TIMEOUT",
+              "device did not respond to hardware test within " + timeoutSec,
+              Json.obj().put("testId", testId).put("deviceCode", pending.deviceCode())
+                  .put("component", pending.component()));
+        }
+        return;
+      }
+
+      boolean devOk = resultNode.path("ok").asBoolean(true);
+      boolean passed = resultNode.path("passed").asBoolean(false);
+      String summary = resultNode.path("summary").asText(passed ? "PASS" : "FAIL");
+      int respDurationMs = resultNode.path("durationMs").asInt(0);
+      JsonNode details = resultNode.get("details");
+
+      ObjectNode auditPayload = Json.obj()
+          .put("testId", testId)
+          .put("deviceCode", pending.deviceCode())
+          .put("component", pending.component())
+          .put("passed", passed)
+          .put("summary", summary);
+      String auditId = audit.appendReturningId(pending.adminUserId(), "DEVICE_HW_TEST",
+          pending.deviceCode(), devOk ? (passed ? "OK" : "FAIL") : "BLOCKED",
+          pending.requestEnvelope().messageId(), auditPayload);
+      notifyStateChanged();
+
+      if (!pending.adminSession().isClosed()) {
+        ObjectNode extra = Json.obj()
+            .put("deviceCode", pending.deviceCode())
+            .put("testId", testId)
+            .put("component", pending.component())
+            .put("passed", passed)
+            .put("summary", summary)
+            .put("durationMs", respDurationMs);
+        if (details != null && !details.isNull()) extra.set("details", details);
+        if (auditId != null) extra.put("auditId", auditId);
+        if (devOk) {
+          replyOutcome(pending.adminSession(), pending.requestEnvelope(), true, null, null, extra);
+        } else {
+          replyOutcome(pending.adminSession(), pending.requestEnvelope(), false,
+              "HW_TEST_BLOCKED", summary, extra);
+        }
+      }
+    }, r -> Thread.ofVirtual().name("hw-test-complete").start(r));
+  }
+
+  private void deviceHwTestResult(ClientSession session, Envelope env) {
+    if (session.kind() != ClientSession.Kind.DEVICE) {
+      audit.append(session.userId(), "DEVICE_HW_TEST_RESULT", config.buildingId(), "FORBIDDEN", env.messageId());
+      replyOutcome(session, env, false, "FORBIDDEN", "device session required", null);
+      return;
+    }
+    JsonNode p = env.payload();
+    String testId = Json.text(p, "testId").trim();
+    PendingHwTest pending = pendingHwTests.get(testId);
+    if (pending == null) {
+      replyOutcome(session, env, false, "NOT_FOUND", "unknown or expired hardware test: " + testId, null);
+      return;
+    }
+    if (!pending.deviceId().equals(session.deviceId())) {
+      audit.append(session.deviceId(), "DEVICE_HW_TEST_RESULT", testId, "FORBIDDEN", env.messageId(),
+          Json.obj().put("reason", "spoofed deviceId").put("expectedDeviceId", pending.deviceId()));
+      replyOutcome(session, env, false, "FORBIDDEN", "testId belongs to another device", null);
+      return;
+    }
+    if (pendingHwTests.remove(testId, pending)) {
+      pending.future().complete(p.deepCopy());
+    }
+    replyOutcome(session, env, true, null, null, Json.obj().put("testId", testId));
   }
 
   private void adminDeviceToggle(ClientSession session, Envelope env) throws SQLException {
