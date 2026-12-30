@@ -3,6 +3,7 @@ package aegis.protocol;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.core.StreamReadConstraints;
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -16,6 +17,8 @@ import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
+import java.util.Iterator;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -25,17 +28,23 @@ import java.util.Objects;
  */
 public final class FrameCodecImpl implements FrameCodec {
 
+  /** Maximum character length for envelope messageId / correlationId fields. */
+  public static final int MAX_ID_LENGTH = 128;
+
   private final ObjectMapper mapper;
 
   public FrameCodecImpl() { this(new ObjectMapper()); }
 
   public FrameCodecImpl(ObjectMapper mapper) {
-    this.mapper = Objects.requireNonNull(mapper, "mapper");
-    this.mapper.getFactory().setStreamReadConstraints(StreamReadConstraints.builder()
+    ObjectMapper copy = Objects.requireNonNull(mapper, "mapper").copy();
+    copy.getFactory().setStreamReadConstraints(StreamReadConstraints.builder()
         .maxNestingDepth(32)
         .maxStringLength(Protocol.MAX_FRAME_BYTES)
         .maxNumberLength(64)
         .build());
+    copy.enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
+    copy.enable(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY);
+    this.mapper = copy;
   }
 
   @Override
@@ -121,6 +130,10 @@ public final class FrameCodecImpl implements FrameCodec {
       throw new FrameException("invalid UTF-8 in frame body", ex);
     }
 
+    if (json.indexOf('\u0000') >= 0) {
+      throw new FrameException("frame must not contain NUL character");
+    }
+
     JsonNode root;
     try (JsonParser p = mapper.getFactory().createParser(json)) {
       root = mapper.readTree(p);
@@ -136,6 +149,8 @@ public final class FrameCodecImpl implements FrameCodec {
       throw new FrameException("cannot parse frame body", ex);
     }
 
+    checkNoNul(root);
+
     JsonNode vn = root.get("version");
     if (vn == null || !vn.isInt()) throw new FrameException("missing or non-integer version");
     if (vn.intValue() != Protocol.VERSION) {
@@ -150,12 +165,14 @@ public final class FrameCodecImpl implements FrameCodec {
       throw new FrameException("unknown message type: " + type, ex);
     }
 
-    String messageId = requireText(root, "messageId");
+    String messageId = requireId(root, "messageId");
     String sentAt = requireText(root, "sentAt");
     validateTimestamp(sentAt);
-    String correlationId = optionalText(root, "correlationId");
+    String correlationId = optionalId(root, "correlationId");
     JsonNode payload = root.get("payload");
-    if (payload == null || payload.isNull()) throw new FrameException("missing payload");
+    if (payload == null || !payload.isObject()) {
+      throw new FrameException("payload must be a JSON object");
+    }
 
     return new Envelope(Protocol.VERSION, type, messageId, correlationId, sentAt, payload);
   }
@@ -168,13 +185,55 @@ public final class FrameCodecImpl implements FrameCodec {
     return n.asText();
   }
 
-  private static String optionalText(JsonNode root, String field) throws FrameException {
+  private static String requireId(JsonNode root, String field) throws FrameException {
+    String val = requireText(root, field);
+    validateId(field, val);
+    return val;
+  }
+
+  private static String optionalId(JsonNode root, String field) throws FrameException {
     JsonNode n = root.get(field);
     if (n == null || n.isNull()) return null;
     if (!n.isTextual() || n.asText().isBlank()) {
       throw new FrameException("invalid field: " + field);
     }
-    return n.asText();
+    String val = n.asText();
+    validateId(field, val);
+    return val;
+  }
+
+  private static void validateId(String field, String value) throws FrameException {
+    if (value.length() > MAX_ID_LENGTH) {
+      throw new FrameException(field + " exceeds max length " + MAX_ID_LENGTH);
+    }
+    for (int i = 0; i < value.length(); i++) {
+      char ch = value.charAt(i);
+      if (ch < 0x20 || ch == 0x7F) {
+        throw new FrameException(field + " must not contain ASCII control characters");
+      }
+    }
+  }
+
+  private static void checkNoNul(JsonNode node) throws FrameException {
+    if (node == null) return;
+    if (node.isTextual()) {
+      if (node.asText().indexOf('\u0000') >= 0) {
+        throw new FrameException("frame must not contain NUL character");
+      }
+    } else if (node.isObject()) {
+      Iterator<Map.Entry<String, JsonNode>> fields = node.fields();
+      while (fields.hasNext()) {
+        Map.Entry<String, JsonNode> entry = fields.next();
+        if (entry.getKey().indexOf('\u0000') >= 0) {
+          throw new FrameException("frame field name must not contain NUL character");
+        }
+        checkNoNul(entry.getValue());
+      }
+    } else if (node.isArray()) {
+      for (JsonNode item : node) {
+        checkNoNul(item);
+      }
+    }
   }
 
   private static void validate(Envelope e) throws FrameException {
@@ -189,12 +248,17 @@ public final class FrameCodecImpl implements FrameCodec {
       throw new FrameException("unknown message type: " + e.type(), ex);
     }
     if (e.messageId() == null || e.messageId().isBlank()) throw new FrameException("missing messageId");
+    validateId("messageId", e.messageId());
     if (e.sentAt() == null || e.sentAt().isBlank()) throw new FrameException("missing sentAt");
     validateTimestamp(e.sentAt());
-    if (e.correlationId() != null && e.correlationId().isBlank()) {
-      throw new FrameException("blank correlationId");
+    if (e.correlationId() != null) {
+      if (e.correlationId().isBlank()) throw new FrameException("blank correlationId");
+      validateId("correlationId", e.correlationId());
     }
-    if (e.payload() == null || e.payload().isNull()) throw new FrameException("missing payload");
+    if (e.payload() == null || !e.payload().isObject()) {
+      throw new FrameException("payload must be a JSON object");
+    }
+    checkNoNul(e.payload());
   }
 
   private static void validateTimestamp(String value) throws FrameException {

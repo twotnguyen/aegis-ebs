@@ -198,4 +198,52 @@ class DeliveryRankGuardTest {
       }
     }
   }
+
+  @Test
+  void recordAckRejectsReceivedAndUserOnCancelledOrExpiredDeliveries() throws Exception {
+    Delivery cancelled = fresh();
+    assertTrue(repo.cancelIfActive(cancelled.id()));
+    assertEquals(DeliveryState.CANCELLED, reload(cancelled.id()).state());
+
+    assertFalse(repo.recordAck(dev, alert.id(), 1, cancelled.id(), AckKind.RECEIVED, null));
+    assertFalse(repo.recordAck(dev, alert.id(), 1, cancelled.id(), AckKind.USER, base.operatorId()));
+    assertEquals(DeliveryState.CANCELLED, reload(cancelled.id()).state());
+
+    Delivery expired = repo.create(alert.id(), 1, base.deviceIds().get(1));
+    repo.updateState(expired.id(), DeliveryState.EXPIRED, null, 2);
+    assertFalse(repo.recordAck(base.deviceIds().get(1), alert.id(), 1, expired.id(), AckKind.RECEIVED, null));
+    assertFalse(repo.recordAck(base.deviceIds().get(1), alert.id(), 1, expired.id(), AckKind.USER, base.operatorId()));
+    assertEquals(DeliveryState.EXPIRED, reload(expired.id()).state());
+
+    try (var c = db.open();
+         var ps = c.prepareStatement("SELECT count(*) FROM device_acks")) {
+      try (var rs = ps.executeQuery()) {
+        assertTrue(rs.next());
+        assertEquals(0, rs.getInt(1), "no RECEIVED/USER ack rows may be inserted for terminal deliveries");
+      }
+    }
+  }
+
+  @Test
+  void recordAckClearsNextRetryAtAndCancelIfActiveRespectsTerminalStates() throws Exception {
+    Delivery d = fresh();
+    assertTrue(repo.scheduleRetry(d.id(), Fixtures.NOW.plusSeconds(30)));
+    assertEquals(Fixtures.NOW.plusSeconds(30), reload(d.id()).nextRetryAt());
+
+    assertTrue(repo.recordAck(dev, alert.id(), 1, d.id(), AckKind.RECEIVED, null));
+    Delivery afterAck = reload(d.id());
+    assertEquals(DeliveryState.RECEIVED, afterAck.state());
+    assertEquals(null, afterAck.nextRetryAt(), "ACK advancing state must clear next_retry_at");
+
+    Delivery dExp = repo.create(alert.id(), 1, base.deviceIds().get(1));
+    repo.updateState(dExp.id(), DeliveryState.EXPIRED, null, 3);
+    assertFalse(repo.cancelIfActive(dExp.id()), "cancelIfActive must not overwrite EXPIRED");
+    assertEquals(DeliveryState.EXPIRED, reload(dExp.id()).state());
+    assertEquals(3, reload(dExp.id()).attemptCount());
+
+    assertTrue(repo.cancelIfActive(d.id()));
+    assertEquals(DeliveryState.CANCELLED, reload(d.id()).state());
+    assertEquals(1, reload(d.id()).attemptCount(), "cancelIfActive must preserve attempt_count");
+    assertFalse(repo.cancelIfActive(d.id()), "second cancelIfActive is a no-op");
+  }
 }

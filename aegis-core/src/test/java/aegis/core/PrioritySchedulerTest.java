@@ -186,4 +186,36 @@ class PrioritySchedulerTest {
     void maxBurstConstantIsEight() {
         assertEquals(8, PriorityScheduler.MAX_BURST);
     }
+
+    @Test
+    void newlyArrivedHigherTierPreemptsImmediatelyAfterMaxBurstOfLowerTier() {
+        PriorityScheduler<String> s = new PriorityScheduler<>();
+        offerMany(s, Priority.WARNING, "W", 12);
+        offerMany(s, Priority.INFO, "I", 5);
+        for (int i = 0; i < PriorityScheduler.MAX_BURST; i++) {
+            assertEquals("W", s.poll().orElseThrow());
+        }
+        // burstCount is now MAX_BURST (8) from WARNING; a brand-new CRITICAL must preempt immediately
+        s.offer(Priority.CRITICAL, "C-urgent");
+        assertEquals("C-urgent", s.poll().orElseThrow(),
+                "newly arrived CRITICAL must preempt immediately even after 8 WARNING dispatches");
+    }
+
+    @Test
+    void boundedCapacityLimitsQueueSizeAndTryOfferReturnsFalseWhenFull() {
+        assertThrows(IllegalArgumentException.class, () -> new PriorityScheduler<>(0));
+        assertThrows(IllegalArgumentException.class, () -> new PriorityScheduler<>(-5));
+
+        PriorityScheduler<String> s = new PriorityScheduler<>(2);
+        assertEquals(2, s.maxCapacity());
+        assertTrue(s.tryOffer(Priority.INFO, "i1"));
+        assertTrue(s.tryOffer(Priority.CRITICAL, "c1"));
+        assertFalse(s.tryOffer(Priority.WARNING, "w1"));
+        assertThrows(IllegalStateException.class, () -> s.offer(Priority.WARNING, "w1"));
+        assertEquals(2, s.size());
+
+        assertEquals("c1", s.poll().orElseThrow());
+        assertTrue(s.tryOffer(Priority.WARNING, "w1"));
+        assertEquals(List.of("w1", "i1"), drain(s));
+    }
 }

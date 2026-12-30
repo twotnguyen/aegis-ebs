@@ -2,19 +2,23 @@ package aegis.core;
 
 import java.util.Collection;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
 /**
  * Tracks expected acknowledgements per alert revision (pure in-memory logic,
- * thread-safe). A revision-1 convenience overload keeps older callers simple;
- * the server uses the revision-aware API so late ACKs for different revisions
- * can never complete each other.
+ * thread-safe, bounded). A revision-1 convenience overload keeps older callers
+ * simple; the server uses the revision-aware API so late ACKs for different
+ * revisions can never complete each other.
  */
 public final class AckLedger {
+
+    /** Default maximum tracked alert-revision entries before oldest entries are evicted. */
+    public static final int DEFAULT_MAX_ENTRIES = 10_000;
 
     private record Key(String alertId, int revision) {}
 
@@ -25,9 +29,25 @@ public final class AckLedger {
         Entry(Set<String> expected) {
             this.expected = expected;
         }
+
+        boolean isComplete() {
+            return acked.containsAll(expected);
+        }
     }
 
-    private final Map<Key, Entry> entries = new HashMap<>();
+    private final int maxEntries;
+    private final LinkedHashMap<Key, Entry> entries = new LinkedHashMap<>();
+
+    public AckLedger() {
+        this(DEFAULT_MAX_ENTRIES);
+    }
+
+    public AckLedger(int maxEntries) {
+        if (maxEntries < 1) {
+            throw new IllegalArgumentException("maxEntries must be >= 1: " + maxEntries);
+        }
+        this.maxEntries = maxEntries;
+    }
 
     /** Registers the expected clients for revision 1 of {@code alertId}. */
     public synchronized void open(String alertId, Collection<String> clientIds) {
@@ -46,7 +66,55 @@ public final class AckLedger {
         for (String clientId : clientIds) {
             expected.add(Objects.requireNonNull(clientId, "clientId"));
         }
+        if (entries.size() >= maxEntries) {
+            evictOne();
+        }
         entries.put(key, new Entry(Collections.unmodifiableSet(expected)));
+    }
+
+    /** Removes revision 1 of {@code alertId} if present. */
+    public synchronized boolean close(String alertId) {
+        return close(alertId, 1);
+    }
+
+    /** Removes one alert revision entry, freeing its expected/acked client sets. */
+    public synchronized boolean close(String alertId, int revision) {
+        Objects.requireNonNull(alertId, "alertId");
+        return entries.remove(new Key(alertId, revision)) != null;
+    }
+
+    /** Removes all tracked revisions for {@code alertId}, returning how many were removed. */
+    public synchronized int closeAlert(String alertId) {
+        Objects.requireNonNull(alertId, "alertId");
+        int removed = 0;
+        Iterator<Map.Entry<Key, Entry>> it = entries.entrySet().iterator();
+        while (it.hasNext()) {
+            if (it.next().getKey().alertId().equals(alertId)) {
+                it.remove();
+                removed++;
+            }
+        }
+        return removed;
+    }
+
+    /** Number of currently tracked alert-revision entries. */
+    public synchronized int size() {
+        return entries.size();
+    }
+
+    private void evictOne() {
+        Iterator<Map.Entry<Key, Entry>> it = entries.entrySet().iterator();
+        while (it.hasNext()) {
+            if (it.next().getValue().isComplete()) {
+                it.remove();
+                return;
+            }
+        }
+        Iterator<Map.Entry<Key, Entry>> eldest = entries.entrySet().iterator();
+        if (eldest.hasNext()) {
+            eldest.next();
+            eldest.remove();
+        }
     }
 
     /** Records an ACK for revision 1; true only when state newly advanced. */

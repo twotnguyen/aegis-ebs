@@ -22,9 +22,13 @@ import java.util.Set;
  */
 public final class TargetResolver {
 
+    private record FloorKey(String buildingId, String floorId) {}
+
+    private record ZoneKey(String buildingId, String floorId, String zoneId) {}
+
     private final Map<String, List<String>> byBuilding;
-    private final Map<String, List<String>> byFloor;
-    private final Map<String, List<String>> byZone;
+    private final Map<FloorKey, List<String>> byFloor;
+    private final Map<ZoneKey, List<String>> byZone;
     private final int deviceCount;
 
     public TargetResolver(Collection<DeviceLocation> devices) {
@@ -45,14 +49,14 @@ public final class TargetResolver {
             }
         }
         Map<String, List<String>> buildings = new HashMap<>();
-        Map<String, List<String>> floors = new HashMap<>();
-        Map<String, List<String>> zones = new HashMap<>();
+        Map<FloorKey, List<String>> floors = new HashMap<>();
+        Map<ZoneKey, List<String>> zones = new HashMap<>();
         for (DeviceLocation device : registry.values()) {
             buildings.computeIfAbsent(device.buildingId(), k -> new ArrayList<>()).add(device.deviceId());
-            floors.computeIfAbsent(key(device.buildingId(), device.floorId()), k -> new ArrayList<>())
+            floors.computeIfAbsent(new FloorKey(device.buildingId(), device.floorId()), k -> new ArrayList<>())
                     .add(device.deviceId());
             for (String zoneId : zonesByDevice.getOrDefault(device.deviceId(), Set.of())) {
-                zones.computeIfAbsent(key(device.buildingId(), device.floorId(), zoneId),
+                zones.computeIfAbsent(new ZoneKey(device.buildingId(), device.floorId(), zoneId),
                         k -> new ArrayList<>()).add(device.deviceId());
             }
         }
@@ -74,14 +78,14 @@ public final class TargetResolver {
     public List<String> resolveFloor(String buildingId, String floorId) {
         Objects.requireNonNull(buildingId, "buildingId");
         Objects.requireNonNull(floorId, "floorId");
-        return byFloor.getOrDefault(key(buildingId, floorId), List.of());
+        return byFloor.getOrDefault(new FloorKey(buildingId, floorId), List.of());
     }
 
     public List<String> resolveZone(String buildingId, String floorId, String zoneId) {
         Objects.requireNonNull(buildingId, "buildingId");
         Objects.requireNonNull(floorId, "floorId");
         Objects.requireNonNull(zoneId, "zoneId");
-        return byZone.getOrDefault(key(buildingId, floorId, zoneId), List.of());
+        return byZone.getOrDefault(new ZoneKey(buildingId, floorId, zoneId), List.of());
     }
 
     /** Number of distinct devices in the snapshot. */
@@ -89,16 +93,12 @@ public final class TargetResolver {
         return deviceCount;
     }
 
-    private static Map<String, List<String>> freeze(Map<String, List<String>> source) {
-        Map<String, List<String>> frozen = new HashMap<>();
+    private static <K> Map<K, List<String>> freeze(Map<K, List<String>> source) {
+        Map<K, List<String>> frozen = new HashMap<>();
         source.forEach((key, ids) -> {
             Collections.sort(ids);
             frozen.put(key, List.copyOf(ids));
         });
         return Map.copyOf(frozen);
-    }
-
-    private static String key(String... parts) {
-        return String.join("\u0000", parts);
     }
 }

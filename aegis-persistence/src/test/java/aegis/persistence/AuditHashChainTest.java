@@ -418,4 +418,68 @@ class AuditHashChainTest {
     assertEquals(ev.id(), v.firstBrokenId());
     assertEquals(1L, v.firstBrokenSeq());
   }
+
+  @Test
+  void triggerBlocksPartialMetadataAndUnchainedInsertAfterChainStarts() throws Exception {
+    Db db = TestDb.fresh(dir);
+    AuditRepo repo = new AuditRepo(db, Fixtures.CLOCK);
+
+    // Partial hash-chain metadata is always rejected on INSERT
+    try (Connection c = db.open(); Statement s = c.createStatement()) {
+      org.junit.jupiter.api.Assertions.assertThrows(java.sql.SQLException.class, () ->
+          s.executeUpdate("INSERT INTO audit_events(id,occurred_at,action,outcome,entry_hash) VALUES('"
+              + UUID.randomUUID() + "','2026-11-20T01:00:00.000000000Z','PARTIAL','OK','"
+              + "a".repeat(64) + "')"));
+    }
+
+    // Once the first chained row is appended, unchained NULL inserts must be blocked by trigger
+    repo.append("u1", "FIRST_CHAINED", "GLOBAL", "OK", "c1", "{}");
+    try (Connection c = db.open(); Statement s = c.createStatement()) {
+      java.sql.SQLException ex = org.junit.jupiter.api.Assertions.assertThrows(java.sql.SQLException.class, () ->
+          s.executeUpdate("INSERT INTO audit_events(id,occurred_at,action,outcome) VALUES('"
+              + UUID.randomUUID() + "','2026-11-21T08:00:00.000000000Z','FORGED','OK')"));
+      assertTrue(ex.getMessage().contains("unchained"), "unexpected message: " + ex.getMessage());
+    }
+  }
+
+  @Test
+  void verifyChainRejectsUnchainedRowAtOrAfterChainStartAndInvalidTimestamp() throws Exception {
+    Db db = TestDb.fresh(dir);
+    AuditRepo repo = new AuditRepo(db, Fixtures.CLOCK);
+    // Insert a backdated/future-dated unchained row before chain starts (same timestamp as Fixtures.NOW)
+    String forgedId = UUID.randomUUID().toString();
+    try (Connection c = db.open(); Statement s = c.createStatement()) {
+      s.executeUpdate("INSERT INTO audit_events(id,occurred_at,action,outcome) VALUES('"
+          + forgedId + "','2026-11-21T07:00:00.000000000Z','FORGED_FUTURE','OK')");
+    }
+    repo.append("u1", "CHAIN_1", "GLOBAL", "OK", "c1", "{}");
+
+    AuditRepo.ChainVerification v = repo.verifyChain();
+    assertFalse(v.valid(), "unchained row at or after hash-chain start must fail verification");
+    assertEquals(forgedId, v.firstBrokenId());
+    assertEquals(0L, v.firstBrokenSeq());
+    assertNotNull(v.reason());
+
+    // Malformed timestamp on an unchained row must also fail verification
+    Db db2 = TestDb.fresh(dir);
+    AuditRepo repo2 = new AuditRepo(db2, Fixtures.CLOCK);
+    String badTsId = UUID.randomUUID().toString();
+    try (Connection c = db2.open(); Statement s = c.createStatement()) {
+      s.executeUpdate("INSERT INTO audit_events(id,occurred_at,action,outcome) VALUES('"
+          + badTsId + "','not-a-timestamp','BAD_TS','OK')");
+    }
+    AuditRepo.ChainVerification v2 = repo2.verifyChain();
+    assertFalse(v2.valid());
+    assertEquals(badTsId, v2.firstBrokenId());
+  }
+
+  @Test
+  void recentRejectsNegativeLimitAndHandlesZero() throws Exception {
+    Db db = TestDb.fresh(dir);
+    AuditRepo repo = new AuditRepo(db, Fixtures.CLOCK);
+    repo.append("u1", "E1", "S", "OK", "c1", "{}");
+    org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+        () -> repo.recent(-1));
+    assertTrue(repo.recent(0).isEmpty());
+  }
 }

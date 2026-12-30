@@ -255,6 +255,90 @@ class FrameCodecValidationTest {
     assertThrows(FrameException.class, () -> codec.encode(bad));
   }
 
+  @Test void rejectsControlCharsAndNulInMessageIdAndCorrelationId() throws Exception {
+    for (String bad : new String[]{"m\u00001", "m\r1", "m\n1", "m\t1", "m\u001B1", "m\u007F1"}) {
+      byte[] badMsgWire = mutated(n -> n.put("messageId", bad));
+      assertThrows(FrameException.class, () -> codec.decode(badMsgWire), "decode msgId=" + bad);
+      byte[] badCorrWire = mutated(n -> n.put("correlationId", bad));
+      assertThrows(FrameException.class, () -> codec.decode(badCorrWire), "decode corrId=" + bad);
+      Envelope badMsgEnv = new Envelope(Protocol.VERSION, "HEARTBEAT", bad, "c-1",
+          "2026-11-21T00:00:00Z", M.createObjectNode());
+      assertThrows(FrameException.class, () -> codec.encode(badMsgEnv), "encode msgId=" + bad);
+      Envelope badCorrEnv = new Envelope(Protocol.VERSION, "HEARTBEAT", "m-1", bad,
+          "2026-11-21T00:00:00Z", M.createObjectNode());
+      assertThrows(FrameException.class, () -> codec.encode(badCorrEnv), "encode corrId=" + bad);
+    }
+  }
+
+  @Test void enforcesMaxLengthOnMessageIdAndCorrelationId() throws Exception {
+    String ok128 = "a".repeat(128);
+    Envelope okEnv = new Envelope(Protocol.VERSION, "HEARTBEAT", ok128, ok128,
+        "2026-11-21T00:00:00Z", M.createObjectNode());
+    assertEquals(okEnv, codec.decode(codec.encode(okEnv)));
+
+    String tooLong = "a".repeat(129);
+    byte[] badMsgWire = mutated(n -> n.put("messageId", tooLong));
+    assertThrows(FrameException.class, () -> codec.decode(badMsgWire));
+    byte[] badCorrWire = mutated(n -> n.put("correlationId", tooLong));
+    assertThrows(FrameException.class, () -> codec.decode(badCorrWire));
+    assertThrows(FrameException.class, () -> codec.encode(new Envelope(
+        Protocol.VERSION, "HEARTBEAT", tooLong, "c-1", "2026-11-21T00:00:00Z", M.createObjectNode())));
+    assertThrows(FrameException.class, () -> codec.encode(new Envelope(
+        Protocol.VERSION, "HEARTBEAT", "m-1", tooLong, "2026-11-21T00:00:00Z", M.createObjectNode())));
+  }
+
+  @Test void rejectsNulByteInsidePayloadStringsAndKeys() throws Exception {
+    byte[] valNul = frame(utf8(
+        "{\"version\":2,\"type\":\"HEARTBEAT\",\"messageId\":\"m-1\",\"sentAt\":\"2026-11-21T00:00:00Z\","
+            + "\"payload\":{\"nested\":{\"note\":\"ok\\u0000bad\"}}}"));
+    assertThrows(FrameException.class, () -> codec.decode(valNul));
+    byte[] keyNul = frame(utf8(
+        "{\"version\":2,\"type\":\"HEARTBEAT\",\"messageId\":\"m-1\",\"sentAt\":\"2026-11-21T00:00:00Z\","
+            + "\"payload\":{\"bad\\u0000key\":\"v\"}}"));
+    assertThrows(FrameException.class, () -> codec.decode(keyNul));
+    ObjectNode p = M.createObjectNode();
+    p.putArray("items").add("a\u0000b");
+    assertThrows(FrameException.class, () -> codec.encode(new Envelope(
+        Protocol.VERSION, "HEARTBEAT", "m-1", null, "2026-11-21T00:00:00Z", p)));
+  }
+
+  @Test void rejectsNonObjectPayloadOnDecodeAndEncode() throws Exception {
+    for (String rawPayload : new String[]{"[]", "[1,2]", "\"text\"", "42", "true"}) {
+      byte[] wire = frame(utf8(
+          "{\"version\":2,\"type\":\"HEARTBEAT\",\"messageId\":\"m-1\",\"sentAt\":\"2026-11-21T00:00:00Z\","
+              + "\"payload\":" + rawPayload + "}"));
+      assertThrows(FrameException.class, () -> codec.decode(wire), "payload=" + rawPayload);
+    }
+    assertThrows(FrameException.class, () -> codec.encode(new Envelope(
+        Protocol.VERSION, "HEARTBEAT", "m-1", null, "2026-11-21T00:00:00Z", M.createArrayNode())));
+    assertThrows(FrameException.class, () -> codec.encode(new Envelope(
+        Protocol.VERSION, "HEARTBEAT", "m-1", null, "2026-11-21T00:00:00Z",
+        M.getNodeFactory().textNode("not-an-object"))));
+  }
+
+  @Test void rejectsDuplicateJsonKeysTopLevelAndNested() {
+    byte[] dupTop = frame(utf8(
+        "{\"version\":2,\"type\":\"HELLO\",\"type\":\"HEARTBEAT\",\"messageId\":\"m-1\","
+            + "\"sentAt\":\"2026-11-21T00:00:00Z\",\"payload\":{}}"));
+    assertThrows(FrameException.class, () -> codec.decode(dupTop));
+
+    byte[] dupNested = frame(utf8(
+        "{\"version\":2,\"type\":\"HEARTBEAT\",\"messageId\":\"m-1\","
+            + "\"sentAt\":\"2026-11-21T00:00:00Z\",\"payload\":{\"a\":1,\"a\":2}}"));
+    assertThrows(FrameException.class, () -> codec.decode(dupNested));
+  }
+
+  @Test void constructorDoesNotMutateCallerObjectMapper() throws Exception {
+    ObjectMapper caller = new ObjectMapper();
+    assertFalse(caller.isEnabled(com.fasterxml.jackson.core.JsonParser.Feature.STRICT_DUPLICATE_DETECTION));
+    FrameCodec isolated = new FrameCodecImpl(caller);
+    assertFalse(caller.isEnabled(com.fasterxml.jackson.core.JsonParser.Feature.STRICT_DUPLICATE_DETECTION));
+    byte[] dup = frame(utf8(
+        "{\"version\":2,\"type\":\"HEARTBEAT\",\"messageId\":\"m-1\","
+            + "\"sentAt\":\"2026-11-21T00:00:00Z\",\"payload\":{\"a\":1,\"a\":2}}"));
+    assertThrows(FrameException.class, () -> isolated.decode(dup));
+  }
+
   /** Small helper kept local to avoid extra files. */
   static final class ByteArrayOutputStreamHolder {
     static void writeAndRead(FrameCodec codec, Envelope e) throws Exception {

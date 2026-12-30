@@ -99,4 +99,32 @@ class DedupIndexTest {
         }
         assertEquals(1, firstSights);
     }
+
+    @Test
+    void nulCharactersInIdsDoNotCollide() {
+        DedupIndex index = new DedupIndex();
+        assertFalse(index.seen("a\u0000b", 1, "c"));
+        assertFalse(index.seen("a", 1, "b\u0000c"),
+                "NUL characters inside alertId/deviceId must not collide");
+    }
+
+    @Test
+    void boundedMaxEntriesEvictsLruAndRemoveFreesEntries() {
+        assertThrows(IllegalArgumentException.class, () -> new DedupIndex(0));
+        DedupIndex index = new DedupIndex(2);
+        assertFalse(index.seen("a1", 1, "d1"));
+        assertFalse(index.seen("a2", 1, "d1"));
+        assertEquals(2, index.size());
+        // Touch a1 so a2 becomes least-recently-used
+        assertTrue(index.seen("a1", 1, "d1"));
+        // Inserting a3 evicts a2
+        assertFalse(index.seen("a3", 1, "d1"));
+        assertEquals(2, index.size());
+        assertFalse(index.seen("a2", 1, "d1"), "evicted entry should be treated as unseen");
+
+        assertEquals(1, index.removeAlert("a3"));
+        assertEquals(0, index.removeAlert("a3"));
+        assertTrue(index.remove("a2", "d1"));
+        assertFalse(index.remove("a2", "d1"));
+    }
 }

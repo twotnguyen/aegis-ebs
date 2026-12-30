@@ -29,23 +29,48 @@ public final class PriorityScheduler<T> {
     private static final int TIERS = Priority.values().length;
 
     private final ArrayDeque<T>[] queues;
+    private final int maxCapacity;
     private int burstCount = 0;
+    private int peakBurstTier = -1;
     private int lastReliefTier = -1;
     private int size = 0;
 
-    @SuppressWarnings("unchecked")
     public PriorityScheduler() {
+        this(Integer.MAX_VALUE);
+    }
+
+    @SuppressWarnings("unchecked")
+    public PriorityScheduler(int maxCapacity) {
+        if (maxCapacity < 1) {
+            throw new IllegalArgumentException("maxCapacity must be >= 1: " + maxCapacity);
+        }
+        this.maxCapacity = maxCapacity;
         queues = new ArrayDeque[TIERS];
         for (int i = 0; i < TIERS; i++) {
             queues[i] = new ArrayDeque<>();
         }
     }
 
-    public synchronized void offer(Priority priority, T item) {
+    public int maxCapacity() {
+        return maxCapacity;
+    }
+
+    /** Enqueues {@code item}, returning {@code false} if the scheduler has reached {@link #maxCapacity()}. */
+    public synchronized boolean tryOffer(Priority priority, T item) {
         Objects.requireNonNull(priority, "priority");
         Objects.requireNonNull(item, "item");
+        if (size >= maxCapacity) {
+            return false;
+        }
         queues[priority.ordinal()].addLast(item);
         size++;
+        return true;
+    }
+
+    public synchronized void offer(Priority priority, T item) {
+        if (!tryOffer(priority, item)) {
+            throw new IllegalStateException("priority scheduler full: maxCapacity=" + maxCapacity);
+        }
     }
 
     /** Next item under the priority+fairness policy, or empty when the scheduler is drained. */
@@ -55,15 +80,23 @@ public final class PriorityScheduler<T> {
             return Optional.empty();
         }
         int relief = pickReliefTier(highest);
+        if (highest > peakBurstTier) {
+            // A newly arrived tier strictly higher than any tier served since the last relief
+            // preempts immediately instead of waiting on a lower tier's burst budget.
+            burstCount = 0;
+            peakBurstTier = highest;
+        }
         if (relief >= 0 && burstCount >= MAX_BURST) {
             lastReliefTier = relief;
             burstCount = 0;
+            peakBurstTier = -1;
             size--;
             return Optional.of(queues[relief].pollFirst());
         }
         if (relief < 0) {
             // no lower tier is waiting: the high-tier burst budget is irrelevant
             burstCount = 0;
+            peakBurstTier = -1;
         }
         burstCount++;
         size--;

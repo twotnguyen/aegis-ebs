@@ -160,4 +160,44 @@ class AckLedgerTest {
         assertTrue(ledger.complete("a1"));
         assertTrue(ledger.missing("a1").isEmpty());
     }
+
+    @Test
+    void closeAndCloseAlertFreeEntries() {
+        AckLedger ledger = new AckLedger();
+        ledger.open("a1", 1, List.of("c1"));
+        ledger.open("a1", 2, List.of("c1"));
+        ledger.open("a2", 1, List.of("c1"));
+        assertEquals(3, ledger.size());
+
+        assertTrue(ledger.close("a1", 1));
+        assertFalse(ledger.close("a1", 1));
+        assertEquals(2, ledger.size());
+        assertFalse(ledger.ack("a1", 1, "c1"));
+        assertTrue(ledger.ack("a1", 2, "c1"));
+
+        assertEquals(1, ledger.closeAlert("a1"));
+        assertEquals(0, ledger.closeAlert("a1"));
+        assertEquals(1, ledger.size());
+    }
+
+    @Test
+    void boundedMaxEntriesEvictsCompletedThenEldest() {
+        assertThrows(IllegalArgumentException.class, () -> new AckLedger(0));
+        AckLedger ledger = new AckLedger(2);
+        ledger.open("a1", List.of("c1"));
+        ledger.open("a2", List.of("c1"));
+        assertTrue(ledger.ack("a2", "c1")); // a2 is complete; a1 is still incomplete
+        ledger.open("a3", List.of("c1"));
+        assertEquals(2, ledger.size());
+        // Completed a2 should be evicted before incomplete a1
+        assertFalse(ledger.complete("a2"));
+        assertEquals(Set.of("c1"), ledger.missing("a1"));
+
+        // When all entries are incomplete, eldest (a1) is evicted
+        ledger.open("a4", List.of("c1"));
+        assertEquals(2, ledger.size());
+        assertTrue(ledger.missing("a1").isEmpty());
+        assertEquals(Set.of("c1"), ledger.missing("a3"));
+        assertEquals(Set.of("c1"), ledger.missing("a4"));
+    }
 }

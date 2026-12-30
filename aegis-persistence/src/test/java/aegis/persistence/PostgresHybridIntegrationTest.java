@@ -199,6 +199,39 @@ class PostgresHybridIntegrationTest {
           () -> s.executeUpdate("DELETE FROM audit_events WHERE id='" + ev.id() + "'"));
       assertTrue(delEx.getMessage().contains("append-only"),
           "expected append-only error, got: " + delEx.getMessage());
+
+      SQLException truncEx = assertThrows(SQLException.class,
+          () -> s.execute("TRUNCATE TABLE audit_events"));
+      assertTrue(truncEx.getMessage().contains("append-only"),
+          "expected append-only error on TRUNCATE, got: " + truncEx.getMessage());
+
+      // Once chained rows exist, unchained NULL inserts must be rejected by 004 trigger
+      SQLException unchainedEx = assertThrows(SQLException.class,
+          () -> s.executeUpdate("INSERT INTO audit_events(id,occurred_at,action,outcome) VALUES('"
+              + UUID.randomUUID() + "','2026-11-21T08:00:00.000000000Z','PG_FORGED','OK')"));
+      assertTrue(unchainedEx.getMessage().contains("unchained"),
+          "expected unchained insert rejection, got: " + unchainedEx.getMessage());
+    }
+  }
+
+  @Test
+  void pooledConnectionRollsBackLeakedRawBeginTransactionOnClose() throws Exception {
+    new MigrationRunner(db).migrate();
+    // Simulate a caller opening a raw BEGIN transaction via db.beginWrite(c) and closing without COMMIT/ROLLBACK
+    try (Connection c = db.open(); Statement s = c.createStatement()) {
+      db.beginWrite(c);
+      s.executeUpdate("INSERT INTO buildings(id,code,name) VALUES('b-leak','LK','Leaked')");
+      // Intentionally do NOT commit or rollback before try-with-resources closes c
+    }
+    // Pool must remain healthy and uncommitted row must be rolled back (not leaked or poisoning pool)
+    for (int i = 0; i < 10; i++) {
+      try (Connection c = db.open(); Statement s = c.createStatement()) {
+        assertFalse(Db.isInPostgresTransaction(c), "checked-out connection must start IDLE");
+        try (ResultSet rs = s.executeQuery("SELECT count(*) FROM buildings WHERE id='b-leak'")) {
+          assertTrue(rs.next());
+          assertEquals(0, rs.getInt(1), "leaked raw-SQL BEGIN transaction must be rolled back on close");
+        }
+      }
     }
   }
 

@@ -193,8 +193,9 @@ public final class DeliveryRepo {
         try {
           // The ack may only target a delivery owned by this device/alert/revision;
           // reject mismatches before writing anything (cross-device ack guard).
+          DeliveryState currentState;
           try (PreparedStatement ps = c.prepareStatement(
-              "SELECT device_id, alert_id, revision FROM deliveries WHERE id=?")) {
+              "SELECT device_id, alert_id, revision, state FROM deliveries WHERE id=?")) {
             ps.setString(1, deliveryId);
             try (ResultSet rs = ps.executeQuery()) {
               if (!rs.next()) {
@@ -207,7 +208,15 @@ public final class DeliveryRepo {
                     + " does not belong to device/alert/revision (" + deviceId + ", "
                     + alertId + ", " + revision + ")");
               }
+              currentState = DeliveryState.valueOf(rs.getString(4));
             }
+          }
+          // Reject non-CANCEL ACKs once the delivery is already terminal (EXPIRED/CANCELLED)
+          // so device_acks stays consistent with deliveries.state.
+          if (kind != AckKind.CANCEL
+              && (currentState == DeliveryState.EXPIRED || currentState == DeliveryState.CANCELLED)) {
+            s.execute("COMMIT");
+            return false;
           }
           // Duplicate ack of the same kind is a benign no-op (at-least-once retries).
           try (PreparedStatement ps = c.prepareStatement(
@@ -225,7 +234,8 @@ public final class DeliveryRepo {
             inserted = ps.executeUpdate() == 1;
           }
           try (PreparedStatement ps = c.prepareStatement(
-              "UPDATE deliveries SET state=? WHERE id=? AND device_id=? AND alert_id=? AND revision=? AND "
+              "UPDATE deliveries SET state=?, next_retry_at=NULL "
+                  + "WHERE id=? AND device_id=? AND alert_id=? AND revision=? AND "
                   + "CASE state WHEN 'PENDING' THEN 0 WHEN 'SENT' THEN 1 WHEN 'RETRY_SCHEDULED' THEN 1 "
                   + "WHEN 'RECEIVED' THEN 2 WHEN 'ACKNOWLEDGED' THEN 3 WHEN 'FAILED' THEN 1 "
                   + "WHEN 'EXPIRED' THEN 4 WHEN 'CANCELLED' THEN 4 END < ?")) {
@@ -250,6 +260,24 @@ public final class DeliveryRepo {
       }
     }
     return inserted;
+  }
+
+  /**
+   * Cancels a delivery only if it is not already terminal ({@code EXPIRED} or
+   * {@code CANCELLED}), clearing {@code next_retry_at} without mutating
+   * {@code attempt_count}.
+   *
+   * @return {@code true} if the delivery transitioned to {@code CANCELLED};
+   *     {@code false} if unknown or already {@code EXPIRED}/{@code CANCELLED}.
+   */
+  public boolean cancelIfActive(String id) throws SQLException {
+    try (Connection c = db.open();
+         PreparedStatement ps = c.prepareStatement(
+             "UPDATE deliveries SET state='CANCELLED', next_retry_at=NULL WHERE id=? "
+                 + "AND state NOT IN ('EXPIRED','CANCELLED')")) {
+      ps.setString(1, id);
+      return ps.executeUpdate() == 1;
+    }
   }
 
   /**

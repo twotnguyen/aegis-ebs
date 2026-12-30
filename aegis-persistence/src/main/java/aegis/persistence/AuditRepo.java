@@ -1,5 +1,8 @@
 package aegis.persistence;
 
+import org.sqlite.SQLiteErrorCode;
+import org.sqlite.SQLiteException;
+
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -9,6 +12,8 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Clock;
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
@@ -23,6 +28,8 @@ import java.util.Objects;
 public final class AuditRepo {
   /** Initial {@code prev_hash} for sequence #1 (64 zero hex characters). */
   public static final String GENESIS_HASH = "0".repeat(64);
+  /** Upper bound for {@link #recent(int)} to prevent unbounded memory reads. */
+  public static final int MAX_RECENT_LIMIT = 10_000;
 
   /** Verification outcome for {@link #verifyChain()}. */
   public record ChainVerification(boolean valid, long totalRows, long chainedRows,
@@ -143,6 +150,10 @@ public final class AuditRepo {
   }
 
   private static boolean isSqliteNestedTransactionError(SQLException ex) {
+    if (!(ex instanceof SQLiteException se)
+        || se.getResultCode() != SQLiteErrorCode.SQLITE_ERROR) {
+      return false;
+    }
     String msg = ex.getMessage();
     return msg != null && msg.toLowerCase(Locale.ROOT).contains("within a transaction");
   }
@@ -190,11 +201,18 @@ public final class AuditRepo {
 
   /** Most recent events first (sequence order breaks equal-timestamp ties). */
   public List<AuditEvent> recent(int limit) throws SQLException {
+    if (limit < 0) {
+      throw new IllegalArgumentException("limit must be >= 0: " + limit);
+    }
+    if (limit == 0) {
+      return List.of();
+    }
+    int effectiveLimit = Math.min(limit, MAX_RECENT_LIMIT);
     List<AuditEvent> out = new ArrayList<>();
     try (Connection c = db.open();
          PreparedStatement ps = c.prepareStatement(
              "SELECT * FROM audit_events ORDER BY occurred_at DESC, COALESCE(seq_no, 0) DESC, id DESC LIMIT ?")) {
-      ps.setInt(1, limit);
+      ps.setInt(1, effectiveLimit);
       try (ResultSet rs = ps.executeQuery()) {
         while (rs.next()) {
           out.add(map(rs));
@@ -252,6 +270,8 @@ public final class AuditRepo {
     String firstBrokenId = null;
     long firstBrokenSeq = 0L;
     String firstBrokenReason = null;
+    Instant maxLegacyOccurredAt = null;
+    String maxLegacyId = null;
 
     try (Connection c = db.open();
          PreparedStatement ps = c.prepareStatement(
@@ -283,6 +303,17 @@ public final class AuditRepo {
               firstBrokenReason = "partial hash-chain metadata: seq_no is null";
             }
           } else {
+            Instant legacyTs = parseInstantOrNull(occurredAtRaw);
+            if (legacyTs == null) {
+              if (firstBrokenReason == null) {
+                firstBrokenId = id;
+                firstBrokenSeq = 0L;
+                firstBrokenReason = "invalid occurred_at timestamp on unchained row";
+              }
+            } else if (maxLegacyOccurredAt == null || legacyTs.isAfter(maxLegacyOccurredAt)) {
+              maxLegacyOccurredAt = legacyTs;
+              maxLegacyId = id;
+            }
             legacyUnchainedRows++;
           }
           continue;
@@ -291,6 +322,21 @@ public final class AuditRepo {
         chainedRows++;
         if (entryHash != null) {
           headHash = entryHash;
+        }
+
+        Instant chainedTs = parseInstantOrNull(occurredAtRaw);
+        if (chainedTs == null) {
+          if (firstBrokenReason == null) {
+            firstBrokenId = id;
+            firstBrokenSeq = seqNo;
+            firstBrokenReason = "invalid occurred_at timestamp at seq " + seqNo;
+          }
+        } else if (maxLegacyOccurredAt != null && !maxLegacyOccurredAt.isBefore(chainedTs)) {
+          if (firstBrokenReason == null) {
+            firstBrokenId = maxLegacyId;
+            firstBrokenSeq = 0L;
+            firstBrokenReason = "unchained row occurred at or after hash-chain start";
+          }
         }
 
         if (seqNo != expectedSeq) {
@@ -334,6 +380,17 @@ public final class AuditRepo {
 
     return new ChainVerification(firstBrokenReason == null, totalRows, chainedRows,
         legacyUnchainedRows, headHash, firstBrokenId, firstBrokenSeq, firstBrokenReason);
+  }
+
+  private static Instant parseInstantOrNull(String raw) {
+    if (raw == null || raw.isBlank()) {
+      return null;
+    }
+    try {
+      return Instant.parse(raw);
+    } catch (DateTimeParseException e) {
+      return null;
+    }
   }
 
   /**

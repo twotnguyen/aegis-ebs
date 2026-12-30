@@ -139,4 +139,15 @@ class TargetResolverTest {
         assertDoesNotThrow(() -> new DeviceLocation("d1", "B1", "F1", null));
         assertThrows(NullPointerException.class, () -> new TargetResolver(null));
     }
+
+    @Test
+    void nulCharactersInScopeIdsDoNotCollide() {
+        TargetResolver r = new TargetResolver(List.of(
+                new DeviceLocation("d1", "B1\u0000F1", "Z1", "X"),
+                new DeviceLocation("d2", "B1", "F1\u0000Z1", "X")));
+        assertEquals(List.of("d1"), r.resolveFloor("B1\u0000F1", "Z1"));
+        assertEquals(List.of("d2"), r.resolveFloor("B1", "F1\u0000Z1"));
+        assertEquals(List.of("d1"), r.resolveZone("B1\u0000F1", "Z1", "X"));
+        assertEquals(List.of("d2"), r.resolveZone("B1", "F1\u0000Z1", "X"));
+    }
 }
