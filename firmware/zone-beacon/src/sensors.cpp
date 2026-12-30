@@ -24,6 +24,7 @@ void SensorManager::begin() {
   mq2Calibrated_ = false;
   mq2Available_ = false;
   mq2BaselineMv_ = 0;
+  mq2LastDecayAt_ = now;
 
   fireTracking_ = false;
   fireTriggeredOnce_ = false;
@@ -215,6 +216,7 @@ SensorTrigger SensorManager::poll() {
       mq2BaselineMv_ = (int)(mq2CalibSumMv_ / mq2CalibSamples_);
       mq2Calibrated_ = true;
       mq2Available_ = (mq2BaselineMv_ >= MQ2_MIN_BASELINE_MV);
+      mq2LastDecayAt_ = now;
       if (mq2Available_) {
         Serial.printf("[sensor] MQ-2 calibrated: baseline=%d mV, trigger>=%d mV (+%d / min %d mV, %lu ms)\n",
                       mq2BaselineMv_, mq2TriggerMv(), MQ2_DELTA_MV, MQ2_MIN_TRIGGER_MV,
@@ -223,6 +225,13 @@ SensorTrigger SensorManager::poll() {
         Serial.printf("[sensor] MQ-2 not detected (baseline=%d mV < %d mV) - disabled\n",
                       mq2BaselineMv_, MQ2_MIN_BASELINE_MV);
       }
+    }
+  } else if (mq2Available_ && stage_ == SensorStage::Idle && !gasTracking_ && (now - mq2LastDecayAt_ >= 2000)) {
+    // Allow baseline to gently settle downward as MQ-2 warms up (never drifts upward during gas)
+    mq2LastDecayAt_ = now;
+    if (currentMq2Mv + 5 < mq2BaselineMv_) {
+      int step = max(1, (mq2BaselineMv_ - currentMq2Mv) / 4);
+      mq2BaselineMv_ = max(currentMq2Mv, mq2BaselineMv_ - step);
     }
   }
 

@@ -28,9 +28,9 @@ class SensorManager {
   static constexpr uint32_t KY026_SUSTAIN_MS = 5000;
   static constexpr uint32_t KY026_FLICKER_GRACE_MS = 600;
   static constexpr uint32_t MQ2_CALIB_MS = 15000;
-  static constexpr int MQ2_MIN_BASELINE_MV = 5;
-  static constexpr int MQ2_DELTA_MV = 350;
-  static constexpr int MQ2_MIN_TRIGGER_MV = 420;
+  static constexpr int MQ2_MIN_BASELINE_MV = 0;
+  static constexpr int MQ2_DELTA_MV = 150;
+  static constexpr int MQ2_MIN_TRIGGER_MV = 180;
   static constexpr uint32_t MQ2_SUSTAIN_MS = 5000;
   static constexpr uint32_t MQ2_DROP_GRACE_MS = 600;
   static constexpr uint32_t COOLDOWN_MS = 60000;
@@ -120,6 +120,7 @@ class SensorManager {
   bool mq2Calibrated_ = false;
   bool mq2Available_ = false;
   int mq2BaselineMv_ = 0;
+  uint32_t mq2LastDecayAt_ = 0;
   bool gasTracking_ = false;
   uint32_t gasStartAt_ = 0;
   uint32_t gasLastActiveAt_ = 0;

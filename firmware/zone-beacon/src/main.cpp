@@ -362,7 +362,7 @@ void setup() {
   buzzerBeep(100);
   inbox.begin();
   hwSelfTest.begin();
-  Serial.println("\n=== AEGIS Zone Beacon v2.3.1 (SOS 3s Evac + 5s Verify -> 10s Admin -> CRITICAL + Captive Portal) ===");
+  Serial.println("\n=== AEGIS Zone Beacon v2.3.2 (SOS 3s Evac + 5s Verify -> 10s Admin -> CRITICAL + MQ-2 Fix) ===");
   Serial.printf("device %s (Serial CLI: type 'help')\n", netConfig.deviceCode().c_str());
   startWifi();
 }

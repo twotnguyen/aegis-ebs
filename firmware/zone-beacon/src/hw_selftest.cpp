@@ -1499,7 +1499,7 @@ void HwSelfTest::drawSensorsScreen(bool forceFull) {
   lcd.fillRect(18, 106, bar1, 12, flame ? TFT_RED : TFT_CYAN);
 
   // MQ-2 card
-  bool highGas = sensors.mq2Available() && (mqDelta >= SensorManager::MQ2_DELTA_MV);
+  bool highGas = sensors.mq2Available() && (mqAo >= sensors.mq2TriggerMv());
   uint32_t c2Bg = highGas ? C565(95, 45, 0) : C565(20, 30, 42);
   lcd.fillRoundRect(8, 144, W - 16, 118, 6, c2Bg);
   lcd.drawRoundRect(8, 144, W - 16, 118, 6, highGas ? TFT_YELLOW : C565(75, 105, 135));
@@ -1516,10 +1516,10 @@ void HwSelfTest::drawSensorsScreen(bool forceFull) {
   lcd.printf("Nen (Base)  : %4d mV", mqBase);
   lcd.setTextColor(highGas ? TFT_YELLOW : TFT_GREEN, c2Bg);
   lcd.setCursor(16, 208);
-  lcd.printf("Delta : %+4d mV (nguong +%d)", mqDelta, SensorManager::MQ2_DELTA_MV);
+  lcd.printf("Nguong: >=%4d mV (delta %+d)", sensors.mq2TriggerMv(), mqDelta);
 
   const char* mqSt = !sensors.mq2Calibrated() ? "Dang hieu chuan 15s..."
-                     : !sensors.mq2Available() ? "Chua noi (<80mV)"
+                     : !sensors.mq2Available() ? "Chua san sang"
                      : highGas ? "VUOT NGUONG (TEST ONLY)" : "SAN SANG (An toan)";
   lcd.setTextColor(C565(200, 220, 240), c2Bg);
   lcd.setCursor(16, 226);
