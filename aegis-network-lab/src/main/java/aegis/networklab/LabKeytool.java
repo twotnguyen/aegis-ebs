@@ -4,7 +4,12 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFilePermission;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * Generates a SELF-SIGNED lab certificate + pinned trust store with the JDK's keytool.
@@ -15,12 +20,17 @@ import java.util.List;
 public final class LabKeytool {
 
   public static final String LAB_PASSWORD = "aegis-lab"; // public lab fixture, NOT a secret
+  private static final Pattern SAFE_SERVER_ID = Pattern.compile("^[A-Za-z0-9._:-]{1,128}$");
 
   public record LabKeystores(Path serverKeystore, Path trustKeystore, String password) {}
 
   private LabKeytool() {}
 
   public static LabKeystores generate(Path dir, String serverId) throws IOException, InterruptedException {
+    if (serverId == null || !SAFE_SERVER_ID.matcher(serverId).matches()) {
+      throw new IllegalArgumentException(
+          "invalid serverId (must match [A-Za-z0-9._:-]{1,128}): " + serverId);
+    }
     Files.createDirectories(dir);
     Path server = dir.resolve("lab-server.p12");
     Path cert = dir.resolve("lab-server.crt");
@@ -35,6 +45,7 @@ public final class LabKeytool {
         "-ext", "SAN=dns:localhost,ip:127.0.0.1",
         "-validity", "3650", "-keystore", server.toString(), "-storetype", "PKCS12",
         "-storepass", LAB_PASSWORD, "-keypass", LAB_PASSWORD));
+    restrictPrivateKeystorePermissions(server);
     run(List.of(keytool, "-exportcert", "-alias", "aegis-lab",
         "-keystore", server.toString(), "-storepass", LAB_PASSWORD,
         "-rfc", "-file", cert.toString()));
@@ -44,11 +55,31 @@ public final class LabKeytool {
     return new LabKeystores(server, trust, LAB_PASSWORD);
   }
 
+  private static void restrictPrivateKeystorePermissions(Path file) throws IOException {
+    if (Files.getFileAttributeView(file, PosixFileAttributeView.class) != null) {
+      Files.setPosixFilePermissions(file,
+          Set.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE));
+    }
+  }
+
+  static String redactCommand(List<String> cmd) {
+    List<String> redacted = new ArrayList<>(cmd.size());
+    for (int i = 0; i < cmd.size(); i++) {
+      String arg = cmd.get(i);
+      redacted.add(arg);
+      if (("-storepass".equals(arg) || "-keypass".equals(arg)) && i + 1 < cmd.size()) {
+        redacted.add("<redacted>");
+        i++;
+      }
+    }
+    return String.join(" ", redacted);
+  }
+
   private static void run(List<String> cmd) throws IOException, InterruptedException {
     Process p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
     String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
     int code = p.waitFor();
     if (code != 0)
-      throw new IOException("keytool failed (exit " + code + "): " + String.join(" ", cmd) + "\n" + out);
+      throw new IOException("keytool failed (exit " + code + "): " + redactCommand(cmd) + "\n" + out);
   }
 }

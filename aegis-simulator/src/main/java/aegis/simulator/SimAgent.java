@@ -84,7 +84,9 @@ public final class SimAgent implements Runnable {
     int attempts = 0;
     while (clock.millis() < deadlineMillis && !Thread.currentThread().isInterrupted()) {
       boolean handshakeDone = false;
-      try (Socket s = tls.getSocketFactory().createSocket(cfg.host(), cfg.port())) {
+      long remainForConnect = Math.max(500L, deadlineMillis - clock.millis());
+      int connectTimeoutMs = (int) Math.min(5_000L, remainForConnect);
+      try (Socket s = TlsSupport.createVerifiedSocket(tls, cfg.host(), cfg.port(), connectTimeoutMs)) {
         s.setTcpNoDelay(true);
         s.setSoTimeout(2000); // wake up regularly to check the deadline
         handshake(s);
@@ -143,8 +145,8 @@ public final class SimAgent implements Runnable {
     send(s, "AUTH_DEVICE", null, auth);
     Envelope result = expect(codec.readFrame(in), "AUTH_RESULT");
     JsonNode ok = result.payload().get("ok");
-    if (ok != null && ok.isBoolean() && !ok.booleanValue()) {
-      throw new AuthRejectedException("AUTH_RESULT ok=false for " + deviceId);
+    if (ok == null || !ok.isBoolean() || !ok.booleanValue()) {
+      throw new AuthRejectedException("AUTH_RESULT ok!=true for " + deviceId);
     }
     lastHeartbeatSent = 0; // heartbeat promptly after (re)connect
     wireDeviceId = result.payload().path("deviceId").asText(deviceId);

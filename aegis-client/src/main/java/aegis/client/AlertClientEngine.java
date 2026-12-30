@@ -110,6 +110,8 @@ public final class AlertClientEngine implements AutoCloseable {
     AuthRejectedException(String m) { super(m); }
   }
 
+  private static final long MAX_RECONNECT_BACKOFF_MS = 30_000L;
+
   private final ClientConfig cfg;
   private final InboxStore inbox;
   private final ConnectionFactory connections;
@@ -117,6 +119,7 @@ public final class AlertClientEngine implements AutoCloseable {
   private final Sleeper sleeper;
   private final Clock clock;
   private final RetryPolicy retry;
+  private final boolean indefiniteReconnect;
   private final DedupIndex dedup = new DedupIndex();
   private final Map<String, CompletableFuture<JsonNode>> pendingAckResults = new ConcurrentHashMap<>();
   private final ClientListener listener;
@@ -150,6 +153,13 @@ public final class AlertClientEngine implements AutoCloseable {
   public AlertClientEngine(ClientConfig cfg, InboxStore inbox, ConnectionFactory connections,
                            EndpointSupplier endpointSupplier,
                            Sleeper sleeper, Clock clock, RandomGenerator jitter, ClientListener listener) {
+    this(cfg, inbox, connections, endpointSupplier, sleeper, clock, jitter, listener, false);
+  }
+
+  public AlertClientEngine(ClientConfig cfg, InboxStore inbox, ConnectionFactory connections,
+                           EndpointSupplier endpointSupplier,
+                           Sleeper sleeper, Clock clock, RandomGenerator jitter, ClientListener listener,
+                           boolean indefiniteReconnect) {
     this.cfg = cfg;
     this.inbox = inbox;
     this.connections = connections;
@@ -158,6 +168,7 @@ public final class AlertClientEngine implements AutoCloseable {
     this.sleeper = sleeper;
     this.clock = clock;
     this.retry = new RetryPolicy(cfg.retryMaxAttempts(), cfg.retryBaseDelayMs(), jitter);
+    this.indefiniteReconnect = indefiniteReconnect;
     this.listener = listener;
     this.heartbeatIntervalMs = cfg.heartbeatTimeoutMs();
   }
@@ -314,57 +325,65 @@ public final class AlertClientEngine implements AutoCloseable {
   private void runLoop() {
     int attempts = 0;
     Throwable lastError = null;
-    while (running.get()) {
-      setState(attempts == 0 && !connectedOnce.get() ? State.CONNECTING : State.RECONNECTING);
-      try {
-        Endpoint ep = endpointSupplier.resolve();
-        if (ep == null) throw new IOException("endpointSupplier returned null");
-        currentEndpoint = ep;
-        Socket s = connections.connect(ep.host(), ep.port());
-        s.setTcpNoDelay(true);
-        s.setSoTimeout((int) Math.min(cfg.heartbeatTimeoutMs(), Integer.MAX_VALUE));
-        socket = s;
-        out = s.getOutputStream();
-        handshake(s, ep);
-        // L1: anchor the read timeout to the interval negotiated in SERVER_HELLO/AUTH_RESULT
-        // (fallback cfg.heartbeatTimeoutMs when the server advertises nothing) — a healthy
-        // server whose interval exceeds 3 x the local timeout must not cause false suspects.
-        s.setSoTimeout((int) Math.min(heartbeatIntervalMs, Integer.MAX_VALUE));
-        attempts = 0;
-        missedHeartbeats.set(0);
-        lastFrameAt.set(clock.millis());
-        connectedOnce.set(true);
-        setState(State.ONLINE);
-        sendSyncRequest(); // authoritative state on first connect and every reconnect
-        resendPendingAcks();
-        readLoop(s);
-      } catch (AuthRejectedException ex) {
-        lastError = ex;
-        listenerError("authentication rejected", ex);
-        closeSocket();
-        setState(State.FAILED);
-        return;
-      } catch (IOException | FrameException ex) {
-        lastError = ex;
-        if (running.get()) listenerError("connection", ex);
-      } finally {
-        closeSocket();
+    try {
+      while (running.get()) {
+        setState(attempts == 0 && !connectedOnce.get() ? State.CONNECTING : State.RECONNECTING);
+        try {
+          Endpoint ep = endpointSupplier.resolve();
+          if (ep == null) throw new IOException("endpointSupplier returned null");
+          currentEndpoint = ep;
+          Socket s = connections.connect(ep.host(), ep.port());
+          s.setTcpNoDelay(true);
+          s.setSoTimeout((int) Math.min(cfg.heartbeatTimeoutMs(), Integer.MAX_VALUE));
+          socket = s;
+          out = s.getOutputStream();
+          handshake(s, ep);
+          // L1: anchor the read timeout to the interval negotiated in SERVER_HELLO/AUTH_RESULT
+          // (fallback cfg.heartbeatTimeoutMs when the server advertises nothing) — a healthy
+          // server whose interval exceeds 3 x the local timeout must not cause false suspects.
+          s.setSoTimeout((int) Math.min(heartbeatIntervalMs, Integer.MAX_VALUE));
+          attempts = 0;
+          missedHeartbeats.set(0);
+          lastFrameAt.set(clock.millis());
+          connectedOnce.set(true);
+          setState(State.ONLINE);
+          sendSyncRequest(); // authoritative state on first connect and every reconnect
+          resendPendingAcks();
+          readLoop(s);
+        } catch (AuthRejectedException ex) {
+          lastError = ex;
+          listenerError("authentication rejected", ex);
+          closeSocket();
+          setState(State.FAILED);
+          return;
+        } catch (IOException | FrameException | RuntimeException ex) {
+          lastError = ex;
+          if (running.get()) listenerError("connection", ex);
+        } finally {
+          closeSocket();
+        }
+        if (!running.get()) break;
+        attempts++;
+        if (!indefiniteReconnect && !retry.shouldRetry(attempts)) {
+          listenerError("retry exhausted after " + attempts + " attempts", lastError);
+          setState(State.FAILED);
+          return;
+        }
+        long delay = retry.delayMs(Math.min(attempts - 1, 10));
+        if (indefiniteReconnect) delay = Math.min(delay, MAX_RECONNECT_BACKOFF_MS);
+        try {
+          sleeper.sleep(delay);
+        } catch (InterruptedException ex) {
+          Thread.currentThread().interrupt();
+          break;
+        }
       }
-      if (!running.get()) break;
-      attempts++;
-      if (!retry.shouldRetry(attempts)) {
-        listenerError("retry exhausted after " + attempts + " attempts", lastError);
-        setState(State.FAILED);
-        return;
-      }
-      try {
-        sleeper.sleep(retry.delayMs(attempts - 1));
-      } catch (InterruptedException ex) {
-        Thread.currentThread().interrupt();
-        break;
-      }
+      setState(State.STOPPED);
+    } finally {
+      running.set(false);
+      Thread hb = heartbeatThread;
+      if (hb != null) hb.interrupt();
     }
-    setState(State.STOPPED);
   }
 
   private void handshake(Socket s, Endpoint ep) throws IOException, FrameException {
@@ -388,6 +407,9 @@ public final class AlertClientEngine implements AutoCloseable {
       }
     }
     if (ep != null && ep.serverId() != null && !ep.serverId().isBlank()) {
+      if (s instanceof javax.net.ssl.SSLSocket sslSock) {
+        TlsSupport.verifyPeerCommonName(sslSock, ep.serverId());
+      }
       JsonNode claimedNode = serverHello.payload().get("serverId");
       if (claimedNode == null || !claimedNode.isTextual() || !ep.serverId().equals(claimedNode.asText())) {
         throw new IOException("SERVER_HELLO missing or mismatched serverId: expected " + ep.serverId()
@@ -406,10 +428,10 @@ public final class AlertClientEngine implements AutoCloseable {
     Envelope result = expect(readFrame(in), "AUTH_RESULT");
     captureHeartbeatInterval(result.payload());
     JsonNode ok = result.payload().get("ok");
-    if (ok != null && ok.isBoolean() && !ok.booleanValue()) {
+    if (ok == null || !ok.isBoolean() || !ok.booleanValue()) {
       String reason = result.payload().hasNonNull("reason") ? result.payload().get("reason").asText()
           : result.payload().path("code").asText("unspecified");
-      throw new AuthRejectedException("AUTH_RESULT ok=false: " + reason);
+      throw new AuthRejectedException("AUTH_RESULT ok!=true: " + reason);
     }
     authenticatedDeviceId = result.payload().hasNonNull("deviceId")
         ? result.payload().get("deviceId").asText() : cfg.deviceId();

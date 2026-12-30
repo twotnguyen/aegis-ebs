@@ -194,6 +194,8 @@ public class OperatorApp extends Application {
   private final AtomicLong adminRefreshGen = new AtomicLong();
   private final AtomicLong adminDevicesGen = new AtomicLong();
   private final AtomicLong adminAuditGen = new AtomicLong();
+  static final long CLIPBOARD_AUTO_CLEAR_MS = 45_000L;
+  private PauseTransition clipboardClearTimer;
 
   @Override
   public void start(Stage stage) {
@@ -238,14 +240,18 @@ public class OperatorApp extends Application {
     String tsPass = "aegis-demo";
     Path ck = null;
     String ckPass = null;
+    String user = "admin";
+    String pass = "";
     if (env != null) {
+      String envTsPass = env.get(ClientConfig.ENV_TRUSTSTORE_PASSWORD);
+      if (envTsPass != null && !envTsPass.isBlank()) tsPass = envTsPass;
+      String envPw = env.get("AEGIS_PASSWORD");
+      if (envPw != null && !envPw.isBlank()) pass = envPw;
       String envKs = env.get(ClientConfig.ENV_CLIENT_KEYSTORE);
       if (envKs != null && !envKs.isBlank()) ck = Path.of(envKs.trim());
       String envKp = env.get(ClientConfig.ENV_CLIENT_KEYPASS);
       if (envKp != null && !envKp.isBlank()) ckPass = envKp;
     }
-    String user = "admin";
-    String pass = "";
     if (args != null) {
       for (int i = 0; i < args.size() - 1; i++) {
         switch (args.get(i)) {
@@ -697,6 +703,8 @@ public class OperatorApp extends Application {
         if (old != null) old.close();
         JsonNode tplRes = s.listTemplates();
         Platform.runLater(() -> {
+          passField.clear();
+          initialPass = "";
           connBadge.setText("TLS ONLINE · " + s.username() + " (" + s.role() + ") @ " + s.host() + ":" + s.port());
           connBadge.setStyle("-fx-background-color:#15803d;-fx-text-fill:white;-fx-padding:4 10;-fx-background-radius:6;-fx-font-weight:bold;");
           connectBtn.setDisable(false);
@@ -2267,6 +2275,7 @@ public class OperatorApp extends Application {
               String oneTimeSecret = r.path("oneTimeSecret").asText("");
               String effectiveSecret = resolveEffectiveSecret(r, customSecret);
               String magicLink = OperatorSession.buildWebClientMagicLink(
+                  System.getenv("AEGIS_BRIDGE_SCHEME"),
                   s.host(), OperatorSession.DEFAULT_WEB_BRIDGE_PORT, code, effectiveSecret);
               setFeedback(adminFeedback, "Đã đăng ký thiết bị " + code + " với Argon2id secret.", "#4ade80");
               showDeviceCredentialDialog("Cấp phát thiết bị thành công", code, generated, oneTimeSecret, magicLink);
@@ -2348,6 +2357,7 @@ public class OperatorApp extends Application {
               String oneTimeSecret = r.path("oneTimeSecret").asText("");
               String effectiveSecret = resolveEffectiveSecret(r, customSecret);
               String magicLink = OperatorSession.buildWebClientMagicLink(
+                  System.getenv("AEGIS_BRIDGE_SCHEME"),
                   s.host(), OperatorSession.DEFAULT_WEB_BRIDGE_PORT, sel.deviceCode(), effectiveSecret);
               setFeedback(adminFeedback, "Đã xoay secret cho thiết bị " + sel.deviceCode()
                   + " (phiên cũ đã bị ngắt).", "#4ade80");
@@ -2549,10 +2559,37 @@ public class OperatorApp extends Application {
     return l;
   }
 
-  private static void copyToClipboard(String text) {
+  /**
+   * Headless-testable conditional clipboard wipe: clears only when the clipboard still holds
+   * the exact secret we copied (never clobbers unrelated user clipboard content).
+   */
+  static boolean clearClipboardIfUnchanged(String expectedSecret,
+                                           java.util.function.Supplier<String> readClipboard,
+                                           Runnable clearClipboard) {
+    if (expectedSecret == null || expectedSecret.isEmpty()) return false;
+    String current = readClipboard.get();
+    if (expectedSecret.equals(current)) {
+      clearClipboard.run();
+      return true;
+    }
+    return false;
+  }
+
+  private void copyToClipboard(String text) {
+    String secret = text == null ? "" : text;
     ClipboardContent cc = new ClipboardContent();
-    cc.putString(text == null ? "" : text);
+    cc.putString(secret);
     Clipboard.getSystemClipboard().setContent(cc);
+    if (clipboardClearTimer != null) clipboardClearTimer.stop();
+    if (!secret.isEmpty()) {
+      PauseTransition timer = new PauseTransition(Duration.millis(CLIPBOARD_AUTO_CLEAR_MS));
+      timer.setOnFinished(ev -> clearClipboardIfUnchanged(
+          secret,
+          () -> Clipboard.getSystemClipboard().getString(),
+          () -> Clipboard.getSystemClipboard().clear()));
+      clipboardClearTimer = timer;
+      timer.playFromStart();
+    }
   }
 
   // ---- UI helpers ------------------------------------------------------------
@@ -2660,6 +2697,7 @@ public class OperatorApp extends Application {
   }
 
   private void shutdown() {
+    if (clipboardClearTimer != null) clipboardClearTimer.stop();
     disconnectNow();
     bg.shutdownNow();
   }

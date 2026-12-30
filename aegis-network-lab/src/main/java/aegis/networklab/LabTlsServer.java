@@ -22,6 +22,7 @@ import java.time.Instant;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -33,9 +34,14 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 public final class LabTlsServer implements AutoCloseable {
 
+  public static final int DEFAULT_MAX_CONNECTIONS = 300;
+  public static final int DEFAULT_HANDSHAKE_TIMEOUT_MS = 5_000;
+
   private final SSLContext sslContext;
   private final String serverId;
   private final AlertDirectory directory;
+  private final Semaphore connectionPermits;
+  private final int handshakeTimeoutMs;
   private final ObjectMapper mapper = new ObjectMapper();
   private final FrameCodec codec = new FrameCodecImpl(mapper);
   private final Set<Socket> connections = ConcurrentHashMap.newKeySet();
@@ -43,14 +49,24 @@ public final class LabTlsServer implements AutoCloseable {
   private final AtomicLong syncResults = new AtomicLong();
   private final AtomicLong syncRequestBytes = new AtomicLong();
   private final AtomicLong syncResultBytes = new AtomicLong();
+  private final AtomicLong rejectedConnections = new AtomicLong();
   private SSLServerSocket serverSocket;
   private Thread acceptor;
   private volatile boolean running;
 
   public LabTlsServer(SSLContext sslContext, String serverId, AlertDirectory directory) {
+    this(sslContext, serverId, directory, DEFAULT_MAX_CONNECTIONS, DEFAULT_HANDSHAKE_TIMEOUT_MS);
+  }
+
+  public LabTlsServer(SSLContext sslContext, String serverId, AlertDirectory directory,
+                      int maxConnections, int handshakeTimeoutMs) {
+    if (maxConnections < 1) throw new IllegalArgumentException("maxConnections must be >= 1");
+    if (handshakeTimeoutMs < 100) throw new IllegalArgumentException("handshakeTimeoutMs must be >= 100");
     this.sslContext = sslContext;
     this.serverId = serverId;
     this.directory = directory;
+    this.connectionPermits = new Semaphore(maxConnections);
+    this.handshakeTimeoutMs = handshakeTimeoutMs;
   }
 
   /** Bind and start; port 0 → ephemeral. Returns the actual port. */
@@ -68,26 +84,42 @@ public final class LabTlsServer implements AutoCloseable {
   public long syncResults() { return syncResults.get(); }
   public long syncRequestBytes() { return syncRequestBytes.get(); }
   public long syncResultBytes() { return syncResultBytes.get(); }
+  public long rejectedConnections() { return rejectedConnections.get(); }
 
   private void acceptLoop() {
     while (running) {
+      SSLSocket s;
       try {
-        SSLSocket s = (SSLSocket) serverSocket.accept();
-        connections.add(s);
-        Thread t = new Thread(() -> serve(s), "lab-tls-conn-" + s.getPort());
-        t.setDaemon(true);
-        t.start();
+        s = (SSLSocket) serverSocket.accept();
       } catch (IOException ex) {
         if (!running) return;
+        continue;
+      }
+      if (!connectionPermits.tryAcquire()) {
+        rejectedConnections.incrementAndGet();
+        try { s.close(); } catch (IOException ignore) { }
+        continue;
+      }
+      connections.add(s);
+      boolean handedOff = false;
+      try {
+        Thread.ofVirtual().name("lab-tls-conn-" + s.getPort()).start(() -> serve(s));
+        handedOff = true;
+      } finally {
+        if (!handedOff) {
+          connections.remove(s);
+          connectionPermits.release();
+          try { s.close(); } catch (IOException ignore) { }
+        }
       }
     }
   }
 
   private void serve(SSLSocket s) {
     try (s) {
-      // Lab endpoint: subscribers keep idle TLS connections between hints — no idle timeout.
-      // (Production EBSP uses HEARTBEAT/HEARTBEAT_ACK every 10s instead of relying on this.)
-      s.setSoTimeout(0);
+      // Enforce strict pre-handshake & HELLO timeout so idle/slowloris peers cannot pin connections.
+      s.setSoTimeout(handshakeTimeoutMs);
+      s.startHandshake();
       CountingInputStream cin = new CountingInputStream(s.getInputStream());
       Envelope hello = codec.readFrame(cin);
       if (!MessageType.HELLO.name().equals(hello.type())) {
@@ -105,6 +137,9 @@ public final class LabTlsServer implements AutoCloseable {
       helloPayload.put("version", Protocol.VERSION);
       codec.writeFrame(s.getOutputStream(),
           envelope(MessageType.SERVER_HELLO, helloPayload, hello.messageId()));
+      // Lab endpoint: verified subscribers keep idle TLS connections between hints after HELLO.
+      // (Production EBSP uses HEARTBEAT/HEARTBEAT_ACK every 10s instead of relying on this.)
+      s.setSoTimeout(0);
       while (running) {
         long beforeReq = cin.count;
         Envelope req;
@@ -134,9 +169,10 @@ public final class LabTlsServer implements AutoCloseable {
         }
       }
     } catch (IOException | FrameException ex) {
-      // connection ended or malformed frame — drop it
+      // connection ended, timed out pre-HELLO, or malformed frame — drop it
     } finally {
       connections.remove(s);
+      connectionPermits.release();
     }
   }
 

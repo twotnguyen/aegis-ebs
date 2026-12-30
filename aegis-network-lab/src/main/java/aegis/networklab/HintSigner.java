@@ -41,8 +41,14 @@ public final class HintSigner {
 
   public AlertHint sign(String alertId, long revision, String serverId, long issuedAtMillis,
                         Integer floorNumber, String zoneCode) {
+    if (issuedAtMillis <= 0) {
+      throw new IllegalArgumentException("issuedAtMillis must be > 0: " + issuedAtMillis);
+    }
+    validateCanonicalField(alertId, "alertId", true);
+    validateCanonicalField(serverId, "serverId", true);
     Integer normFloor = (floorNumber != null && floorNumber > 0) ? floorNumber : null;
     String normZone = (zoneCode != null && !zoneCode.isBlank()) ? zoneCode : null;
+    validateCanonicalField(normZone, "zoneCode", false);
     try {
       Signature s = Signature.getInstance("Ed25519");
       s.initSign(keys.getPrivate());
@@ -66,11 +72,22 @@ public final class HintSigner {
   /** True only for a valid signature by {@code key} on a hint issued within the skew window. */
   public static boolean verify(AlertHint h, PublicKey key, long nowMillis) {
     if (h == null || key == null || !h.signed()) return false;
-    if (Math.abs(nowMillis - h.issuedAtMillis()) > MAX_SKEW_MILLIS) return false;
+    long issuedAt = h.issuedAtMillis();
+    if (issuedAt <= 0) return false;
+    long minAllowed = nowMillis < Long.MIN_VALUE + MAX_SKEW_MILLIS
+        ? Long.MIN_VALUE : nowMillis - MAX_SKEW_MILLIS;
+    long maxAllowed = nowMillis > Long.MAX_VALUE - MAX_SKEW_MILLIS
+        ? Long.MAX_VALUE : nowMillis + MAX_SKEW_MILLIS;
+    if (issuedAt < minAllowed || issuedAt > maxAllowed) return false;
+    if (hasInvalidCanonicalField(h.alertId(), true)
+        || hasInvalidCanonicalField(h.serverId(), true)
+        || hasInvalidCanonicalField(h.zoneCode(), false)) {
+      return false;
+    }
     try {
       Signature s = Signature.getInstance("Ed25519");
       s.initVerify(key);
-      s.update(canonical(h.alertId(), h.revision(), h.serverId(), h.issuedAtMillis(),
+      s.update(canonical(h.alertId(), h.revision(), h.serverId(), issuedAt,
           h.floorNumber(), h.zoneCode()));
       return s.verify(Base64.getDecoder().decode(h.signature()));
     } catch (GeneralSecurityException | IllegalArgumentException e) {
@@ -81,16 +98,41 @@ public final class HintSigner {
   /**
    * Canonical signing payload — MUST stay byte-for-byte identical to
    * {@code firmware/zone-beacon/src/hint_listener.cpp}.
-   * Unambiguous: ids and zoneCode are restricted to [A-Za-z0-9._:-] by the codec, so '|' cannot appear.
+   * Unambiguous: ids and zoneCode cannot contain '|'.
    */
   static byte[] canonical(String alertId, long revision, String serverId, long issuedAt,
                           Integer floorNumber, String zoneCode) {
+    validateCanonicalField(alertId, "alertId", true);
+    validateCanonicalField(serverId, "serverId", true);
+    boolean blankZone = zoneCode == null || zoneCode.isBlank();
+    if (!blankZone) {
+      validateCanonicalField(zoneCode, "zoneCode", false);
+    }
     String base = AlertHint.TYPE + "|" + alertId + "|" + revision + "|" + serverId + "|" + issuedAt;
-    if ((floorNumber == null || floorNumber <= 0) && (zoneCode == null || zoneCode.isEmpty())) {
+    if ((floorNumber == null || floorNumber <= 0) && blankZone) {
       return base.getBytes(StandardCharsets.UTF_8);
     }
     int f = floorNumber == null ? 0 : floorNumber;
-    String z = zoneCode == null ? "" : zoneCode;
+    String z = blankZone ? "" : zoneCode;
     return (base + "|" + f + "|" + z).getBytes(StandardCharsets.UTF_8);
+  }
+
+  private static boolean hasInvalidCanonicalField(String value, boolean required) {
+    if (value == null) return required;
+    if (required && value.isBlank()) return true;
+    return value.indexOf('|') >= 0;
+  }
+
+  private static void validateCanonicalField(String value, String name, boolean required) {
+    if (value == null) {
+      if (required) throw new IllegalArgumentException(name + " must not be null");
+      return;
+    }
+    if (required && value.isBlank()) {
+      throw new IllegalArgumentException(name + " must not be blank");
+    }
+    if (value.indexOf('|') >= 0) {
+      throw new IllegalArgumentException(name + " must not contain '|'");
+    }
   }
 }

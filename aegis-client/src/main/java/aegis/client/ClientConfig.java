@@ -21,6 +21,8 @@ public record ClientConfig(
     Path clientKeystore, String clientKeystorePassword, boolean autoDiscover) {
 
   public static final String AUTO_HOST = "auto";
+  public static final String ENV_DEVICE_SECRET = "AEGIS_DEVICE_SECRET";
+  public static final String ENV_TRUSTSTORE_PASSWORD = "AEGIS_TRUSTSTORE_PASSWORD";
   public static final String ENV_CLIENT_KEYSTORE = "AEGIS_CLIENT_KEYSTORE";
   public static final String ENV_CLIENT_KEYPASS = "AEGIS_CLIENT_KEYPASS";
 
@@ -59,6 +61,10 @@ public record ClientConfig(
     if (heartbeatTimeoutMs < 100) throw new IllegalArgumentException("heartbeatTimeoutMs must be >= 100");
     if (multicastPort < 1 || multicastPort > 65535) throw new IllegalArgumentException("multicastPort out of range");
     if (discoveryPort < 1 || discoveryPort > 65535) throw new IllegalArgumentException("discoveryPort out of range");
+    if (clientKeystore != null && (clientKeystorePassword == null || clientKeystorePassword.isBlank())) {
+      throw new IllegalArgumentException(
+          "clientKeystorePassword required when clientKeystore is set (--client-keypass or AEGIS_CLIENT_KEYPASS)");
+    }
     autoDiscover = autoDiscover || AUTO_HOST.equalsIgnoreCase(host);
   }
 
@@ -91,6 +97,10 @@ public record ClientConfig(
     Path clientKeystore = null;
     String clientKeyPass = null;
     if (env != null) {
+      String envSecret = env.get(ENV_DEVICE_SECRET);
+      if (envSecret != null && !envSecret.isBlank()) secret = envSecret;
+      String envTsPass = env.get(ENV_TRUSTSTORE_PASSWORD);
+      if (envTsPass != null && !envTsPass.isBlank()) tsPassword = envTsPass;
       String envKs = env.get(ENV_CLIENT_KEYSTORE);
       if (envKs != null && !envKs.isBlank()) clientKeystore = Path.of(envKs.trim());
       String envKp = env.get(ENV_CLIENT_KEYPASS);

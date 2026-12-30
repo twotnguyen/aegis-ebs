@@ -73,6 +73,7 @@ public final class LabDatagramCodec {
     n.put("revision", h.revision());
     n.put("serverId", h.serverId());
     if (h.signed()) {
+      if (h.issuedAtMillis() <= 0) throw new LabCodecException("signed hint issuedAt must be > 0");
       if (!SIG.matcher(h.signature()).matches()) throw new LabCodecException("invalid signature encoding");
       n.put("issuedAt", h.issuedAtMillis());
       n.put("sig", h.signature());
@@ -130,7 +131,9 @@ public final class LabDatagramCodec {
     String alertId = requireText(root, "alertId");
     requireId(alertId, "alertId");
     JsonNode r = root.get("revision");
-    if (r == null || !r.isIntegralNumber()) throw new LabCodecException("missing or non-integer revision");
+    if (r == null || !r.isIntegralNumber() || !r.canConvertToLong()) {
+      throw new LabCodecException("missing or non-integer revision");
+    }
     if (r.longValue() < 1) throw new LabCodecException("revision must be >= 1: " + r.longValue());
     String serverId = requireText(root, "serverId");
     requireId(serverId, "serverId");
@@ -162,7 +165,9 @@ public final class LabDatagramCodec {
       return new AlertHint(alertId, r.longValue(), serverId, 0L, null, floorNumber, zoneCode);
     }
     JsonNode at = root.get("issuedAt");
-    if (at == null || !at.isIntegralNumber()) throw new LabCodecException("signed hint needs integer issuedAt");
+    if (at == null || !at.isIntegralNumber() || !at.canConvertToLong() || at.longValue() <= 0) {
+      throw new LabCodecException("signed hint needs positive integer issuedAt");
+    }
     String sig = requireText(root, "sig");
     if (!SIG.matcher(sig).matches()) throw new LabCodecException("invalid signature encoding");
     return new AlertHint(alertId, r.longValue(), serverId, at.longValue(), sig, floorNumber, zoneCode);

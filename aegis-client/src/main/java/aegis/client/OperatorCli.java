@@ -111,7 +111,9 @@ public final class OperatorCli {
     }
 
     Path truststore = Path.of(opt.getOrDefault("truststore", "certs/aegis-truststore.p12"));
-    String trustPass = opt.getOrDefault("truststore-password", "aegis-demo");
+    String envTrustPass = env != null ? env.get(ClientConfig.ENV_TRUSTSTORE_PASSWORD) : null;
+    String defaultTrustPass = (envTrustPass != null && !envTrustPass.isBlank()) ? envTrustPass : "aegis-demo";
+    String trustPass = opt.getOrDefault("truststore-password", defaultTrustPass);
     String rawClientKs = opt.get("client-keystore");
     if ((rawClientKs == null || rawClientKs.isBlank()) && env != null) {
       rawClientKs = env.get(ClientConfig.ENV_CLIENT_KEYSTORE);
@@ -124,7 +126,10 @@ public final class OperatorCli {
       String envKp = env.get(ClientConfig.ENV_CLIENT_KEYPASS);
       if (envKp != null && !envKp.isBlank()) clientKeyPass = envKp;
     }
-    if (clientKeystore != null && clientKeyPass == null) clientKeyPass = trustPass;
+    if (clientKeystore != null && (clientKeyPass == null || clientKeyPass.isBlank())) {
+      out.println("error: --client-keypass or AEGIS_CLIENT_KEYPASS is required when --client-keystore is set");
+      return 2;
+    }
 
     String targetHost = opt.getOrDefault("host", "127.0.0.1");
     int targetPort = Integer.parseInt(opt.getOrDefault("port", "9443"));
@@ -145,12 +150,16 @@ public final class OperatorCli {
           throw new IOException("Trusted discovery rejected: " + dre.getMessage(), dre);
         }
       }
-      try (Socket socket = TlsSupport.createVerifiedSocket(sslCtx, targetHost, targetPort, 15_000)) {
+      try (javax.net.ssl.SSLSocket socket = TlsSupport.createVerifiedSocket(sslCtx, targetHost, targetPort, 15_000)) {
         socket.setSoTimeout(15_000);
         OperatorCli cli = new OperatorCli(socket);
         ObjectNode hello = MAPPER.createObjectNode().put("clientType", "OPERATOR");
         if (discoveryNonce != null && !discoveryNonce.isBlank()) hello.put("nonce", discoveryNonce);
-        JsonNode sh = cli.request("HELLO", hello);
+        Envelope shEnv = cli.requestEnvelope("HELLO", hello);
+        if (!"SERVER_HELLO".equals(shEnv.type())) {
+          throw new IOException("expected SERVER_HELLO before AUTH_OPERATOR, got " + shEnv.type());
+        }
+        JsonNode sh = shEnv.payload();
         if (discoveryNonce != null && !discoveryNonce.isBlank()) {
           JsonNode echoedNode = sh.get("nonce");
           if (echoedNode == null || !echoedNode.isTextual() || !discoveryNonce.equals(echoedNode.asText())) {
@@ -158,13 +167,18 @@ public final class OperatorCli {
           }
         }
         if (discoveryServerId != null && !discoveryServerId.isBlank()) {
+          TlsSupport.verifyPeerCommonName(socket, discoveryServerId);
           JsonNode claimedNode = sh.get("serverId");
           if (claimedNode == null || !claimedNode.isTextual() || !discoveryServerId.equals(claimedNode.asText())) {
             throw new IOException("SERVER_HELLO missing or mismatched serverId after trusted discovery");
           }
         }
-        JsonNode auth = cli.request("AUTH_OPERATOR",
+        Envelope authEnv = cli.requestEnvelope("AUTH_OPERATOR",
             MAPPER.createObjectNode().put("username", opt.get("user")).put("password", password));
+        if (!"AUTH_RESULT".equals(authEnv.type()) && !"ERROR".equals(authEnv.type())) {
+          throw new IOException("expected AUTH_RESULT, got " + authEnv.type());
+        }
+        JsonNode auth = authEnv.payload();
         if (!auth.path("ok").asBoolean()) return refused(out, auth);
 
         String type = switch (command) {
@@ -233,12 +247,18 @@ public final class OperatorCli {
 
   /** Sends one frame and returns the payload of the reply correlated to it. */
   private JsonNode request(String type, JsonNode body) throws IOException, FrameException {
+    return requestEnvelope(type, body).payload();
+  }
+
+  private Envelope requestEnvelope(String type, JsonNode body) throws IOException, FrameException {
     String messageId = UUID.randomUUID().toString();
     codec.writeFrame(socket.getOutputStream(), new Envelope(Protocol.VERSION, type, messageId, null,
         Instant.now().toString(), body));
-    while (true) {
+    long deadline = System.nanoTime() + 15_000_000_000L;
+    while (System.nanoTime() < deadline) {
       Envelope reply = codec.readFrame(socket.getInputStream());
-      if (messageId.equals(reply.correlationId())) return reply.payload();
+      if (messageId.equals(reply.correlationId())) return reply;
     }
+    throw new IOException("timeout waiting for correlated reply to " + type);
   }
 }

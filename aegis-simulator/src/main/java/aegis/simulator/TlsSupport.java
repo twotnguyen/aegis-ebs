@@ -2,18 +2,49 @@ package aegis.simulator;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.InetSocketAddress;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyStore;
 import java.security.SecureRandom;
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLParameters;
+import javax.net.ssl.SSLSocket;
 import javax.net.ssl.TrustManagerFactory;
 
-/** TLS helpers: client SSLContext from a truststore (server cert verification). */
+/** TLS helpers: client SSLContext from a truststore (server cert + HTTPS SAN verification). */
 public final class TlsSupport {
 
   private TlsSupport() {}
+
+  /**
+   * Connects an {@link SSLSocket} with bounded connect timeout and strict HTTPS endpoint
+   * identification (hostname / IP SAN verification) enabled prior to the TLS handshake.
+   */
+  public static SSLSocket createVerifiedSocket(SSLContext ctx, String host, int port, int connectTimeoutMs)
+      throws IOException {
+    if (ctx == null) throw new IOException("SSLContext is null");
+    SSLSocket socket = (SSLSocket) ctx.getSocketFactory().createSocket();
+    boolean ok = false;
+    try {
+      InetSocketAddress target = new InetSocketAddress(host, port);
+      if (connectTimeoutMs > 0) {
+        socket.connect(target, connectTimeoutMs);
+      } else {
+        socket.connect(target);
+      }
+      SSLParameters params = socket.getSSLParameters();
+      params.setEndpointIdentificationAlgorithm("HTTPS");
+      socket.setSSLParameters(params);
+      ok = true;
+      return socket;
+    } finally {
+      if (!ok) {
+        try { socket.close(); } catch (IOException ignored) { }
+      }
+    }
+  }
 
   /** SSLContext trusting exactly the certificates in the given truststore. */
   public static SSLContext clientContext(Path truststore, String password) throws IOException {

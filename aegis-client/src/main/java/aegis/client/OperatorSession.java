@@ -12,10 +12,12 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLSocket;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
@@ -33,6 +35,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Persistent EBSP/2.0 TLS operator session (pure Java, headless and unit-testable).
@@ -70,6 +73,7 @@ public final class OperatorSession implements AutoCloseable {
   private final AtomicBoolean open = new AtomicBoolean(true);
   private final AtomicBoolean closedByUser = new AtomicBoolean(false);
   private final AtomicBoolean disconnectNotified = new AtomicBoolean(false);
+  private final AtomicLong lastFrameAt = new AtomicLong(System.currentTimeMillis());
   private volatile DisconnectListener disconnectListener;
   private volatile String disconnectReason;
   private volatile Throwable disconnectCause;
@@ -84,10 +88,12 @@ public final class OperatorSession implements AutoCloseable {
     this.userId = userId;
     this.role = role;
     this.discoveryNote = discoveryNote;
-    this.heartbeatIntervalMs = Math.max(1000L, heartbeatIntervalMs);
+    this.heartbeatIntervalMs = Math.max(100L, heartbeatIntervalMs);
     this.socket = socket;
+    this.socket.setSoTimeout((int) Math.min(this.heartbeatIntervalMs, Integer.MAX_VALUE));
     this.in = socket.getInputStream();
     this.out = socket.getOutputStream();
+    this.lastFrameAt.set(System.currentTimeMillis());
     this.readerThread = Thread.ofVirtual().name("aegis-op-reader").start(this::readLoop);
     this.heartbeatThread = Thread.ofVirtual().name("aegis-op-hb").start(this::heartbeatLoop);
   }
@@ -118,10 +124,12 @@ public final class OperatorSession implements AutoCloseable {
                                         String username, String password,
                                         TrustedDiscovery.EndpointResolver resolver)
       throws IOException, FrameException {
-    String effectiveClientPass = (clientKeystore != null && clientKeystorePassword == null)
-        ? truststorePassword : clientKeystorePassword;
+    if (clientKeystore != null && (clientKeystorePassword == null || clientKeystorePassword.isBlank())) {
+      throw new IOException(
+          "clientKeystorePassword required when clientKeystore is set (--client-keypass or AEGIS_CLIENT_KEYPASS)");
+    }
     SSLContext sslCtx = TlsSupport.clientContext(
-        truststore, truststorePassword, clientKeystore, effectiveClientPass);
+        truststore, truststorePassword, clientKeystore, clientKeystorePassword);
     String targetHost = hostOrAuto;
     int targetPort = port;
     String note = "";
@@ -149,7 +157,7 @@ public final class OperatorSession implements AutoCloseable {
         }
       }
     }
-    Socket sock = TlsSupport.createVerifiedSocket(sslCtx, targetHost, targetPort, 15_000);
+    SSLSocket sock = TlsSupport.createVerifiedSocket(sslCtx, targetHost, targetPort, 15_000);
     sock.setTcpNoDelay(true);
     sock.setSoTimeout(15_000);
     FrameCodec codec = new FrameCodecImpl();
@@ -158,7 +166,7 @@ public final class OperatorSession implements AutoCloseable {
       if (discoveryNonce != null && !discoveryNonce.isBlank()) {
         helloPayload.put("nonce", discoveryNonce);
       }
-      Envelope sh = handshakeRequest(sock, codec, "HELLO", helloPayload);
+      Envelope sh = handshakeRequest(sock, codec, "HELLO", helloPayload, "SERVER_HELLO");
       if (discoveryNonce != null && !discoveryNonce.isBlank()) {
         JsonNode echoedNode = sh.payload().get("nonce");
         if (echoedNode == null || !echoedNode.isTextual() || !discoveryNonce.equals(echoedNode.asText())) {
@@ -166,6 +174,7 @@ public final class OperatorSession implements AutoCloseable {
         }
       }
       if (discoveryServerId != null && !discoveryServerId.isBlank()) {
+        TlsSupport.verifyPeerCommonName(sock, discoveryServerId);
         JsonNode claimedNode = sh.payload().get("serverId");
         if (claimedNode == null || !claimedNode.isTextual() || !discoveryServerId.equals(claimedNode.asText())) {
           throw new IOException("SERVER_HELLO missing or mismatched serverId after trusted discovery: "
@@ -174,7 +183,7 @@ public final class OperatorSession implements AutoCloseable {
       }
       long hb = sh.payload().path("heartbeatIntervalMs").asLong(10_000L);
       Envelope auth = handshakeRequest(sock, codec, "AUTH_OPERATOR",
-          MAPPER.createObjectNode().put("username", username).put("password", password));
+          MAPPER.createObjectNode().put("username", username).put("password", password), "AUTH_RESULT");
       if (!auth.payload().path("ok").asBoolean(false)) {
         String code = auth.payload().path("code").asText("AUTH_FAILED");
         String msg = auth.payload().path("message").asText(code);
@@ -182,7 +191,6 @@ public final class OperatorSession implements AutoCloseable {
         throw new IOException("AUTH_OPERATOR rejected (" + code + "): " + msg);
       }
       long authHb = auth.payload().path("heartbeatIntervalMs").asLong(hb);
-      sock.setSoTimeout(0);
       return new OperatorSession(targetHost, targetPort, username,
           auth.payload().path("userId").asText(""),
           auth.payload().path("role").asText(""),
@@ -193,15 +201,24 @@ public final class OperatorSession implements AutoCloseable {
     }
   }
 
-  private static Envelope handshakeRequest(Socket sock, FrameCodec codec, String type, JsonNode payload)
+  private static Envelope handshakeRequest(Socket sock, FrameCodec codec, String type, JsonNode payload,
+                                           String expectedReplyType)
       throws IOException, FrameException {
     String msgId = "op-" + UUID.randomUUID();
     codec.writeFrame(sock.getOutputStream(),
         new Envelope(Protocol.VERSION, type, msgId, null, Instant.now().toString(), payload));
-    while (true) {
+    long deadline = System.nanoTime() + 15_000_000_000L;
+    while (System.nanoTime() < deadline) {
       Envelope reply = codec.readFrame(sock.getInputStream());
-      if (msgId.equals(reply.correlationId())) return reply;
+      if (msgId.equals(reply.correlationId())) {
+        if (!expectedReplyType.equals(reply.type())) {
+          throw new IOException("expected " + expectedReplyType + " for " + type
+              + " but got " + reply.type() + ": " + reply.payload());
+        }
+        return reply;
+      }
     }
+    throw new IOException("timeout waiting for " + expectedReplyType + " reply to " + type);
   }
 
   public String host() { return host; }
@@ -420,16 +437,29 @@ public final class OperatorSession implements AutoCloseable {
   /**
    * Builds a copyable Web Client Magic Link pointing to {@code /client#device=...}
    * (and {@code &secret=...} when {@code secret} is non-blank), URL-encoding fragment values.
+   * Defaults to {@code https://} for non-loopback hosts and {@code http://} for loopback.
    */
   public static String buildWebClientMagicLink(String host, int bridgePort, String deviceCode, String secret) {
+    return buildWebClientMagicLink(null, host, bridgePort, deviceCode, secret);
+  }
+
+  /**
+   * Builds a copyable Web Client Magic Link with an explicit scheme ({@code "https"} or {@code "http"}),
+   * or auto-selected ({@code "https"} for non-loopback hosts, {@code "http"} for loopback) when
+   * {@code scheme} is null or blank.
+   */
+  public static String buildWebClientMagicLink(String scheme, String host, int bridgePort,
+                                               String deviceCode, String secret) {
     String cleanHost = (host == null || host.isBlank()) ? "127.0.0.1" : host.trim();
+    String effectiveScheme = resolveBridgeScheme(scheme, cleanHost);
     if (cleanHost.contains(":") && !cleanHost.startsWith("[")) {
       cleanHost = "[" + cleanHost + "]";
     }
     int effectivePort = bridgePort > 0 ? bridgePort : DEFAULT_WEB_BRIDGE_PORT;
     String cleanDevice = deviceCode == null ? "" : deviceCode.trim();
     StringBuilder url = new StringBuilder()
-        .append("http://")
+        .append(effectiveScheme)
+        .append("://")
         .append(cleanHost)
         .append(':')
         .append(effectivePort)
@@ -439,6 +469,39 @@ public final class OperatorSession implements AutoCloseable {
       url.append("&secret=").append(urlEncodeFragmentValue(secret));
     }
     return url.toString();
+  }
+
+  private static String resolveBridgeScheme(String scheme, String host) {
+    if (scheme != null && !scheme.isBlank()) {
+      String norm = scheme.trim().toLowerCase(Locale.ROOT);
+      if ("http".equals(norm) || "https".equals(norm)) return norm;
+      throw new IllegalArgumentException("unsupported Magic Link scheme: " + scheme);
+    }
+    return isLoopbackHost(host) ? "http" : "https";
+  }
+
+  private static boolean isLoopbackHost(String host) {
+    String h = host == null ? "" : host.trim().toLowerCase(Locale.ROOT);
+    if (h.startsWith("[") && h.endsWith("]")) h = h.substring(1, h.length() - 1);
+    if (h.isEmpty() || "localhost".equals(h) || "::1".equals(h)) return true;
+    return isIpv4LoopbackLiteral(h);
+  }
+
+  private static boolean isIpv4LoopbackLiteral(String h) {
+    String[] parts = h.split("\\.", -1);
+    if (parts.length != 4) return false;
+    for (int i = 0; i < 4; i++) {
+      String p = parts[i];
+      if (p.isEmpty() || p.length() > 3) return false;
+      for (int j = 0; j < p.length(); j++) {
+        char c = p.charAt(j);
+        if (c < '0' || c > '9') return false;
+      }
+      int val = Integer.parseInt(p);
+      if (val < 0 || val > 255) return false;
+      if (i == 0 && val != 127) return false;
+    }
+    return true;
   }
 
   private static String urlEncodeFragmentValue(String value) {
@@ -570,7 +633,9 @@ public final class OperatorSession implements AutoCloseable {
       sendEnvelope(new Envelope(Protocol.VERSION, type, msgId, null, Instant.now().toString(), payload));
       return fut.get(effectiveTimeout, TimeUnit.SECONDS);
     } catch (TimeoutException te) {
-      throw new IOException("timeout waiting reply for " + type);
+      String msg = "timeout waiting reply for " + type;
+      failSession(msg, te);
+      throw new IOException(msg, te);
     } catch (InterruptedException ie) {
       Thread.currentThread().interrupt();
       throw new IOException("interrupted waiting for " + type);
@@ -595,7 +660,17 @@ public final class OperatorSession implements AutoCloseable {
     String reason = "connection closed";
     try {
       while (open.get() && !socket.isClosed()) {
-        Envelope env = codec.readFrame(in);
+        Envelope env;
+        try {
+          env = codec.readFrame(in);
+        } catch (SocketTimeoutException ste) {
+          long silentMs = System.currentTimeMillis() - lastFrameAt.get();
+          if (silentMs >= 3L * heartbeatIntervalMs) {
+            throw new IOException("heartbeat suspect: " + silentMs + "ms without frames", ste);
+          }
+          continue;
+        }
+        lastFrameAt.set(System.currentTimeMillis());
         if ("HEARTBEAT".equals(env.type())) {
           sendEnvelope(new Envelope(Protocol.VERSION, "HEARTBEAT_ACK", "op-" + UUID.randomUUID(),
               env.messageId(), Instant.now().toString(),
@@ -616,10 +691,24 @@ public final class OperatorSession implements AutoCloseable {
       waiters.clear();
     } finally {
       open.set(false);
+      try { socket.close(); } catch (IOException ignored) {}
       heartbeatThread.interrupt();
       if (!closedByUser.get()) {
         notifyUnexpectedDisconnect(reason, cause);
       }
+    }
+  }
+
+  private void failSession(String reason, Throwable cause) {
+    open.set(false);
+    try { socket.close(); } catch (IOException ignored) {}
+    readerThread.interrupt();
+    heartbeatThread.interrupt();
+    IOException ex = new IOException(reason, cause);
+    for (CompletableFuture<Envelope> f : waiters.values()) f.completeExceptionally(ex);
+    waiters.clear();
+    if (!closedByUser.get()) {
+      notifyUnexpectedDisconnect(reason, cause);
     }
   }
 

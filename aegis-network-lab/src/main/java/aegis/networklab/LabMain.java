@@ -46,12 +46,14 @@ public final class LabMain {
                      [--group G] [--port P] [--ttl T] [--iface N] [--targets host:port,...]
           subscribe  [--discovery-port 9999] [--host 127.0.0.1] [--cert-dir target/lab-certs]
                      [--tls-host H --tls-port P]  (explicit TLS instead of discovery)
+                     [--hint-public-key BASE64]   (enforce Ed25519 signature verification on hints)
                      [--group G] [--port P] [--ttl T] [--iface N]
           bench      [--subscribers 8] [--messages 100] [--payload-bytes 512] [--target-ratio 1.0]
                      [--json [path]] [--report-dir target/lab-report]
                      [--group G] [--port P] [--ttl T] [--iface N]
-          archive-serve [--port 9997] [--tls] [--loopback-only] [--cert-dir target/lab-certs]
-          archive-fetch [--host 127.0.0.1] [--port 9997] [--tls] [--cert-dir target/lab-certs]
+          archive-serve [--port 9997] [--tls=true|false] [--loopback-only=true|false]
+                        [--require-mtls] [--cert-dir target/lab-certs]
+          archive-fetch [--host 127.0.0.1] [--port 9997] [--tls=true|false] [--cert-dir target/lab-certs]
         """);
   }
 
@@ -205,11 +207,20 @@ public final class LabMain {
       System.out.println("[subscribe] trusted endpoint via discovery: " + t.serverHost() + ":" + t.tlsPort());
       tls = LabTlsClient.connectVerified(t.serverHost(), t.tlsPort(), pinned, t.serverId(), t.nonce());
     }
-    VerifiedAlertSubscriber vas = new VerifiedAlertSubscriber(tls, d ->
-        System.out.println("[VERIFIED via TLS] " + d.alert().alertId() + " rev " + d.alert().revision()
-            + " \"" + d.alert().title() + "\" (hint from " + d.triggeringHint().serverId() + ")"),
-        (h, ex) -> System.out.println("[fetch FAILED for hint " + h.alertId() + " rev " + h.revision()
-            + ": " + ex + " — nothing displayed, hint stays advisory]"));
+    java.security.PublicKey hintPubKey = o.containsKey("hint-public-key")
+        ? HintSigner.decodePublicKey(o.get("hint-public-key")) : null;
+    VerifiedAlertSubscriber vas = hintPubKey != null
+        ? new VerifiedAlertSubscriber(tls, d ->
+            System.out.println("[VERIFIED via TLS] " + d.alert().alertId() + " rev " + d.alert().revision()
+                + " \"" + d.alert().title() + "\" (hint from " + d.triggeringHint().serverId() + ")"),
+            (h, ex) -> System.out.println("[fetch FAILED for hint " + h.alertId() + " rev " + h.revision()
+                + ": " + ex + " — nothing displayed, hint stays advisory]"),
+            hintPubKey)
+        : new VerifiedAlertSubscriber(tls, d ->
+            System.out.println("[VERIFIED via TLS] " + d.alert().alertId() + " rev " + d.alert().revision()
+                + " \"" + d.alert().title() + "\" (hint from " + d.triggeringHint().serverId() + ")"),
+            (h, ex) -> System.out.println("[fetch FAILED for hint " + h.alertId() + " rev " + h.revision()
+                + ": " + ex + " — nothing displayed, hint stays advisory]"));
     FallbackHintBus bus = new FallbackHintBus(mcast(o), 1, vas);
     System.out.println("[subscribe] hint channel mode=" + bus.mode() + " — " + bus.probe().detail());
     System.out.println("[subscribe] waiting for advisory hints; only TLS-verified content is displayed. Ctrl-C to stop");
@@ -223,22 +234,25 @@ public final class LabMain {
         new AlertContent("ARCH-1", 1, "SIMULATION — fire drill", "Leave by stair B.", "CRITICAL", "2026-12-01T08:00:00Z"),
         new AlertContent("ARCH-2", 2, "SIMULATION — gas check", "Floor 5 only.", "WARNING", "2026-12-01T08:05:00Z"));
     int port = intOpt(o, "port", 9997);
-    if ("true".equals(o.get("tls"))) {
+    boolean useTls = !"false".equalsIgnoreCase(o.get("tls")) && !"true".equalsIgnoreCase(o.get("plaintext"));
+    if (useTls) {
       Path dir = certDir(o);
       LabKeytool.LabKeystores ks = Files.exists(dir.resolve("lab-server.p12"))
           ? new LabKeytool.LabKeystores(dir.resolve("lab-server.p12"), dir.resolve("lab-trust.p12"), LabKeytool.LAB_PASSWORD)
           : LabKeytool.generate(dir, o.getOrDefault("server-id", LabDefaults.SERVER_ID));
       SSLContext serverCtx = LabTlsContexts.server(ks.serverKeystore(), ks.password());
       boolean loopbackOnly = !"false".equals(o.get("loopback-only"));
-      try (javax.net.ssl.SSLServerSocket s = AlertArchive.serveTls(serverCtx, port, loopbackOnly, () -> demo)) {
+      boolean needClientAuth = "true".equalsIgnoreCase(o.get("require-mtls"));
+      try (javax.net.ssl.SSLServerSocket s = AlertArchive.serveTls(
+          serverCtx, port, loopbackOnly, needClientAuth, () -> demo)) {
         System.out.println("[archive] serving " + demo.size() + " serialized AlertContent over TLS :"
-            + s.getLocalPort() + " (loopbackOnly=" + loopbackOnly + ") — Ctrl-C to stop");
+            + s.getLocalPort() + " (loopbackOnly=" + loopbackOnly + ", mTLS=" + needClientAuth + ") — Ctrl-C to stop");
         new CountDownLatch(1).await();
       }
       return;
     }
     try (java.net.ServerSocket s = AlertArchive.serve(port, () -> demo)) {
-      System.out.println("[archive] serving " + demo.size() + " serialized AlertContent on tcp :" + s.getLocalPort()
+      System.out.println("[archive] serving " + demo.size() + " serialized AlertContent on loopback tcp :" + s.getLocalPort()
           + " — Ctrl-C to stop");
       new CountDownLatch(1).await();
     }
@@ -248,7 +262,8 @@ public final class LabMain {
     String host = o.getOrDefault("host", "127.0.0.1");
     int port = intOpt(o, "port", 9997);
     List<AlertContent> got;
-    if ("true".equals(o.get("tls"))) {
+    boolean useTls = !"false".equalsIgnoreCase(o.get("tls")) && !"true".equalsIgnoreCase(o.get("plaintext"));
+    if (useTls) {
       Path trust = certDir(o).resolve("lab-trust.p12");
       if (!Files.exists(trust)) {
         System.err.println("no trust store at " + trust + " — run 'archive-serve --tls' first or pass --cert-dir");

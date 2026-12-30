@@ -548,11 +548,14 @@ public class ClientApp extends Application {
     if (closed.get()) return;
     SSLContext sslCtx;
     try {
-      String clientKeyPass = (finalCfg.clientKeystore() != null && finalCfg.clientKeystorePassword() == null)
-          ? finalCfg.truststorePassword() : finalCfg.clientKeystorePassword();
+      if (finalCfg.clientKeystore() != null
+          && (finalCfg.clientKeystorePassword() == null || finalCfg.clientKeystorePassword().isBlank())) {
+        throw new IOException(
+            "clientKeystorePassword required when clientKeystore is set (--client-keypass or AEGIS_CLIENT_KEYPASS)");
+      }
       sslCtx = TlsSupport.clientContext(
           finalCfg.truststore(), finalCfg.truststorePassword(),
-          finalCfg.clientKeystore(), clientKeyPass);
+          finalCfg.clientKeystore(), finalCfg.clientKeystorePassword());
     } catch (IOException ex) {
       System.err.println("[client] TLS context initialization failed: " + ex.getMessage());
       Platform.runLater(() -> {
@@ -574,9 +577,9 @@ public class ClientApp extends Application {
 
     AlertClientEngine eng = new AlertClientEngine(
         finalCfg, inbox,
-        (host, port) -> TlsSupport.createVerifiedSocket(sslCtx, host, port),
+        (host, port) -> TlsSupport.createVerifiedSocket(sslCtx, host, port, 5_000),
         endpointSupplier,
-        Thread::sleep, Clock.systemUTC(), new Random(), new EngineListener());
+        Thread::sleep, Clock.systemUTC(), new Random(), new EngineListener(), true);
     engine = eng;
     if (!finalCfg.autoDiscover()) {
       startMulticastWakeupOnce(finalCfg, finalCfg.host());

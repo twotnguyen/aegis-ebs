@@ -35,28 +35,64 @@ public final class AlertArchive {
   private static final int MAX_CONCURRENT_TLS_CONNECTIONS = 16;
   private static final int TLS_CLIENT_SO_TIMEOUT_MS = 10_000;
 
-  /** Only the archive's own types (plus String/boxed primitives the JDK needs), bounded size. */
+  /** Only the archive's own types (plus String/Object needed by ArrayList), bounded size. */
   public static final ObjectInputFilter FILTER = ObjectInputFilter.Config.createFilter(
       "maxdepth=5;maxrefs=10000;maxbytes=1048576;maxarray=10000;"
-          + "java.util.ArrayList;aegis.networklab.AlertContent;java.lang.*;!*");
+          + "java.util.ArrayList;aegis.networklab.AlertContent;java.lang.String;java.lang.Object;!*");
 
   private AlertArchive() { }
 
-  /** Serve one snapshot per connection until the socket is closed. Returns the bound socket. */
+  /** Serve one snapshot per loopback TCP connection until the socket is closed. Returns the bound socket. */
   public static ServerSocket serve(int port, Supplier<List<AlertContent>> snapshot) throws IOException {
     Objects.requireNonNull(snapshot, "snapshot");
     ServerSocket server = new ServerSocket();
-    server.setReuseAddress(true);
-    server.bind(new InetSocketAddress(port));
+    boolean ok = false;
+    try {
+      server.setReuseAddress(true);
+      server.bind(new InetSocketAddress("127.0.0.1", port));
+      ok = true;
+    } finally {
+      if (!ok) {
+        try { server.close(); } catch (IOException ignore) { }
+      }
+    }
+    Semaphore permits = new Semaphore(MAX_CONCURRENT_TLS_CONNECTIONS);
     Thread t = new Thread(() -> {
       while (!server.isClosed()) {
-        try (Socket s = server.accept();
-             ObjectOutputStream out = new ObjectOutputStream(new BufferedOutputStream(s.getOutputStream()))) {
-          List<AlertContent> items = snapshot.get();
-          out.writeObject(items == null ? new ArrayList<>() : new ArrayList<>(items));
-          out.flush();
+        Socket s;
+        try {
+          s = server.accept();
         } catch (IOException e) {
           if (server.isClosed()) return; // close() is how the accept loop stops
+          continue;
+        }
+        if (!permits.tryAcquire()) {
+          try { s.close(); } catch (IOException ignore) { }
+          continue;
+        }
+        boolean handedOff = false;
+        try {
+          Thread.ofVirtual().name("alert-archive-tcp-conn").start(() -> {
+            try (Socket conn = s) {
+              conn.setSoTimeout(TLS_CLIENT_SO_TIMEOUT_MS);
+              try (ObjectOutputStream out = new ObjectOutputStream(
+                  new BufferedOutputStream(conn.getOutputStream()))) {
+                List<AlertContent> items = snapshot.get();
+                out.writeObject(items == null ? new ArrayList<>() : new ArrayList<>(items));
+                out.flush();
+              }
+            } catch (IOException ignored) {
+              // client closed or timed out
+            } finally {
+              permits.release();
+            }
+          });
+          handedOff = true;
+        } finally {
+          if (!handedOff) {
+            permits.release();
+            try { s.close(); } catch (IOException ignore) { }
+          }
         }
       }
     }, "alert-archive");
@@ -73,13 +109,24 @@ public final class AlertArchive {
    */
   public static SSLServerSocket serveTls(SSLContext sslContext, int port, boolean loopbackOnly,
                                          Supplier<List<AlertContent>> snapshot) throws IOException {
+    return serveTls(sslContext, port, loopbackOnly, false, snapshot);
+  }
+
+  /**
+   * Serve one serialized snapshot per TLS connection until the socket is closed.
+   * Configures {@code needClientAuth} strictly BEFORE {@code bind()} and BEFORE starting the
+   * accept loop so there is no startup TOCTOU mTLS bypass window.
+   */
+  public static SSLServerSocket serveTls(SSLContext sslContext, int port, boolean loopbackOnly,
+                                         boolean needClientAuth,
+                                         Supplier<List<AlertContent>> snapshot) throws IOException {
     Objects.requireNonNull(sslContext, "sslContext");
     Objects.requireNonNull(snapshot, "snapshot");
     SSLServerSocket server = (SSLServerSocket) sslContext.getServerSocketFactory().createServerSocket();
     boolean ok = false;
     try {
       server.setReuseAddress(true);
-      server.setNeedClientAuth(false);
+      server.setNeedClientAuth(needClientAuth);
       InetSocketAddress bindAddr = loopbackOnly
           ? new InetSocketAddress("127.0.0.1", port)
           : new InetSocketAddress(port);

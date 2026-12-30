@@ -12,8 +12,10 @@ import java.net.SocketTimeoutException;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Discovery client. TWO-STAGE trust model (docs/design/PROTOCOL.md line 11):
@@ -81,11 +83,14 @@ public final class DiscoveryClient {
       // every RESEND_MILLIS until the deadline, like DHCP, so one lost datagram is not a failure.
       long nextResend = System.nanoTime() + RESEND_MILLIS * 1_000_000L;
       byte[] buf = new byte[LabDatagramCodec.MAX_DATAGRAM_BYTES];
+      String lastRejection = null;
       while (true) {
         long now = System.nanoTime();
         long remainMs = (deadline - now) / 1_000_000L;
-        if (remainMs <= 0)
+        if (remainMs <= 0) {
+          if (lastRejection != null) throw new DiscoveryRejectedException(lastRejection);
           throw new DiscoveryRejectedException("no DISCOVER_EBS reply within " + cfg.timeoutMillis() + "ms");
+        }
         if (now >= nextResend) {
           sendRequest(socket, req, addr);
           nextResend = now + RESEND_MILLIS * 1_000_000L;
@@ -106,14 +111,32 @@ public final class DiscoveryClient {
         } catch (LabCodecException ex) {
           continue; // ignore garbage / unrelated datagrams until deadline
         }
-        if (!nonce.equals(resp.nonce()))
-          throw new DiscoveryRejectedException("nonce echo mismatch: sent " + nonce + ", got " + resp.nonce()
-              + " — possible spoof/replay, reply rejected");
-        if (cfg.expectedServerId() != null && !cfg.expectedServerId().equals(resp.serverId()))
-          throw new DiscoveryRejectedException("serverId " + resp.serverId()
-              + " != expected " + cfg.expectedServerId());
+        if (!nonce.equals(resp.nonce())) {
+          lastRejection = "nonce echo mismatch: sent " + nonce + ", got " + resp.nonce()
+              + " — possible spoof/replay, reply rejected";
+          continue; // discard spoofed packet and keep listening for the legitimate server
+        }
+        if (cfg.expectedServerId() != null && !cfg.expectedServerId().equals(resp.serverId())) {
+          lastRejection = "serverId " + resp.serverId() + " != expected " + cfg.expectedServerId();
+          continue;
+        }
+        if (!isAllowedTargetHost(resp.serverHost())) {
+          lastRejection = "disallowed target serverHost: " + resp.serverHost();
+          continue;
+        }
         return new UntrustedEndpoint(resp.serverHost(), resp.tlsPort(), resp.nonce(), resp.serverId());
       }
+    }
+  }
+
+  /** Reject unspecified (0.0.0.0 / ::) and multicast target addresses before dialing. */
+  static boolean isAllowedTargetHost(String host) {
+    if (host == null || host.isBlank()) return false;
+    try {
+      InetAddress resolved = InetAddress.getByName(host);
+      return !resolved.isAnyLocalAddress() && !resolved.isMulticastAddress();
+    } catch (IOException ex) {
+      return false;
     }
   }
 
@@ -152,17 +175,87 @@ public final class DiscoveryClient {
   /**
    * Full trust gate: UDP discovery + pinned-TLS handshake + CN==serverId + HELLO nonce echo.
    * The returned endpoint is the ONLY sanctioned basis for fetching alert content.
+   * Resilient to LAN UDP spoofing: rejected replies and TLS-failed candidates are deduplicated
+   * and skipped until the discovery deadline so a legitimate responder can still win.
    */
   public TrustedServer discoverTrusted(SSLContext pinnedTls) throws IOException, DiscoveryRejectedException {
-    UntrustedEndpoint u = discoverUntrusted();
-    try (LabTlsClient client = LabTlsClient.connectVerified(
-        u.serverHost(), u.tlsPort(), pinnedTls, u.serverId(), u.nonce())) {
-      return new TrustedServer(u.serverHost(), u.tlsPort(), client.serverId(), u.nonce());
-    } catch (LabCodecException | aegis.protocol.FrameException ex) {
-      throw new DiscoveryRejectedException("TLS verification handshake failed: " + ex.getMessage(), ex);
-    } catch (IOException ex) {
-      throw new DiscoveryRejectedException("cannot establish pinned TLS to "
-          + u.serverHost() + ":" + u.tlsPort() + ": " + ex.getMessage(), ex);
+    String nonce = newNonce();
+    byte[] req;
+    try {
+      req = codec.encode(new DiscoverRequest(nonce, aegis.protocol.Protocol.VERSION));
+    } catch (LabCodecException ex) {
+      throw new DiscoveryRejectedException("cannot build DISCOVER_EBS", ex);
+    }
+    try (DatagramSocket socket = new DatagramSocket()) {
+      InetAddress addr = InetAddress.getByName(cfg.host());
+      sendRequest(socket, req, addr);
+      long deadline = System.nanoTime() + cfg.timeoutMillis() * 1_000_000L;
+      long nextResend = System.nanoTime() + RESEND_MILLIS * 1_000_000L;
+      byte[] buf = new byte[LabDatagramCodec.MAX_DATAGRAM_BYTES];
+      Set<String> failedEndpoints = new HashSet<>();
+      DiscoveryRejectedException lastRejection = null;
+      while (true) {
+        long now = System.nanoTime();
+        long remainMs = (deadline - now) / 1_000_000L;
+        if (remainMs <= 0) {
+          if (lastRejection != null) throw lastRejection;
+          throw new DiscoveryRejectedException("no DISCOVER_EBS reply within " + cfg.timeoutMillis() + "ms");
+        }
+        if (now >= nextResend) {
+          sendRequest(socket, req, addr);
+          nextResend = now + RESEND_MILLIS * 1_000_000L;
+        }
+        long waitMs = Math.min(remainMs, Math.max(1, (nextResend - now) / 1_000_000L));
+        socket.setSoTimeout((int) Math.max(1, waitMs));
+        DatagramPacket packet = new DatagramPacket(buf, buf.length);
+        try {
+          socket.receive(packet);
+        } catch (SocketTimeoutException ex) {
+          continue;
+        }
+        byte[] data = new byte[packet.getLength()];
+        System.arraycopy(packet.getData(), packet.getOffset(), data, 0, packet.getLength());
+        DiscoverResponse resp;
+        try {
+          resp = codec.decodeResponse(data);
+        } catch (LabCodecException ex) {
+          continue;
+        }
+        if (!nonce.equals(resp.nonce())) {
+          lastRejection = new DiscoveryRejectedException(
+              "nonce echo mismatch: sent " + nonce + ", got " + resp.nonce()
+                  + " — possible spoof/replay, reply rejected");
+          continue;
+        }
+        if (cfg.expectedServerId() != null && !cfg.expectedServerId().equals(resp.serverId())) {
+          lastRejection = new DiscoveryRejectedException(
+              "serverId " + resp.serverId() + " != expected " + cfg.expectedServerId());
+          continue;
+        }
+        if (!isAllowedTargetHost(resp.serverHost())) {
+          lastRejection = new DiscoveryRejectedException(
+              "disallowed target serverHost: " + resp.serverHost());
+          continue;
+        }
+        String endpointKey = resp.serverHost() + ":" + resp.tlsPort() + ":" + resp.serverId();
+        if (!failedEndpoints.add(endpointKey)) {
+          continue; // already rejected this (host, port, serverId) candidate
+        }
+        int tlsTimeoutMs = (int) Math.min(5000L, Math.max(500L, (deadline - System.nanoTime()) / 1_000_000L));
+        try (LabTlsClient client = LabTlsClient.connectVerified(
+            resp.serverHost(), resp.tlsPort(), pinnedTls, resp.serverId(), nonce, tlsTimeoutMs)) {
+          return new TrustedServer(resp.serverHost(), resp.tlsPort(), client.serverId(), nonce);
+        } catch (DiscoveryRejectedException dre) {
+          lastRejection = dre;
+        } catch (LabCodecException | aegis.protocol.FrameException ex) {
+          lastRejection = new DiscoveryRejectedException(
+              "TLS verification handshake failed: " + ex.getMessage(), ex);
+        } catch (IOException ex) {
+          lastRejection = new DiscoveryRejectedException(
+              "cannot establish pinned TLS to " + resp.serverHost() + ":" + resp.tlsPort()
+                  + ": " + ex.getMessage(), ex);
+        }
+      }
     }
   }
 }

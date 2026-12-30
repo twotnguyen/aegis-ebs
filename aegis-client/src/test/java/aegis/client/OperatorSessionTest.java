@@ -503,29 +503,38 @@ class OperatorSessionTest {
 
   @Test
   void buildWebClientMagicLinkEncodesFragmentAndHandlesOptionalSecret() {
+    // Non-loopback hosts default to https:// to protect embedded device secrets on LAN
     assertEquals(
-        "http://192.168.1.50:9445/client#device=DEV-A-F05-A-01&secret=XyZ9aBcDefGhIjKlMnOpQrSt",
+        "https://192.168.1.50:9445/client#device=DEV-A-F05-A-01&secret=XyZ9aBcDefGhIjKlMnOpQrSt",
         OperatorSession.buildWebClientMagicLink(
             "192.168.1.50", 9445, "DEV-A-F05-A-01", "XyZ9aBcDefGhIjKlMnOpQrSt"));
 
     // Special chars (+, /, =, &, #, space) must be URL-encoded (%20 for space, never '+')
     assertEquals(
-        "http://10.0.0.5:9445/client#device=DEV%2001&secret=a%2Bb%2Fc%3Dd%26e%23f%20g",
+        "https://10.0.0.5:9445/client#device=DEV%2001&secret=a%2Bb%2Fc%3Dd%26e%23f%20g",
         OperatorSession.buildWebClientMagicLink(
             " 10.0.0.5 ", 9445, "DEV 01", "a+b/c=d&e#f g"));
 
+    // Explicit scheme override supported via 5-arg overload
+    assertEquals(
+        "http://192.168.1.50:9445/client#device=DEV-A-F05-A-01",
+        OperatorSession.buildWebClientMagicLink("http", "192.168.1.50", 9445, "DEV-A-F05-A-01", null));
+    assertEquals(
+        "https://127.0.0.1:9445/client#device=DEV-1",
+        OperatorSession.buildWebClientMagicLink("https", "127.0.0.1", 9445, "DEV-1", null));
+
     // Blank or null secret omits &secret=...
     assertEquals(
-        "http://192.168.1.50:9445/client#device=DEV-A-F05-A-01",
+        "https://192.168.1.50:9445/client#device=DEV-A-F05-A-01",
         OperatorSession.buildWebClientMagicLink("192.168.1.50", 9445, "DEV-A-F05-A-01", null));
     assertEquals(
-        "http://192.168.1.50:9445/client#device=DEV-A-F05-A-01",
+        "https://192.168.1.50:9445/client#device=DEV-A-F05-A-01",
         OperatorSession.buildWebClientMagicLink("192.168.1.50", 9445, "DEV-A-F05-A-01", ""));
     assertEquals(
-        "http://192.168.1.50:9445/client#device=DEV-A-F05-A-01",
+        "https://192.168.1.50:9445/client#device=DEV-A-F05-A-01",
         OperatorSession.buildWebClientMagicLink("192.168.1.50", 9445, "DEV-A-F05-A-01", "   "));
 
-    // Defaults for blank host, non-positive port, and IPv6 bracketing
+    // Defaults for blank host, non-positive port, and IPv6 loopback stay http://
     assertEquals(
         "http://127.0.0.1:9445/client#device=DEV-1",
         OperatorSession.buildWebClientMagicLink(" ", 0, "DEV-1", null));

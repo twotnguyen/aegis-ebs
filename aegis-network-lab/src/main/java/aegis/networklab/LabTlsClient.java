@@ -45,26 +45,32 @@ public final class LabTlsClient implements AutoCloseable {
   /** Connect with internal consistency checks (fresh nonce; CN must equal claimed serverId). */
   public static LabTlsClient connect(String host, int port, SSLContext pinnedTls)
       throws IOException, LabCodecException, FrameException, DiscoveryRejectedException {
-    return connectInternal(host, port, pinnedTls, null, null);
+    return connectInternal(host, port, pinnedTls, null, null, 5000);
   }
 
   /** Connect bound to a discovery exchange: CN must equal expectedServerId, echo must equal nonce. */
   public static LabTlsClient connectVerified(String host, int port, SSLContext pinnedTls,
                                              String expectedServerId, String nonce)
       throws IOException, LabCodecException, FrameException, DiscoveryRejectedException {
+    return connectVerified(host, port, pinnedTls, expectedServerId, nonce, 5000);
+  }
+
+  static LabTlsClient connectVerified(String host, int port, SSLContext pinnedTls,
+                                      String expectedServerId, String nonce, int timeoutMs)
+      throws IOException, LabCodecException, FrameException, DiscoveryRejectedException {
     if (expectedServerId == null || nonce == null)
       throw new IllegalArgumentException("connectVerified needs expectedServerId and nonce");
-    return connectInternal(host, port, pinnedTls, expectedServerId, nonce);
+    return connectInternal(host, port, pinnedTls, expectedServerId, nonce, Math.max(500, timeoutMs));
   }
 
   private static LabTlsClient connectInternal(String host, int port, SSLContext pinnedTls,
-                                              String expectedServerId, String nonce)
+                                              String expectedServerId, String nonce, int timeoutMs)
       throws IOException, LabCodecException, FrameException, DiscoveryRejectedException {
     SSLSocket s = (SSLSocket) pinnedTls.getSocketFactory().createSocket();
     boolean ok = false;
     try {
-      s.connect(new InetSocketAddress(host, port), 5000);
-      s.setSoTimeout(5000);
+      s.connect(new InetSocketAddress(host, port), timeoutMs);
+      s.setSoTimeout(timeoutMs);
       SSLParameters params = s.getSSLParameters();
       params.setEndpointIdentificationAlgorithm("HTTPS"); // hostname/SAN verification
       s.setSSLParameters(params);
@@ -73,7 +79,15 @@ public final class LabTlsClient implements AutoCloseable {
       Certificate[] chain = s.getSession().getPeerCertificates();
       if (chain.length == 0 || !(chain[0] instanceof X509Certificate leaf))
         throw new DiscoveryRejectedException("no X.509 peer certificate");
-      String cn = CertIdentity.commonName(leaf);
+      String cn;
+      try {
+        cn = CertIdentity.commonName(leaf);
+      } catch (IllegalArgumentException ex) {
+        throw new DiscoveryRejectedException("invalid peer certificate CN: " + ex.getMessage(), ex);
+      }
+      if (cn == null || cn.isBlank()) {
+        throw new DiscoveryRejectedException("peer certificate missing CN");
+      }
 
       ObjectMapper mapper = new ObjectMapper();
       FrameCodec codec = new FrameCodecImpl(mapper);

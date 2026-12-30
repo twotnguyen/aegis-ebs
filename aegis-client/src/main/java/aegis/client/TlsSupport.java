@@ -102,6 +102,28 @@ public final class TlsSupport {
     }
   }
 
+  /**
+   * Verifies that the peer X.509 leaf certificate's unique Subject CN equals {@code expectedServerId}.
+   * Must be invoked after the TLS handshake completes (e.g. after reading {@code SERVER_HELLO}).
+   */
+  public static void verifyPeerCommonName(SSLSocket socket, String expectedServerId) throws IOException {
+    if (expectedServerId == null || expectedServerId.isBlank()) return;
+    if (socket == null) throw new IOException("SSLSocket is null");
+    java.security.cert.Certificate[] chain = socket.getSession().getPeerCertificates();
+    if (chain.length == 0 || !(chain[0] instanceof java.security.cert.X509Certificate leaf)) {
+      throw new IOException("peer did not present an X.509 certificate");
+    }
+    String cn;
+    try {
+      cn = aegis.networklab.CertIdentity.commonName(leaf);
+    } catch (IllegalArgumentException ex) {
+      throw new IOException("invalid peer certificate CN: " + ex.getMessage(), ex);
+    }
+    if (cn == null || !expectedServerId.equals(cn)) {
+      throw new IOException("peer certificate CN " + cn + " != expected serverId " + expectedServerId);
+    }
+  }
+
   private static TrustManager[] loadTrustManagers(Path truststore, String password) throws IOException {
     if (truststore == null) throw new IOException("truststore path is null");
     try {

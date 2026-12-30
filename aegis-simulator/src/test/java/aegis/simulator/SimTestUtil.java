@@ -19,7 +19,8 @@ final class SimTestUtil {
     Path cert = dir.resolve("server.crt");
     run(keytool, "-genkeypair", "-alias", "aegis-sim", "-keyalg", "RSA", "-keysize", "2048",
         "-validity", "1", "-keystore", ks.toString(), "-storetype", "PKCS12",
-        "-storepass", "changeit", "-dname", "CN=localhost");
+        "-storepass", "changeit", "-dname", "CN=localhost",
+        "-ext", "SAN=dns:localhost,ip:127.0.0.1");
     run(keytool, "-exportcert", "-rfc", "-alias", "aegis-sim", "-keystore", ks.toString(),
         "-storepass", "changeit", "-file", cert.toString());
     run(keytool, "-importcert", "-noprompt", "-alias", "aegis-sim", "-file", cert.toString(),

@@ -3,6 +3,7 @@ package aegis.simulator;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Simulator CLI configuration (headless, no JavaFX). The loopback smoke test runs
@@ -19,6 +20,8 @@ public record SimulatorConfig(
     int durationSeconds, long staggerMs) {
 
   public static final int MAX_AGENTS = 1000;
+  public static final String ENV_DEVICE_SECRET = "AEGIS_DEVICE_SECRET";
+  public static final String ENV_TRUSTSTORE_PASSWORD = "AEGIS_TRUSTSTORE_PASSWORD";
 
   public SimulatorConfig {
     if (host == null || host.isBlank()) throw new IllegalArgumentException("host required");
@@ -64,10 +67,20 @@ public record SimulatorConfig(
   }
 
   public static SimulatorConfig parse(String[] args) {
+    return parse(args, System.getenv());
+  }
+
+  public static SimulatorConfig parse(String[] args, Map<String, String> env) {
     SimulatorConfig d = defaults();
     String host = d.host(); int port = d.port(); int agents = d.agents(); long seed = d.seed();
     String scenario = d.scenario(); String prefix = d.devicePrefix(); String secret = d.deviceSecret();
     Path truststore = d.truststore(); String tsPassword = d.truststorePassword();
+    if (env != null) {
+      String envSecret = env.get(ENV_DEVICE_SECRET);
+      if (envSecret != null && !envSecret.isBlank()) secret = envSecret;
+      String envTsPass = env.get(ENV_TRUSTSTORE_PASSWORD);
+      if (envTsPass != null && !envTsPass.isBlank()) tsPassword = envTsPass;
+    }
     int duration = d.durationSeconds(); long stagger = d.staggerMs();
     Double dropRate = null, dupRate = null, discRate = null;
     Long delayMs = null, delayJitter = null; Integer dupCount = null;
