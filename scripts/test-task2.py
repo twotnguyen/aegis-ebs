@@ -452,6 +452,152 @@ class Task2Tests(unittest.TestCase):
                 con.close()
             self.assertEqual(["DEV-A-F05-A-02", "DEV-A-F05-B-01"], enabled)
 
+    def test_ebsp_ws_collect_rejects_oversized_frame(self):
+        import struct, threading
+        spec = importlib.util.spec_from_file_location("ebsp_ws_cap", EBSP)
+        ebsp_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ebsp_mod)
+
+        def serve_oversized(listener):
+            conn, _ = listener.accept()
+            try:
+                conn.recv(4096)
+                conn.sendall(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+                # Unmasked text frame with 64-bit length = 2 MiB (> MAX_WS_FRAME 1 MiB)
+                conn.sendall(bytes([0x81, 127]) + struct.pack(">Q", 2 * 1024 * 1024))
+            finally:
+                conn.close()
+
+        with socket.create_server(("127.0.0.1", 0)) as listener:
+            port = listener.getsockname()[1]
+            t = threading.Thread(target=serve_oversized, args=(listener,), daemon=True)
+            t.start()
+            with self.assertRaises(ValueError):
+                ebsp_mod.ws_collect(port=port, seconds=2.0)
+            t.join(timeout=2)
+
+    def test_ebsp_tls_server_hostname_uses_host_and_env_override(self):
+        spec = importlib.util.spec_from_file_location("ebsp_sni", EBSP)
+        ebsp_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ebsp_mod)
+        seen_names = []
+
+        class FakeCtx:
+            def wrap_socket(self, sock, server_hostname=None):
+                seen_names.append(server_hostname)
+                raise OSError("stop after wrap check")
+
+        orig_ctx = ebsp_mod._tls_context
+        orig_conn = ebsp_mod.socket.create_connection
+        orig_env = os.environ.get("AEGIS_TLS_SERVER_NAME")
+        try:
+            ebsp_mod._tls_context = lambda: FakeCtx()
+            ebsp_mod.socket.create_connection = lambda addr, timeout=10: socket.socket()
+            os.environ.pop("AEGIS_TLS_SERVER_NAME", None)
+            with self.assertRaises(OSError):
+                ebsp_mod._Connection(9443, "192.168.1.50", lambda e: None).connect()
+            os.environ["AEGIS_TLS_SERVER_NAME"] = "AEGIS-BLD-A"
+            with self.assertRaises(OSError):
+                ebsp_mod._Connection(9443, "192.168.1.50", lambda e: None).connect()
+            self.assertEqual(["192.168.1.50", "AEGIS-BLD-A"], seen_names)
+        finally:
+            ebsp_mod._tls_context = orig_ctx
+            ebsp_mod.socket.create_connection = orig_conn
+            if orig_env is None:
+                os.environ.pop("AEGIS_TLS_SERVER_NAME", None)
+            else:
+                os.environ["AEGIS_TLS_SERVER_NAME"] = orig_env
+
+    def test_gen_server_cert_permissions_san_validation_and_eku(self):
+        if os.name == "nt":
+            return
+        import stat
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "certs"
+            # Invalid SAN injection must fail closed with exit 2
+            bad = subprocess.run(
+                [BASH, str(SCRIPTS / "gen-server-cert.sh"), str(out_dir), "test-pass",
+                 "--extra-san", "dns:ok.local,ip:1.2.3.4"],
+                cwd=REPO, capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(2, bad.returncode, bad.stderr)
+            # Valid generation produces 0600 private keystores, 0644 public certs/truststore, serverAuth-only EKU
+            ok = subprocess.run(
+                [BASH, str(SCRIPTS / "gen-server-cert.sh"), str(out_dir), "test-pass",
+                 "--extra-san", "dns:aegis.local"],
+                cwd=REPO, capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(0, ok.returncode, ok.stdout + ok.stderr)
+            for priv in ("aegis-ca.p12", "aegis-server.p12"):
+                self.assertEqual(0o600, stat.S_IMODE((out_dir / priv).stat().st_mode), priv)
+            for pub in ("aegis-ca.crt", "aegis-server.crt", "aegis-truststore.p12"):
+                self.assertEqual(0o644, stat.S_IMODE((out_dir / pub).stat().st_mode), pub)
+            if shutil.which("openssl"):
+                x509 = subprocess.check_output(
+                    ["openssl", "x509", "-in", str(out_dir / "aegis-server.crt"),
+                     "-noout", "-ext", "extendedKeyUsage,subjectAltName"],
+                    text=True,
+                )
+                self.assertIn("TLS Web Server Authentication", x509)
+                self.assertNotIn("TLS Web Client Authentication", x509)
+                self.assertIn("DNS:aegis.local", x509)
+
+    def test_publish_lan_update_ed25519_signing_and_tls_flag(self):
+        if os.name == "nt" or not shutil.which("openssl"):
+            return
+        import base64, hashlib, json
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            out_dir = t / "updates"
+            out_dir.mkdir()
+            zip_bytes = b"PK\x03\x04dummy-release-zip"
+            (out_dir / "AEGIS-EBS-Windows-x64.zip").write_bytes(zip_bytes)
+            expected_sha = hashlib.sha256(zip_bytes).hexdigest()
+            priv_key = t / "ed25519.pem"
+            subprocess.run(["openssl", "genpkey", "-algorithm", "ED25519", "-out", str(priv_key)],
+                           check=True, capture_output=True)
+            proc = subprocess.run(
+                [BASH, str(SCRIPTS / "publish-lan-update.sh"),
+                 "--version", "2.4.0", "--build", "5", "--out-dir", str(out_dir),
+                 "--skip-macos-zip", "--sign-key", str(priv_key), "--tls"],
+                cwd=REPO, capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+            manifest = json.loads((out_dir / "latest.json").read_text(encoding="utf-8"))
+            self.assertEqual("https", manifest["transportScheme"])
+            self.assertEqual("Ed25519", manifest["signatureAlg"])
+            self.assertIsInstance(manifest["signature"], str)
+            sig_bytes = base64.b64decode(manifest["signature"])
+            self.assertEqual(64, len(sig_bytes))
+
+            # Verify exact AppUpdateService.buildManifestSigningPayload canonical bytes
+            # (accounts for any locally built APK copied into out_dir as well as our test ZIP).
+            self.assertEqual(expected_sha, manifest["platforms"]["windows"]["sha256"])
+            parts = ["AEGIS_UPDATE_MANIFEST_V1", "2.4.0", "5"]
+            for k in sorted(manifest["platforms"].keys()):
+                entry = manifest["platforms"][k]
+                if isinstance(entry, dict):
+                    parts.append(f"{k}:{(entry.get('file') or '').strip()}:{(entry.get('sha256') or '').strip().lower()}")
+            canonical = "|".join(parts)
+            canon_file = t / "expected.canon"
+            sig_file = t / "expected.sig"
+            canon_file.write_bytes(canonical.encode("utf-8"))
+            sig_file.write_bytes(sig_bytes)
+            pub_key = out_dir / "release-signing.pub.pem"
+            v_manifest = subprocess.run(
+                ["openssl", "pkeyutl", "-verify", "-pubin", "-inkey", str(pub_key),
+                 "-rawin", "-in", str(canon_file), "-sigfile", str(sig_file)],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(0, v_manifest.returncode, v_manifest.stderr)
+            v_cksum = subprocess.run(
+                ["openssl", "pkeyutl", "-verify", "-pubin", "-inkey", str(pub_key),
+                 "-rawin", "-in", str(out_dir / "checksums-sha256.txt"),
+                 "-sigfile", str(out_dir / "checksums-sha256.txt.sig")],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(0, v_cksum.returncode, v_cksum.stderr)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

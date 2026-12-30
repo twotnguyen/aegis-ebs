@@ -45,6 +45,7 @@ Options:
   --extra-san <entry>     Add extra SAN entry (repeatable: ip:192.168.1.7, dns:aegis.local)
   --node <alias>          Sign <dir>/aegis-<alias>.p12 using existing CA (e.g. --node standby)
   --client-cert <name>    Sign <dir>/client-<name>.p12 using existing CA for mTLS
+  --server-client-auth    Include clientAuth EKU on server/node certs (default: serverAuth only)
   -h, --help              Show this help and exit
 
 Examples:
@@ -57,6 +58,7 @@ EOF
 
 FORCE=0
 REISSUE_SERVER=0
+SERVER_CLIENT_AUTH="${AEGIS_SERVER_CLIENT_AUTH:-0}"
 EXTRA_SANS=()
 NODE_ALIASES=()
 CLIENT_NAMES=()
@@ -74,6 +76,10 @@ while [ $# -gt 0 ]; do
       ;;
     --reissue-server)
       REISSUE_SERVER=1
+      shift
+      ;;
+    --server-client-auth)
+      SERVER_CLIENT_AUTH=1
       shift
       ;;
     --extra-san)
@@ -181,6 +187,26 @@ validate_label() {
   esac
 }
 
+validate_san_entry() {
+  local val="$1"
+  if [[ ! "$val" =~ ^(dns:[A-Za-z0-9.-]+|ip:[0-9a-fA-F.:]+)$ ]]; then
+    echo "gen-server-cert: invalid SAN entry '$val' (expected dns:<host> or ip:<addr>)" >&2
+    exit 2
+  fi
+}
+
+chmod_private() {
+  if [ "$IS_WINDOWS" != "1" ] && [ -f "$1" ]; then
+    chmod 600 "$1"
+  fi
+}
+
+chmod_public() {
+  if [ "$IS_WINDOWS" != "1" ] && [ -f "$1" ]; then
+    chmod 644 "$1"
+  fi
+}
+
 for alias_name in "${NODE_ALIASES[@]+"${NODE_ALIASES[@]}"}"; do
   validate_label "--node alias" "$alias_name"
 done
@@ -188,9 +214,12 @@ for client_name in "${CLIENT_NAMES[@]+"${CLIENT_NAMES[@]}"}"; do
   validate_label "--client-cert name" "$client_name"
 done
 
+umask 077
 mkdir -p "$DIR"
 TMP_WORK="$(mktemp -d "${TMPDIR:-/tmp}/aegis-cert-work.XXXXXX")"
+export AEGIS_KT_PASS="$PASS"
 cleanup_tmp() {
+  unset AEGIS_KT_PASS || true
   rm -rf "$TMP_WORK"
 }
 trap cleanup_tmp EXIT
@@ -220,17 +249,20 @@ if [ ! -f "$CA_P12" ] || { [ "$DO_SERVER" = "1" ] && [ "$FORCE" = "1" ] && [ "$R
     -ext "bc:c=ca:true" \
     -ext "ku:c=keyCertSign,cRLSign" \
     -keystore "$CA_P12_J" -storetype PKCS12 \
-    -storepass "$PASS" -keypass "$PASS"
+    -storepass:env AEGIS_KT_PASS -keypass:env AEGIS_KT_PASS
+  chmod_private "$CA_P12"
   CA_CREATED=1
   echo "CREATED $CA_P12"
 else
+  chmod_private "$CA_P12"
   echo "EXISTS  $CA_P12 (reusing Internal Root CA)"
 fi
 
 if [ "$CA_CREATED" = "1" ] || [ ! -f "$CA_CRT" ]; then
   keytool -exportcert -alias aegis-ca \
-    -keystore "$CA_P12_J" -storetype PKCS12 -storepass "$PASS" \
+    -keystore "$CA_P12_J" -storetype PKCS12 -storepass:env AEGIS_KT_PASS \
     -rfc -file "$CA_CRT_J"
+  chmod_public "$CA_CRT"
   echo "EXPORTED $CA_CRT"
 fi
 
@@ -314,6 +346,10 @@ add_san() {
   local entry="$1" existing
   [ -n "$entry" ] || return 0
   case "$entry" in
+    *,*|*[[:space:]]*)
+      echo "gen-server-cert: invalid SAN entry '$entry' (commas/spaces not allowed)" >&2
+      exit 2
+      ;;
     *:*) ;;
     *)
       if [[ "$entry" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -323,6 +359,7 @@ add_san() {
       fi
       ;;
   esac
+  validate_san_entry "$entry"
   for existing in "${SAN_ENTRIES[@]+"${SAN_ENTRIES[@]}"}"; do
     [ "$existing" = "$entry" ] && return 0
   done
@@ -351,55 +388,62 @@ build_server_san() {
 # ---- Step C: Sign server / node keystore with CA ---------------------------
 sign_server_keystore() {
   local ks_alias="$1" p12="$2" crt="$3" san="$4"
-  local p12_j crt_j csr_j signed_j
+  local p12_j crt_j csr_j signed_j eku_val
   p12_j="$(to_java_path "$p12")"
   crt_j="$(to_java_path "$crt")"
   csr_j="$(to_java_path "$TMP_WORK/${ks_alias}.csr")"
   signed_j="$(to_java_path "$TMP_WORK/${ks_alias}.signed.crt")"
+  eku_val="serverAuth"
+  if [ "$SERVER_CLIENT_AUTH" = "1" ]; then
+    eku_val="serverAuth,clientAuth"
+  fi
 
   if [ -f "$p12" ] && [ "$FORCE" != "1" ] && [ "$REISSUE_SERVER" != "1" ] && [ "$CA_CREATED" != "1" ]; then
+    chmod_private "$p12"
     echo "EXISTS  $p12 (pass --force to regenerate)"
   else
     rm -f "$p12" "$crt"
     keytool -genkeypair \
       -alias "$ks_alias" \
-      -keyalg RSA -keysize 2048 -validity 825 \
+      -keyalg RSA -keysize 2048 -validity 397 \
       -dname "CN=AEGIS-BLD-A, OU=AEGIS-EBS, O=CMP180, L=HoChiMinh, C=VN" \
       -keystore "$p12_j" -storetype PKCS12 \
-      -storepass "$PASS" -keypass "$PASS"
+      -storepass:env AEGIS_KT_PASS -keypass:env AEGIS_KT_PASS
 
     keytool -certreq \
       -alias "$ks_alias" \
-      -keystore "$p12_j" -storetype PKCS12 -storepass "$PASS" \
+      -keystore "$p12_j" -storetype PKCS12 -storepass:env AEGIS_KT_PASS \
       -file "$csr_j"
 
     keytool -gencert \
       -alias aegis-ca \
-      -keystore "$CA_P12_J" -storetype PKCS12 -storepass "$PASS" \
+      -keystore "$CA_P12_J" -storetype PKCS12 -storepass:env AEGIS_KT_PASS \
       -infile "$csr_j" -outfile "$signed_j" \
-      -validity 825 \
+      -validity 397 \
       -ext "SAN=$san" \
-      -ext "eku=serverAuth,clientAuth" \
+      -ext "eku=$eku_val" \
       -ext "bc=ca:false" \
       -rfc
 
     keytool -importcert -noprompt -trustcacerts \
       -alias aegis-ca \
       -file "$CA_CRT_J" \
-      -keystore "$p12_j" -storetype PKCS12 -storepass "$PASS"
+      -keystore "$p12_j" -storetype PKCS12 -storepass:env AEGIS_KT_PASS
 
     keytool -importcert -noprompt -trustcacerts \
       -alias "$ks_alias" \
       -file "$signed_j" \
-      -keystore "$p12_j" -storetype PKCS12 -storepass "$PASS"
+      -keystore "$p12_j" -storetype PKCS12 -storepass:env AEGIS_KT_PASS
 
-    echo "CREATED $p12 (SAN=$san)"
+    chmod_private "$p12"
+    echo "CREATED $p12 (SAN=$san, eku=$eku_val, validity=397d)"
   fi
 
   keytool -exportcert \
     -alias "$ks_alias" \
-    -keystore "$p12_j" -storetype PKCS12 -storepass "$PASS" \
+    -keystore "$p12_j" -storetype PKCS12 -storepass:env AEGIS_KT_PASS \
     -rfc -file "$crt_j"
+  chmod_public "$crt"
   echo "EXPORTED $crt"
 }
 
@@ -416,26 +460,27 @@ sign_client_keystore() {
   signed_j="$(to_java_path "$TMP_WORK/${ks_alias}.signed.crt")"
 
   if [ -f "$p12" ] && [ "$FORCE" != "1" ] && [ "$REISSUE_SERVER" != "1" ] && [ "$CA_CREATED" != "1" ]; then
+    chmod_private "$p12"
     echo "EXISTS  $p12 (pass --force to regenerate)"
   else
     rm -f "$p12" "$crt"
     keytool -genkeypair \
       -alias "$ks_alias" \
-      -keyalg RSA -keysize 2048 -validity 825 \
+      -keyalg RSA -keysize 2048 -validity 397 \
       -dname "CN=${name}, OU=AEGIS-EBS-Client, O=CMP180, L=HoChiMinh, C=VN" \
       -keystore "$p12_j" -storetype PKCS12 \
-      -storepass "$PASS" -keypass "$PASS"
+      -storepass:env AEGIS_KT_PASS -keypass:env AEGIS_KT_PASS
 
     keytool -certreq \
       -alias "$ks_alias" \
-      -keystore "$p12_j" -storetype PKCS12 -storepass "$PASS" \
+      -keystore "$p12_j" -storetype PKCS12 -storepass:env AEGIS_KT_PASS \
       -file "$csr_j"
 
     keytool -gencert \
       -alias aegis-ca \
-      -keystore "$CA_P12_J" -storetype PKCS12 -storepass "$PASS" \
+      -keystore "$CA_P12_J" -storetype PKCS12 -storepass:env AEGIS_KT_PASS \
       -infile "$csr_j" -outfile "$signed_j" \
-      -validity 825 \
+      -validity 397 \
       -ext "eku=clientAuth" \
       -ext "bc=ca:false" \
       -rfc
@@ -443,20 +488,22 @@ sign_client_keystore() {
     keytool -importcert -noprompt -trustcacerts \
       -alias aegis-ca \
       -file "$CA_CRT_J" \
-      -keystore "$p12_j" -storetype PKCS12 -storepass "$PASS"
+      -keystore "$p12_j" -storetype PKCS12 -storepass:env AEGIS_KT_PASS
 
     keytool -importcert -noprompt -trustcacerts \
       -alias "$ks_alias" \
       -file "$signed_j" \
-      -keystore "$p12_j" -storetype PKCS12 -storepass "$PASS"
+      -keystore "$p12_j" -storetype PKCS12 -storepass:env AEGIS_KT_PASS
 
-    echo "CREATED $p12 (mTLS CN=$name, eku=clientAuth)"
+    chmod_private "$p12"
+    echo "CREATED $p12 (mTLS CN=$name, eku=clientAuth, validity=397d)"
   fi
 
   keytool -exportcert \
     -alias "$ks_alias" \
-    -keystore "$p12_j" -storetype PKCS12 -storepass "$PASS" \
+    -keystore "$p12_j" -storetype PKCS12 -storepass:env AEGIS_KT_PASS \
     -rfc -file "$crt_j"
+  chmod_public "$crt"
   echo "EXPORTED $crt"
 }
 
@@ -479,9 +526,11 @@ if [ "$DO_SERVER" = "1" ] || [ "$CA_CREATED" = "1" ] || [ ! -f "$TRUST_P12" ]; t
   rm -f "$TRUST_P12"
   keytool -importcert -noprompt -alias aegis-ca \
     -file "$CA_CRT_J" \
-    -keystore "$TRUST_P12_J" -storetype PKCS12 -storepass "$PASS"
+    -keystore "$TRUST_P12_J" -storetype PKCS12 -storepass:env AEGIS_KT_PASS
+  chmod_public "$TRUST_P12"
   echo "TRUSTSTORE $TRUST_P12 (alias aegis-ca)"
 else
+  chmod_public "$TRUST_P12"
   echo "EXISTS  $TRUST_P12 (trusts Internal Root CA)"
 fi
 

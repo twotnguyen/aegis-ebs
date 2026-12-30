@@ -11,6 +11,7 @@ AEGIS_DB selects another database file (default: aegis.db).
 import hashlib
 import json
 import os
+import shutil
 import socket
 import sqlite3
 import sys
@@ -48,7 +49,11 @@ def reset(devices):
             Path(str(DB) + suffix).unlink(missing_ok=True)
         print("previous database kept as", kept)
     ebsp._init_db(DB)
-    ebsp.ServerProc(DB, Path(tempfile.gettempdir()) / "aegis-demo-reset.log").start().stop()
+    tmp_dir = Path(tempfile.mkdtemp(prefix="aegis-demo-"))
+    try:
+        ebsp.ServerProc(DB, tmp_dir / "aegis-demo-reset.log").start().stop()
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
     marks = ",".join("?" * len(devices))
     execute(f"UPDATE devices SET enabled = device_code IN ({marks})", *devices)
     found = [row[0] for row in execute("SELECT device_code FROM devices WHERE enabled=1")]
@@ -251,11 +256,13 @@ def wipe(args):
     ebsp._init_db(DB)
     tmp_tls = _free_port()
     tmp_ws = _free_port()
-    srv = ebsp.ServerProc(
-        DB, Path(tempfile.gettempdir()) / "aegis-demo-wipe.log",
-        tls_port=tmp_tls, ws_port=tmp_ws
-    ).start()
+    tmp_dir = Path(tempfile.mkdtemp(prefix="aegis-demo-"))
+    srv = None
     try:
+        srv = ebsp.ServerProc(
+            DB, tmp_dir / "aegis-demo-wipe.log",
+            tls_port=tmp_tls, ws_port=tmp_ws
+        ).start()
         op = ebsp.Operator("admin", "admin-demo-secret", port=tmp_tls)
         try:
             res = op.command("ADMIN_DB_RESET", {"mode": "FACTORY", "confirm": "RESET"}, timeout=30)
@@ -264,7 +271,9 @@ def wipe(args):
         if not res.get("ok"):
             sys.exit(f"offline FACTORY wipe failed: {res}")
     finally:
-        srv.stop()
+        if srv is not None:
+            srv.stop()
+        shutil.rmtree(tmp_dir, ignore_errors=True)
     cleaned = _clean_client_inboxes()
     if cleaned:
         print(f"removed {cleaned} stale JavaFX client-inbox file(s)")

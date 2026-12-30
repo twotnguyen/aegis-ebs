@@ -54,7 +54,9 @@ jobs:
         env:
           INPUT_CA_B64: ${{ inputs.ca_crt_b64 }}
           SECRET_CA_B64: ${{ secrets.AEGIS_CA_CRT_B64 }}
+          GITHUB_REF: ${{ github.ref }}
         run: |
+          set -euo pipefail
           mkdir -p aegis-app/assets/certs
           if [ -n "$INPUT_CA_B64" ]; then
             printf '%s' "$INPUT_CA_B64" | base64 -d > aegis-app/assets/certs/aegis-ca.crt
@@ -62,6 +64,9 @@ jobs:
           elif [ -n "$SECRET_CA_B64" ]; then
             printf '%s' "$SECRET_CA_B64" | base64 -d > aegis-app/assets/certs/aegis-ca.crt
             echo "Installed aegis-ca.crt from repository secret AEGIS_CA_CRT_B64."
+          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "ERROR: AEGIS_CA_CRT_B64 repository secret is required for tagged releases ($GITHUB_REF); refusing to generate ephemeral per-job CAs." >&2
+            exit 1
           elif [ ! -s aegis-app/assets/certs/aegis-ca.crt ]; then
             if [ -s certs/aegis-ca.crt ]; then
               cp certs/aegis-ca.crt aegis-app/assets/certs/aegis-ca.crt
@@ -69,8 +74,9 @@ jobs:
               bash scripts/gen-server-cert.sh
               cp certs/aegis-ca.crt aegis-app/assets/certs/aegis-ca.crt
             fi
-            echo "Generated fallback demo aegis-ca.crt via scripts/gen-server-cert.sh."
+            echo "Generated fallback demo aegis-ca.crt via scripts/gen-server-cert.sh (non-tag workflow_dispatch only)."
           fi
+          openssl x509 -in aegis-app/assets/certs/aegis-ca.crt -noout -subject
 
       - name: Flutter pub get, analyze & test
         working-directory: aegis-app
@@ -106,12 +112,17 @@ jobs:
         env:
           INPUT_CA_B64: ${{ inputs.ca_crt_b64 }}
           SECRET_CA_B64: ${{ secrets.AEGIS_CA_CRT_B64 }}
+          GITHUB_REF: ${{ github.ref }}
         run: |
+          set -euo pipefail
           mkdir -p aegis-app/assets/certs
           if [ -n "$INPUT_CA_B64" ]; then
             printf '%s' "$INPUT_CA_B64" | base64 -d > aegis-app/assets/certs/aegis-ca.crt
           elif [ -n "$SECRET_CA_B64" ]; then
             printf '%s' "$SECRET_CA_B64" | base64 -d > aegis-app/assets/certs/aegis-ca.crt
+          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "ERROR: AEGIS_CA_CRT_B64 repository secret is required for tagged releases ($GITHUB_REF)." >&2
+            exit 1
           elif [ ! -s aegis-app/assets/certs/aegis-ca.crt ]; then
             if [ -s certs/aegis-ca.crt ]; then
               cp certs/aegis-ca.crt aegis-app/assets/certs/aegis-ca.crt
@@ -120,6 +131,7 @@ jobs:
               cp certs/aegis-ca.crt aegis-app/assets/certs/aegis-ca.crt
             fi
           fi
+          openssl x509 -in aegis-app/assets/certs/aegis-ca.crt -noout -subject
 
       - name: Build macOS Release bundle
         working-directory: aegis-app
@@ -169,12 +181,17 @@ jobs:
         env:
           INPUT_CA_B64: ${{ inputs.ca_crt_b64 }}
           SECRET_CA_B64: ${{ secrets.AEGIS_CA_CRT_B64 }}
+          GITHUB_REF: ${{ github.ref }}
         run: |
+          set -euo pipefail
           mkdir -p aegis-app/assets/certs
           if [ -n "$INPUT_CA_B64" ]; then
             printf '%s' "$INPUT_CA_B64" | base64 -d > aegis-app/assets/certs/aegis-ca.crt
           elif [ -n "$SECRET_CA_B64" ]; then
             printf '%s' "$SECRET_CA_B64" | base64 -d > aegis-app/assets/certs/aegis-ca.crt
+          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "ERROR: AEGIS_CA_CRT_B64 repository secret is required for tagged releases ($GITHUB_REF)." >&2
+            exit 1
           elif [ ! -s aegis-app/assets/certs/aegis-ca.crt ]; then
             if [ -s certs/aegis-ca.crt ]; then
               cp certs/aegis-ca.crt aegis-app/assets/certs/aegis-ca.crt
@@ -183,6 +200,7 @@ jobs:
               cp certs/aegis-ca.crt aegis-app/assets/certs/aegis-ca.crt
             fi
           fi
+          openssl x509 -in aegis-app/assets/certs/aegis-ca.crt -noout -subject
 
       - name: Build Windows Release executable
         working-directory: aegis-app
@@ -203,8 +221,9 @@ jobs:
           AEGIS-EBS Windows x64 Client (EBSP/2.0 TLS 1.3)
           ===============================================
           1. Giai nen toan bo thu muc nay ra Desktop hoac o D:.
-          2. Neu Mac Host Server dung chung chi Root CA rieng, sao chep tep
-             certs/aegis-ca.crt tu may Mac de de len tep aegis-ca.crt ben canh aegis_app.exe.
+          2. App da nhung san Internal Root CA ben trong. Neu Mac Host Server dung chung chi
+             Root CA khac, dat bien moi truong AEGIS_EXTERNAL_CA_PATH tro toi tep certs/aegis-ca.crt
+             (app khong tu dong nap tep sidecar de chong thay the CA trai phep).
           3. Bam dup aegis_app.exe de chay -> chon 'Doi IP Server' hoac nhap IP LAN cua may Mac (:9443).
           4. App ho tro tu dong kiem tra & cap nhat ban moi (LAN :9447 hoac GitHub Releases).
           "@ | Set-Content -Path "$releaseDir/README-WINDOWS.txt" -Encoding UTF8
@@ -247,12 +266,17 @@ jobs:
         env:
           INPUT_CA_B64: ${{ inputs.ca_crt_b64 }}
           SECRET_CA_B64: ${{ secrets.AEGIS_CA_CRT_B64 }}
+          GITHUB_REF: ${{ github.ref }}
         run: |
+          set -euo pipefail
           mkdir -p aegis-app/assets/certs
           if [ -n "$INPUT_CA_B64" ]; then
             printf '%s' "$INPUT_CA_B64" | base64 -d > aegis-app/assets/certs/aegis-ca.crt
           elif [ -n "$SECRET_CA_B64" ]; then
             printf '%s' "$SECRET_CA_B64" | base64 -d > aegis-app/assets/certs/aegis-ca.crt
+          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "ERROR: AEGIS_CA_CRT_B64 repository secret is required for tagged releases ($GITHUB_REF)." >&2
+            exit 1
           elif [ ! -s aegis-app/assets/certs/aegis-ca.crt ]; then
             if [ -s certs/aegis-ca.crt ]; then
               cp certs/aegis-ca.crt aegis-app/assets/certs/aegis-ca.crt
@@ -260,6 +284,38 @@ jobs:
               bash scripts/gen-server-cert.sh
               cp certs/aegis-ca.crt aegis-app/assets/certs/aegis-ca.crt
             fi
+          fi
+          openssl x509 -in aegis-app/assets/certs/aegis-ca.crt -noout -subject
+
+      - name: Configure Android Release Signing
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.AEGIS_ANDROID_KEYSTORE_B64 }}
+          STORE_PASS: ${{ secrets.AEGIS_ANDROID_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.AEGIS_ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.AEGIS_ANDROID_KEY_PASSWORD }}
+          GITHUB_REF: ${{ github.ref }}
+          RUNNER_TEMP: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$STORE_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
+            KS_PATH="${RUNNER_TEMP}/aegis-release.jks"
+            umask 077
+            printf '%s' "$KEYSTORE_B64" | base64 -d > "$KS_PATH"
+            chmod 600 "$KS_PATH"
+            {
+              echo "AEGIS_ANDROID_KEYSTORE_PATH=$KS_PATH"
+              echo "AEGIS_ANDROID_KEYSTORE_PASSWORD=$STORE_PASS"
+              echo "AEGIS_ANDROID_KEY_ALIAS=$KEY_ALIAS"
+              echo "AEGIS_ANDROID_KEY_PASSWORD=$KEY_PASS"
+            } >> "$GITHUB_ENV"
+            echo "Configured Android release keystore signing."
+          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "ERROR: Android release signing secrets (AEGIS_ANDROID_KEYSTORE_B64, AEGIS_ANDROID_STORE_PASSWORD, AEGIS_ANDROID_KEY_ALIAS, AEGIS_ANDROID_KEY_PASSWORD) are required for tagged releases ($GITHUB_REF)." >&2
+            exit 1
+          else
+            echo "WARNING: Android release keystore secrets absent on non-tag workflow_dispatch; enabling AEGIS_ALLOW_DEBUG_RELEASE_SIGNING=true for smoke build only."
+            echo "AEGIS_ALLOW_DEBUG_RELEASE_SIGNING=true" >> "$GITHUB_ENV"
           fi
 
       - name: Build Android Release APK

@@ -35,6 +35,7 @@ SCHEMA = REPO / "aegis-persistence" / "src" / "main" / "resources" / "db"
 DEFAULT_SECRET = "device-demo-secret"
 DEFAULT_HOST = os.environ.get("AEGIS_HOST", "localhost")
 MAX_FRAME = 65536
+MAX_WS_FRAME = 1024 * 1024  # 1 MiB cap for ws_collect frames
 
 
 # ---------------------------------------------------------------------------
@@ -144,7 +145,8 @@ class _Connection:
     def connect(self) -> None:
         raw = socket.create_connection((self.host, self.port), timeout=10)
         raw.settimeout(30)
-        self.sock = _tls_context().wrap_socket(raw, server_hostname="localhost")
+        server_name = os.environ.get("AEGIS_TLS_SERVER_NAME", "").strip() or self.host
+        self.sock = _tls_context().wrap_socket(raw, server_hostname=server_name)
         self.sock.setblocking(False)
         self._reader = threading.Thread(target=self._read_loop, name="ebsp-reader", daemon=True)
         self._reader.start()
@@ -800,6 +802,8 @@ def ws_collect(port: int, seconds: float = 5.0) -> list[dict[str, Any]]:
                 length = struct.unpack(">H", _recv_exact(sock, 2))[0]
             elif length == 127:
                 length = struct.unpack(">Q", _recv_exact(sock, 8))[0]
+            if length > MAX_WS_FRAME:
+                raise ValueError(f"WebSocket frame length {length} exceeds cap {MAX_WS_FRAME}")
             body = _recv_exact(sock, length)
             try:
                 frames.append(json.loads(body.decode("utf-8")))

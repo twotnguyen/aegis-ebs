@@ -56,6 +56,7 @@ class HwSelfTest {
     Buzzer,
     Tft,
     Touch,
+    TouchCal,
     Buttons,
     Sensors,
     Flash,
@@ -83,7 +84,9 @@ class HwSelfTest {
 
   // Hardware test helpers
   bool runFlashTest(String& outSummary);
-  void runTouchCalibration();
+  void startTouchCalibration();
+  void tickTouchCalibration();
+  void drawTouchCalTarget(int cornerIdx, uint32_t fg);
   String readTftIdSummary();
   String buildSensorSummary();
   String buildButtonsSummary();
@@ -162,6 +165,18 @@ class HwSelfTest {
   uint32_t lastTouchPollAt_ = 0;
   int32_t lastTouchX_ = -1;
   int32_t lastTouchY_ = -1;
+
+  // Non-blocking 4-corner touch calibration state (never blocks loop / Alert-Preempt)
+  static constexpr uint32_t TOUCH_CAL_TIMEOUT_MS = 25000;
+  int calCorner_ = 0;
+  int calSamples_ = 0;
+  uint32_t calSumX_ = 0;
+  uint32_t calSumY_ = 0;
+  uint16_t calBuf_[8] = {0};
+  uint32_t calStartedAt_ = 0;
+  uint32_t calCornerReadyAt_ = 0;
+  bool calWaitRelease_ = false;
+  uint8_t calSavedRot_ = 0;
 
   // Non-blocking Serial CLI line buffer
   static constexpr size_t CLI_BUF_CAP = 96;

@@ -105,6 +105,38 @@ class Esp32ToolTest(unittest.TestCase):
         self.assertTrue(esp32_tool._is_likely_esp32("COM4", "USB-Enhanced-SERIAL CH343"))
         self.assertFalse(esp32_tool._is_likely_esp32("COM1", "Communications Port"))
 
+    def test_cmd_send_rejects_embedded_newlines(self):
+        for bad_cmd in ("status\nsim fire", "status\r\nreboot", "help\rsim gas"):
+            r = subprocess.run(
+                [sys.executable, str(TOOL), "cmd", "--port", "/dev/null", "--send", bad_cmd],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(r.returncode, 2, bad_cmd)
+            data = json.loads(r.stdout)
+            self.assertFalse(data["ok"])
+            self.assertIn("CR/LF", data["error"])
+
+    def test_secrets_write_leaves_no_temp_files(self):
+        with tempfile.TemporaryDirectory() as td:
+            inc = Path(td) / "firmware" / "zone-beacon" / "include"
+            inc.mkdir(parents=True)
+            payload = json.dumps({
+                "wifiSsid": "LabNet",
+                "wifiPass": "s3cr3t!",
+                "deviceCode": "DEV-A-F05-A-02",
+                "deviceSecret": "dev-secret-xyz",
+            })
+            r = subprocess.run(
+                [sys.executable, str(TOOL), "secrets-write", "--repo", td],
+                input=payload, capture_output=True, text=True, check=True,
+            )
+            self.assertTrue(json.loads(r.stdout)["ok"])
+            leftovers = [p.name for p in inc.iterdir() if p.name != "secrets.h"]
+            self.assertEqual(leftovers, [])
+            if os.name != "nt":
+                mode = stat.S_IMODE((inc / "secrets.h").stat().st_mode)
+                self.assertEqual(mode, 0o600)
+
 
 if __name__ == "__main__":
     unittest.main()

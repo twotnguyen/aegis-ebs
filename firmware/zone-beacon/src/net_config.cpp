@@ -26,9 +26,21 @@ static String htmlEscape(const String& in) {
     else if (c == '<') out += "&lt;";
     else if (c == '>') out += "&gt;";
     else if (c == '"') out += "&quot;";
+    else if (c == '\'') out += "&#39;";
     else out += c;
   }
   return out;
+}
+
+static String generateApPassphrase() {
+  static const char kAlphabet[] = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  static constexpr size_t kLen = 10;
+  char buf[kLen + 1];
+  for (size_t i = 0; i < kLen; i++) {
+    buf[i] = kAlphabet[esp_random() % (sizeof(kAlphabet) - 1)];
+  }
+  buf[kLen] = '\0';
+  return String(buf);
 }
 
 void NetConfigManager::begin() {
@@ -119,16 +131,17 @@ void NetConfigManager::startPortal() {
     String s = WiFi.SSID(i);
     if (s.isEmpty()) continue;
     String esc = htmlEscape(s);
-    scannedSsidsHtml_ += "<button type='button' class='chip' onclick=\"document.getElementById('ssid').value='" +
-                         esc + "'\">" + esc + " (" + String(WiFi.RSSI(i)) + " dBm)</button>";
+    scannedSsidsHtml_ += "<button type=\"button\" class=\"chip\" data-ssid=\"" + esc + "\">" +
+                         esc + " (" + String(WiFi.RSSI(i)) + " dBm)</button>";
   }
   WiFi.scanDelete();
 
+  apPass_ = generateApPassphrase();
   IPAddress apIpAddr(192, 168, 4, 1);
   IPAddress netMask(255, 255, 255, 0);
   WiFi.mode(WIFI_AP);
   WiFi.softAPConfig(apIpAddr, apIpAddr, netMask);
-  WiFi.softAP(apSsid_.c_str());
+  WiFi.softAP(apSsid_.c_str(), apPass_.c_str());
   delay(150);
 
   if (!gDns) gDns = new DNSServer();
@@ -144,7 +157,8 @@ void NetConfigManager::startPortal() {
   portalActive_ = true;
   portalStartedAt_ = millis();
   lastClientActivityAt_ = portalStartedAt_;
-  Serial.printf("[portal] Captive Portal UP: Wi-Fi \"%s\" -> http://192.168.4.1\n", apSsid_.c_str());
+  Serial.printf("[portal] Captive Portal UP (WPA2): Wi-Fi \"%s\" -> http://192.168.4.1 (see TFT for passphrase)\n",
+                apSsid_.c_str());
 }
 
 void NetConfigManager::stopPortal() {
@@ -202,18 +216,21 @@ String NetConfigManager::buildPortalHtml() {
     html += scannedSsidsHtml_;
     html += F("</div>");
   }
-  html += F("<form method='POST' action='/save'>");
-  html += "<label>Tên Wi-Fi (2.4 GHz)</label><input id='ssid' name='ssid' required value='" + htmlEscape(wifiSsid_) + "'>";
-  html += "<label>Mật khẩu Wi-Fi</label><input name='pass' type='password' value='" + htmlEscape(wifiPass_) + "' placeholder='Để trống nếu Wi-Fi mở'>";
-  html += "<label>IP hoặc Tên miền Server (tùy chọn — bỏ trống để tự tìm LAN)</label><input name='host' value='" + htmlEscape(serverHost_) + "' placeholder='VD: 192.168.1.45 hoặc aegis.domain.com'>";
-  html += "<label>Cổng TLS Server</label><input name='port' type='number' value='" + String(serverPort_) + "'>";
-  html += "<label>Mã thiết bị (Device Code)</label><input name='code' required value='" + htmlEscape(deviceCode_) + "'>";
-  html += "<label>Khóa bí mật thiết bị (Device Secret)</label><input name='sec' type='password' required value='" + htmlEscape(deviceSecret_) + "'>";
-  html += F("<div class='row'><button class='btn pri' type='submit'>Lưu &amp; Khởi động lại</button></div></form>");
+  html += F("<form method=\"POST\" action=\"/save\">");
+  html += "<label>Tên Wi-Fi (2.4 GHz)</label><input id=\"ssid\" name=\"ssid\" required value=\"" + htmlEscape(wifiSsid_) + "\">";
+  html += F("<label>Mật khẩu Wi-Fi</label><input name=\"pass\" type=\"password\" value=\"\" autocomplete=\"new-password\" placeholder=\"Để trống để giữ nguyên mật khẩu hiện tại\">");
+  html += F("<label style=\"font-weight:400;display:flex;align-items:center;gap:6px\"><input style=\"width:auto\" type=\"checkbox\" name=\"open_wifi\" value=\"1\"> Mạng Wi-Fi mở (không mật khẩu)</label>");
+  html += "<label>IP hoặc Tên miền Server (tùy chọn — bỏ trống để tự tìm LAN)</label><input name=\"host\" value=\"" + htmlEscape(serverHost_) + "\" placeholder=\"VD: 192.168.1.45 hoặc aegis.domain.com\">";
+  html += "<label>Cổng TLS Server</label><input name=\"port\" type=\"number\" value=\"" + String(serverPort_) + "\">";
+  html += "<label>Mã thiết bị (Device Code)</label><input name=\"code\" required value=\"" + htmlEscape(deviceCode_) + "\">";
+  html += F("<label>Khóa bí mật thiết bị (Device Secret)</label><input name=\"sec\" type=\"password\" value=\"\" autocomplete=\"new-password\" placeholder=\"Để trống để giữ nguyên khóa bí mật hiện tại\">");
+  html += F("<div class=\"row\"><button class=\"btn pri\" type=\"submit\">Lưu &amp; Khởi động lại</button></div></form>");
   if (hasWifiCreds()) {
-    html += F("<form method='POST' action='/cancel'><div class='row'><button class='btn sec' type='submit'>Quay lại kết nối Wi-Fi cũ</button></div></form>");
+    html += F("<form method=\"POST\" action=\"/cancel\"><div class=\"row\"><button class=\"btn sec\" type=\"submit\">Quay lại kết nối Wi-Fi cũ</button></div></form>");
   }
-  html += F("</div></body></html>");
+  html += F("</div><script>document.querySelectorAll('.chip[data-ssid]').forEach(function(b){"
+            "b.addEventListener('click',function(){document.getElementById('ssid').value=b.getAttribute('data-ssid')||'';});});"
+            "</script></body></html>");
   return html;
 }
 
@@ -227,16 +244,19 @@ void NetConfigManager::handleSave() {
   if (!gWeb) return;
   String ssid = gWeb->arg("ssid"); ssid.trim();
   String pass = gWeb->arg("pass");
+  bool openWifi = gWeb->hasArg("open_wifi");
   String host = gWeb->arg("host"); host.trim();
   int port = gWeb->arg("port").toInt();
   if (port < 1 || port > 65535) port = 9443;
   String code = gWeb->arg("code"); code.trim();
   String sec = gWeb->arg("sec");
-  if (ssid.isEmpty() || code.isEmpty() || sec.isEmpty()) {
+  String effectivePass = openWifi ? String("") : ((pass.isEmpty() && ssid == wifiSsid_) ? wifiPass_ : pass);
+  String effectiveSec = sec.isEmpty() ? deviceSecret_ : sec;
+  if (ssid.isEmpty() || code.isEmpty() || effectiveSec.isEmpty()) {
     gWeb->send(400, "text/plain; charset=utf-8", "Thieu SSID, Device Code hoac Secret.");
     return;
   }
-  save(ssid, pass, host, (uint16_t)port, code, sec);
+  save(ssid, effectivePass, host, (uint16_t)port, code, effectiveSec);
   gWeb->send(200, "text/html; charset=utf-8",
              "<!doctype html><meta charset='utf-8'><body style='font-family:sans-serif;padding:24px'>"
              "<h2>Đã lưu cấu hình thành công!</h2><p>Mạch ESP32-S3 đang khởi động lại và kết nối tới <b>" +

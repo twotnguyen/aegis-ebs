@@ -122,7 +122,7 @@ LinkResult EbspClient::connect(const String& host, uint16_t port, const String& 
     return LinkResult::NetError;
   }
   JsonVariantConst p = env["payload"];
-  if (p["ok"] == false) {
+  if (!(p["ok"] | false)) {
     const char* code = p["code"] | "";
     Serial.printf("[ebsp] AUTH rejected: %s %s\n", code, (const char*)(p["reason"] | ""));
     close();

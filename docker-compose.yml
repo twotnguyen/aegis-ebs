@@ -21,6 +21,9 @@
 #     (serialized via flock) without overwriting your host's aegis-server/cp.txt.
 #   - For minimal runtime images, package a shaded/lib bundle and swap the
 #     image to `eclipse-temurin:24-jre`.
+#   - Db.postgres() defaults to `sslmode=verify-full` for non-loopback hosts; the local
+#     Docker bridge Postgres container uses `AEGIS_PG_SSLMODE:-disable` by default. For
+#     external or TLS-enabled PostgreSQL, set `AEGIS_PG_SSLMODE=verify-full` (and sslrootcert).
 # =============================================================================
 
 services:
@@ -33,7 +36,7 @@ services:
       POSTGRES_USER: ${AEGIS_PG_USER:-aegis}
       POSTGRES_PASSWORD: ${AEGIS_PG_PASS:-aegis}
     ports:
-      - "${AEGIS_PG_PORT:-5432}:5432"
+      - "${AEGIS_PG_BIND:-127.0.0.1}:${AEGIS_PG_PORT:-5432}:5432"
     volumes:
       - aegis-pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -54,19 +57,22 @@ services:
         condition: service_healthy
     working_dir: /workspace
     volumes:
-      - .:/workspace
-      - ./certs:/certs:ro
+      - .:/workspace:ro
+      - ./certs/aegis-server.p12:/certs/aegis-server.p12:ro
+      - ./certs/aegis-truststore.p12:/certs/aegis-truststore.p12:ro
       - aegis-m2:/root/.m2
     ports:
       - "9443:9443" # EBSP/2.0 TLS gateway
       - "9444:9444" # Status feed WebSocket (ws/wss)
-      - "9445:9445" # Built-in Java HTTP bridge
-      - "9446:9446" # Read-only RMI stats (TLS + JEP 290)
-      - "9447:9447" # CAP 1.2 XML / Prometheus /metrics / /healthz
-      - "9448:9448" # Active-Standby HA replication channel
-      - "9449:9449" # TLS AlertArchive (Bài 6, JEP 290)
+      - "${AEGIS_INTERNAL_BIND:-127.0.0.1}:9445:9445" # Built-in Java HTTP bridge (loopback default)
+      - "${AEGIS_INTERNAL_BIND:-127.0.0.1}:9446:9446" # Read-only RMI stats (TLS + JEP 290)
+      - "${AEGIS_INTERNAL_BIND:-127.0.0.1}:9447:9447" # CAP 1.2 XML / Prometheus /metrics / /healthz
+      - "${AEGIS_INTERNAL_BIND:-127.0.0.1}:9448:9448" # Active-Standby HA replication channel
+      - "${AEGIS_INTERNAL_BIND:-127.0.0.1}:9449:9449" # TLS AlertArchive (Bài 6, JEP 290)
     environment:
       AEGIS_PG_DB: ${AEGIS_PG_DB:-aegis}
+      AEGIS_PG_SSLMODE: ${AEGIS_PG_SSLMODE:-disable}
+      AEGIS_PG_URL: jdbc:postgresql://postgres:5432/${AEGIS_PG_DB:-aegis}?sslmode=${AEGIS_PG_SSLMODE:-disable}
       AEGIS_PG_USER: ${AEGIS_PG_USER:-aegis}
       AEGIS_PG_PASS: ${AEGIS_PG_PASS:-aegis}
       AEGIS_STOREPASS: ${AEGIS_STOREPASS:-aegis-demo}
@@ -79,26 +85,23 @@ services:
       - -c
       - |
         flock /root/.m2/.aegis-build.lock bash -euo pipefail -c '
-          if [ ! -f /workspace/aegis-server/target/classes/aegis/server/ServerMain.class ] || [ ! -s /root/.m2/.aegis-linux-cp.txt ]; then
+          if [ ! -f /root/.m2/.aegis-build/aegis-server/target/classes/aegis/server/ServerMain.class ] || [ ! -s /root/.m2/.aegis-linux-cp.txt ]; then
+            rm -rf /root/.m2/.aegis-build && mkdir -p /root/.m2/.aegis-build
+            cp -a /workspace/pom.xml /workspace/aegis-protocol /workspace/aegis-core /workspace/aegis-persistence /workspace/aegis-network-lab /workspace/aegis-server /root/.m2/.aegis-build/
+            cd /root/.m2/.aegis-build
             mvn -B -ntp -q -pl aegis-server -am -Dmaven.test.skip=true install
             mvn -B -ntp -q -pl aegis-server dependency:build-classpath -Dmdep.outputFile=/root/.m2/.aegis-linux-cp.txt
           fi
         '
-        CP="/workspace/aegis-server/target/classes:/workspace/aegis-persistence/target/classes:/workspace/aegis-core/target/classes:/workspace/aegis-protocol/target/classes:/workspace/aegis-network-lab/target/classes:$(tr -d '\r\n' < /root/.m2/.aegis-linux-cp.txt)"
-        KS="/certs/aegis-node1.p12"
-        [ -f "$$KS" ] || KS="/certs/aegis-server.p12"
+        CP="/root/.m2/.aegis-build/aegis-server/target/classes:/root/.m2/.aegis-build/aegis-persistence/target/classes:/root/.m2/.aegis-build/aegis-core/target/classes:/root/.m2/.aegis-build/aegis-protocol/target/classes:/root/.m2/.aegis-build/aegis-network-lab/target/classes:$(tr -d '\r\n' < /root/.m2/.aegis-linux-cp.txt)"
         exec java -cp "$$CP" aegis.server.ServerMain \
           --db-type postgres \
-          --pg-url "jdbc:postgresql://postgres:5432/$${AEGIS_PG_DB}" \
-          --pg-user "$${AEGIS_PG_USER}" \
-          --pg-pass "$${AEGIS_PG_PASS}" \
-          --keystore "$$KS" \
+          --keystore /certs/aegis-server.p12 \
           --storepass "$${AEGIS_STOREPASS}" \
           --truststore /certs/aegis-truststore.p12 \
           --trustpass "$${AEGIS_STOREPASS}" \
           --ha-role primary \
           --ha-port 9448 \
-          --ha-secret "$${AEGIS_HA_SECRET}" \
           --lan-status
 
   # Standby / Secondary Enterprise Node (shared PostgreSQL + HA Standby of node1)
@@ -112,18 +115,21 @@ services:
         condition: service_healthy
     working_dir: /workspace
     volumes:
-      - .:/workspace
-      - ./certs:/certs:ro
+      - .:/workspace:ro
+      - ./certs/aegis-standby.p12:/certs/aegis-standby.p12:ro
+      - ./certs/aegis-truststore.p12:/certs/aegis-truststore.p12:ro
       - aegis-m2:/root/.m2
     ports:
       - "9543:9443" # EBSP/2.0 TLS gateway (standby host offset +100)
       - "9544:9444" # Status feed WebSocket
-      - "9545:9445" # Built-in Java HTTP bridge
-      - "9546:9446" # Read-only RMI stats
-      - "9547:9447" # CAP 1.2 / Metrics / Healthz
-      - "9549:9449" # TLS AlertArchive (Bài 6, host offset +100)
+      - "${AEGIS_INTERNAL_BIND:-127.0.0.1}:9545:9445" # Built-in Java HTTP bridge (loopback default)
+      - "${AEGIS_INTERNAL_BIND:-127.0.0.1}:9546:9446" # Read-only RMI stats
+      - "${AEGIS_INTERNAL_BIND:-127.0.0.1}:9547:9447" # CAP 1.2 / Metrics / Healthz
+      - "${AEGIS_INTERNAL_BIND:-127.0.0.1}:9549:9449" # TLS AlertArchive (Bài 6, host offset +100)
     environment:
       AEGIS_PG_DB: ${AEGIS_PG_DB:-aegis}
+      AEGIS_PG_SSLMODE: ${AEGIS_PG_SSLMODE:-disable}
+      AEGIS_PG_URL: jdbc:postgresql://postgres:5432/${AEGIS_PG_DB:-aegis}?sslmode=${AEGIS_PG_SSLMODE:-disable}
       AEGIS_PG_USER: ${AEGIS_PG_USER:-aegis}
       AEGIS_PG_PASS: ${AEGIS_PG_PASS:-aegis}
       AEGIS_STOREPASS: ${AEGIS_STOREPASS:-aegis-demo}
@@ -136,26 +142,23 @@ services:
       - -c
       - |
         flock /root/.m2/.aegis-build.lock bash -euo pipefail -c '
-          if [ ! -f /workspace/aegis-server/target/classes/aegis/server/ServerMain.class ] || [ ! -s /root/.m2/.aegis-linux-cp.txt ]; then
+          if [ ! -f /root/.m2/.aegis-build/aegis-server/target/classes/aegis/server/ServerMain.class ] || [ ! -s /root/.m2/.aegis-linux-cp.txt ]; then
+            rm -rf /root/.m2/.aegis-build && mkdir -p /root/.m2/.aegis-build
+            cp -a /workspace/pom.xml /workspace/aegis-protocol /workspace/aegis-core /workspace/aegis-persistence /workspace/aegis-network-lab /workspace/aegis-server /root/.m2/.aegis-build/
+            cd /root/.m2/.aegis-build
             mvn -B -ntp -q -pl aegis-server -am -Dmaven.test.skip=true install
             mvn -B -ntp -q -pl aegis-server dependency:build-classpath -Dmdep.outputFile=/root/.m2/.aegis-linux-cp.txt
           fi
         '
-        CP="/workspace/aegis-server/target/classes:/workspace/aegis-persistence/target/classes:/workspace/aegis-core/target/classes:/workspace/aegis-protocol/target/classes:/workspace/aegis-network-lab/target/classes:$(tr -d '\r\n' < /root/.m2/.aegis-linux-cp.txt)"
-        KS="/certs/aegis-standby.p12"
-        [ -f "$$KS" ] || KS="/certs/aegis-server.p12"
+        CP="/root/.m2/.aegis-build/aegis-server/target/classes:/root/.m2/.aegis-build/aegis-persistence/target/classes:/root/.m2/.aegis-build/aegis-core/target/classes:/root/.m2/.aegis-build/aegis-protocol/target/classes:/root/.m2/.aegis-build/aegis-network-lab/target/classes:$(tr -d '\r\n' < /root/.m2/.aegis-linux-cp.txt)"
         exec java -cp "$$CP" aegis.server.ServerMain \
           --db-type postgres \
-          --pg-url "jdbc:postgresql://postgres:5432/$${AEGIS_PG_DB}" \
-          --pg-user "$${AEGIS_PG_USER}" \
-          --pg-pass "$${AEGIS_PG_PASS}" \
-          --keystore "$$KS" \
+          --keystore /certs/aegis-standby.p12 \
           --storepass "$${AEGIS_STOREPASS}" \
           --truststore /certs/aegis-truststore.p12 \
           --trustpass "$${AEGIS_STOREPASS}" \
           --ha-role standby \
           --ha-primary node1:9448 \
-          --ha-secret "$${AEGIS_HA_SECRET}" \
           --lan-status
 
 volumes:

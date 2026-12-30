@@ -103,8 +103,9 @@ Copy-Item -Path $AssetCa -Destination (Join-Path $ReleaseDir "aegis-ca.crt") -Fo
 AEGIS-EBS Windows x64 Client (EBSP/2.0 TLS 1.3)
 ===============================================
 1. Giai nen toan bo thu muc nay (giu nguyen aegis_app.exe, cac tep .dll va thu muc data/).
-2. Tep aegis-ca.crt dat ben canh aegis_app.exe la Internal Root CA dung de ghim TLS.
-   Neu doi may chu Mac khac, chi can chep de tep certs/aegis-ca.crt cua may Mac do vao day.
+2. App da nhung san Internal Root CA ben trong. Neu doi may chu Mac dung Root CA khac,
+   dat bien moi truong AEGIS_EXTERNAL_CA_PATH tro toi tep certs/aegis-ca.crt
+   (app khong tu dong nap tep sidecar de chong thay the CA trai phep).
 3. Bam dup aegis_app.exe -> chon "Doi IP Server" -> nhap IP LAN/Hotspot cua Mac (:9443) -> bam Test 4 buoc.
 "@ | Set-Content -Path (Join-Path $ReleaseDir "README-WINDOWS.txt") -Encoding UTF8
 

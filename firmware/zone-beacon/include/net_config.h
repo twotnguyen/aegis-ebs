@@ -20,6 +20,7 @@ class NetConfigManager {
   bool hasWifiCreds() const { return !wifiSsid_.isEmpty(); }
   bool portalActive() const { return portalActive_; }
   const String& apSsid() const { return apSsid_; }
+  const String& apPass() const { return apPass_; }
   String apIp() const { return "192.168.4.1"; }
 
   void save(const String& ssid, const String& pass, const String& host, uint16_t port,
@@ -50,6 +51,7 @@ class NetConfigManager {
   uint32_t portalStartedAt_ = 0;
   uint32_t lastClientActivityAt_ = 0;
   String apSsid_;
+  String apPass_;
   String scannedSsidsHtml_;
 };
 

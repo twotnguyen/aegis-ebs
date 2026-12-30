@@ -16,6 +16,7 @@ import glob
 import json
 import os
 import re
+import secrets
 import select
 import shutil
 import signal
@@ -365,6 +366,9 @@ def cmd_send(port: str, command: str, wait_sec: float, idle_sec: float) -> int:
         print(json.dumps({"ok": False, "error": "port and command are required"}))
         return 2
     cmd_clean = command.strip()
+    if "\r" in cmd_clean or "\n" in cmd_clean:
+        print(json.dumps({"ok": False, "error": "command must be a single line (CR/LF rejected)"}))
+        return 2
     lower = cmd_clean.lower()
     effective_wait = wait_sec
     effective_idle = idle_sec
@@ -602,11 +606,26 @@ def cmd_secrets_write(repo: str) -> int:
         if not str(cfg.get("deviceSecret") or "").strip():
             raise ValueError("AEGIS_DEVICE_SECRET cannot be empty")
         target = inc_dir / "secrets.h"
-        tmp = inc_dir / "secrets.h.tmp"
-        tmp.write_text(render_secrets_header(cfg), encoding="utf-8")
-        if os.name != "nt":
-            os.chmod(tmp, 0o600)
-        os.replace(tmp, target)
+        content = render_secrets_header(cfg).encode("utf-8")
+        tmp = inc_dir / f".secrets.h.{secrets.token_hex(8)}.tmp"
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+        if hasattr(os, "O_NOFOLLOW"):
+            flags |= os.O_NOFOLLOW
+        fd = os.open(str(tmp), flags, 0o600)
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(content)
+                fh.flush()
+                os.fsync(fh.fileno())
+            if os.name != "nt":
+                os.chmod(tmp, 0o600)
+            os.replace(tmp, target)
+        except Exception:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
         print(json.dumps({"ok": True, "path": str(target)}, ensure_ascii=False))
         return 0
     except Exception as e:

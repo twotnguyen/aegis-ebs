@@ -203,18 +203,30 @@ ARGS=(
   --truststore-password "$TS_PASSWORD"
   --user "$USERNAME"
 )
-if [ -n "$CLIENT_KEYSTORE_JAVA" ]; then
-  ARGS+=(--client-keystore "$CLIENT_KEYSTORE_JAVA" --client-keypass "$CLIENT_KEYPASS")
-fi
+# mTLS client keystore + keypass are exported via AEGIS_CLIENT_KEYSTORE / AEGIS_CLIENT_KEYPASS
+# (read natively by OperatorApp.parseLaunchArgs) instead of exposing --client-keypass in ps.
 
 if [ -n "$FX_MP" ]; then
   exec java --module-path "$FX_MP" --add-modules javafx.controls,javafx.graphics \
     -cp "$APP_CP" aegis.client.OperatorApp "${ARGS[@]}"
 fi
 
-MTLS_ARG=""
-if [ -n "$CLIENT_KEYSTORE_JAVA" ]; then
-  MTLS_ARG="--client-keystore $CLIENT_KEYSTORE_JAVA --client-keypass $CLIENT_KEYPASS"
-fi
+join_javafx_args() {
+  local out="" a esc
+  for a in "$@"; do
+    case "$a" in
+      *$'\n'*|*$'\r'*)
+        echo "demo-operator-ui: refusing control characters in launch argument" >&2
+        exit 2
+        ;;
+    esac
+    esc="${a//\\/\\\\}"
+    esc="${esc//\"/\\\"}"
+    out="${out:+$out }\"$esc\""
+  done
+  printf '%s' "$out"
+}
+
+FX_ARGS_QUOTED="$(join_javafx_args "${ARGS[@]}")"
 exec mvn -pl aegis-client javafx:run -Daegis.fx.main=aegis.client.OperatorApp \
-  "-Djavafx.args=--host $SERVER_HOST --port $TLS_PORT --truststore $TRUSTSTORE_JAVA --truststore-password $TS_PASSWORD --user $USERNAME $MTLS_ARG"
+  "-Djavafx.args=$FX_ARGS_QUOTED"

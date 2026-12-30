@@ -134,6 +134,9 @@ void HwSelfTest::exit(bool silent) {
   sensors.resetTracking();
 
   bool wasActive = active_;
+  if (screen_ == Screen::TouchCal && displayReady()) {
+    displayLcd().setRotation(calSavedRot_);
+  }
   active_ = false;
   runningStep_ = false;
   runningAll_ = false;
@@ -404,32 +407,103 @@ String HwSelfTest::buildButtonsSummary() {
   return String(buf);
 }
 
-void HwSelfTest::runTouchCalibration() {
+void HwSelfTest::drawTouchCalTarget(int cornerIdx, uint32_t fg) {
+  if (!displayReady()) return;
+  LGFX& lcd = displayLcd();
+  int32_t px = (lcd.width() - 1) * ((cornerIdx >> 1) & 1);
+  int32_t py = (lcd.height() - 1) * (cornerIdx & 1);
+  int32_t dx = (px == 0) ? 1 : -1;
+  int32_t dy = (py == 0) ? 1 : -1;
+  lcd.drawLine(px, py, px + dx * 18, py, fg);
+  lcd.drawLine(px, py, px, py + dy * 18, fg);
+  lcd.drawLine(px, py, px + dx * 14, py + dy * 14, fg);
+}
+
+void HwSelfTest::startTouchCalibration() {
   if (!displayReady()) return;
   buzzerStop();
   digitalWrite(PIN_BUZZER, LOW);
 
   LGFX& lcd = displayLcd();
+  calSavedRot_ = lcd.getRotation();
+  lcd.setRotation(0);
   lcd.fillScreen(TFT_BLACK);
   drawTopBar("HIEU CHINH CAM UNG", C565(180, 95, 0), false);
-  drawCenterText("An manh vao dau mui ten", W / 2, 110, 1, TFT_YELLOW, TFT_BLACK);
-  drawCenterText("o lan luot 4 goc man hinh", W / 2, 130, 1, TFT_WHITE, TFT_BLACK);
-  drawCenterText("Khong tat nguon...", W / 2, 160, 1, TFT_DARKGREY, TFT_BLACK);
-  Serial.println("[selftest] TOUCH CALIBRATION: tap the 4 corner arrows firmly...");
-  delay(1000);
+  drawCenterText("An vao mui ten o 4 goc", W / 2, 118, 1, TFT_YELLOW, TFT_BLACK);
+  drawCenterText("Tu thoat sau 25s neu khong cham", W / 2, 140, 1, TFT_DARKGREY, TFT_BLACK);
+  drawTouchCalTarget(0, TFT_WHITE);
 
-  uint16_t cal[8] = {0};
-  lcd.calibrateTouch(cal, TFT_WHITE, TFT_BLACK, 20);
-  saveTouchCalibration(cal);
+  calCorner_ = 0;
+  calSamples_ = 0;
+  calSumX_ = 0;
+  calSumY_ = 0;
+  memset(calBuf_, 0, sizeof(calBuf_));
+  calStartedAt_ = millis();
+  calCornerReadyAt_ = calStartedAt_ + 350;
+  calWaitRelease_ = true;  // wait until finger lifts from the triggering tap
+  screen_ = Screen::TouchCal;
+  screenEnteredAt_ = calStartedAt_;
+  lastActivityAt_ = calStartedAt_;
+  Serial.println("[selftest] TOUCH CALIBRATION (non-blocking, 25s timeout): tap the 4 corner arrows...");
+}
+
+void HwSelfTest::tickTouchCalibration() {
+  if (!displayReady() || screen_ != Screen::TouchCal) return;
+  uint32_t now = millis();
+  if (now - calStartedAt_ >= TOUCH_CAL_TIMEOUT_MS) {
+    Serial.println("[selftest] TOUCH CALIBRATION timed out (25s) -> aborted safely");
+    displayLcd().setRotation(calSavedRot_);
+    screen_ = Screen::Menu;
+    screenEnteredAt_ = now;
+    lastActivityAt_ = now;
+    drawMenuScreen();
+    return;
+  }
+
+  LGFX& lcd = displayLcd();
+  lgfx::touch_point_t tp;
+  bool rawDown = lcd.getTouchRaw(&tp) > 0;
+  if (calWaitRelease_) {
+    if (!rawDown && (int32_t)(now - calCornerReadyAt_) >= 0) {
+      calWaitRelease_ = false;
+    }
+    return;
+  }
+  if (!rawDown) return;
+
+  lastActivityAt_ = now;
+  calSumX_ += (uint32_t)tp.x;
+  calSumY_ += (uint32_t)tp.y;
+  calSamples_++;
+  if (calSamples_ < 4) return;
+
+  calBuf_[calCorner_ * 2] = (uint16_t)(calSumX_ / (uint32_t)calSamples_);
+  calBuf_[calCorner_ * 2 + 1] = (uint16_t)(calSumY_ / (uint32_t)calSamples_);
+  drawTouchCalTarget(calCorner_, TFT_BLACK);
+  calCorner_++;
+  calSamples_ = 0;
+  calSumX_ = 0;
+  calSumY_ = 0;
+  calWaitRelease_ = true;
+  calCornerReadyAt_ = now + 250;
+
+  if (calCorner_ < 4) {
+    drawTouchCalTarget(calCorner_, TFT_WHITE);
+    return;
+  }
+
+  lcd.setTouchCalibrate(calBuf_);
+  lcd.setRotation(calSavedRot_);
+  saveTouchCalibration(calBuf_);
   displaySetTouchCalibrated(true);
 
   Serial.print("[selftest] PASS TOUCH_CAL saved NVS hwtest/touchcal: ");
-  for (int i = 0; i < 8; i++) Serial.printf("%u%s", cal[i], i < 7 ? ", " : "\n");
+  for (int i = 0; i < 8; i++) Serial.printf("%u%s", calBuf_[i], i < 7 ? ", " : "\n");
 
-  lastActivityAt_ = millis();
   touchDown_ = true;
   screen_ = Screen::Touch;
-  screenEnteredAt_ = millis();
+  screenEnteredAt_ = now;
+  lastActivityAt_ = now;
   drawTouchScreen();
 }
 
@@ -898,7 +972,12 @@ void HwSelfTest::tickTouchUi(EbspClient& ebsp) {
     }
     if (!tap) return;
     if (hitRect(x, y, 6, FOOT_BTN_Y, 108, FOOT_BTN_H)) {
-      runTouchCalibration();
+      if (digitalRead(PIN_BOOT_BTN) == LOW) {
+        startTouchCalibration();
+      } else {
+        drawCenterText("Giu nut BOOT + cham HIEU CHINH", W / 2, 248, 1, TFT_YELLOW, TFT_BLACK);
+        Serial.println("[selftest] touch calibration requires holding BOOT button");
+      }
     } else if (hitRect(x, y, 120, FOOT_BTN_Y, 50, FOOT_BTN_H)) {
       drawTouchScreen();
     } else if (hitRect(x, y, 176, FOOT_BTN_Y, 58, FOOT_BTN_H)) {
@@ -1013,6 +1092,11 @@ void HwSelfTest::tickTouchUi(EbspClient& ebsp) {
 void HwSelfTest::tick(EbspClient& ebsp) {
   if (!active_) return;
 
+  if (screen_ == Screen::TouchCal) {
+    tickTouchCalibration();
+    return;
+  }
+
   tickTimedStep(ebsp);
   if (!active_) return;
 
@@ -1095,18 +1179,29 @@ void HwSelfTest::handleCliLine(const String& rawLine, EbspClient& ebsp, bool blo
     return;
   }
 
-  if (lower == "sim fire") {
-    if (active_) exit(true);
-    sensors.startSimulation("SENSOR_FIRE");
-    return;
-  }
-  if (lower == "sim gas") {
-    if (active_) exit(true);
-    sensors.startSimulation("SENSOR_GAS");
-    return;
-  }
   if (lower == "sim stop" || lower == "sim clear") {
     sensors.stopSimulation();
+    return;
+  }
+
+  if (lower == "test exit" || lower == "exit") {
+    exit(false);
+    return;
+  }
+
+  // Enforce emergency guard BEFORE all destructive, alerting, or maintenance commands.
+  if (blockedByEmergency) {
+    Serial.println("[selftest] BLOCKED: active emergency alert");
+    return;
+  }
+
+  if (lower == "sim fire" || lower == "sim gas") {
+#ifdef AEGIS_ENABLE_SIM_CLI
+    if (active_) exit(true);
+    sensors.startSimulation(lower == "sim fire" ? "SENSOR_FIRE" : "SENSOR_GAS");
+#else
+    Serial.println("[selftest] sim commands disabled in release build (rebuild with -DAEGIS_ENABLE_SIM_CLI=1)");
+#endif
     return;
   }
   if (lower == "wifi-setup" || lower == "portal") {
@@ -1144,19 +1239,9 @@ void HwSelfTest::handleCliLine(const String& rawLine, EbspClient& ebsp, bool blo
     return;
   }
 
-  if (lower == "test exit" || lower == "exit") {
-    exit(false);
-    return;
-  }
-
-  if (blockedByEmergency) {
-    Serial.println("[selftest] BLOCKED: active emergency alert");
-    return;
-  }
-
   if (lower == "test cal" || lower == "cal") {
     enterSelfTest(ebsp.alertSeq());
-    runTouchCalibration();
+    startTouchCalibration();
     return;
   }
 

@@ -12,12 +12,13 @@ beyond loopback unless WEB_BRIDGE_HOST / WEB_BRIDGE_ORIGINS are set explicitly
 import json
 import os
 import re
+import secrets
 import socket
 import sqlite3
+import ssl
 import sys
 import threading
 import time
-import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Union
 from urllib.parse import parse_qs
@@ -43,7 +44,11 @@ _extra_origins = tuple(
 )
 ALLOWED_ORIGINS = tuple(dict.fromkeys(_ALLOWED_DEFAULT + _extra_origins))
 AEGIS_DB = os.environ.get("AEGIS_DB") or os.path.join(REPO, "aegis.db")
-DEVICE_SECRET = "device-demo-secret"
+DEVICE_SECRET = (
+    os.environ.get("AEGIS_DEVICE_SECRET")
+    or os.environ.get("DEVICE_SECRET")
+    or "device-demo-secret"
+)
 FLOORS = range(1, 11)
 ZONES = ("A", "B", "C", "D")
 SEQS = range(1, 13)
@@ -55,7 +60,36 @@ _silent_code = None  # deviceCode currently configured with auto_ack=False
 _last_count = 20
 
 ADMIN_SESSION_TTL = 1800
+MAX_ADMIN_SESSIONS = int(os.environ.get("AEGIS_MAX_ADMIN_SESSIONS", "64"))
 _admin_sessions = {}  # token -> {userId, username, role, op (open ebsp.Operator), expiresAt}
+
+
+def _is_loopback_host(host):
+    return str(host or "").strip().lower() in ("127.0.0.1", "localhost", "::1")
+
+
+def _validate_bind_config(host, tls_cert=None, tls_key=None, allow_insecure_lan=False):
+    if _is_loopback_host(host):
+        return
+    if tls_cert and tls_key:
+        return
+    if allow_insecure_lan:
+        return
+    raise RuntimeError(
+        "Refusing non-loopback WEB_BRIDGE_HOST=%r without TLS "
+        "(set WEB_BRIDGE_TLS_CERT + WEB_BRIDGE_TLS_KEY, or explicitly opt in "
+        "with WEB_BRIDGE_ALLOW_INSECURE_LAN=1 for trusted demo networks)" % (host,)
+    )
+
+
+def _reap_expired_sessions_locked(now=None):
+    cutoff = time.time() if now is None else now
+    expired = [tok for tok, sess in list(_admin_sessions.items()) if cutoff >= sess["expiresAt"]]
+    for tok in expired:
+        sess = _admin_sessions.pop(tok, None)
+        if sess is not None:
+            _close_quietly(sess.get("op"))
+    return len(expired)
 
 
 class BadRequest(Exception):
@@ -69,12 +103,9 @@ def _admin_session(headers):
         return None
     token = auth[7:].strip()
     with _lock:
+        _reap_expired_sessions_locked()
         session = _admin_sessions.get(token)
         if session is None:
-            return None
-        if time.time() >= session["expiresAt"]:
-            _admin_sessions.pop(token, None)
-            _close_quietly(session["op"])
             return None
         result = dict(session)
         result["token"] = token
@@ -427,6 +458,10 @@ def _admin_login(body):
     password = body.get("password")
     if not isinstance(password, str) or not password:
         raise BadRequest("password required")
+    with _lock:
+        _reap_expired_sessions_locked()
+        if len(_admin_sessions) >= MAX_ADMIN_SESSIONS:
+            return 429, {"ok": False, "error": "too many active admin sessions"}
     try:
         op = ebsp.Operator(username, password, port=TLS_PORT)
     except Exception:
@@ -434,8 +469,12 @@ def _admin_login(body):
     if getattr(op, "role", None) != "SYSTEM_ADMIN" or not getattr(op, "user_id", None):
         _close_quietly(op)
         return 401, {"ok": False, "error": "admin login denied"}
-    token = uuid.uuid4().hex
+    token = secrets.token_urlsafe(32)
     with _lock:
+        _reap_expired_sessions_locked()
+        if len(_admin_sessions) >= MAX_ADMIN_SESSIONS:
+            _close_quietly(op)
+            return 429, {"ok": False, "error": "too many active admin sessions"}
         # The authenticated TLS session IS the admin's credential: grant writes are
         # server commands (ADMIN_GRANT_*), RBAC + audit are enforced by the Java server.
         _admin_sessions[token] = {
@@ -443,6 +482,17 @@ def _admin_login(body):
             "expiresAt": time.time() + ADMIN_SESSION_TTL,
         }
     return 200, {"ok": True, "token": token, "username": username, "role": op.role}
+
+
+def _admin_logout(headers):
+    session = _admin_session(headers)
+    if session is None:
+        return 401, {"ok": False, "error": "admin login required"}
+    with _lock:
+        removed = _admin_sessions.pop(session["token"], None)
+    if removed is not None:
+        _close_quietly(removed.get("op"))
+    return 200, {"ok": True, "loggedOut": True}
 
 
 def _close_quietly(op):
@@ -566,7 +616,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _get(self, path, query="", headers=None):
         if path == "/api/health":
-            tls_open = port_open(TLS_PORT)
+            probe_host = "127.0.0.1" if BIND_HOST in ("0.0.0.0", "::", "") else BIND_HOST
+            tls_open = port_open(TLS_PORT, host=probe_host)
             with _lock:
                 fleet_count = len(_fleet)
             result = {"ok": tls_open, "tlsPort": TLS_PORT,
@@ -575,7 +626,11 @@ class Handler(BaseHTTPRequestHandler):
             if not tls_open:
                 result["error"] = "TLS gateway not reachable on 127.0.0.1:%d" % TLS_PORT
             return 200, result
+
         if path == "/api/fleet/stats":
+            session = _require_admin(headers)
+            if session is None:
+                return 401, {"ok": False, "error": "admin login required"}
             return 200, fleet_stats()
 
         if path.startswith("/api/admin/"):
@@ -612,13 +667,18 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/admin/login":
             return _admin_login(body)
 
-        if path == "/api/fleet/start":
-            count = int_field(body, "count", 20, 1, MAX_FLEET)
-            silent_floor = int_field(body, "silentFloor", 0, 0, 10)
-            return 200, start_fleet(count if count is not None else 20,
-                                    silent_floor if silent_floor is not None else 0)
+        if path == "/api/admin/logout":
+            return _admin_logout(headers)
 
-        if path == "/api/fleet/stop":
+        if path in ("/api/fleet/start", "/api/fleet/stop"):
+            session = _require_admin(headers)
+            if session is None:
+                return 401, {"ok": False, "error": "admin login required"}
+            if path == "/api/fleet/start":
+                count = int_field(body, "count", 20, 1, MAX_FLEET)
+                silent_floor = int_field(body, "silentFloor", 0, 0, 10)
+                return 200, start_fleet(count if count is not None else 20,
+                                        silent_floor if silent_floor is not None else 0)
             return 200, {"ok": True, "stopped": stop_fleet()}
 
         if path.startswith("/api/admin/"):
@@ -706,14 +766,29 @@ class BridgeServer(ThreadingHTTPServer):
 
 
 def main():
+    tls_cert = os.environ.get("WEB_BRIDGE_TLS_CERT", "").strip()
+    tls_key = os.environ.get("WEB_BRIDGE_TLS_KEY", "").strip()
+    allow_insecure = as_bool(os.environ.get("WEB_BRIDGE_ALLOW_INSECURE_LAN", ""), False)
+    _validate_bind_config(BIND_HOST, tls_cert=tls_cert, tls_key=tls_key,
+                          allow_insecure_lan=allow_insecure)
     server = BridgeServer((BIND_HOST, BIND_PORT), Handler)
-    print("web-operator-bridge ready: http://%s:%d/api/health (TLS %s:%d, CORS %s)"
-          % (BIND_HOST, BIND_PORT, BIND_HOST, TLS_PORT, ",".join(ALLOWED_ORIGINS)), flush=True)
+    scheme = "http"
+    if tls_cert and tls_key:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(certfile=tls_cert, keyfile=tls_key)
+        server.socket = ctx.wrap_socket(server.socket, server_side=True)
+        scheme = "https"
+    print("web-operator-bridge ready: %s://%s:%d/api/health (TLS %s:%d, CORS %s)"
+          % (scheme, BIND_HOST, BIND_PORT, BIND_HOST, TLS_PORT, ",".join(ALLOWED_ORIGINS)), flush=True)
     try:
         server.serve_forever(poll_interval=0.25)
     except KeyboardInterrupt:
         pass
     finally:
+        with _lock:
+            for sess in list(_admin_sessions.values()):
+                _close_quietly(sess.get("op"))
+            _admin_sessions.clear()
         stop_fleet()
         server.server_close()
 

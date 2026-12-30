@@ -307,7 +307,12 @@ class AdminBridgeTest(unittest.TestCase):
         self.assertIn("***", next(e for e in clean["events"] if e["id"] == "E-1")["payload_json"])
 
     def test_10_legacy_routes_404_and_safe_error(self):
-        self.assertEqual(200, self.req("GET", "/api/fleet/stats")[0])
+        # Fleet endpoints now require admin auth (INF-06)
+        self.assertEqual(401, self.req("GET", "/api/fleet/stats")[0])
+        self.assertEqual(401, self.req("POST", "/api/fleet/start", {"count": 1})[0])
+        self.assertEqual(401, self.req("POST", "/api/fleet/stop", {})[0])
+        token = self.login()
+        self.assertEqual(200, self.req("GET", "/api/fleet/stats", token=token)[0])
         self.assertEqual(404, self.req("GET", "/api/nope")[0])
         err = self.bridge.safe_error(ValueError(
             'bad password="%s" secret=abc123' % SECRET), secrets=(SECRET,))
@@ -315,11 +320,55 @@ class AdminBridgeTest(unittest.TestCase):
         self.assertIn("***", err)
 
     def test_11_post_from_foreign_origin_is_refused(self):
-        handler = InProcessHandler(self.bridge, headers={"Origin": "https://evil.example"})
+        token = self.login()
+        handler = InProcessHandler(self.bridge, headers={"Origin": "https://evil.example",
+                                                         "Authorization": f"Bearer {token}"})
         self.assertEqual(403, handler.post("/api/fleet/stop", {})[0])
-        for headers in ({"Origin": "http://localhost:5173"}, {}):
+        for headers in ({"Origin": "http://localhost:5173", "Authorization": f"Bearer {token}"},
+                        {"Authorization": f"Bearer {token}"}):
             handler = InProcessHandler(self.bridge, headers=headers)
             self.assertEqual(200, handler.post("/api/fleet/stop", {})[0], headers)
+
+    def test_12_admin_logout_invalidates_token_and_closes_operator(self):
+        token = self.login()
+        self.assertGreaterEqual(len(token), 32)
+        op = self.bridge._admin_sessions[token]["op"]
+        status, result = self.req("POST", "/api/admin/logout", {}, token=token)
+        self.assertEqual(200, status, result)
+        self.assertTrue(result.get("loggedOut"))
+        self.assertTrue(op.closed)
+        self.assertEqual(401, self.req("GET", "/api/admin/overview", token=token)[0])
+
+    def test_13_admin_session_cap_and_expired_reaping(self):
+        old_max = self.bridge.MAX_ADMIN_SESSIONS
+        self.bridge._admin_sessions.clear()
+        self.bridge.MAX_ADMIN_SESSIONS = 2
+        try:
+            t1 = self.login()
+            t2 = self.login()
+            status, _ = self.req("POST", "/api/admin/login",
+                                 {"username": "root", "password": "root-pass"})
+            self.assertEqual(429, status)
+            # Expire t1 and confirm reaping frees a slot
+            op1 = self.bridge._admin_sessions[t1]["op"]
+            self.bridge._admin_sessions[t1]["expiresAt"] = 0
+            t3 = self.login()
+            self.assertTrue(op1.closed)
+            self.assertNotIn(t1, self.bridge._admin_sessions)
+            self.assertIn(t2, self.bridge._admin_sessions)
+            self.assertIn(t3, self.bridge._admin_sessions)
+        finally:
+            self.bridge._admin_sessions.clear()
+            self.bridge.MAX_ADMIN_SESSIONS = old_max
+
+    def test_14_non_loopback_bind_refused_without_tls_or_opt_in(self):
+        self.bridge._validate_bind_config("127.0.0.1")
+        self.bridge._validate_bind_config("localhost")
+        self.bridge._validate_bind_config("::1")
+        with self.assertRaises(RuntimeError):
+            self.bridge._validate_bind_config("0.0.0.0")
+        self.bridge._validate_bind_config("0.0.0.0", tls_cert="/tmp/c.pem", tls_key="/tmp/k.pem")
+        self.bridge._validate_bind_config("0.0.0.0", allow_insecure_lan=True)
 
 
 if __name__ == "__main__":

@@ -182,7 +182,19 @@ while [ $# -gt 0 ]; do
       EXTRA_SERVER_ARGS+=("$1" "${2:?--trustpass requires a value}")
       shift 2
       ;;
-    --pg-url|--pg-user|--pg-pass|--pg-pool-size|--ha-port|--ha-primary|--ha-secret|--ha-failover-ms|--archive-port|--rmi-token|--fanout-workers|--operator-ttl-ms)
+    --pg-pass)
+      export AEGIS_PG_PASS="${2:?--pg-pass requires a value}"
+      shift 2
+      ;;
+    --ha-secret)
+      export AEGIS_HA_SECRET="${2:?--ha-secret requires a value}"
+      shift 2
+      ;;
+    --rmi-token)
+      export AEGIS_RMI_TOKEN="${2:?--rmi-token requires a value}"
+      shift 2
+      ;;
+    --pg-url|--pg-user|--pg-pool-size|--ha-port|--ha-primary|--ha-failover-ms|--archive-port|--fanout-workers|--operator-ttl-ms)
       EXTRA_SERVER_ARGS+=("$1" "${2:?$1 requires a value}")
       shift 2
       ;;
@@ -492,28 +504,50 @@ if ! wait_port "$DASH_PORT" "dashboard" 90 "$DASH_PID"; then
 fi
 
 WS_SCHEME="ws"
+BRIDGE_SCHEME="http"
 DASH_URL="http://localhost:$DASH_PORT"
 if [ "$WS_TLS" = "1" ]; then
   WS_SCHEME="wss"
-  DASH_URL="http://localhost:$DASH_PORT/?ws=wss://localhost:$WS_PORT"
+  BRIDGE_SCHEME="https"
+  DASH_URL="http://localhost:$DASH_PORT/?ws=wss://localhost:$WS_PORT&bridge=https://localhost:$BRIDGE_PORT"
 fi
 
+CA_CERT="$REPO/certs/aegis-ca.crt"
+[ -f "$CA_CERT" ] || CA_CERT="$REPO/certs/aegis-server.crt"
+
 detect_lan_ip() {
-  python3 - "$BRIDGE_PORT" "$NO_BRIDGE" <<'PY'
-import json, re, socket, subprocess, sys, urllib.request
-bridge_port, no_bridge = sys.argv[1], sys.argv[2]
+  local health_json=""
+  if [ "$NO_BRIDGE" = "0" ]; then
+    if [ "$BRIDGE_SCHEME" = "https" ] && command -v curl >/dev/null 2>&1 && [ -f "$CA_CERT" ]; then
+      health_json="$(curl -fsS --max-time 2 --cacert "$CA_CERT" "https://127.0.0.1:${BRIDGE_PORT}/api/health" 2>/dev/null || true)"
+    fi
+  fi
+  python3 - "$BRIDGE_PORT" "$NO_BRIDGE" "$BRIDGE_SCHEME" "$CA_CERT" "$health_json" <<'PY'
+import json, os, re, socket, ssl, sys, urllib.request
+bridge_port, no_bridge, scheme, ca_cert, pre_json = sys.argv[1:6]
 # 1) Prefer server's own /api/health lanUrls (already filtered by AegisServer.isVirtualOrIgnoredInterface)
 if no_bridge == "0":
-    try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{bridge_port}/api/health", timeout=2) as r:
-            data = json.loads(r.read().decode("utf-8"))
-            for u in data.get("lanUrls") or []:
-                m = re.match(r"^https?://([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+):", str(u))
-                if m and not m.group(1).startswith("127."):
-                    print(m.group(1))
-                    sys.exit(0)
-    except Exception:
-        pass
+    data = None
+    if pre_json:
+        try:
+            data = json.loads(pre_json)
+        except Exception:
+            data = None
+    if data is None:
+        try:
+            ctx = None
+            if scheme == "https" and ca_cert and os.path.isfile(ca_cert):
+                ctx = ssl.create_default_context(cafile=ca_cert)
+            with urllib.request.urlopen(f"{scheme}://127.0.0.1:{bridge_port}/api/health", timeout=2, context=ctx) as r:
+                data = json.loads(r.read().decode("utf-8"))
+        except Exception:
+            data = None
+    if isinstance(data, dict):
+        for u in data.get("lanUrls") or []:
+            m = re.match(r"^https?://([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+):", str(u))
+            if m and not m.group(1).startswith("127."):
+                print(m.group(1))
+                sys.exit(0)
 # 2) Fallback: default-route local IPv4 via non-sending UDP connect
 try:
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -538,13 +572,13 @@ echo ""
 echo "AEGIS EBS READY (100% Java backend — no Python runtime required)"
 echo "  Dashboard   : $DASH_URL   (Twin 3D · Operator · Admin)"
 if [ "$WS_TLS" = "1" ]; then
-  echo "  WSS CA Note : --ws-tls enabled — import certs/aegis-ca.crt into browser/OS truststore"
-  echo "                (or open https://localhost:$WS_PORT once to accept) so WSS connects."
+  echo "  WSS/TLS Note: --ws-tls enabled — import certs/aegis-ca.crt into browser/OS truststore"
+  echo "                (or accept https://localhost:$WS_PORT and https://localhost:$BRIDGE_PORT once)."
 fi
 echo "  Status Feed : ${WS_SCHEME}://${LAN_IP}:$WS_PORT/   (status/1 · /device)"
 if [ "$NO_BRIDGE" = "0" ]; then
-  echo "  Web Client  : http://${LAN_IP}:$BRIDGE_PORT/client  (Desktop & Mobile multi-tab)"
-  echo "  Java Bridge : http://${LAN_IP}:$BRIDGE_PORT/api/health  (-> loopback TLS :$TLS_PORT)"
+  echo "  Web Client  : ${BRIDGE_SCHEME}://${LAN_IP}:$BRIDGE_PORT/client  (Desktop & Mobile multi-tab)"
+  echo "  Java Bridge : ${BRIDGE_SCHEME}://${LAN_IP}:$BRIDGE_PORT/api/health  (-> loopback TLS :$TLS_PORT)"
 fi
 if [ "$NO_HTTP" = "0" ]; then
   echo "  CAP 1.2     : http://localhost:$HTTP_PORT/cap/active   (Atom + CAP XML, status=Exercise)"

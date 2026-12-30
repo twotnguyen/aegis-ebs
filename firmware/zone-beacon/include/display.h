@@ -26,6 +26,7 @@ struct DisplayState {
   uint32_t bootHoldMs = 0;   // thời gian đang giữ nút BOOT để mở cài đặt Wi-Fi (0 = không giữ)
   bool portalActive = false; // đang mở Captive Portal Wi-Fi Setup
   String portalSsid;         // AEGIS-SETUP-xxxx
+  String portalPass;         // WPA2 passphrase ngẫu nhiên cho phiên Portal
   String portalIp;           // 192.168.4.1
   SensorStage sensorStage = SensorStage::Idle;
   bool preAlarm = false;          // LocalCritical (offline fail-safe)

@@ -259,22 +259,29 @@ ARGS=(
 if [ -n "$USER_ID" ]; then
   ARGS+=(--user-id "$USER_ID")
 fi
-if [ -n "$CLIENT_KEYSTORE_JAVA" ]; then
-  ARGS+=(--client-keystore "$CLIENT_KEYSTORE_JAVA" --client-keypass "$CLIENT_KEYPASS")
-fi
+# mTLS client keystore + keypass are exported via AEGIS_CLIENT_KEYSTORE / AEGIS_CLIENT_KEYPASS
+# (read natively by ClientConfig.fromArgs) instead of exposing --client-keypass in ps.
 
 if [ -n "$FX_MP" ]; then
   exec java --module-path "$FX_MP" --add-modules javafx.controls,javafx.graphics \
     -cp "$APP_CP" aegis.client.ClientApp "${ARGS[@]}"
 fi
 
-USER_ARG=""
-if [ -n "$USER_ID" ]; then
-  USER_ARG="--user-id $USER_ID"
-fi
-MTLS_ARG=""
-if [ -n "$CLIENT_KEYSTORE_JAVA" ]; then
-  MTLS_ARG="--client-keystore $CLIENT_KEYSTORE_JAVA --client-keypass $CLIENT_KEYPASS"
-fi
-exec mvn -pl aegis-client javafx:run \
-  "-Djavafx.args=--host $SERVER_HOST --port $TLS_PORT --device-id $DEVICE_CODE $USER_ARG --device-secret $DEVICE_SECRET --truststore $TRUSTSTORE_JAVA --truststore-password $TS_PASSWORD --inbox $INBOX_JAVA $MTLS_ARG"
+join_javafx_args() {
+  local out="" a esc
+  for a in "$@"; do
+    case "$a" in
+      *$'\n'*|*$'\r'*)
+        echo "demo-zone-client: refusing control characters in launch argument" >&2
+        exit 2
+        ;;
+    esac
+    esc="${a//\\/\\\\}"
+    esc="${esc//\"/\\\"}"
+    out="${out:+$out }\"$esc\""
+  done
+  printf '%s' "$out"
+}
+
+FX_ARGS_QUOTED="$(join_javafx_args "${ARGS[@]}")"
+exec mvn -pl aegis-client javafx:run "-Djavafx.args=$FX_ARGS_QUOTED"

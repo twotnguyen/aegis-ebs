@@ -241,10 +241,10 @@ case "$CMD" in
     ;;
   ha-primary)
     shift
+    export AEGIS_HA_SECRET="${AEGIS_HA_SECRET:-aegis-ha-demo}"
     exec bash "$DIR/scripts/demo-web.sh" \
       --ha-role primary \
       --ha-port "${AEGIS_HA_PORT:-9448}" \
-      --ha-secret "${AEGIS_HA_SECRET:-aegis-ha-demo}" \
       "$@"
     ;;
   ha-standby)
@@ -299,6 +299,7 @@ EOF
       KEYSTORE_PATH="$DIR/certs/aegis-server.p12"
     fi
 
+    export AEGIS_HA_SECRET="${AEGIS_HA_SECRET:-aegis-ha-demo}"
     STANDBY_ARGS=(
       --db "$(to_java_path "$STANDBY_DB")"
       --keystore "$(to_java_path "$KEYSTORE_PATH")"
@@ -311,7 +312,6 @@ EOF
       --archive-port "${AEGIS_ARCHIVE_PORT:-9449}"
       --ha-role standby
       --ha-primary "$PRIMARY"
-      --ha-secret "${AEGIS_HA_SECRET:-aegis-ha-demo}"
     )
     DEFAULT_TS="$DIR/certs/aegis-truststore.p12"
     if [ "$HAS_TS" = "0" ] && [ -f "$DEFAULT_TS" ]; then
@@ -324,11 +324,11 @@ EOF
     ;;
   postgres)
     shift
+    export AEGIS_PG_URL="${AEGIS_PG_URL:-jdbc:postgresql://127.0.0.1:5432/aegis}"
+    export AEGIS_PG_USER="${AEGIS_PG_USER:-aegis}"
+    export AEGIS_PG_PASS="${AEGIS_PG_PASS:-aegis}"
     exec bash "$DIR/scripts/demo-web.sh" \
       --db-type postgres \
-      --pg-url "${AEGIS_PG_URL:-jdbc:postgresql://127.0.0.1:5432/aegis}" \
-      --pg-user "${AEGIS_PG_USER:-aegis}" \
-      --pg-pass "${AEGIS_PG_PASS:-aegis}" \
       "$@"
     ;;
   *)

@@ -192,14 +192,16 @@ static void drawBody(const DisplayState& s) {
   if (s.portalActive) {
     uint32_t bg = C(12, 32, 52);
     lcd.fillRect(0, BODY_Y, W, BODY_H, bg);
-    lcd.fillRect(0, BODY_Y, W, 34, C(0, 130, 185));
-    drawCentered("CHE DO CAI DAT AP", W / 2, BODY_Y + 9, 2, TFT_WHITE, C(0, 130, 185));
-    drawWrapped("1. Dung dien thoai ket noi Wi-Fi:", MARGIN, BODY_Y + 46, W - 2 * MARGIN, 1, 2, C(200, 230, 255), bg);
-    drawCentered(s.portalSsid, W / 2, BODY_Y + 68, 2, TFT_YELLOW, bg);
-    drawWrapped("2. Mo trinh duyet truy cap:", MARGIN, BODY_Y + 102, W - 2 * MARGIN, 1, 2, C(200, 230, 255), bg);
-    drawCentered("http://" + s.portalIp, W / 2, BODY_Y + 122, 2, C(120, 255, 180), bg);
+    lcd.fillRect(0, BODY_Y, W, 32, C(0, 130, 185));
+    drawCentered("CHE DO CAI DAT AP", W / 2, BODY_Y + 8, 2, TFT_WHITE, C(0, 130, 185));
+    drawWrapped("1. Ket noi Wi-Fi (WPA2):", MARGIN, BODY_Y + 40, W - 2 * MARGIN, 1, 1, C(200, 230, 255), bg);
+    drawCentered(s.portalSsid, W / 2, BODY_Y + 56, 2, TFT_YELLOW, bg);
+    drawWrapped("Mat khau WPA2:", MARGIN, BODY_Y + 82, W - 2 * MARGIN, 1, 1, C(200, 230, 255), bg);
+    drawCentered(s.portalPass, W / 2, BODY_Y + 96, 2, C(255, 210, 120), bg);
+    drawWrapped("2. Mo trinh duyet truy cap:", MARGIN, BODY_Y + 124, W - 2 * MARGIN, 1, 1, C(200, 230, 255), bg);
+    drawCentered("http://" + s.portalIp, W / 2, BODY_Y + 140, 2, C(120, 255, 180), bg);
     drawWrapped("Nhap Wi-Fi, IP/Domain Server & Ma thiet bi. Tu thu lai Wi-Fi cu sau 3 phut.",
-                MARGIN, BODY_Y + 154, W - 2 * MARGIN, 1, 4, C(185, 205, 225), bg);
+                MARGIN, BODY_Y + 168, W - 2 * MARGIN, 1, 3, C(185, 205, 225), bg);
     return;
   }
 
@@ -486,7 +488,7 @@ void displayUpdate(const DisplayState& s) {
 
   String bk;
   if (s.portalActive) {
-    bk = "AP|" + s.portalSsid + "|" + s.portalIp;
+    bk = "AP|" + s.portalSsid + "|" + s.portalPass + "|" + s.portalIp;
   } else if (!s.alertUrgentUnacked && s.sensorStage == SensorStage::Verifying) {
     uint32_t vb = s.verifyElapsedMs / 200;
     bk = "VER|" + s.preAlarmKind + "|" + String(vb) + "|" + s.preAlarmDetail;

@@ -123,9 +123,12 @@ static void scheduleRetry(const char* what) {
 }
 static bool due() { return (int32_t)(millis() - nextAttemptAt) >= 0; }
 
-static void startDiscovery() {
+static void startDiscovery(bool resetCounters = true) {
   backoffMs = 1000;
-  discFails = 0;
+  if (resetCounters) {
+    discFails = 0;
+    discoveryClearDenyList();
+  }
   tlsFails = 0;
   nextAttemptAt = millis();
   enter(NetState::Discovering);
@@ -331,6 +334,7 @@ static void updateOutputs(InboxAlert* cur) {
   ds.bootHoldMs = (!bootStable && !bootLongFired) ? (millis() - bootPressedAt) : 0;
   ds.portalActive = portal;
   ds.portalSsid = netConfig.apSsid();
+  ds.portalPass = netConfig.apPass();
   ds.portalIp = netConfig.apIp();
   ds.sensorStage = sensors.stage();
   ds.preAlarm = localCrit;
@@ -368,6 +372,7 @@ void setup() {
 }
 
 void loop() {
+  clockUtcTick();
   if (!hwSelfTest.active()) ledTick();
 
   // Wi-Fi Captive Portal mode (AP "AEGIS-SETUP-xxxx" @ 192.168.4.1)
@@ -411,10 +416,16 @@ void loop() {
       } else if (millis() - stateSince > WIFI_TIMEOUT_MS) {
         wifiConsecFails++;
         Serial.printf("[wifi] failed #%d (status %d)\n", wifiConsecFails, (int)WiFi.status());
-        if (wifiConsecFails >= WIFI_FAILS_BEFORE_PORTAL && !hasActiveEmergencyOrPreAlarm()) {
-          Serial.println("[wifi] 3 consecutive failures -> opening Captive Portal (auto-retry in 3 min)");
+        // Never auto-open the Captive Portal on transient Wi-Fi loss once credentials exist;
+        // require a physical 6 s BOOT hold so an RF deauth attacker cannot force portal mode.
+        if (wifiConsecFails >= WIFI_FAILS_BEFORE_PORTAL && !netConfig.hasWifiCreds() &&
+            !hasActiveEmergencyOrPreAlarm()) {
+          Serial.println("[wifi] no saved credentials -> opening Captive Portal");
           enterPortal();
           return;
+        }
+        if (wifiConsecFails >= WIFI_FAILS_BEFORE_PORTAL) {
+          Serial.println("[wifi] still retrying saved Wi-Fi (hold BOOT 6s to open Wi-Fi setup)");
         }
         enter(NetState::WifiFailed);
       }
@@ -430,7 +441,6 @@ void loop() {
       if (discoverOnce(server, DISC_WAIT_MS)) {
         Serial.printf("[disc] server %s at %s:%u\n", server.serverId.c_str(), server.host.c_str(),
                       server.tlsPort);
-        discFails = 0;
         backoffMs = 1000;
         nextAttemptAt = millis();
         enter(NetState::TlsConnecting);
@@ -456,7 +466,9 @@ void loop() {
       switch (ebsp.connect(server.host, server.tlsPort, server.serverId, server.nonce)) {
         case LinkResult::Ok:
           backoffMs = 1000;
+          discFails = 0;
           tlsFails = 0;
+          discoveryClearDenyList();
           enter(NetState::Online);
           break;
         case LinkResult::AuthRejected:
@@ -465,14 +477,41 @@ void loop() {
           break;
         case LinkResult::BadCert:
           Serial.println("[net] server certificate/identity NOT trusted - refusing to connect");
-          enter(NetState::AuthFailed);
+          if (server.serverId != "static-fallback") {
+            discoveryDenyEndpoint(server.host, server.tlsPort, 60000);
+            if (++discFails >= DISC_FAILS_BEFORE_FALLBACK && discoverFallback(server)) {
+              Serial.printf("[disc] repeated untrusted replies -> static/domain fallback %s:%u\n",
+                            server.host.c_str(), server.tlsPort);
+              discFails = 0;
+              tlsFails = 0;
+              nextAttemptAt = millis();
+              break;
+            }
+            startDiscovery(false);
+          } else {
+            enter(NetState::AuthFailed);
+          }
           break;
         case LinkResult::RateLimited:
           nextAttemptAt = millis() + ebsp.retryAfterMs();
           break;
         case LinkResult::NetError:
-          if (++tlsFails >= TLS_FAILS_BEFORE_REDISCOVER) startDiscovery();
-          else scheduleRetry("tls");
+          if (++tlsFails >= TLS_FAILS_BEFORE_REDISCOVER) {
+            if (server.serverId != "static-fallback") {
+              discoveryDenyEndpoint(server.host, server.tlsPort, 30000);
+              if (++discFails >= DISC_FAILS_BEFORE_FALLBACK && discoverFallback(server)) {
+                Serial.printf("[disc] repeated TLS failures -> static/domain fallback %s:%u\n",
+                              server.host.c_str(), server.tlsPort);
+                discFails = 0;
+                tlsFails = 0;
+                nextAttemptAt = millis();
+                break;
+              }
+            }
+            startDiscovery(false);
+          } else {
+            scheduleRetry("tls");
+          }
           break;
       }
       break;

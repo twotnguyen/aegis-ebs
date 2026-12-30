@@ -1,4 +1,6 @@
 #include "clock_utc.h"
+#include <Preferences.h>
+#include <atomic>
 #include <esp_sntp.h>
 #include <sys/time.h>
 #include <time.h>
@@ -7,15 +9,60 @@ static constexpr time_t MIN_VALID_EPOCH = 1700000000;  // Nov 2023
 // Build host may be in a negative UTC offset (up to UTC-12). Adding +14 h ensures the seeded
 // fallback timestamp is strictly >= cert notBefore even right after generating a fresh 365-day cert.
 static constexpr time_t BUILD_TZ_MARGIN_SEC = 14L * 3600L;
+static constexpr int64_t HWM_PERSIST_STEP_SEC = 60LL;
+static constexpr int64_t MAX_BACKDATE_SKEW_SEC = 300LL;
 
-static volatile bool g_syncedPrecise = false;
-static bool g_usedCompileFallback = false;
+static std::atomic<bool> g_syncedPrecise{false};
+static std::atomic<bool> g_usedCompileFallback{false};
+static std::atomic<int64_t> g_pendingSntpHwm{0};
 static bool g_beginCalled = false;
 static uint32_t g_beginAtMs = 0;
+static int64_t g_hwmEpoch = 0;
+static bool g_hwmLoaded = false;
 
-static void onSntpSync(struct timeval* /*tv*/) {
-  g_syncedPrecise = true;
-  g_usedCompileFallback = false;
+static int64_t loadHighWaterEpoch() {
+  if (g_hwmLoaded) return g_hwmEpoch;
+  g_hwmLoaded = true;
+  Preferences prefs;
+  if (prefs.begin("aegis-clk", true)) {
+    g_hwmEpoch = prefs.getLong64("hwm", 0);
+    prefs.end();
+  }
+  return g_hwmEpoch;
+}
+
+static void updateHighWaterEpoch(int64_t epoch) {
+  if (epoch <= MIN_VALID_EPOCH) return;
+  int64_t prev = loadHighWaterEpoch();
+  if (epoch <= prev) return;
+  bool shouldPersist = (prev == 0) || (epoch - prev >= HWM_PERSIST_STEP_SEC);
+  g_hwmEpoch = epoch;
+  if (shouldPersist) {
+    Preferences prefs;
+    if (prefs.begin("aegis-clk", false)) {
+      prefs.putLong64("hwm", epoch);
+      prefs.end();
+    }
+  }
+}
+
+// Runs inside lwIP tcpip_thread: NEVER touch Preferences/NVS or Serial here.
+static void onSntpSync(struct timeval* tv) {
+  g_syncedPrecise.store(true, std::memory_order_release);
+  g_usedCompileFallback.store(false, std::memory_order_release);
+  if (tv && tv->tv_sec > MIN_VALID_EPOCH) {
+    int64_t ts = (int64_t)tv->tv_sec;
+    int64_t cur = g_pendingSntpHwm.load(std::memory_order_relaxed);
+    while (ts > cur && !g_pendingSntpHwm.compare_exchange_weak(cur, ts, std::memory_order_release,
+                                                               std::memory_order_relaxed)) {}
+  }
+}
+
+void clockUtcTick() {
+  int64_t pending = g_pendingSntpHwm.exchange(0, std::memory_order_acq_rel);
+  if (pending > MIN_VALID_EPOCH) {
+    updateHighWaterEpoch(pending);
+  }
 }
 
 static bool isLeapYear(int y) {
@@ -51,7 +98,7 @@ static bool parseDigits(const char* p, int count, int& out) {
 }
 
 void clockBegin() {
-  if (!g_beginCalled || (!clockSynced() && !g_usedCompileFallback)) {
+  if (!g_beginCalled || (!clockSynced() && !g_usedCompileFallback.load(std::memory_order_acquire))) {
     g_beginAtMs = millis();
     g_beginCalled = true;
   }
@@ -60,16 +107,16 @@ void clockBegin() {
 }
 
 bool clockSynced() {
-  if (g_syncedPrecise) return true;
-  if (!g_usedCompileFallback && time(nullptr) > MIN_VALID_EPOCH) {
-    g_syncedPrecise = true;
+  if (g_syncedPrecise.load(std::memory_order_acquire)) return true;
+  if (!g_usedCompileFallback.load(std::memory_order_acquire) && time(nullptr) > MIN_VALID_EPOCH) {
+    g_syncedPrecise.store(true, std::memory_order_release);
     return true;
   }
   return false;
 }
 
 bool clockReadyForTls() {
-  return clockSynced() || g_usedCompileFallback;
+  return clockSynced() || g_usedCompileFallback.load(std::memory_order_acquire);
 }
 
 uint32_t clockWaitElapsedMs() {
@@ -77,7 +124,7 @@ uint32_t clockWaitElapsedMs() {
 }
 
 bool clockSeedFromBuild() {
-  if (clockSynced() || g_usedCompileFallback) return true;
+  if (clockSynced() || g_usedCompileFallback.load(std::memory_order_acquire)) return true;
 
   // Standard preprocessor formats: __DATE__ = "Mmm dd yyyy", __TIME__ = "hh:mm:ss"
   static const char* const kMonths[12] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
@@ -102,14 +149,18 @@ bool clockSeedFromBuild() {
   }
 
   int64_t epoch = utcToEpoch(year, month, day, hour, minute, sec) + BUILD_TZ_MARGIN_SEC;
+  int64_t hwm = loadHighWaterEpoch();
+  if (hwm > epoch) {
+    epoch = hwm;
+  }
   if (epoch <= MIN_VALID_EPOCH) return false;
 
   struct timeval tv;
   tv.tv_sec = (time_t)epoch;
   tv.tv_usec = 0;
   if (settimeofday(&tv, nullptr) != 0) return false;
-  g_usedCompileFallback = true;
-  Serial.printf("[clock] NTP timeout -> build-time UTC fallback %s (cert window only, awaiting SERVER_HELLO)\n",
+  g_usedCompileFallback.store(true, std::memory_order_release);
+  Serial.printf("[clock] NTP timeout -> monotonic UTC fallback %s (cert window only, awaiting SERVER_HELLO)\n",
                 isoNow().c_str());
   return true;
 }
@@ -154,13 +205,20 @@ bool clockSyncFromIsoUtc(const char* isoUtc) {
 
   int64_t epoch = utcToEpoch(Y, M, D, h, m, sec);
   if (epoch <= MIN_VALID_EPOCH) return false;
+  int64_t hwm = loadHighWaterEpoch();
+  if (hwm > MIN_VALID_EPOCH && epoch + MAX_BACKDATE_SKEW_SEC < hwm) {
+    Serial.printf("[clock] rejecting backdated SERVER_HELLO.serverTime (%lld < hwm %lld)\n",
+                  (long long)epoch, (long long)hwm);
+    return false;
+  }
 
   struct timeval tv;
   tv.tv_sec = (time_t)epoch;
   tv.tv_usec = usec;
   if (settimeofday(&tv, nullptr) != 0) return false;
-  g_syncedPrecise = true;
-  g_usedCompileFallback = false;
+  updateHighWaterEpoch(epoch);
+  g_syncedPrecise.store(true, std::memory_order_release);
+  g_usedCompileFallback.store(false, std::memory_order_release);
   Serial.printf("[clock] synced UTC from SERVER_HELLO: %s\n", isoNow().c_str());
   return true;
 }
