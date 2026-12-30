@@ -273,6 +273,51 @@ async function idbPutDeviceAlert(deviceCode, record) {
   });
 }
 
+async function idbDeleteDeviceAlert(deviceCode, alertId) {
+  const key = `${deviceCode}::${alertId}`;
+  memoryIdbFallback.delete(key);
+  const db = await openIdb();
+  if (!db) return;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).delete(key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+async function idbClearDeviceAlerts(deviceCode) {
+  const prefix = `${deviceCode}::`;
+  for (const key of Array.from(memoryIdbFallback.keys())) {
+    if (key.startsWith(prefix)) memoryIdbFallback.delete(key);
+  }
+  const db = await openIdb();
+  if (!db) return;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      const store = tx.objectStore(IDB_STORE);
+      const idx = store.index('byDevice');
+      const req = idx.openKeyCursor(IDBKeyRange.only(deviceCode));
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (cursor) {
+          store.delete(cursor.primaryKey);
+          cursor.continue();
+        }
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
 // ---- Web Audio Emergency Siren & Chime -------------------------------------
 
 const audio = {
@@ -943,8 +988,28 @@ async function handleDeviceWsMessage(msg) {
   if (type === 'SYNC_RESULT') {
     const alerts = msg.alerts || msg.payload?.alerts || [];
     const tombstones = msg.tombstones || msg.payload?.tombstones || [];
+    const fullReset = Boolean(msg.fullReset || msg.payload?.fullReset);
+
+    if (fullReset) {
+      state.device.alerts.clear();
+      state.device.minimizedOverlays.clear();
+      state.device.reports = [];
+      if (deviceCode) await idbClearDeviceAlerts(deviceCode);
+      audio.stopSiren();
+      renderDeviceReports();
+    }
 
     for (const tomb of tombstones) {
+      const tombState = String(tomb?.state || '').toUpperCase();
+      const tombReason = String(tomb?.reason || '').toLowerCase();
+      if (tombState === 'PURGED' || tombReason === 'server_reset') {
+        const pid = String(tomb?.alertId || '');
+        if (pid) {
+          state.device.alerts.delete(pid);
+          if (deviceCode) await idbDeleteDeviceAlert(deviceCode, pid);
+        }
+        continue;
+      }
       const res = applyCancelOrTombstone(state.device.alerts, tomb);
       if (res.changed && deviceCode) {
         await idbPutDeviceAlert(deviceCode, res.record);

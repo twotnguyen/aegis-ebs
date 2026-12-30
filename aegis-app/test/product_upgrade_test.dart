@@ -5,6 +5,7 @@ import 'package:aegis_app/core/protocol/ebsp_envelope.dart';
 import 'package:aegis_app/core/services/mobile_background_service.dart';
 import 'package:aegis_app/core/services/operator_engine.dart';
 import 'package:aegis_app/core/storage/app_settings_store.dart';
+import 'package:aegis_app/ui/screens/command_console_screen.dart';
 import 'package:aegis_app/ui/screens/role_welcome_screen.dart';
 import 'package:aegis_app/ui/theme/aegis_theme.dart';
 import 'package:aegis_app/ui/widgets/admin_noc_dashboard.dart';
@@ -313,6 +314,104 @@ void main() {
     expect(result!.host, '192.168.1.88');
     expect(result!.deviceCode, 'DEV-A-F05-C-01');
     expect(result!.secret, 'qr-sec-88');
+    expect(tester.takeException(), isNull);
+
+    await tester.binding.setSurfaceSize(null);
+  });
+
+  testWidgets('Sensor policy countdown dropdown offers 0s instant broadcast and syncs INSTANT mode', (tester) async {
+    final sent = <Map<String, dynamic>>[];
+    final eng = OperatorEngine(caPemBytes: Uint8List(0))
+      ..attachTestSession(
+        username: 'admin',
+        role: 'SYSTEM_ADMIN',
+        onRequest: (type, payload) async {
+          sent.add({'type': type, ...payload});
+          return EbspEnvelope(
+            version: 2,
+            type: 'COMMAND_RESULT',
+            messageId: 'r-pol-${sent.length}',
+            sentAt: '2026-12-30T07:35:00Z',
+            payload: {
+              'ok': true,
+              'sensorPolicy': {
+                'mode': payload['mode'],
+                'countdownSec': payload['countdownSec'],
+                'cooldownSec': 60,
+                'fireScope': payload['fireScope'],
+                'gasScope': payload['gasScope'],
+              },
+            },
+          );
+        },
+      );
+
+    await tester.binding.setSurfaceSize(const Size(1280, 960));
+    await tester.pumpWidget(MaterialApp(
+      theme: buildAegisLightTheme(),
+      home: Scaffold(
+        body: CommandConsoleScreen(
+          engine: eng,
+          activeServer: ServerProfile.defaultPresets().first,
+          lastUsername: 'admin',
+          onSaveUsername: (_) async {},
+          onOpenServerSwitcher: () {},
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    // Switch to Điều hành tab and expand Sensor Policy section
+    await tester.tap(find.text('Điều hành (0)'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Chính sách cảm biến KY-026 & MQ-2'));
+    await tester.tap(find.text('Chính sách cảm biến KY-026 & MQ-2'));
+    await tester.pumpAndSettle();
+
+    // Open the Đếm ngược dropdown and select 0 giây (Phát ngay)
+    final cdDropdown = find.ancestor(
+      of: find.text('Đếm ngược'),
+      matching: find.byType(DropdownButtonFormField<int>),
+    );
+    expect(cdDropdown, findsOneWidget);
+    await tester.ensureVisible(cdDropdown);
+    await tester.tap(cdDropdown);
+    await tester.pumpAndSettle();
+
+    expect(find.text('0 giây (Phát ngay)'), findsWidgets);
+    await tester.tap(find.text('0 giây (Phát ngay)').last);
+    await tester.pumpAndSettle();
+
+    // Mode dropdown must automatically reflect INSTANT (0s)
+    expect(find.text('Tự phát ngay lập tức (0 giây)'), findsWidgets);
+
+    // Apply policy -> sends mode=INSTANT with valid countdownSec in 1..60
+    await tester.ensureVisible(find.text('Áp dụng chế độ'));
+    await tester.tap(find.text('Áp dụng chế độ'));
+    await tester.pumpAndSettle();
+
+    expect(sent, hasLength(1));
+    expect(sent.single['kind'], 'SENSOR_POLICY_SET');
+    expect(sent.single['mode'], 'INSTANT');
+    expect(sent.single['countdownSec'], greaterThanOrEqualTo(1));
+    expect(sent.single['countdownSec'], lessThanOrEqualTo(60));
+    expect(find.text('Phát ngay (0s)'), findsOneWidget);
+
+    // Clear the first SnackBar so it does not cover the button, then switch back to 5 giây
+    ScaffoldMessenger.of(tester.element(find.text('Áp dụng chế độ'))).clearSnackBars();
+    await tester.pumpAndSettle();
+    await tester.tap(cdDropdown);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('5 giây').last);
+    await tester.pumpAndSettle();
+    expect(find.text('Đếm ngược tự phát (Positive Alarm)'), findsWidgets);
+
+    await tester.ensureVisible(find.text('Áp dụng chế độ'));
+    await tester.tap(find.text('Áp dụng chế độ'));
+    await tester.pumpAndSettle();
+    expect(sent, hasLength(2));
+    expect(sent.last['mode'], 'COUNTDOWN');
+    expect(sent.last['countdownSec'], 5);
     expect(tester.takeException(), isNull);
 
     await tester.binding.setSurfaceSize(null);

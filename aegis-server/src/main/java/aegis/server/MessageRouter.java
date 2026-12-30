@@ -1533,6 +1533,21 @@ public final class MessageRouter {
       LOG.warn("postDbResetHook failed: {}", e.toString());
     }
 
+    // Push immediate authoritative fullReset SYNC_RESULT to all surviving connected device sessions
+    // (e.g. HISTORY_ONLY reset) so Desktop/Mobile/Web clients wipe stale alerts & history in real time.
+    for (ClientSession s : sessions.all()) {
+      if (s.isClosed() || !s.isAuthenticated() || s.kind() != ClientSession.Kind.DEVICE) continue;
+      ObjectNode resetSync = Json.obj()
+          .put("serverTime", Json.ts(clock.instant()))
+          .put("deviceId", s.deviceId() == null ? "" : s.deviceId())
+          .put("more", false)
+          .put("fullReset", true)
+          .put("reason", "db_reset");
+      resetSync.putArray("alerts");
+      resetSync.putArray("tombstones");
+      reply(s, "SYNC_RESULT", null, resetSync);
+    }
+
     String msg = "Database reset (" + o.mode() + "): " + o.usersCount() + " users, "
         + o.devicesCount() + " devices, 0 active alerts";
     ObjectNode extra = Json.obj()

@@ -1416,11 +1416,23 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
       _sensorFireScope = pol.fireScope;
       _sensorGasScope = pol.gasScope;
     }
-    const countdownChoices = [5, 10, 15, 20, 30];
-    final cdValue = countdownChoices.contains(_sensorCountdownSec) ? _sensorCountdownSec : 10;
+    const countdownChoices = [0, 5, 10, 15, 20, 30];
+    final cdValue = _sensorMode == 'INSTANT'
+        ? 0
+        : (countdownChoices.contains(_sensorCountdownSec) && _sensorCountdownSec > 0
+            ? _sensorCountdownSec
+            : 10);
     final modeColor = _sensorMode == 'INSTANT'
         ? AegisColors.critical
         : (_sensorMode == 'COUNTDOWN' ? AegisColors.warning : AegisColors.info);
+    final badgeLabel = pol.mode == 'INSTANT'
+        ? 'Phát ngay (0s)'
+        : (pol.mode == 'COUNTDOWN' ? 'Đếm ngược ${pol.countdownSec}s' : 'Thủ công');
+    final helperText = _sensorMode == 'INSTANT'
+        ? 'Phát ngay (0s): Cảm biến lửa/gas xác minh duy trì đủ 5 giây trên ESP32 là phát cảnh báo CRITICAL lập tức, không chờ Admin đếm ngược.'
+        : (_sensorMode == 'MANUAL'
+            ? 'Thủ công (HITL): Cảm biến xác minh đủ 5 giây chỉ gửi SOS về phòng trực ban, Admin tự quyết định phát cảnh báo.'
+            : 'Positive Alarm Sequence: Đếm ngược cho phép trực ban hủy báo giả kịp thời nhưng vẫn tự phát nếu không có người trực.');
 
     return AegisDisclosureSection(
       title: 'Chính sách cảm biến KY-026 & MQ-2',
@@ -1428,7 +1440,7 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
       icon: Icons.sensors,
       initiallyExpanded: false,
       trailingBadge: AegisStatusBadge(
-        label: pol.mode == 'COUNTDOWN' ? 'Đếm ngược ${pol.countdownSec}s' : pol.mode,
+        label: badgeLabel,
         color: modeColor,
         compact: true,
       ),
@@ -1436,7 +1448,7 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'Positive Alarm Sequence: Đếm ngược cho phép trực ban hủy báo giả kịp thời nhưng vẫn tự phát nếu không có người trực.',
+            helperText,
             style: TextStyle(fontSize: 12, color: p.muted, height: 1.4),
           ),
           const SizedBox(height: 12),
@@ -1444,6 +1456,7 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
             builder: (ctx, c) {
               final twoCol = c.maxWidth >= 500;
               final modeField = DropdownButtonFormField<String>(
+                key: ValueKey('sensor_mode_$_sensorMode'),
                 isExpanded: true,
                 initialValue: _sensorMode,
                 decoration: const InputDecoration(isDense: true, labelText: 'Chế độ cảm biến'),
@@ -1466,14 +1479,33 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
                     : null,
               );
               final cdField = DropdownButtonFormField<int>(
+                key: ValueKey('sensor_cd_${_sensorMode}_$cdValue'),
                 isExpanded: true,
                 initialValue: cdValue,
                 decoration: const InputDecoration(isDense: true, labelText: 'Đếm ngược'),
                 items: countdownChoices
-                    .map((s) => DropdownMenuItem(value: s, child: Text('$s giây')))
+                    .map(
+                      (s) => DropdownMenuItem(
+                        value: s,
+                        child: Text(
+                          s == 0 ? '0 giây (Phát ngay)' : '$s giây',
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    )
                     .toList(),
-                onChanged: eng.canEditSensorPolicy && _sensorMode == 'COUNTDOWN'
-                    ? (v) => setState(() => _sensorCountdownSec = v ?? 10)
+                onChanged: eng.canEditSensorPolicy && _sensorMode != 'MANUAL'
+                    ? (v) {
+                        if (v == null) return;
+                        setState(() {
+                          if (v == 0) {
+                            _sensorMode = 'INSTANT';
+                          } else {
+                            _sensorMode = 'COUNTDOWN';
+                            _sensorCountdownSec = v;
+                          }
+                        });
+                      }
                     : null,
               );
               final fireField = DropdownButtonFormField<String>(

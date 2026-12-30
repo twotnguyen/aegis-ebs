@@ -559,4 +559,67 @@ class AdminDbResetAndHwTestSuite {
       }
     }
   }
+
+  @Test
+  void dbResetPushesFullResetToConnectedDevicesAndSyncPurgesOrphanedAlerts() throws Exception {
+    try (TestTlsClient admin = loginOp("admin", "admin-demo-secret");
+         TestTlsClient dev = loginDevice("DEV-A-F05-A-01", "device-demo-secret")) {
+      // 1. Publish an alert before DB reset
+      Envelope pub = admin.request("ALERT_PUBLISH", Json.obj()
+          .put("requestId", Json.uuid())
+          .put("buildingId", "AEGIS-BLD-A")
+          .put("floorNumber", 5)
+          .put("priority", "WARNING")
+          .put("category", "DRILL")
+          .put("title", "Pre-reset alert")
+          .put("instruction", "Should vanish after reset")
+          .put("simulation", true), 10000);
+      assertTrue(pub.payload().path("ok").asBoolean());
+      String oldAlertId = pub.payload().path("alertId").asText();
+      dev.await("ALERT_PUSH", 5000);
+
+      // 2. HISTORY_ONLY DB reset pushes an unsolicited SYNC_RESULT {fullReset:true} to connected device
+      Envelope reset = admin.request("ADMIN_DB_RESET",
+          Json.obj().put("mode", "HISTORY_ONLY").put("confirm", "RESET"), 15000);
+      assertTrue(reset.payload().path("ok").asBoolean(), reset.payload().toString());
+
+      Envelope liveSync = dev.await("SYNC_RESULT", 5000);
+      assertNotNull(liveSync);
+      assertTrue(liveSync.payload().path("fullReset").asBoolean(), liveSync.payload().toString());
+      assertEquals(0, liveSync.payload().path("alerts").size());
+
+      // 3. Reconnect SYNC_REQUEST carrying stale pre-reset alertId receives PURGED tombstone + fullReset:true
+      Envelope resyncEmpty = dev.request("SYNC_REQUEST", Json.obj().set("knownRevisions",
+          Json.obj().put(oldAlertId, 1)), 10000);
+      assertTrue(resyncEmpty.payload().path("fullReset").asBoolean(), resyncEmpty.payload().toString());
+      JsonNode tombsEmpty = resyncEmpty.payload().path("tombstones");
+      assertEquals(1, tombsEmpty.size(), tombsEmpty.toString());
+      assertEquals(oldAlertId, tombsEmpty.get(0).path("alertId").asText());
+      assertEquals("PURGED", tombsEmpty.get(0).path("state").asText());
+      assertEquals("server_reset", tombsEmpty.get(0).path("reason").asText());
+
+      // 4. Publish a new alert after reset; SYNC with old+new reconciles old as PURGED while returning new alert
+      Envelope pub2 = admin.request("ALERT_PUBLISH", Json.obj()
+          .put("requestId", Json.uuid())
+          .put("buildingId", "AEGIS-BLD-A")
+          .put("floorNumber", 5)
+          .put("priority", "INFO")
+          .put("category", "NOTICE")
+          .put("title", "Post-reset alert")
+          .put("instruction", "Must stay")
+          .put("simulation", true), 10000);
+      String newAlertId = pub2.payload().path("alertId").asText();
+      dev.await("ALERT_PUSH", 5000);
+
+      Envelope resyncMixed = dev.request("SYNC_REQUEST", Json.obj().set("knownRevisions",
+          Json.obj().put(oldAlertId, 1)), 10000);
+      assertFalse(resyncMixed.payload().path("fullReset").asBoolean(false));
+      assertEquals(1, resyncMixed.payload().path("alerts").size());
+      assertEquals(newAlertId, resyncMixed.payload().path("alerts").get(0).path("alertId").asText());
+      JsonNode tombsMixed = resyncMixed.payload().path("tombstones");
+      assertEquals(1, tombsMixed.size(), tombsMixed.toString());
+      assertEquals(oldAlertId, tombsMixed.get(0).path("alertId").asText());
+      assertEquals("PURGED", tombsMixed.get(0).path("state").asText());
+    }
+  }
 }

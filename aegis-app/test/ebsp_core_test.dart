@@ -12,6 +12,7 @@ import 'package:aegis_app/core/models/server_profile.dart';
 import 'package:aegis_app/core/protocol/ebsp_envelope.dart';
 import 'package:aegis_app/core/protocol/multicast_hint_listener.dart';
 import 'package:aegis_app/core/protocol/udp_discovery.dart';
+import 'package:aegis_app/core/services/workstation_engine.dart';
 import 'package:aegis_app/core/storage/local_inbox_db.dart';
 
 void main() {
@@ -166,6 +167,106 @@ void main() {
       expect(pending.first.affectedAsset, 'PC-06-03');
       await db.removeOfflineReport('local-1');
       expect(await db.listOfflineReports(), isEmpty);
+    });
+
+    test('WorkstationEngine wipes local alerts & history on fullReset and PURGED tombstones', () async {
+      sqfliteFfiInit();
+      final db = await LocalInboxDb.openPath(inMemoryDatabasePath);
+      addTearDown(db.close);
+
+      final engine = WorkstationEngine(
+        caPemBytes: Uint8List(0),
+        alarmSound: AlarmSoundService(),
+      );
+      await engine.attachTestDb(db);
+
+      // Seed active + cancelled (history) alerts + queued offline report locally
+      await db.storeAlert(const AlertItem(
+        alertId: 'old-active-1',
+        revision: 1,
+        deliveryId: 'd1',
+        messageId: 'm1',
+        priority: AlertPriority.critical,
+        category: 'FIRE_EVAC',
+        title: 'Old Active Fire',
+        instruction: 'Stale',
+        simulation: true,
+        receivedAt: '2026-12-29T08:00:00Z',
+      ));
+      await db.storeAlert(const AlertItem(
+        alertId: 'old-history-2',
+        revision: 1,
+        deliveryId: 'd2',
+        messageId: 'm2',
+        priority: AlertPriority.info,
+        category: 'NOTICE',
+        title: 'Old History Alert',
+        instruction: 'Stale history',
+        simulation: true,
+        receivedAt: '2026-12-29T07:00:00Z',
+        cancelled: true,
+      ));
+      await db.enqueueOfflineReport(const QueuedFieldReport(
+        localId: 'q-old',
+        reportType: 'FACILITY',
+        category: 'POWER_OUTAGE',
+        affectedFloor: 5,
+        affectedZone: 'F05-C',
+        affectedAsset: 'UPS',
+        note: 'Old queued report',
+        createdAt: '2026-12-29T07:05:00Z',
+      ));
+      await engine.attachTestDb(db);
+      expect(engine.alerts, hasLength(2));
+      expect(engine.offlineReportQueueCount, 1);
+
+      // 1. PURGED tombstone deletes ONLY pre-reset alert from active+history while keeping new server alert
+      await engine.applySyncEnvelopeForTest(const EbspEnvelope(
+        version: 2,
+        type: 'SYNC_RESULT',
+        messageId: 'sync-1',
+        sentAt: '2026-12-30T08:00:00Z',
+        payload: {
+          'alerts': [
+            {
+              'alertId': 'new-post-reset',
+              'revision': 1,
+              'deliveryId': 'd-new',
+              'priority': 'INFO',
+              'category': 'NOTICE',
+              'title': 'Fresh Post-Reset Alert',
+              'instruction': 'Valid',
+              'simulation': true,
+            },
+          ],
+          'tombstones': [
+            {'alertId': 'old-active-1', 'revision': 1, 'state': 'PURGED', 'reason': 'server_reset'},
+            {'alertId': 'old-history-2', 'revision': 1, 'state': 'PURGED', 'reason': 'server_reset'},
+          ],
+          'more': false,
+        },
+      ));
+      expect(engine.alerts.map((a) => a.alertId).toList(), ['new-post-reset']);
+      expect(await db.knownRevisions(), {'new-post-reset': 1});
+
+      // 2. fullReset: true wipes ALL alerts, history, and stale queued offline reports completely
+      await engine.applySyncEnvelopeForTest(const EbspEnvelope(
+        version: 2,
+        type: 'SYNC_RESULT',
+        messageId: 'sync-reset',
+        sentAt: '2026-12-30T08:01:00Z',
+        payload: {
+          'alerts': <dynamic>[],
+          'tombstones': <dynamic>[],
+          'more': false,
+          'fullReset': true,
+          'reason': 'db_reset',
+        },
+      ));
+      expect(engine.alerts, isEmpty);
+      expect(engine.activeAlerts, isEmpty);
+      expect(engine.offlineReportQueueCount, 0);
+      expect(await db.knownRevisions(), isEmpty);
     });
   });
 

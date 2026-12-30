@@ -233,7 +233,8 @@ final class LoopbackEbspClient implements AutoCloseable {
         }
         if (onPush != null && ("ALERT_PUSH".equals(env.type())
             || "CANCEL_PUSH".equals(env.type())
-            || "REPORT_UPDATE".equals(env.type()))) {
+            || "REPORT_UPDATE".equals(env.type())
+            || "SYNC_RESULT".equals(env.type()))) {
           try {
             onPush.accept(env);
           } catch (RuntimeException ignored) {

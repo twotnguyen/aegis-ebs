@@ -410,6 +410,7 @@ public final class StatusFeedServer {
             ObjectNode out = Json.obj().put("type", "SYNC_RESULT");
             out.set("alerts", synced.get("alerts"));
             out.set("tombstones", synced.get("tombstones"));
+            if (synced.path("fullReset").asBoolean(false)) out.put("fullReset", true);
             conn.sendText(Json.write(out));
           }
         }

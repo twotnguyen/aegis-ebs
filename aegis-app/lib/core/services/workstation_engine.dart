@@ -423,6 +423,22 @@ class WorkstationEngine extends ChangeNotifier {
   }
 
   Future<void> _handleSyncPayload(EbspEnvelope env) async {
+    final db = _db;
+    final fullReset = env.payload['fullReset'] == true;
+    if (fullReset && db != null) {
+      await db.clearAllAlerts();
+      await db.clearAllOfflineReports();
+      _serverReports = const [];
+      _queuedReports = const [];
+      _activeOverlayAlert = null;
+      _cornerToast = null;
+      _toastTimer?.cancel();
+      alarmSound.stopLoop();
+      await _reloadLocalState();
+      _notifyTray();
+      notifyListeners();
+    }
+
     final alertsRaw = env.payload['alerts'];
     if (alertsRaw is List) {
       for (final raw in alertsRaw) {
@@ -442,12 +458,46 @@ class WorkstationEngine extends ChangeNotifier {
       if (list is List) {
         for (final raw in list) {
           if (raw is Map<String, dynamic>) {
-            await _handleCancelPayload(raw, env.messageId);
+            final stateStr = (raw['state'] ?? '').toString().trim().toUpperCase();
+            final reasonStr = (raw['reason'] ?? '').toString().trim().toLowerCase();
+            if (stateStr == 'PURGED' || reasonStr == 'server_reset') {
+              await _handlePurgedAlert((raw['alertId'] ?? '').toString());
+            } else {
+              await _handleCancelPayload(raw, env.messageId);
+            }
           }
         }
       }
     }
+    if (fullReset && isOnline) {
+      unawaited(refreshMyReports(includeZones: false));
+    }
   }
+
+  /// Removes a locally cached alert that no longer exists on the server (e.g. after DB reset).
+  Future<void> _handlePurgedAlert(String alertId) async {
+    final db = _db;
+    if (db == null || alertId.isEmpty) return;
+    await db.deleteAlert(alertId);
+    await _reloadLocalState();
+    if (_activeOverlayAlert?.alertId == alertId) {
+      _activeOverlayAlert = null;
+    }
+    if (!hasUnackedEmergency) {
+      alarmSound.stopLoop();
+    }
+    _notifyTray();
+    notifyListeners();
+  }
+
+  @visibleForTesting
+  Future<void> attachTestDb(LocalInboxDb db) async {
+    _db = db;
+    await _reloadLocalState();
+  }
+
+  @visibleForTesting
+  Future<void> applySyncEnvelopeForTest(EbspEnvelope env) => _handleSyncPayload(env);
 
   /// Durable-first alert intake: store in SQLite BEFORE sending ACK_RECEIVED!
   Future<void> _handleIncomingAlert(AlertItem item) async {

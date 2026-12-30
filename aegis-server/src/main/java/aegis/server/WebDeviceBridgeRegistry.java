@@ -437,6 +437,7 @@ final class WebDeviceBridgeRegistry {
     List<Envelope> frames = session.client.requestMulti("SYNC_REQUEST", req);
     ArrayNode alerts = Json.MAPPER.createArrayNode();
     ArrayNode tombstones = Json.MAPPER.createArrayNode();
+    boolean fullReset = false;
     for (Envelope f : frames) {
       if ("ERROR".equals(f.type())) {
         ObjectNode err = Json.obj().put("ok", false);
@@ -448,10 +449,12 @@ final class WebDeviceBridgeRegistry {
       if (a.isArray()) a.forEach(alerts::add);
       JsonNode t = f.payload().path("tombstones");
       if (t.isArray()) t.forEach(tombstones::add);
+      if (f.payload().path("fullReset").asBoolean(false)) fullReset = true;
     }
     ObjectNode out = Json.obj().put("ok", true);
     out.set("alerts", alerts);
     out.set("tombstones", tombstones);
+    if (fullReset) out.put("fullReset", true);
     return out;
   }
 

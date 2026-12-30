@@ -872,12 +872,13 @@ class OperatorEngine extends ChangeNotifier {
     required String fireScope,
     required String gasScope,
   }) async {
-    final cli = _client;
-    if (cli == null || !_connected) return 'Chưa kết nối server.';
-    final res = await cli.request('ADMIN_QUERY', {
+    if (!_hasTransport || !_connected) return 'Chưa kết nối server.';
+    final normMode = mode.trim().toUpperCase();
+    final safeCountdown = countdownSec.clamp(1, 60);
+    final res = await _sendRequest('ADMIN_QUERY', {
       'kind': 'SENSOR_POLICY_SET',
-      'mode': mode,
-      'countdownSec': countdownSec,
+      'mode': normMode,
+      'countdownSec': safeCountdown,
       'fireScope': fireScope,
       'gasScope': gasScope,
     });
@@ -886,8 +887,12 @@ class OperatorEngine extends ChangeNotifier {
       if (pol is Map<String, dynamic>) {
         _sensorPolicy = SensorAutoPolicy.fromJson(pol);
       }
-      _lastLog = 'Đã cập nhật chính sách cảm biến: $mode ($countdownSec giây · Lửa=$fireScope · Gas=$gasScope).';
-      await refreshLiveStatus();
+      final modeDesc = normMode == 'INSTANT'
+          ? 'Phát ngay (0 giây sau xác minh 5s)'
+          : (normMode == 'MANUAL' ? 'Thủ công (Chờ duyệt tay)' : 'Đếm ngược $safeCountdown giây');
+      _lastLog = 'Đã cập nhật chính sách cảm biến: $modeDesc · Lửa=$fireScope · Gas=$gasScope.';
+      if (_client != null) await refreshLiveStatus();
+      notifyListeners();
       return _lastLog;
     }
     _lastLog = 'Không thể đổi chế độ cảm biến: ${res.payload['code']} — ${res.payload['message']}';

@@ -196,6 +196,21 @@ class LocalInboxDb {
     return rows.isEmpty ? null : AlertItem.fromDbRow(rows.first);
   }
 
+  /// Permanently removes a single alert that was purged from the server DB (e.g. DB reset).
+  Future<void> deleteAlert(String alertId) async {
+    await _db.delete('alerts', where: 'alert_id = ?', whereArgs: [alertId]);
+  }
+
+  /// Wipes all cached alerts & history so the client mirrors a freshly reset server DB.
+  Future<void> clearAllAlerts() async {
+    await _db.delete('alerts');
+  }
+
+  /// Wipes locally queued offline reports after an authoritative server DB reset.
+  Future<void> clearAllOfflineReports() async {
+    await _db.delete('offline_reports');
+  }
+
   Future<List<AlertItem>> listAlerts() async {
     final rows = await _db.query(
       'alerts',

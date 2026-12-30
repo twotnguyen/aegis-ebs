@@ -14,6 +14,7 @@ import java.time.Clock;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -64,8 +65,10 @@ public final class SyncService {
     active.sort(Comparator
         .<ServerStore.DeviceAlert, Priority>comparing(da -> da.alert().priority()).reversed()
         .thenComparing(da -> da.alert().createdAt()));
+    Set<String> activeIds = new HashSet<>(active.size());
     for (ServerStore.DeviceAlert da : active) {
       Alert alert = da.alert();
+      activeIds.add(alert.id());
       AlertRevision revision = da.revision();
       Integer knownRev = known.get(alert.id());
       if (knownRev != null && knownRev >= revision.revision()) {
@@ -95,7 +98,10 @@ public final class SyncService {
 
     Frames frames = new Frames(deviceId);
     for (ObjectNode a : alertNodes) frames.add("alerts", a);
-    for (ServerStore.Tombstone t : store.tombstonesForDevice(deviceId)) {
+    List<ServerStore.Tombstone> dbTombstones = store.tombstonesForDevice(deviceId);
+    Set<String> dbTombstoneIds = new HashSet<>(dbTombstones.size());
+    for (ServerStore.Tombstone t : dbTombstones) {
+      dbTombstoneIds.add(t.alertId());
       if (!known.containsKey(t.alertId())) continue;
       ObjectNode node = Json.obj();
       node.put("alertId", t.alertId());
@@ -103,7 +109,25 @@ public final class SyncService {
       node.put("state", t.state().name());
       frames.add("tombstones", node);
     }
-    return frames.done();
+    // Reconcile orphaned client alerts that no longer exist in the server DB (e.g. after DB reset)
+    for (Map.Entry<String, Integer> entry : known.entrySet()) {
+      String id = entry.getKey();
+      if (id == null || id.isBlank() || activeIds.contains(id) || dbTombstoneIds.contains(id)) {
+        continue;
+      }
+      int knownRev = entry.getValue() == null ? 1 : Math.max(1, entry.getValue());
+      ObjectNode node = Json.obj();
+      node.put("alertId", id);
+      node.put("revision", knownRev);
+      node.put("state", "PURGED");
+      node.put("reason", "server_reset");
+      frames.add("tombstones", node);
+    }
+    List<ObjectNode> result = frames.done();
+    if (activeIds.isEmpty() && dbTombstoneIds.isEmpty() && !result.isEmpty()) {
+      result.get(result.size() - 1).put("fullReset", true);
+    }
+    return result;
   }
 
   /** Packs items into payloads no larger than {@link #MAX_PAYLOAD_BYTES}. */
