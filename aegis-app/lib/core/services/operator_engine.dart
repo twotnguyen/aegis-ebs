@@ -942,13 +942,17 @@ class OperatorEngine extends ChangeNotifier {
 
   // ---- SYSTEM_ADMIN Operations ---------------------------------------------
 
-  Future<void> refreshAdminAll({String deviceQuery = '', int? deviceFloor}) async {
+  Future<void> refreshAdminAll({
+    String deviceQuery = '',
+    int? deviceFloor,
+    bool onlyOnline = true,
+  }) async {
     if (!isAdmin || !_hasTransport || !_connected) return;
     await Future.wait([
       refreshAdminOverview(),
       refreshAdminUsers(),
       refreshAdminGrants(),
-      refreshAdminDevices(query: deviceQuery, floorNumber: deviceFloor),
+      refreshAdminDevices(query: deviceQuery, floorNumber: deviceFloor, onlyOnline: onlyOnline),
       refreshAdminAudit(),
     ]);
   }
@@ -981,11 +985,30 @@ class OperatorEngine extends ChangeNotifier {
     }
   }
 
-  Future<void> refreshAdminDevices({String query = '', int? floorNumber}) async {
+  bool _lastDevicesOnlyOnline = true;
+  String _lastDevicesQuery = '';
+  int? _lastDevicesFloor;
+
+  Future<void> refreshAdminDevices({
+    String? query,
+    int? floorNumber,
+    bool? onlyOnline,
+  }) async {
     if (!isAdmin || !_hasTransport) return;
-    final req = <String, dynamic>{'kind': 'DEVICES', 'limit': 150};
-    if (query.trim().isNotEmpty) req['query'] = query.trim();
-    if (floorNumber != null && floorNumber > 0) req['floorNumber'] = floorNumber;
+    final effectiveQuery = query ?? _lastDevicesQuery;
+    final effectiveFloor = query != null || onlyOnline != null ? floorNumber : _lastDevicesFloor;
+    final effectiveOnlyOnline = onlyOnline ?? _lastDevicesOnlyOnline;
+    _lastDevicesQuery = effectiveQuery;
+    _lastDevicesFloor = effectiveFloor;
+    _lastDevicesOnlyOnline = effectiveOnlyOnline;
+
+    final req = <String, dynamic>{
+      'kind': 'DEVICES',
+      'limit': 150,
+      'onlyOnline': effectiveOnlyOnline,
+    };
+    if (effectiveQuery.trim().isNotEmpty) req['query'] = effectiveQuery.trim();
+    if (effectiveFloor != null && effectiveFloor > 0) req['floorNumber'] = effectiveFloor;
     final r = await _sendRequest('ADMIN_QUERY', req);
     if (r.payload['ok'] == true) {
       _devices =

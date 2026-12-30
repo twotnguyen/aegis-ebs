@@ -118,6 +118,9 @@ public final class ServerMain {
     // plus 1 dedicated wall-mounted ESP32-S3 fire/gas sensor beacon (DEV-A-F05-A-02).
     int devicesPerZone = 1;
     boolean includeHardwareBeacon = true;
+    // Live mode sends alerts ONLY to currently online devices by default (realistic demo);
+    // pass --target-all to also target offline registered devices.
+    boolean targetOnlineOnly = true;
     boolean seed = true;
     long heartbeatMs = 10_000;
     long retryBaseMs = 3_000;
@@ -239,6 +242,8 @@ public final class ServerMain {
         case "--sensor-cooldown-sec" -> sensorCooldownSec = Integer.parseInt(requireArg(args, ++i, "--sensor-cooldown-sec"));
         case "--sensor-fire-scope" -> sensorFireScope = SensorAutoEscalator.ScopeMode.parse(requireArg(args, ++i, "--sensor-fire-scope"));
         case "--sensor-gas-scope" -> sensorGasScope = SensorAutoEscalator.ScopeMode.parse(requireArg(args, ++i, "--sensor-gas-scope"));
+        case "--target-all" -> targetOnlineOnly = false;
+        case "--target-online-only" -> targetOnlineOnly = true;
         default -> throw new IllegalArgumentException("unknown option: " + args[i]);
       }
     }
@@ -252,6 +257,7 @@ public final class ServerMain {
         .tlsPort(tlsPort).wsPort(wsPort).buildingId(building)
         .devicesPerZone(devicesPerZone).seedDemo(seed)
         .includeHardwareBeacon(includeHardwareBeacon)
+        .targetOnlineOnly(targetOnlineOnly)
         .heartbeat(heartbeatMs, 3).retry(retryBaseMs, 3)
         .multicast(mcastGroup, mcastPort, mcastIf)
         .discovery(discoveryPort, advertiseHost)

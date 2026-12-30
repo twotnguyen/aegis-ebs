@@ -268,6 +268,7 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
   // Admin filters
   final _devSearchCtrl = TextEditingController();
   int _devFloorFilter = 0;
+  bool _devOnlyOnline = true;
   String _auditActionFilter = 'ALL';
 
   // Sensor auto-alert policy draft state
@@ -1872,8 +1873,15 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
     final pad = width < 640 ? 12.0 : 18.0;
     final critFg = p.semanticText(AegisColors.critical);
 
+    final onlineTotal = (ov['devicesOnline'] as num?)?.toInt() ??
+        eng.devices.where((d) => d['online'] == true).length;
+    final registeredTotal = (ov['devicesTotal'] as num?)?.toInt() ?? eng.devicesTotal;
+    final visibleDevices = _devOnlyOnline
+        ? eng.devices.where((d) => d['online'] == true).toList()
+        : eng.devices;
+
     final kpiItems = [
-      ('Thiết bị online', '${ov['devicesOnline'] ?? 0} / ${ov['devicesTotal'] ?? 0}', AegisColors.ok),
+      ('Thiết bị online', '$onlineTotal', AegisColors.ok),
       ('Cảnh báo đang chạy', '${ov['activeAlerts'] ?? 0}', AegisColors.critical),
       ('Người dùng', '${ov['users'] ?? eng.users.length}', AegisColors.info),
       ('Scoped Grants', '${ov['grants'] ?? eng.grants.length}', AegisColors.warning),
@@ -1896,7 +1904,9 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
                 alignment: WrapAlignment.spaceBetween,
                 children: [
                   Text(
-                    'Thiết bị (${eng.devices.length} / ${eng.devicesTotal}${eng.devicesTruncated ? ' · <=50KiB' : ''})',
+                    _devOnlyOnline
+                        ? 'Thiết bị đang trực tuyến (${visibleDevices.length})'
+                        : 'Tất cả thiết bị (${visibleDevices.length} / $registeredTotal${eng.devicesTruncated ? ' · <=50KiB' : ''})',
                     style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14.5, color: p.text),
                   ),
                   FilledButton.icon(
@@ -1908,7 +1918,53 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
                 ],
               ),
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                ChoiceChip(
+                  avatar: Icon(
+                    Icons.circle,
+                    size: 9,
+                    color: _devOnlyOnline ? AegisColors.ok : p.muted,
+                  ),
+                  label: Text(
+                    'Đang online ($onlineTotal)',
+                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                  ),
+                  selected: _devOnlyOnline,
+                  visualDensity: VisualDensity.compact,
+                  onSelected: (_) {
+                    if (_devOnlyOnline) return;
+                    setState(() => _devOnlyOnline = true);
+                    eng.refreshAdminDevices(
+                      query: _devSearchCtrl.text,
+                      floorNumber: _devFloorFilter > 0 ? _devFloorFilter : null,
+                      onlyOnline: true,
+                    );
+                  },
+                ),
+                ChoiceChip(
+                  label: Text(
+                    'Tất cả ($registeredTotal)',
+                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                  ),
+                  selected: !_devOnlyOnline,
+                  visualDensity: VisualDensity.compact,
+                  onSelected: (_) {
+                    if (!_devOnlyOnline) return;
+                    setState(() => _devOnlyOnline = false);
+                    eng.refreshAdminDevices(
+                      query: _devSearchCtrl.text,
+                      floorNumber: _devFloorFilter > 0 ? _devFloorFilter : null,
+                      onlyOnline: false,
+                    );
+                  },
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
             LayoutBuilder(
               builder: (_, c) {
                 final narrow = c.maxWidth < 400;
@@ -1922,6 +1978,7 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
                   onSubmitted: (_) => eng.refreshAdminDevices(
                     query: _devSearchCtrl.text,
                     floorNumber: _devFloorFilter > 0 ? _devFloorFilter : null,
+                    onlyOnline: _devOnlyOnline,
                   ),
                 );
                 final floorField = DropdownButtonFormField<int>(
@@ -1938,6 +1995,7 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
                     eng.refreshAdminDevices(
                       query: _devSearchCtrl.text,
                       floorNumber: _devFloorFilter > 0 ? _devFloorFilter : null,
+                      onlyOnline: _devOnlyOnline,
                     );
                   },
                 );
@@ -1954,11 +2012,13 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
               },
             ),
             const SizedBox(height: 10),
-            if (eng.devices.isEmpty)
+            if (visibleDevices.isEmpty)
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 14),
                 child: Text(
-                  'Không có thiết bị nào khớp bộ lọc.',
+                  _devOnlyOnline
+                      ? 'Chưa có thiết bị nào đang trực tuyến. Bật app trên Windows/Mobile/ESP32 hoặc chọn "Tất cả" để xem thiết bị đã đăng ký.'
+                      : 'Không có thiết bị nào khớp bộ lọc.',
                   style: TextStyle(color: p.muted, fontSize: 13),
                 ),
               )
@@ -1967,12 +2027,12 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
                 constraints: const BoxConstraints(maxHeight: 540),
                 child: SingleChildScrollView(
                   child: Column(
-                    children: eng.devices.take(25).map((d) => _buildDeviceAdminRow(p, eng, d)).toList(),
+                    children: visibleDevices.take(25).map((d) => _buildDeviceAdminRow(p, eng, d)).toList(),
                   ),
                 ),
               )
             else
-              ...eng.devices.take(25).map((d) => _buildDeviceAdminRow(p, eng, d)),
+              ...visibleDevices.take(25).map((d) => _buildDeviceAdminRow(p, eng, d)),
           ],
         ),
       ),
@@ -2266,6 +2326,7 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
                           onPressed: () => eng.refreshAdminAll(
                             deviceQuery: _devSearchCtrl.text,
                             deviceFloor: _devFloorFilter > 0 ? _devFloorFilter : null,
+                            onlyOnline: _devOnlyOnline,
                           ),
                           icon: const Icon(Icons.refresh, size: 16),
                           label: const Text('Tải lại'),
@@ -2351,10 +2412,14 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
       margin: const EdgeInsets.only(bottom: 6),
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
       decoration: BoxDecoration(
-        color: p.bg,
+        color: online
+            ? AegisColors.ok.withValues(alpha: p.isDark ? 0.14 : 0.08)
+            : p.bg,
         borderRadius: BorderRadius.circular(10),
         border: Border.all(
-          color: isBeacon ? AegisColors.warning.withValues(alpha: 0.45) : p.border,
+          color: online
+              ? AegisColors.ok.withValues(alpha: 0.55)
+              : p.border,
         ),
       ),
       child: Column(
@@ -2365,7 +2430,7 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
               Icon(
                 isBeacon ? Icons.sensors : Icons.circle,
                 size: isBeacon ? 14 : 9,
-                color: online ? AegisColors.ok : (isBeacon ? beaconFg : p.muted),
+                color: online ? AegisColors.ok : p.muted,
               ),
               const SizedBox(width: 9),
               Expanded(
@@ -2388,6 +2453,12 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
                             decoration: enabled ? null : TextDecoration.lineThrough,
                           ),
                         ),
+                        if (online)
+                          AegisStatusBadge(
+                            label: 'ONLINE',
+                            color: AegisColors.ok,
+                            compact: true,
+                          ),
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
                           decoration: BoxDecoration(
@@ -2413,10 +2484,14 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
                       ],
                     ),
                     Text(
-                      '${d['zoneLabel'] ?? ''} · ${online ? 'ONLINE' : 'offline'}',
+                      '${d['zoneLabel'] ?? ''} · ${online ? 'Đang kết nối' : 'Ngoại tuyến'}',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 11.5, color: p.muted),
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: online ? p.semanticText(AegisColors.ok) : p.muted,
+                        fontWeight: online ? FontWeight.w600 : FontWeight.w400,
+                      ),
                     ),
                   ],
                 ),

@@ -779,6 +779,7 @@ public final class MessageRouter {
     String certainty = Json.optText(p, "certainty", "Observed");
     String incidentId = Json.optText(p, "incidentId", null);
     java.time.Instant expiresAt = Json.optInstant(p, "expiresAt");
+    Boolean onlineOnly = p.hasNonNull("onlineOnly") ? p.get("onlineOnly").asBoolean() : null;
 
     AlertService.Scope scope = alertService.resolveScope(buildingId, floorNumber, zoneCode);
     if (!rbac.canPublish(session.role(), freshGrants(session), buildingId, scope.floorId())) {
@@ -787,7 +788,7 @@ public final class MessageRouter {
     }
     AlertService.CommandOutcome outcome = alertService.publish(requestId, session.userId(), incidentId,
         scope, category, priority, title, instruction, simulation, urgency, severity, certainty,
-        expiresAt, env.messageId());
+        expiresAt, env.messageId(), onlineOnly);
     ObjectNode extra = Json.obj();
     if (outcome.alertId() != null) {
       extra.put("alertId", outcome.alertId());
@@ -1091,6 +1092,7 @@ public final class MessageRouter {
           if (s.deviceId() != null) online.add(s.deviceId());
         }
         boolean onlyEnabled = Json.optBool(p, "onlyEnabled", false);
+        boolean onlyOnline = Json.optBool(p, "onlyOnline", false);
         int limit = Json.optInt(p, "limit", 200);
         String query = Json.optText(p, "query", null);
         Integer floorNumber = null;
@@ -1116,12 +1118,25 @@ public final class MessageRouter {
           }
         }
         int dbTotal = store.countDevices(config.buildingId(), onlyEnabled, query, floorNumber);
-        ArrayNode devices = store.listDevices(config.buildingId(), online, onlyEnabled, limit,
-            query, floorNumber);
+        ArrayNode devices = store.listDevices(config.buildingId(), online, onlyEnabled,
+            onlyOnline ? Math.max(limit, 500) : limit, query, floorNumber);
+        int effectiveTotal = dbTotal;
+        if (onlyOnline) {
+          ArrayNode onlineOnlyArr = Json.MAPPER.createArrayNode();
+          for (JsonNode d : devices) {
+            if (d.path("online").asBoolean(false)) {
+              onlineOnlyArr.add(d);
+            }
+          }
+          devices = onlineOnlyArr;
+          effectiveTotal = onlineOnlyArr.size();
+        }
+        extra.put("registeredCount", dbTotal);
+        extra.put("onlineCount", online.size());
         ArrayNode fitted = fitArrayToFrameBudget(extra, "devices", devices,
             remainingArrayBudget(env, extra, MAX_REPLY_ARRAY_BYTES));
         int returnedCount = fitted.size();
-        int effectiveTotal = Math.max(dbTotal, returnedCount);
+        if (!onlyOnline) effectiveTotal = Math.max(dbTotal, returnedCount);
         extra.put("totalCount", effectiveTotal);
         extra.put("returnedCount", returnedCount);
         extra.put("truncated", returnedCount < effectiveTotal);

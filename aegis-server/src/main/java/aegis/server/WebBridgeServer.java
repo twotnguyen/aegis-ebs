@@ -376,6 +376,7 @@ final class WebBridgeServer {
       case "/api/admin/devices" -> {
         ObjectNode req = Json.obj().put("kind", "DEVICES")
             .put("onlyEnabled", "true".equalsIgnoreCase(query.get("onlyEnabled")))
+            .put("onlyOnline", "true".equalsIgnoreCase(query.get("onlyOnline")))
             .put("limit", parseInt(query.get("limit"), 200, 1, 500));
         String q = query.get("query");
         if (q != null && !q.isBlank()) {

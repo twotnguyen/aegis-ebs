@@ -273,6 +273,14 @@ public final class AegisServer implements AutoCloseable {
       TargetResolver targets = TargetResolver.of(serverStore.deviceLocations());
       AlertService alertSvc = new AlertService(alertRepo, deliveryRepo, serverStore, publisher, fanout,
           targets, auditSvc, metrics, statusSvc, clock);
+      alertSvc.setOnlineDeviceIdsSupplier(() -> {
+        java.util.Set<String> onlineIds = new java.util.HashSet<>();
+        for (ClientSession s : sessions.deviceSessions()) {
+          if (s.deviceId() != null) onlineIds.add(s.deviceId());
+        }
+        return onlineIds;
+      });
+      alertSvc.setTargetOnlineOnlyDefault(config.targetOnlineOnly());
       alertSvc.setScopedHintSink(this::sendHint);
       alertSvc.setStateChangeHook(this::notifyHaStateChanged);
 

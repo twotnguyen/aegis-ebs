@@ -622,4 +622,79 @@ class AdminDbResetAndHwTestSuite {
       assertEquals("PURGED", tombsMixed.get(0).path("state").asText());
     }
   }
+
+  @Test
+  void targetOnlineOnlyTargetsOnlyConnectedDevicesAndAdminQuerySupportsOnlyOnline() throws Exception {
+    Path dir = Files.createTempDirectory("aegis-online-only");
+    Path ksFile = TestSupport.generateKeystore(dir);
+    ServerConfig parsed = ServerMain.parseArgs(new String[]{
+        "--db", dir.resolve("live-online-only.db").toString(),
+        "--keystore", ksFile.toString(), "--storepass", "changeit"
+    });
+    assertTrue(parsed.targetOnlineOnly(), "live CLI default must target only online devices");
+
+    try (AegisServer srv = new AegisServer(ServerConfig.builder(dir.resolve("live-online-only.db"), ksFile, "changeit")
+        .tlsPort(0).wsPort(0)
+        .devicesPerZone(parsed.devicesPerZone())
+        .includeHardwareBeacon(parsed.includeHardwareBeacon())
+        .targetOnlineOnly(parsed.targetOnlineOnly())
+        .argon2(1, 4096, 1)
+        .build())) {
+      srv.start();
+      try (TestTlsClient admin = new TestTlsClient(srv.tlsPort(), true, true)) {
+        admin.request("HELLO", Json.obj().put("clientType", "OPERATOR"), 5000);
+        assertTrue(admin.request("AUTH_OPERATOR",
+            Json.obj().put("username", "admin").put("password", "admin-demo-secret"), 10000)
+            .payload().path("ok").asBoolean());
+
+        // With 0 online devices on Floor 5, publish returns NO_TARGETS cleanly
+        Envelope emptyPub = admin.request("ALERT_PUBLISH", Json.obj()
+            .put("requestId", Json.uuid())
+            .put("buildingId", "AEGIS-BLD-A")
+            .put("floorNumber", 5)
+            .put("priority", "INFO")
+            .put("category", "NOTICE")
+            .put("title", "No online targets test")
+            .put("instruction", "Should fail with NO_TARGETS")
+            .put("simulation", true), 10000);
+        assertFalse(emptyPub.payload().path("ok").asBoolean());
+        assertEquals("NO_TARGETS", emptyPub.payload().path("code").asText());
+
+        // Connect 3 real Floor 5 devices (ESP32 + Android + Windows)
+        try (TestTlsClient d1 = new TestTlsClient(srv.tlsPort(), true, true);
+             TestTlsClient d2 = new TestTlsClient(srv.tlsPort(), true, true);
+             TestTlsClient d3 = new TestTlsClient(srv.tlsPort(), true, true)) {
+          for (var pair : new Object[][]{{d1, "DEV-A-F05-A-02"}, {d2, "DEV-A-F05-B-01"}, {d3, "DEV-A-F05-C-01"}}) {
+            TestTlsClient c = (TestTlsClient) pair[0];
+            String code = (String) pair[1];
+            c.request("HELLO", Json.obj().put("clientType", "DEVICE").put("deviceId", code), 5000);
+            assertTrue(c.request("AUTH_DEVICE",
+                Json.obj().put("deviceCode", code).put("credential", "device-demo-secret"), 10000)
+                .payload().path("ok").asBoolean());
+          }
+
+          // ADMIN_QUERY DEVICES with onlyOnline=true returns ONLY the 3 online devices!
+          Envelope onlineDevs = admin.request("ADMIN_QUERY",
+              Json.obj().put("kind", "DEVICES").put("onlyOnline", true), 10000);
+          assertEquals(3, onlineDevs.payload().path("totalCount").asInt(), onlineDevs.payload().toString());
+          assertEquals(3, onlineDevs.payload().path("devices").size());
+          assertEquals(41, onlineDevs.payload().path("registeredCount").asInt());
+
+          // Publishing to Floor 5 targets EXACTLY the 3 online devices (NOT 5)!
+          Envelope pub3 = admin.request("ALERT_PUBLISH", Json.obj()
+              .put("requestId", Json.uuid())
+              .put("buildingId", "AEGIS-BLD-A")
+              .put("floorNumber", 5)
+              .put("priority", "INFO")
+              .put("category", "NOTICE")
+              .put("title", "Online-only Floor 5 test")
+              .put("instruction", "Only 3 online devices")
+              .put("simulation", true), 10000);
+          assertTrue(pub3.payload().path("ok").asBoolean(), pub3.payload().toString());
+          assertEquals(3, pub3.payload().path("deliveryCount").asInt(),
+              "Floor 5 publish must target ONLY the 3 online devices");
+        }
+      }
+    }
+  }
 }

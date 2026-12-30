@@ -416,4 +416,99 @@ void main() {
 
     await tester.binding.setSurfaceSize(null);
   });
+
+  testWidgets('Admin tab shows ONLY online devices by default and switches cleanly to All registered', (tester) async {
+    final queries = <Map<String, dynamic>>[];
+    final eng = OperatorEngine(caPemBytes: Uint8List(0))
+      ..attachTestSession(
+        username: 'admin',
+        role: 'SYSTEM_ADMIN',
+        overview: const {'devicesOnline': 1, 'devicesTotal': 41, 'activeAlerts': 0, 'users': 4, 'grants': 2, 'audit': 5},
+        devices: const [
+          {
+            'deviceId': 'd-on',
+            'deviceCode': 'DEV-A-F05-B-01',
+            'floorNumber': 5,
+            'zoneCode': 'F05-B',
+            'zoneLabel': 'Văn phòng Kinh doanh',
+            'enabled': true,
+            'online': true,
+          },
+          {
+            'deviceId': 'd-off',
+            'deviceCode': 'DEV-A-F05-D-01',
+            'floorNumber': 5,
+            'zoneCode': 'F05-D',
+            'zoneLabel': 'Khu Pantry',
+            'enabled': true,
+            'online': false,
+          },
+        ],
+        onRequest: (type, payload) async {
+          queries.add({'type': type, ...payload});
+          return EbspEnvelope(
+            version: 2,
+            type: 'COMMAND_RESULT',
+            messageId: 'r-adm-${queries.length}',
+            sentAt: '2026-12-30T08:45:00Z',
+            payload: {
+              'ok': true,
+              'devices': const [
+                {
+                  'deviceId': 'd-on',
+                  'deviceCode': 'DEV-A-F05-B-01',
+                  'floorNumber': 5,
+                  'zoneCode': 'F05-B',
+                  'zoneLabel': 'Văn phòng Kinh doanh',
+                  'enabled': true,
+                  'online': true,
+                },
+                {
+                  'deviceId': 'd-off',
+                  'deviceCode': 'DEV-A-F05-D-01',
+                  'floorNumber': 5,
+                  'zoneCode': 'F05-D',
+                  'zoneLabel': 'Khu Pantry',
+                  'enabled': true,
+                  'online': false,
+                },
+              ],
+              'totalCount': 2,
+            },
+          );
+        },
+      );
+
+    await tester.binding.setSurfaceSize(const Size(1280, 960));
+    await tester.pumpWidget(MaterialApp(
+      theme: buildAegisLightTheme(),
+      home: Scaffold(
+        body: CommandConsoleScreen(
+          engine: eng,
+          activeServer: ServerProfile.defaultPresets().first,
+          lastUsername: 'admin',
+          onSaveUsername: (_) async {},
+          onOpenServerSwitcher: () {},
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Quản trị'));
+    await tester.pumpAndSettle();
+
+    // Default view shows ONLY the online device (hides offline DEV-A-F05-D-01)
+    expect(find.textContaining('DEV-A-F05-B-01'), findsOneWidget);
+    expect(find.textContaining('DEV-A-F05-D-01'), findsNothing);
+    expect(find.text('Đang online (1)'), findsOneWidget);
+
+    // Switching to "Tất cả (41)" shows offline device too and queries onlyOnline=false
+    await tester.tap(find.text('Tất cả (41)'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('DEV-A-F05-D-01'), findsOneWidget);
+    expect(queries.any((q) => q['kind'] == 'DEVICES' && q['onlyOnline'] == false), isTrue);
+    expect(tester.takeException(), isNull);
+
+    await tester.binding.setSurfaceSize(null);
+  });
 }

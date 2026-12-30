@@ -25,7 +25,9 @@ import java.time.Instant;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.BiConsumer;
+import java.util.function.Supplier;
 import java.util.Optional;
 
 /**
@@ -79,6 +81,9 @@ public final class AlertService {
   private volatile HintSink hintSink = (alertId, revision, floorNumber, zoneCode) -> { };
   /** HA replication state-change hook fired after committed publish/update/cancel. */
   private volatile Runnable stateChangeHook = () -> { };
+  /** Optional live online-device supplier used when online-only targeting is active. */
+  private volatile Supplier<Set<String>> onlineDeviceIdsSupplier;
+  private volatile boolean targetOnlineOnlyDefault;
 
   public AlertService(AlertRepo alerts, DeliveryRepo deliveries, ServerStore store,
                       TransactionalPublisher publisher, FanoutEngine engine, TargetResolver targets,
@@ -106,6 +111,14 @@ public final class AlertService {
 
   public void setStateChangeHook(Runnable hook) {
     this.stateChangeHook = hook == null ? () -> { } : hook;
+  }
+
+  public void setOnlineDeviceIdsSupplier(Supplier<Set<String>> supplier) {
+    this.onlineDeviceIdsSupplier = supplier;
+  }
+
+  public void setTargetOnlineOnlyDefault(boolean onlineOnly) {
+    this.targetOnlineOnlyDefault = onlineOnly;
   }
 
   private void notifyStateChanged() {
@@ -195,6 +208,14 @@ public final class AlertService {
                                 String category, Priority priority, String title, String instruction,
                                 boolean simulation, String urgency, String severity, String certainty,
                                 Instant expiresAt, String correlationId) {
+    return publish(requestId, userId, incidentId, scope, category, priority, title, instruction,
+        simulation, urgency, severity, certainty, expiresAt, correlationId, null);
+  }
+
+  public CommandOutcome publish(String requestId, String userId, String incidentId, Scope scope,
+                                String category, Priority priority, String title, String instruction,
+                                boolean simulation, String urgency, String severity, String certainty,
+                                Instant expiresAt, String correlationId, Boolean onlineOnlyOverride) {
     CommandOutcome tooLong = tooLong(title, instruction);
     if (tooLong != null) return tooLong;
     for (String code : new String[] {category, urgency, severity, certainty}) {
@@ -237,9 +258,16 @@ public final class AlertService {
         return CommandOutcome.error("NOT_FOUND", "unknown incident: " + incidentId);
       }
 
-      List<String> deviceIds = resolveTargets(scope);
+      List<String> resolved = resolveTargets(scope);
+      boolean onlineOnly = onlineOnlyOverride != null ? onlineOnlyOverride : targetOnlineOnlyDefault;
+      final List<String> deviceIds = (onlineOnly && onlineDeviceIdsSupplier != null)
+          ? resolved.stream().filter(onlineDeviceIdsSupplier.get()::contains).toList()
+          : resolved;
       if (deviceIds.isEmpty()) {
-        return CommandOutcome.error("NO_TARGETS", "scope resolves to zero devices");
+        return CommandOutcome.error("NO_TARGETS",
+            onlineOnly
+                ? "Không có thiết bị nào đang trực tuyến trong phạm vi này"
+                : "scope resolves to zero devices");
       }
       TransactionalPublisher.Request req = new TransactionalPublisher.Request(
           requestId, scope.buildingId(), userId, category, priority, title, instruction,

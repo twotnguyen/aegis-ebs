@@ -50,9 +50,9 @@ class _AdminNocDashboardState extends State<AdminNocDashboard> {
           (scopeFloor == null || scopeFloor == 0 || scopeFloor == z.floorNumber);
     });
 
-    if (hasCritAlert || hasLocalCrit) return AegisColors.critical;
+    if ((hasCritAlert && z.online > 0) || hasLocalCrit) return AegisColors.critical;
     if (hasPendingCd) return AegisColors.emergency;
-    if (hasVerifying || hasWarnAlert) return AegisColors.warning;
+    if (hasVerifying || (hasWarnAlert && z.online > 0)) return AegisColors.warning;
     if (z.online > 0) return AegisColors.ok;
     return p.muted;
   }
@@ -65,13 +65,14 @@ class _AdminNocDashboardState extends State<AdminNocDashboard> {
     final tel = eng.deviceTelemetry.where((d) => d.zoneCode == z.zoneCode).toList();
     if (tel.any((d) => d.sensorStage == 'LOCAL_CRITICAL')) return 'CRITICAL';
     if (tel.any((d) => d.sensorStage == 'VERIFYING')) return 'Xác minh 5s';
-    final hasCrit = eng.activeAlerts.any((a) {
-      final pri = a.priority.toUpperCase();
-      return (pri == 'CRITICAL' || pri == 'EMERGENCY') &&
-          (a.scopeFloorNumber == null || a.scopeFloorNumber == 0 || a.scopeFloorNumber == z.floorNumber);
-    });
+    final hasCrit = z.online > 0 &&
+        eng.activeAlerts.any((a) {
+          final pri = a.priority.toUpperCase();
+          return (pri == 'CRITICAL' || pri == 'EMERGENCY') &&
+              (a.scopeFloorNumber == null || a.scopeFloorNumber == 0 || a.scopeFloorNumber == z.floorNumber);
+        });
     if (hasCrit) return 'BÁO ĐỘNG';
-    return '${z.online}/${z.devicesTotal}';
+    return z.online > 0 ? '● ${z.online} online' : '—';
   }
 
   Future<void> _showZoneInspectSheet(ZoneStatusInfo z, OperatorEngine eng) async {
@@ -185,7 +186,6 @@ class _AdminNocDashboardState extends State<AdminNocDashboard> {
     final isNarrow = width < 680;
     final isWideNoc = width >= 1160;
 
-    final totalDevices = eng.floorStatuses.fold(0, (s, f) => s + f.devicesTotal);
     final onlineDevices = eng.metrics.connected > 0
         ? eng.metrics.connected
         : eng.floorStatuses.fold(0, (s, f) => s + f.onlineTotal);
@@ -317,8 +317,8 @@ class _AdminNocDashboardState extends State<AdminNocDashboard> {
                       p,
                       width: cardW,
                       title: 'Thiết bị trực tuyến',
-                      value: totalDevices > 0 ? '$onlineDevices / $totalDevices' : '$onlineDevices',
-                      sub: 'Kết nối TLS :9443',
+                      value: '$onlineDevices',
+                      sub: 'Đang kết nối · TLS :9443',
                       accent: onlineDevices > 0 ? AegisColors.ok : p.muted,
                       icon: Icons.devices_outlined,
                     ),
@@ -329,7 +329,9 @@ class _AdminNocDashboardState extends State<AdminNocDashboard> {
                       value: '${eng.activeAlerts.length}',
                       sub: eng.pendingSensorCountdowns.isNotEmpty
                           ? '${eng.pendingSensorCountdowns.length} cảm biến đang đếm 10s!'
-                          : 'Tất cả ổn định',
+                          : (eng.activeAlerts.isNotEmpty
+                              ? 'Đang có cảnh báo hiệu lực'
+                              : 'Tất cả ổn định'),
                       accent: eng.activeAlerts.isNotEmpty || eng.pendingSensorCountdowns.isNotEmpty
                           ? AegisColors.critical
                           : AegisColors.ok,
