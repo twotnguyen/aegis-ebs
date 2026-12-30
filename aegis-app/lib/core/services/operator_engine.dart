@@ -147,6 +147,42 @@ class PendingSensorCountdown {
       );
 }
 
+class AuditChainVerification {
+  const AuditChainVerification({
+    required this.valid,
+    required this.totalRows,
+    required this.chainedRows,
+    required this.legacyUnchainedRows,
+    required this.headHash,
+    this.firstBrokenId,
+    this.firstBrokenSeq = 0,
+    this.reason,
+    required this.checkedAt,
+  });
+
+  final bool valid;
+  final int totalRows;
+  final int chainedRows;
+  final int legacyUnchainedRows;
+  final String headHash;
+  final String? firstBrokenId;
+  final int firstBrokenSeq;
+  final String? reason;
+  final DateTime checkedAt;
+
+  factory AuditChainVerification.fromJson(Map<String, dynamic> j) => AuditChainVerification(
+        valid: j['valid'] == true,
+        totalRows: (j['totalRows'] as num?)?.toInt() ?? 0,
+        chainedRows: (j['chainedRows'] as num?)?.toInt() ?? 0,
+        legacyUnchainedRows: (j['legacyUnchainedRows'] as num?)?.toInt() ?? 0,
+        headHash: (j['headHash'] ?? '').toString(),
+        firstBrokenId: j['firstBrokenId']?.toString(),
+        firstBrokenSeq: (j['firstBrokenSeq'] as num?)?.toInt() ?? 0,
+        reason: j['reason']?.toString(),
+        checkedAt: DateTime.now(),
+      );
+}
+
 /// Full Operator & System Admin Command Console engine over a single pinned EBSP/2.0 TLS socket (:9443).
 class OperatorEngine extends ChangeNotifier {
   OperatorEngine({required this.caPemBytes});
@@ -192,6 +228,17 @@ class OperatorEngine extends ChangeNotifier {
   int _devicesTotal = 0;
   bool _devicesTruncated = false;
   List<Map<String, dynamic>> _audit = const [];
+  int _auditTotal = 0;
+  bool _auditHasMore = false;
+  bool _auditLoading = false;
+  String _auditHeadHash = '';
+  AuditChainVerification? _auditVerification;
+  bool _auditVerifying = false;
+  String _lastAuditAction = 'ALL';
+  String _lastAuditOutcome = 'ALL';
+  String _lastAuditQuery = '';
+  bool _lastAuditExcludeDuplicates = true;
+  int _lastAuditTargetCount = 1000;
 
   bool get connected => _connected;
   bool get connecting => _connecting;
@@ -258,6 +305,8 @@ class OperatorEngine extends ChangeNotifier {
     _devices = devices;
     _devicesTotal = devices.length;
     _audit = audit;
+    _auditTotal = audit.length;
+    _auditHasMore = false;
     _activeAlerts = activeAlerts;
     _sosReports = sosReports;
     _facilityReports = facilityReports;
@@ -447,13 +496,23 @@ class OperatorEngine extends ChangeNotifier {
   int get devicesTotal => _devicesTotal;
   bool get devicesTruncated => _devicesTruncated;
   List<Map<String, dynamic>> get audit => _audit;
+  int get auditTotal => _auditTotal;
+  bool get auditHasMore => _auditHasMore;
+  bool get auditLoading => _auditLoading;
+  AuditChainVerification? get auditVerification => _auditVerification;
+  bool get auditVerifying => _auditVerifying;
+  bool get auditExcludeDuplicates => _lastAuditExcludeDuplicates;
+  int get auditTargetCount => _lastAuditTargetCount;
 
-  /// Best-effort SHA-256 audit chain head hash from loaded admin overview or audit rows.
+  /// Best-effort SHA-256 audit chain head hash from verification, audit query, overview, or rows.
   String? get latestAuditHeadHash {
+    final fromVerify = _auditVerification?.headHash.trim();
+    if (fromVerify != null && fromVerify.isNotEmpty) return fromVerify;
+    if (_auditHeadHash.trim().isNotEmpty) return _auditHeadHash.trim();
     final fromOverview = _overview['auditHeadHash']?.toString().trim();
     if (fromOverview != null && fromOverview.isNotEmpty) return fromOverview;
     for (final row in _audit) {
-      final h = (row['entryHash'] ?? row['headHash'])?.toString().trim();
+      final h = (row['entryHash'] ?? row['headHash'] ?? row['hash'])?.toString().trim();
       if (h != null && h.isNotEmpty) return h;
     }
     return null;
@@ -587,6 +646,12 @@ class OperatorEngine extends ChangeNotifier {
     _grants = const [];
     _devices = const [];
     _audit = const [];
+    _auditTotal = 0;
+    _auditHasMore = false;
+    _auditLoading = false;
+    _auditHeadHash = '';
+    _auditVerification = null;
+    _auditVerifying = false;
     if (old != null) {
       await old.close(sendLogout: true);
     }
@@ -954,6 +1019,7 @@ class OperatorEngine extends ChangeNotifier {
       refreshAdminGrants(),
       refreshAdminDevices(query: deviceQuery, floorNumber: deviceFloor, onlyOnline: onlyOnline),
       refreshAdminAudit(),
+      verifyAdminAuditChain(),
     ]);
   }
 
@@ -1019,13 +1085,96 @@ class OperatorEngine extends ChangeNotifier {
     }
   }
 
-  Future<void> refreshAdminAudit({String? action}) async {
+  Future<void> refreshAdminAudit({
+    String? action,
+    String? outcome,
+    String? query,
+    bool? excludeDuplicates,
+    int? targetCount,
+    bool append = false,
+  }) async {
     if (!isAdmin || !_hasTransport) return;
-    final req = <String, dynamic>{'kind': 'AUDIT', 'limit': 100};
-    if (action != null && action.isNotEmpty && action != 'ALL') req['action'] = action;
-    final r = await _sendRequest('ADMIN_QUERY', req);
-    if (r.payload['ok'] == true) {
-      _audit = (r.payload['audit'] as List? ?? const []).whereType<Map<String, dynamic>>().toList();
+    final effectiveAction = action ?? _lastAuditAction;
+    final effectiveOutcome = outcome ?? _lastAuditOutcome;
+    final effectiveQuery = query ?? _lastAuditQuery;
+    final effectiveExcludeDup = excludeDuplicates ?? _lastAuditExcludeDuplicates;
+    final effectiveTarget = (targetCount ?? _lastAuditTargetCount).clamp(50, 2000);
+    _lastAuditAction = effectiveAction;
+    _lastAuditOutcome = effectiveOutcome;
+    _lastAuditQuery = effectiveQuery;
+    _lastAuditExcludeDuplicates = effectiveExcludeDup;
+    _lastAuditTargetCount = effectiveTarget;
+
+    _auditLoading = true;
+    notifyListeners();
+    try {
+      final accumulated = append ? List<Map<String, dynamic>>.from(_audit) : <Map<String, dynamic>>[];
+      var offset = append ? accumulated.length : 0;
+      final desiredTotal = append ? accumulated.length + effectiveTarget : effectiveTarget;
+      var totalCount = _auditTotal;
+      var hasMore = true;
+      var pages = 0;
+
+      while (hasMore && accumulated.length < desiredTotal && pages < 12) {
+        final remaining = desiredTotal - accumulated.length;
+        final pageLimit = remaining > 180 ? 180 : remaining;
+        final req = <String, dynamic>{
+          'kind': 'AUDIT',
+          'limit': pageLimit,
+          'offset': offset,
+          'excludeDuplicates': effectiveExcludeDup,
+        };
+        if (effectiveAction.isNotEmpty && effectiveAction != 'ALL') {
+          req['action'] = effectiveAction;
+        }
+        if (effectiveOutcome.isNotEmpty && effectiveOutcome != 'ALL') {
+          req['outcome'] = effectiveOutcome;
+        }
+        if (effectiveQuery.trim().isNotEmpty) {
+          req['query'] = effectiveQuery.trim();
+        }
+        final r = await _sendRequest('ADMIN_QUERY', req);
+        if (r.payload['ok'] != true) break;
+        final rows = (r.payload['audit'] as List? ?? const [])
+            .whereType<Map<String, dynamic>>()
+            .toList();
+        final head = r.payload['headHash']?.toString().trim();
+        if (head != null && head.isNotEmpty) _auditHeadHash = head;
+        totalCount = ((r.payload['dbTotalCount'] ?? r.payload['totalCount']) as num?)?.toInt() ??
+            (offset + rows.length);
+        accumulated.addAll(rows);
+        offset += rows.length;
+        hasMore = r.payload['hasMore'] == true && rows.isNotEmpty;
+        pages++;
+      }
+
+      _audit = accumulated;
+      _auditTotal = totalCount < accumulated.length ? accumulated.length : totalCount;
+      _auditHasMore = hasMore;
+    } finally {
+      _auditLoading = false;
+      notifyListeners();
+    }
+  }
+
+  Future<AuditChainVerification?> verifyAdminAuditChain() async {
+    if (!isAdmin || !_hasTransport) return null;
+    _auditVerifying = true;
+    notifyListeners();
+    try {
+      final r = await _sendRequest('ADMIN_QUERY', const {'kind': 'AUDIT_VERIFY'});
+      if (r.payload['ok'] == true) {
+        final v = AuditChainVerification.fromJson(r.payload);
+        _auditVerification = v;
+        if (v.headHash.isNotEmpty) _auditHeadHash = v.headHash;
+        _lastLog = v.valid
+            ? 'Audit SHA-256 HỢP LỆ (${v.chainedRows}/${v.totalRows} bản ghi niêm phong).'
+            : 'CẢNH BÁO: Chuỗi Audit SHA-256 BỊ LỖI tại seq #${v.firstBrokenSeq} (${v.reason ?? 'tampered'}).';
+        return v;
+      }
+      return null;
+    } finally {
+      _auditVerifying = false;
       notifyListeners();
     }
   }

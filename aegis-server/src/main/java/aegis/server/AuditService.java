@@ -38,4 +38,12 @@ public final class AuditService {
   public void append(String actorId, String action, String scope, String outcome, String correlationId) {
     append(actorId, action, scope, outcome, correlationId, null);
   }
+
+  public AuditRepo.ChainVerification verifyChain() throws SQLException {
+    return repo.verifyChain();
+  }
+
+  public String headHash() throws SQLException {
+    return repo.headHash();
+  }
 }

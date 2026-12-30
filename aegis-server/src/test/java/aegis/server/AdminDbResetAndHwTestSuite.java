@@ -697,4 +697,71 @@ class AdminDbResetAndHwTestSuite {
       }
     }
   }
+
+  @Test
+  void paginatedAuditQueryAndVerifyChainRespectsFrameCapAndRbac() throws Exception {
+    // Seed 260 real chained audit rows (including DUPLICATE rows and searchable detail)
+    AuditRepo auditRepo = new AuditRepo(db);
+    for (int i = 0; i < 240; i++) {
+      auditRepo.append(null, "PUBLISH", "AEGIS-BLD-A", "OK", "corr-" + i,
+          Json.write(Json.obj().put("priority", "CRITICAL").put("title", "Drill #" + i)));
+    }
+    for (int i = 0; i < 20; i++) {
+      auditRepo.append(null, "ACK_CANCEL", "alert-" + i, "DUPLICATE", "dup-" + i, null);
+    }
+
+    try (TestTlsClient secops = loginOp("secops", "secops-demo-secret");
+         TestTlsClient admin = loginOp("admin", "admin-demo-secret")) {
+      // Non-admin blocked from AUDIT_VERIFY
+      Envelope denied = secops.request("ADMIN_QUERY", Json.obj().put("kind", "AUDIT_VERIFY"), 10000);
+      assertEquals("FORBIDDEN", denied.payload().path("code").asText());
+
+      // Admin AUDIT_VERIFY returns full valid SHA-256 chain metadata
+      Envelope verify = admin.request("ADMIN_QUERY", Json.obj().put("kind", "AUDIT_VERIFY"), 10000);
+      assertTrue(verify.payload().path("ok").asBoolean(), verify.payload().toString());
+      assertTrue(verify.payload().path("valid").asBoolean());
+      assertTrue(verify.payload().path("totalRows").asLong() >= 260L);
+      assertEquals(verify.payload().path("totalRows").asLong(), verify.payload().path("chainedRows").asLong());
+      assertEquals(64, verify.payload().path("headHash").asText().length());
+
+      // Paginate through all non-duplicate rows without exceeding the 64 KiB frame cap
+      java.util.Set<String> seenIds = new java.util.HashSet<>();
+      int offset = 0;
+      int pages = 0;
+      int totalExpected = -1;
+      boolean hasMore = true;
+      while (hasMore && pages < 10) {
+        Envelope page = admin.request("ADMIN_QUERY", Json.obj()
+            .put("kind", "AUDIT")
+            .put("limit", 150)
+            .put("offset", offset)
+            .put("excludeDuplicates", true), 10000);
+        assertTrue(page.payload().path("ok").asBoolean(), page.payload().toString());
+        if (totalExpected < 0) totalExpected = page.payload().path("dbTotalCount").asInt();
+        JsonNode rows = page.payload().path("audit");
+        int returned = page.payload().path("returnedCount").asInt();
+        assertEquals(rows.size(), returned);
+        assertTrue(returned > 0);
+        for (JsonNode r : rows) {
+          seenIds.add(r.path("id").asText());
+          assertFalse("DUPLICATE".equals(r.path("outcome").asText()));
+          assertTrue(r.path("seqNo").asLong() > 0L);
+          assertFalse(r.path("hash").asText().isEmpty());
+        }
+        offset += returned;
+        hasMore = page.payload().path("hasMore").asBoolean();
+        pages++;
+      }
+      assertTrue(pages >= 2, "must cleanly paginate across multiple <=50 KiB frames");
+      assertEquals(totalExpected, seenIds.size(), "pagination must cover all matching rows without loss");
+
+      // Search query filters by detail/title safely
+      Envelope filtered = admin.request("ADMIN_QUERY", Json.obj()
+          .put("kind", "AUDIT")
+          .put("query", "Drill #123")
+          .put("excludeDuplicates", true), 10000);
+      assertEquals(1, filtered.payload().path("totalCount").asInt(), filtered.payload().toString());
+      assertTrue(filtered.payload().path("audit").get(0).path("detail").asText().contains("Drill #123"));
+    }
+  }
 }

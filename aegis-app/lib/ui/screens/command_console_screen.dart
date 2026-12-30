@@ -14,6 +14,7 @@ import '../../core/services/post_incident_exporter.dart';
 import '../theme/aegis_theme.dart';
 import '../widgets/admin_noc_dashboard.dart';
 import '../widgets/admin_ops_dialogs.dart';
+import '../widgets/audit_log_tab.dart';
 import '../widgets/qr_dialog.dart';
 
 /// Prominent sensor badge chip for hardware-originated SOS reports (KY-026 Flame & MQ-2 Gas).
@@ -396,7 +397,6 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
   final _devSearchCtrl = TextEditingController();
   int _devFloorFilter = 0;
   bool _devOnlyOnline = true;
-  String _auditActionFilter = 'ALL';
 
   // Sensor auto-alert policy draft state
   String _sensorPolicyKey = '';
@@ -420,7 +420,17 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
   @override
   void initState() {
     super.initState();
-    _tabs = TabController(length: 4, vsync: this);
+    _tabs = TabController(length: 5, vsync: this);
+    _tabs.addListener(() {
+      if (!_tabs.indexIsChanging && _tabs.index == 4 && widget.engine.isAdmin) {
+        if (widget.engine.audit.isEmpty) {
+          widget.engine.refreshAdminAudit();
+        }
+        if (widget.engine.auditVerification == null) {
+          widget.engine.verifyAdminAuditChain();
+        }
+      }
+    });
     _userCtrl = TextEditingController(text: widget.lastUsername);
     widget.engine.addListener(_onEngineChanged);
   }
@@ -686,7 +696,7 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
               color: p.surface,
               child: TabBar(
                 controller: _tabs,
-                labelPadding: isCompact ? const EdgeInsets.symmetric(horizontal: 4) : null,
+                labelPadding: EdgeInsets.symmetric(horizontal: isCompact ? 2 : 8),
                 tabs: isCompact
                     ? [
                         Tab(
@@ -699,15 +709,15 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
                                   'Giám sát',
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(fontSize: 12.5),
+                                  style: TextStyle(fontSize: 11.5),
                                 ),
                               ),
                               if (eng.healthAnomaliesCount > 0 ||
                                   eng.pendingSensorCountdowns.isNotEmpty) ...[
-                                const SizedBox(width: 4),
+                                const SizedBox(width: 3),
                                 Container(
-                                  width: 7,
-                                  height: 7,
+                                  width: 6,
+                                  height: 6,
                                   decoration: const BoxDecoration(
                                     color: AegisColors.critical,
                                     shape: BoxShape.circle,
@@ -725,7 +735,7 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
                                 : 'Điều hành',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontSize: 12.5),
+                            style: const TextStyle(fontSize: 11.5),
                           ),
                         ),
                         Tab(
@@ -734,7 +744,7 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
                             totalReports > 0 ? 'Sự cố ($totalReports)' : 'Sự cố',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontSize: 12.5),
+                            style: const TextStyle(fontSize: 11.5),
                           ),
                         ),
                         const Tab(
@@ -743,7 +753,16 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
                             'Quản trị',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: TextStyle(fontSize: 12.5),
+                            style: TextStyle(fontSize: 11.5),
+                          ),
+                        ),
+                        const Tab(
+                          height: 44,
+                          child: Text(
+                            'Nhật ký',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 11.5),
                           ),
                         ),
                       ]
@@ -753,9 +772,15 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              const Icon(Icons.monitor_heart_outlined, size: 17),
-                              const SizedBox(width: 7),
-                              Text('Giám sát (${eng.deviceTelemetry.length} IoT)'),
+                              const Icon(Icons.monitor_heart_outlined, size: 16),
+                              const SizedBox(width: 6),
+                              Flexible(
+                                child: Text(
+                                  'Giám sát (${eng.deviceTelemetry.length} IoT)',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
                             ],
                           ),
                         ),
@@ -764,9 +789,15 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              const Icon(Icons.campaign_outlined, size: 17),
-                              const SizedBox(width: 7),
-                              Text('Điều hành (${eng.activeAlerts.length})'),
+                              const Icon(Icons.campaign_outlined, size: 16),
+                              const SizedBox(width: 6),
+                              Flexible(
+                                child: Text(
+                                  'Điều hành (${eng.activeAlerts.length})',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
                             ],
                           ),
                         ),
@@ -775,10 +806,14 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              const Icon(Icons.inbox_outlined, size: 17),
-                              const SizedBox(width: 7),
-                              Text(
-                                'Sự cố (${eng.sosReports.length} SOS · ${eng.facilityReports.length})',
+                              const Icon(Icons.inbox_outlined, size: 16),
+                              const SizedBox(width: 6),
+                              Flexible(
+                                child: Text(
+                                  'Sự cố (${eng.sosReports.length} SOS · ${eng.facilityReports.length})',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
                               ),
                             ],
                           ),
@@ -788,9 +823,32 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Icon(Icons.security_outlined, size: 17),
-                              SizedBox(width: 7),
-                              Text('Quản trị'),
+                              Icon(Icons.security_outlined, size: 16),
+                              SizedBox(width: 6),
+                              Flexible(
+                                child: Text(
+                                  'Quản trị',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Tab(
+                          height: 46,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(Icons.receipt_long_outlined, size: 16),
+                              const SizedBox(width: 6),
+                              Flexible(
+                                child: Text(
+                                  eng.auditTotal > 0 ? 'Nhật ký (${eng.auditTotal})' : 'Nhật ký',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
                             ],
                           ),
                         ),
@@ -815,6 +873,7 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
                   _buildCommandTab(context, eng, width),
                   _buildReportsTab(context, eng, width),
                   _buildAdminTab(context, eng, width),
+                  AuditLogTab(engine: eng, viewportWidth: width),
                 ],
               ),
             ),
@@ -2437,93 +2496,60 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
       ),
     );
 
-    // Compact Collapsible Audit Hash Disclosure (collapsed by default)
+    // Clean shortcut card jumping directly to the dedicated full-screen Nhật ký tab
     final headHash = eng.latestAuditHeadHash;
     final shortHead = headHash != null && headHash.length > 14
         ? '${headHash.substring(0, 14)}…'
         : headHash;
-    final auditDisclosure = AegisDisclosureSection(
-      title: 'Nhật ký kiểm toán & Audit Hash SHA-256',
-      subtitle: shortHead != null
-          ? '${eng.audit.length} bản ghi gần nhất · head $shortHead'
-          : '${eng.audit.length} bản ghi gần nhất',
-      icon: Icons.verified_user_outlined,
-      initiallyExpanded: false,
-      trailingBadge: AegisStatusBadge(
-        label: '${eng.audit.length} dòng',
-        color: AegisColors.ok,
-        compact: true,
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          DropdownButtonFormField<String>(
-            isExpanded: true,
-            initialValue: _auditActionFilter,
-            decoration: const InputDecoration(isDense: true, labelText: 'Lọc hành động'),
-            items: const [
-              'ALL',
-              'PUBLISH',
-              'UPDATE',
-              'CANCEL',
-              'ACK_USER',
-              'DEVICE_SOS',
-              'REPORT_STATUS_UPDATE',
-              'USER_CREATED',
-              'USER_ROLE_UPDATED',
-              'USER_PASSWORD_RESET',
-              'DEVICE_ENROLLED',
-              'DEVICE_SECRET_ROTATED',
-              'DEVICE_HW_TEST',
-              'OPERATOR_GRANT_APPROVED',
-              'OPERATOR_GRANT_REVOKED',
-              'DB_RESET',
-              'HA_PROMOTED',
-            ]
-                .map((a) => DropdownMenuItem(
-                      value: a,
-                      child: Text(a, overflow: TextOverflow.ellipsis),
-                    ))
-                .toList(),
-            onChanged: (v) {
-              setState(() => _auditActionFilter = v ?? 'ALL');
-              eng.refreshAdminAudit(action: _auditActionFilter);
-            },
-          ),
-          const SizedBox(height: 10),
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: p.codeBg,
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: p.border),
+    final chainVer = eng.auditVerification;
+    final auditDisclosure = Card(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(9),
+              decoration: BoxDecoration(
+                color: (chainVer?.valid == false ? AegisColors.critical : AegisColors.ok)
+                    .withValues(alpha: p.isDark ? 0.18 : 0.1),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Icon(
+                Icons.receipt_long_outlined,
+                color: p.semanticText(
+                  chainVer?.valid == false ? AegisColors.critical : AegisColors.ok,
+                ),
+                size: 20,
+              ),
             ),
-            child: eng.audit.isEmpty
-                ? Text(
-                    'Chưa có bản ghi kiểm toán nào khớp bộ lọc.',
-                    style: TextStyle(fontSize: 12, color: p.muted),
-                  )
-                : Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: eng.audit
-                        .take(30)
-                        .map((a) => Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 3),
-                              child: SelectableText(
-                                '${_fmtTime(a['occurredAt']?.toString())} · [${a['outcome']}] ${a['action']} · '
-                                'scope=${a['scope'] ?? '—'} · actor=${a['actor'] ?? a['actorId'] ?? '—'}',
-                                style: TextStyle(
-                                  fontSize: 11.5,
-                                  fontFamily: 'monospace',
-                                  color: p.codeText,
-                                ),
-                              ),
-                            ))
-                        .toList(),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Nhật ký kiểm toán & Audit Hash SHA-256',
+                    style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13.5, color: p.text),
                   ),
-          ),
-        ],
+                  const SizedBox(height: 3),
+                  Text(
+                    shortHead != null
+                        ? '${eng.auditTotal > 0 ? eng.auditTotal : eng.audit.length} bản ghi · head $shortHead · Xem tới 1.000 dòng có tô màu & chú thích'
+                        : 'Xem tới 1.000 dòng có tô màu, chú thích tiếng Việt và kiểm tra SHA-256',
+                    style: TextStyle(fontSize: 12, color: p.muted),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 10),
+            FilledButton.tonalIcon(
+              onPressed: () => _tabs.animateTo(4),
+              icon: const Icon(Icons.open_in_new_rounded, size: 15),
+              label: const Text('Mở tab Nhật ký'),
+            ),
+          ],
+        ),
       ),
     );
 

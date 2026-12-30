@@ -1142,12 +1142,36 @@ public final class MessageRouter {
         extra.put("truncated", returnedCount < effectiveTotal);
       }
       case "AUDIT" -> {
-        int limit = Json.optInt(p, "limit", 100);
+        int limit = Math.max(1, Math.min(Json.optInt(p, "limit", 150), 300));
+        int offset = Math.max(0, Json.optInt(p, "offset", 0));
         String action = Json.optText(p, "action", null);
         String outcome = Json.optText(p, "outcome", null);
-        ArrayNode auditRows = store.listAudit(limit, action, outcome);
-        fitArrayToFrameBudget(extra, "audit", auditRows,
+        String query = Json.optText(p, "query", null);
+        boolean excludeDuplicates = Json.optBool(p, "excludeDuplicates", false);
+        int dbTotal = store.countAudit(action, outcome, query, excludeDuplicates);
+        ArrayNode auditRows = store.listAudit(limit, offset, action, outcome, query, excludeDuplicates);
+        extra.put("offset", offset);
+        extra.put("dbTotalCount", dbTotal);
+        try {
+          extra.put("headHash", audit.headHash());
+        } catch (SQLException ignore) {
+          // best-effort headHash metadata
+        }
+        ArrayNode fitted = fitArrayToFrameBudget(extra, "audit", auditRows,
             remainingArrayBudget(env, extra, MAX_REPLY_ARRAY_BYTES));
+        int returnedCount = fitted.size();
+        extra.put("hasMore", offset + returnedCount < dbTotal);
+      }
+      case "AUDIT_VERIFY" -> {
+        aegis.persistence.AuditRepo.ChainVerification v = audit.verifyChain();
+        extra.put("valid", v.valid());
+        extra.put("totalRows", v.totalRows());
+        extra.put("chainedRows", v.chainedRows());
+        extra.put("legacyUnchainedRows", v.legacyUnchainedRows());
+        extra.put("headHash", v.headHash() == null ? "" : v.headHash());
+        if (v.firstBrokenId() != null) extra.put("firstBrokenId", v.firstBrokenId());
+        if (v.firstBrokenSeq() > 0) extra.put("firstBrokenSeq", v.firstBrokenSeq());
+        if (v.reason() != null) extra.put("reason", v.reason());
       }
       default -> {
         replyOutcome(session, env, false, "BAD_REQUEST", "unknown ADMIN_QUERY kind: " + kind, null);

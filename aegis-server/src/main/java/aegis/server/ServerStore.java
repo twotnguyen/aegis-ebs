@@ -1561,13 +1561,80 @@ public final class ServerStore {
   /** Safe audit list (human actor names resolved, never leaks secrets). */
   public com.fasterxml.jackson.databind.node.ArrayNode listAudit(int limit, String action, String outcome)
       throws SQLException {
+    return listAudit(limit, 0, action, outcome, null, false);
+  }
+
+  /** Counts matching audit events for paginated audit log views (SQLite & PostgreSQL portable). */
+  public int countAudit(String action, String outcome, String query, boolean excludeDuplicates)
+      throws SQLException {
+    StringBuilder sql = new StringBuilder(
+        "SELECT COUNT(*) FROM audit_events a LEFT JOIN users u ON u.id=a.actor_id "
+            + "LEFT JOIN devices d ON d.id=a.actor_id WHERE 1=1");
+    List<Object> params = new ArrayList<>();
+    appendAuditWhere(sql, params, action, outcome, query, excludeDuplicates);
+    try (Connection c = db.open(); PreparedStatement ps = c.prepareStatement(sql.toString())) {
+      for (int i = 0; i < params.size(); i++) ps.setObject(i + 1, params.get(i));
+      try (ResultSet rs = ps.executeQuery()) {
+        return rs.next() ? rs.getInt(1) : 0;
+      }
+    }
+  }
+
+  /**
+   * Paginated, frame-safe audit list with SHA-256 chain sequence/hash prefixes and safe compact
+   * detail summaries extracted from {@code payload_json} (never leaks secrets).
+   */
+  public com.fasterxml.jackson.databind.node.ArrayNode listAudit(
+      int limit, int offset, String action, String outcome, String query, boolean excludeDuplicates)
+      throws SQLException {
     com.fasterxml.jackson.databind.node.ArrayNode arr = Json.MAPPER.createArrayNode();
     StringBuilder sql = new StringBuilder(
         "SELECT a.id, a.occurred_at, COALESCE(u.username, d.device_code, a.actor_id, '-'), "
-            + "a.action, COALESCE(a.scope, '-'), a.outcome "
+            + "a.action, COALESCE(a.scope, '-'), a.outcome, "
+            + "a.seq_no, a.entry_hash, a.prev_hash, a.payload_json "
             + "FROM audit_events a LEFT JOIN users u ON u.id=a.actor_id "
             + "LEFT JOIN devices d ON d.id=a.actor_id WHERE 1=1");
     List<Object> params = new ArrayList<>();
+    appendAuditWhere(sql, params, action, outcome, query, excludeDuplicates);
+    sql.append(" ORDER BY COALESCE(a.seq_no, 0) DESC, a.occurred_at DESC, a.id DESC LIMIT ? OFFSET ?");
+    params.add(Math.max(1, Math.min(limit, 300)));
+    params.add(Math.max(0, offset));
+    try (Connection c = db.open(); PreparedStatement ps = c.prepareStatement(sql.toString())) {
+      for (int i = 0; i < params.size(); i++) ps.setObject(i + 1, params.get(i));
+      try (ResultSet rs = ps.executeQuery()) {
+        while (rs.next()) {
+          com.fasterxml.jackson.databind.node.ObjectNode row = arr.addObject()
+              .put("id", rs.getString(1))
+              .put("occurredAt", rs.getString(2))
+              .put("actor", rs.getString(3))
+              .put("action", rs.getString(4))
+              .put("scope", rs.getString(5))
+              .put("outcome", rs.getString(6));
+          Object seqObj = rs.getObject(7);
+          if (seqObj instanceof Number n) {
+            row.put("seqNo", n.longValue());
+          }
+          String entryHash = rs.getString(8);
+          if (entryHash != null && !entryHash.isEmpty()) {
+            row.put("hash", entryHash.length() > 16 ? entryHash.substring(0, 16) : entryHash);
+          }
+          String prevHash = rs.getString(9);
+          if (prevHash != null && !prevHash.isEmpty()) {
+            row.put("prevHash", prevHash.length() > 12 ? prevHash.substring(0, 12) : prevHash);
+          }
+          String detail = summarizeAuditPayload(rs.getString(10));
+          if (!detail.isEmpty()) {
+            row.put("detail", detail);
+          }
+        }
+      }
+    }
+    return arr;
+  }
+
+  private static void appendAuditWhere(StringBuilder sql, List<Object> params,
+                                       String action, String outcome, String query,
+                                       boolean excludeDuplicates) {
     if (action != null && !action.isBlank() && !"ALL".equalsIgnoreCase(action)) {
       sql.append(" AND a.action=?");
       params.add(action.trim());
@@ -1576,23 +1643,47 @@ public final class ServerStore {
       sql.append(" AND a.outcome=?");
       params.add(outcome.trim());
     }
-    sql.append(" ORDER BY a.occurred_at DESC, COALESCE(a.seq_no, 0) DESC, a.id DESC LIMIT ?");
-    params.add(Math.max(1, Math.min(limit, 300)));
-    try (Connection c = db.open(); PreparedStatement ps = c.prepareStatement(sql.toString())) {
-      for (int i = 0; i < params.size(); i++) ps.setObject(i + 1, params.get(i));
-      try (ResultSet rs = ps.executeQuery()) {
-        while (rs.next()) {
-          arr.addObject()
-              .put("id", rs.getString(1))
-              .put("occurredAt", rs.getString(2))
-              .put("actor", rs.getString(3))
-              .put("action", rs.getString(4))
-              .put("scope", rs.getString(5))
-              .put("outcome", rs.getString(6));
-        }
-      }
+    if (excludeDuplicates) {
+      sql.append(" AND UPPER(COALESCE(a.outcome, '')) <> 'DUPLICATE'");
     }
-    return arr;
+    String norm = normalizeQuery(query);
+    if (norm != null) {
+      String pat = likePattern(norm.toLowerCase(java.util.Locale.ROOT));
+      sql.append(" AND (LOWER(COALESCE(a.action, '')) LIKE ? ESCAPE '!'"
+          + " OR LOWER(COALESCE(a.outcome, '')) LIKE ? ESCAPE '!'"
+          + " OR LOWER(COALESCE(a.scope, '')) LIKE ? ESCAPE '!'"
+          + " OR LOWER(COALESCE(u.username, d.device_code, a.actor_id, '')) LIKE ? ESCAPE '!'"
+          + " OR LOWER(COALESCE(a.entry_hash, '')) LIKE ? ESCAPE '!'"
+          + " OR LOWER(COALESCE(a.payload_json, '')) LIKE ? ESCAPE '!')");
+      for (int i = 0; i < 6; i++) params.add(pat);
+    }
+  }
+
+  /** Safe whitelist summary of audit payload_json (never leaks secrets/passwords/tokens). */
+  private static String summarizeAuditPayload(String payloadJson) {
+    if (payloadJson == null || payloadJson.isBlank()) return "";
+    com.fasterxml.jackson.databind.node.ObjectNode obj = parseObject(payloadJson);
+    if (obj == null || obj.isEmpty()) return "";
+    String[] safeKeys = {
+        "priority", "title", "category", "mode", "systemMode",
+        "username", "role", "deviceCode", "component",
+        "floorNumber", "zoneCode", "affectedZone", "status",
+        "attempt", "deliveryCount", "usersCount", "devicesCount",
+        "countdownSec", "fireScope", "gasScope", "reason", "note"
+    };
+    StringBuilder sb = new StringBuilder();
+    for (String k : safeKeys) {
+      com.fasterxml.jackson.databind.JsonNode v = obj.get(k);
+      if (v == null || v.isNull()) continue;
+      String val = v.isTextual() ? v.asText().trim() : v.asText();
+      if (val.isEmpty()) continue;
+      if (val.length() > 60) val = val.substring(0, 57) + "...";
+      if (!sb.isEmpty()) sb.append(" · ");
+      sb.append(k).append('=').append(val);
+      if (sb.length() >= 140) break;
+    }
+    if (sb.length() > 140) return sb.substring(0, 137) + "...";
+    return sb.toString();
   }
 
   /**

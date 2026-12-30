@@ -9,6 +9,7 @@ import 'package:aegis_app/ui/screens/command_console_screen.dart';
 import 'package:aegis_app/ui/screens/role_welcome_screen.dart';
 import 'package:aegis_app/ui/theme/aegis_theme.dart';
 import 'package:aegis_app/ui/widgets/admin_noc_dashboard.dart';
+import 'package:aegis_app/ui/widgets/audit_log_tab.dart';
 import 'package:aegis_app/ui/widgets/qr_scanner_dialog.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -585,5 +586,182 @@ void main() {
     expect(tester.takeException(), isNull);
 
     await tester.binding.setSurfaceSize(null);
+  });
+
+  testWidgets('Dedicated Audit Log tab paginates up to 1000 rows, color-codes notes, and verifies SHA-256 chain', (tester) async {
+    // 1) Pure classifier checks across all 5 color categories
+    final forbidMeta = AuditRowMeta.fromRow(const {
+      'action': 'ALERT_PUBLISH',
+      'outcome': 'FORBIDDEN',
+      'actor': 'floor7',
+      'scope': 'AEGIS-BLD-A',
+    });
+    expect(forbidMeta.category, AuditCategory.securityBlock);
+    expect(forbidMeta.accentColor, AegisColors.critical);
+    expect(forbidMeta.outcomeLabel, 'BỊ CHẶN RBAC');
+    expect(forbidMeta.noteVi, contains('floor7'));
+
+    final pubMeta = AuditRowMeta.fromRow(const {
+      'action': 'PUBLISH',
+      'outcome': 'OK',
+      'actor': 'admin',
+      'scope': 'Tầng 5',
+      'detail': 'priority=CRITICAL',
+    });
+    expect(pubMeta.category, AuditCategory.alertFlow);
+    expect(pubMeta.noteVi, contains('priority=CRITICAL'));
+
+    final ackMeta = AuditRowMeta.fromRow(const {
+      'action': 'ACK_USER',
+      'outcome': 'OK',
+      'actor': 'DEV-A-F05-B-01',
+    });
+    expect(ackMeta.category, AuditCategory.ackSafety);
+    expect(ackMeta.accentColor, AegisColors.ok);
+
+    // 2) Full paginated multi-page AuditLogTab inside CommandConsoleScreen (5th tab)
+    final allRows = List.generate(220, (i) {
+      final seq = 220 - i;
+      if (i == 0) {
+        return <String, dynamic>{
+          'id': 'audit-$seq',
+          'seqNo': seq,
+          'occurredAt': '2026-12-30T02:20:00Z',
+          'actor': 'floor7',
+          'action': 'ALERT_PUBLISH',
+          'scope': 'AEGIS-BLD-A',
+          'outcome': 'FORBIDDEN',
+          'hash': 'aaaa111122223333',
+          'prevHash': 'bbbb44445555',
+        };
+      }
+      return <String, dynamic>{
+        'id': 'audit-$seq',
+        'seqNo': seq,
+        'occurredAt': '2026-12-30T02:19:00Z',
+        'actor': 'DEV-A-F05-B-01',
+        'action': 'ACK_USER',
+        'scope': 'alert-$seq',
+        'outcome': 'OK',
+        'hash': 'cccc111122223333',
+        'prevHash': 'dddd44445555',
+      };
+    });
+
+    final requests = <Map<String, dynamic>>[];
+    final eng = OperatorEngine(caPemBytes: Uint8List(0))
+      ..attachTestSession(
+        username: 'admin',
+        role: 'SYSTEM_ADMIN',
+        onRequest: (type, payload) async {
+          requests.add({'type': type, ...payload});
+          if (type == 'ADMIN_QUERY' && payload['kind'] == 'AUDIT') {
+            final offset = (payload['offset'] as num?)?.toInt() ?? 0;
+            final limit = (payload['limit'] as num?)?.toInt() ?? 180;
+            final slice = allRows.skip(offset).take(limit).toList();
+            return EbspEnvelope(
+              version: 2,
+              messageId: 'audit-$offset',
+              sentAt: '2026-12-30T02:20:00Z',
+              type: 'COMMAND_RESULT',
+              payload: {
+                'ok': true,
+                'kind': 'AUDIT',
+                'offset': offset,
+                'dbTotalCount': allRows.length,
+                'totalCount': slice.length,
+                'returnedCount': slice.length,
+                'hasMore': offset + slice.length < allRows.length,
+                'headHash': 'a' * 64,
+                'audit': slice,
+              },
+            );
+          }
+          if (type == 'ADMIN_QUERY' && payload['kind'] == 'AUDIT_VERIFY') {
+            return EbspEnvelope(
+              version: 2,
+              messageId: 'verify-1',
+              sentAt: '2026-12-30T02:20:00Z',
+              type: 'COMMAND_RESULT',
+              payload: {
+                'ok': true,
+                'kind': 'AUDIT_VERIFY',
+                'valid': true,
+                'totalRows': 220,
+                'chainedRows': 220,
+                'legacyUnchainedRows': 0,
+                'headHash': 'a' * 64,
+              },
+            );
+          }
+          return EbspEnvelope(
+            version: 2,
+            messageId: 'ok-1',
+            sentAt: '2026-12-30T02:20:00Z',
+            type: 'COMMAND_RESULT',
+            payload: const {'ok': true},
+          );
+        },
+      );
+
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    tester.view.devicePixelRatio = 1.0;
+
+    for (final size in const [Size(1280, 900), Size(390, 844)]) {
+      await tester.pumpWidget(const SizedBox.shrink());
+      tester.view.physicalSize = size;
+      await tester.pumpWidget(MaterialApp(
+        key: ValueKey(size),
+        theme: size.width < 500 ? buildAegisDarkTheme() : buildAegisLightTheme(),
+        home: Scaffold(
+          body: CommandConsoleScreen(
+            engine: eng,
+            activeServer: ServerProfile.defaultPresets().first,
+            lastUsername: 'admin',
+            onSaveUsername: (_) async {},
+            onOpenServerSwitcher: () {},
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.textContaining('Nhật ký').first);
+      await tester.pumpAndSettle();
+
+      expect(eng.audit.length, 220);
+      expect(find.text('CHUỖI HỢP LỆ (VALID)'), findsOneWidget);
+      if (size.width < 500) {
+        await tester.scrollUntilVisible(
+          find.text('BỊ CHẶN RBAC'),
+          250,
+          scrollable: find
+              .descendant(of: find.byType(AuditLogTab), matching: find.byType(Scrollable))
+              .first,
+        );
+      }
+      expect(find.text('BỊ CHẶN RBAC'), findsWidgets);
+      expect(find.textContaining('Bị chặn phân quyền RBAC: "floor7"'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    }
+
+    // Verify pagination actually fetched >= 2 pages (180 + 40 = 220)
+    final auditCalls = requests.where((r) => r['kind'] == 'AUDIT').toList();
+    expect(auditCalls.length, greaterThanOrEqualTo(2));
+    expect(auditCalls.first['excludeDuplicates'], isTrue);
+
+    // Non-admin sees clean RBAC lock screen in Nhật ký tab
+    final secopsEng = OperatorEngine(caPemBytes: Uint8List(0))
+      ..attachTestSession(username: 'secops', role: 'SECURITY_OPERATOR');
+    tester.view.physicalSize = const Size(1280, 900);
+    await tester.pumpWidget(MaterialApp(
+      theme: buildAegisLightTheme(),
+      home: Scaffold(
+        body: AuditLogTab(engine: secopsEng, viewportWidth: 1280),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('yêu cầu SYSTEM_ADMIN'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 }
