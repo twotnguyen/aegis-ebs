@@ -37,7 +37,7 @@ class ActiveAlertSummary {
 
   factory ActiveAlertSummary.fromJson(Map<String, dynamic> j) => ActiveAlertSummary(
         alertId: (j['alertId'] ?? '').toString(),
-        severity: (j['severity'] ?? j['priority'] ?? 'INFO').toString(),
+        severity: (j['priority'] ?? j['severity'] ?? 'INFO').toString(),
         floor: (j['scopeFloorNumber'] as num?)?.toInt() ?? (j['floorNumber'] as num?)?.toInt() ?? 0,
         zone: (j['scopeZoneCode'] ?? j['zoneCode'] ?? 'ALL').toString(),
         message: (j['message'] ?? j['title'] ?? '').toString(),

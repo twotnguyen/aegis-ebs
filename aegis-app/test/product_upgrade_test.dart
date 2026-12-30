@@ -511,4 +511,79 @@ void main() {
 
     await tester.binding.setSurfaceSize(null);
   });
+
+  testWidgets('Broadcast composer shows 3 quick title/body presets per priority and auto-fills on tap', (tester) async {
+    final eng = OperatorEngine(caPemBytes: Uint8List(0))
+      ..attachTestSession(username: 'admin', role: 'SYSTEM_ADMIN');
+
+    expect(
+      ActiveAlertSummary.fromJson(const {
+        'alertId': 'a1',
+        'priority': 'EMERGENCY',
+        'severity': 'critical',
+        'title': 'Med',
+      }).priority,
+      'EMERGENCY',
+    );
+    expect(
+      ActiveAlertSummary.fromJson(const {
+        'alertId': 'a2',
+        'priority': 'INFO',
+        'severity': 'warning',
+        'title': 'Maint',
+      }).priority,
+      'INFO',
+    );
+
+    await tester.binding.setSurfaceSize(const Size(1280, 960));
+    await tester.pumpWidget(MaterialApp(
+      theme: buildAegisLightTheme(),
+      home: Scaffold(
+        body: CommandConsoleScreen(
+          engine: eng,
+          activeServer: ServerProfile.defaultPresets().first,
+          lastUsername: 'admin',
+          onSaveUsername: (_) async {},
+          onOpenServerSwitcher: () {},
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Điều hành (0)'));
+    await tester.pumpAndSettle();
+
+    // CRITICAL shows its 3 presets; tapping "Rò rỉ khí gas" fills title & body
+    expect(find.text('Cháy / Khói sơ tán'), findsOneWidget);
+    expect(find.text('Rò rỉ khí gas'), findsOneWidget);
+    expect(find.text('Phong tỏa an ninh'), findsOneWidget);
+    await tester.tap(find.text('Rò rỉ khí gas'));
+    await tester.pumpAndSettle();
+    expect(find.text('Báo động khẩn cấp — Rò rỉ khí gas nguy hiểm'), findsOneWidget);
+
+    // Switching to EMERGENCY auto-fills medical emergency preset & shows 3 EMERGENCY presets
+    await tester.tap(find.text('EMERGENCY'));
+    await tester.pumpAndSettle();
+    expect(find.text('Cấp cứu y tế'), findsOneWidget);
+    expect(find.text('Tràn hóa chất'), findsOneWidget);
+    expect(find.text('Hỗ trợ y tế khẩn cấp — Nhường lối hành lang'), findsOneWidget);
+
+    // Switching to WARNING auto-fills weather preset & allows picking water leak
+    await tester.tap(find.text('WARNING'));
+    await tester.pumpAndSettle();
+    expect(find.text('Mưa bão / Thời tiết'), findsOneWidget);
+    await tester.tap(find.text('Rò rỉ / Mất nước'));
+    await tester.pumpAndSettle();
+    expect(find.text('Cảnh báo sự cố hệ thống cấp nước'), findsOneWidget);
+
+    // Switching to INFO auto-fills maintenance preset & shows 3 INFO presets
+    await tester.tap(find.text('INFO'));
+    await tester.pumpAndSettle();
+    expect(find.text('Bảo trì định kỳ'), findsOneWidget);
+    expect(find.text('Kiểm tra hệ thống'), findsOneWidget);
+    expect(find.text('Thông báo bảo trì kỹ thuật định kỳ'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await tester.binding.setSurfaceSize(null);
+  });
 }

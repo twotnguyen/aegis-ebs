@@ -245,6 +245,132 @@ class CommandConsoleScreen extends StatefulWidget {
   State<CommandConsoleScreen> createState() => _CommandConsoleScreenState();
 }
 
+class _QuickAlertPreset {
+  const _QuickAlertPreset({
+    required this.id,
+    required this.chipLabel,
+    required this.category,
+    required this.title,
+    required this.instructionTemplate,
+  });
+
+  final String id;
+  final String chipLabel;
+  final String category;
+  final String title;
+  final String instructionTemplate;
+
+  String resolveInstruction(String scopeLabel) =>
+      instructionTemplate.replaceAll('{scope}', scopeLabel);
+}
+
+const Map<String, List<_QuickAlertPreset>> _kPriorityQuickPresets = {
+  'CRITICAL': [
+    _QuickAlertPreset(
+      id: 'crit_fire',
+      chipLabel: 'Cháy / Khói sơ tán',
+      category: 'FIRE_EVAC',
+      title: 'Sơ tán khẩn cấp — Phát hiện cháy/khói',
+      instructionTemplate:
+          'Phát hiện cháy/khói tại {scope}. Di chuyển ngay lập tức theo cầu thang bộ gần nhất, tuyệt đối không sử dụng thang máy.',
+    ),
+    _QuickAlertPreset(
+      id: 'crit_gas',
+      chipLabel: 'Rò rỉ khí gas',
+      category: 'GAS_LEAK',
+      title: 'Báo động khẩn cấp — Rò rỉ khí gas nguy hiểm',
+      instructionTemplate:
+          'Phát hiện rò rỉ khí gas nồng độ cao tại {scope}. Không bật/tắt công tắc điện hay tạo tia lửa, lập tức sơ tán ra khu vực thông thoáng.',
+    ),
+    _QuickAlertPreset(
+      id: 'crit_lockdown',
+      chipLabel: 'Phong tỏa an ninh',
+      category: 'SECURITY_LOCKDOWN',
+      title: 'Cảnh báo an ninh tối đa — Đóng cửa tại chỗ',
+      instructionTemplate:
+          'Sự cố an ninh nghiêm trọng tại {scope}. Ở yên trong phòng, khóa chặt cửa, tắt đèn và chờ thông báo an toàn từ lực lượng an ninh.',
+    ),
+  ],
+  'EMERGENCY': [
+    _QuickAlertPreset(
+      id: 'emerg_med',
+      chipLabel: 'Cấp cứu y tế',
+      category: 'MEDICAL_EMERGENCY',
+      title: 'Hỗ trợ y tế khẩn cấp — Nhường lối hành lang',
+      instructionTemplate:
+          'Đội cấp cứu y tế đang tiếp cận {scope}. Đề nghị nhân viên giữ thông thoáng hành lang và nhường thang máy ưu tiên.',
+    ),
+    _QuickAlertPreset(
+      id: 'emerg_hazmat',
+      chipLabel: 'Tràn hóa chất',
+      category: 'HAZMAT_LEAK',
+      title: 'Cảnh báo khẩn — Sự cố hóa chất nguy hại',
+      instructionTemplate:
+          'Phát hiện sự cố hóa chất tại {scope}. Đóng kín cửa thông gió, tránh tiếp xúc và di chuyển sang khu vực an toàn theo hướng dẫn trực ban.',
+    ),
+    _QuickAlertPreset(
+      id: 'emerg_power',
+      chipLabel: 'Chập / Cắt điện khẩn',
+      category: 'POWER_OUTAGE',
+      title: 'Sự cố điện khẩn cấp — Ngắt nguồn khu vực',
+      instructionTemplate:
+          'Phát hiện quá tải/chập điện tại {scope}. Đề nghị lưu ngay công việc, rút thiết bị công suất lớn và tránh xa khu vực tủ điện.',
+    ),
+  ],
+  'WARNING': [
+    _QuickAlertPreset(
+      id: 'warn_weather',
+      chipLabel: 'Mưa bão / Thời tiết',
+      category: 'SEVERE_WEATHER',
+      title: 'Cảnh báo thời tiết xấu — Đóng kín cửa sổ',
+      instructionTemplate:
+          'Dự báo mưa lớn kèm gió giật mạnh. Nhân viên tại {scope} kiểm tra đóng kín cửa sổ, hạn chế di chuyển ra khu vực ban công và sân thượng.',
+    ),
+    _QuickAlertPreset(
+      id: 'warn_water',
+      chipLabel: 'Rò rỉ / Mất nước',
+      category: 'WATER_LEAK',
+      title: 'Cảnh báo sự cố hệ thống cấp nước',
+      instructionTemplate:
+          'Đang xử lý rò rỉ đường ống nước tại {scope}. Tạm ngưng cấp nước cục bộ khoảng 30 phút, lưu ý sàn trơn trượt khi di chuyển.',
+    ),
+    _QuickAlertPreset(
+      id: 'warn_net',
+      chipLabel: 'Gián đoạn mạng LAN',
+      category: 'NET_OUTAGE',
+      title: 'Cảnh báo gián đoạn mạng nội bộ',
+      instructionTemplate:
+          'Đội IT đang khắc phục sự cố thiết bị mạng tại {scope}. Kết nối LAN/Wi-Fi có thể chập chờn trong khoảng 15 phút tới.',
+    ),
+  ],
+  'INFO': [
+    _QuickAlertPreset(
+      id: 'info_maint',
+      chipLabel: 'Bảo trì định kỳ',
+      category: 'PLANNED_MAINT',
+      title: 'Thông báo bảo trì kỹ thuật định kỳ',
+      instructionTemplate:
+          'Ban quản lý tiến hành kiểm tra định kỳ hệ thống kỹ thuật tại {scope}. Mọi hoạt động làm việc diễn ra bình thường.',
+    ),
+    _QuickAlertPreset(
+      id: 'info_drill',
+      chipLabel: 'Kiểm tra hệ thống',
+      category: 'DRILL_TEST',
+      title: 'Thông báo kiểm tra thử hệ thống cảnh báo',
+      instructionTemplate:
+          'Hệ thống AEGIS-EBS đang chạy bài kiểm tra kết nối định kỳ tại {scope}. Nhân viên chỉ cần bấm Xác nhận đã đọc.',
+    ),
+    _QuickAlertPreset(
+      id: 'info_notice',
+      chipLabel: 'Thông báo tòa nhà',
+      category: 'GENERAL_NOTICE',
+      title: 'Thông báo nội bộ từ Ban quản lý tòa nhà',
+      instructionTemplate:
+          'Nhắc lịch kiểm tra an toàn PCCC và vệ sinh khu vực chung tại {scope} vào cuối giờ chiều nay.',
+    ),
+  ],
+};
+
 class _CommandConsoleScreenState extends State<CommandConsoleScreen>
     with SingleTickerProviderStateMixin {
   late final TabController _tabs;
@@ -259,10 +385,11 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
   String _category = 'FIRE_EVAC';
   int _targetFloor = 5;
   String _targetZone = '';
-  final _titleCtrl = TextEditingController(text: 'Sơ tán khẩn cấp — Cháy/Khói Tầng 5');
+  String? _activeQuickPresetId = 'crit_fire';
+  final _titleCtrl = TextEditingController(text: 'Sơ tán khẩn cấp — Phát hiện cháy/khói');
   final _instrCtrl = TextEditingController(
     text:
-        'Phát hiện khói tại Tầng 5. Di chuyển ngay theo cầu thang bộ gần nhất, không dùng thang máy. (MÔ PHỎNG)',
+        'Phát hiện cháy/khói tại Tầng 5. Di chuyển ngay lập tức theo cầu thang bộ gần nhất, tuyệt đối không sử dụng thang máy.',
   );
 
   // Admin filters
@@ -372,9 +499,38 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
     }
   }
 
+  String _currentScopeLabel() {
+    if (_targetFloor <= 0) return 'Toàn tòa nhà';
+    if (_targetZone.isNotEmpty) return 'Tầng $_targetFloor · $_targetZone';
+    return 'Tầng $_targetFloor';
+  }
+
+  void _applyQuickPreset(_QuickAlertPreset preset) {
+    setState(() {
+      _selectedTpl = null;
+      _activeQuickPresetId = preset.id;
+      _category = preset.category;
+      _titleCtrl.text = preset.title;
+      _instrCtrl.text = preset.resolveInstruction(_currentScopeLabel());
+    });
+  }
+
+  void _refreshActivePresetScope() {
+    if (_activeQuickPresetId == null) return;
+    final presets = _kPriorityQuickPresets[_priority];
+    if (presets == null) return;
+    for (final preset in presets) {
+      if (preset.id == _activeQuickPresetId) {
+        _instrCtrl.text = preset.resolveInstruction(_currentScopeLabel());
+        return;
+      }
+    }
+  }
+
   void _applyTemplate(SopTemplate tpl) {
     setState(() {
       _selectedTpl = tpl;
+      _activeQuickPresetId = null;
       _priority = tpl.priority;
       _category = tpl.category;
       _titleCtrl.text = tpl.titleVi;
@@ -384,6 +540,8 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
 
   void _prefillEscalate(FieldReport r) {
     setState(() {
+      _selectedTpl = null;
+      _activeQuickPresetId = null;
       _priority = r.isSos ? 'CRITICAL' : 'WARNING';
       _category = r.isSensorFire
           ? 'FIRE_EVAC'
@@ -1112,7 +1270,67 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
                   side: BorderSide(color: c.withValues(alpha: selected ? 1 : 0.45)),
                   backgroundColor: c.withValues(alpha: p.isDark ? 0.12 : 0.06),
                   showCheckmark: false,
-                  onSelected: (_) => setState(() => _priority = prio),
+                  onSelected: (_) {
+                    final presets = _kPriorityQuickPresets[prio];
+                    setState(() {
+                      _priority = prio;
+                      _selectedTpl = null;
+                      if (presets != null && presets.isNotEmpty) {
+                        final first = presets.first;
+                        _activeQuickPresetId = first.id;
+                        _category = first.category;
+                        _titleCtrl.text = first.title;
+                        _instrCtrl.text = first.resolveInstruction(_currentScopeLabel());
+                      } else {
+                        _activeQuickPresetId = null;
+                      }
+                    });
+                  },
+                );
+              }).toList(),
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Icon(Icons.bolt_rounded, size: 15, color: p.semanticText(prioColor)),
+                const SizedBox(width: 4),
+                Text(
+                  'Mẫu nhanh cho mức $_priority:',
+                  style: TextStyle(color: p.muted, fontSize: 12, fontWeight: FontWeight.w600),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: (_kPriorityQuickPresets[_priority] ?? const <_QuickAlertPreset>[])
+                  .map((preset) {
+                final active = _activeQuickPresetId == preset.id;
+                return ActionChip(
+                  avatar: Icon(
+                    active ? Icons.check_circle_rounded : Icons.flash_on_rounded,
+                    size: 15,
+                    color: active ? p.semanticText(prioColor) : p.muted,
+                  ),
+                  label: Text(
+                    preset.chipLabel,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                      color: active ? p.semanticText(prioColor) : p.text,
+                    ),
+                  ),
+                  backgroundColor: active
+                      ? prioColor.withValues(alpha: p.isDark ? 0.22 : 0.12)
+                      : p.surfaceHigh,
+                  side: BorderSide(
+                    color: active
+                        ? prioColor.withValues(alpha: 0.65)
+                        : p.border,
+                  ),
+                  visualDensity: VisualDensity.compact,
+                  onPressed: () => _applyQuickPreset(preset),
                 );
               }).toList(),
             ),
@@ -1138,6 +1356,7 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
                   onChanged: (v) => setState(() {
                     _targetFloor = v ?? 0;
                     _targetZone = '';
+                    _refreshActivePresetScope();
                   }),
                 );
                 final zoneDropdown = DropdownButtonFormField<String>(
@@ -1156,7 +1375,10 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
                       ),
                     ),
                   ],
-                  onChanged: (v) => setState(() => _targetZone = v ?? ''),
+                  onChanged: (v) => setState(() {
+                    _targetZone = v ?? '';
+                    _refreshActivePresetScope();
+                  }),
                 );
 
                 if (_targetFloor == 0) return floorDropdown;
@@ -1182,12 +1404,22 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
             TextField(
               controller: _titleCtrl,
               decoration: const InputDecoration(labelText: 'Tiêu đề cảnh báo (<= 120 ký tự)'),
+              onChanged: (_) {
+                if (_activeQuickPresetId != null) {
+                  setState(() => _activeQuickPresetId = null);
+                }
+              },
             ),
             const SizedBox(height: 10),
             TextField(
               controller: _instrCtrl,
               maxLines: 3,
               decoration: const InputDecoration(labelText: 'Hướng dẫn ứng phó / sơ tán'),
+              onChanged: (_) {
+                if (_activeQuickPresetId != null) {
+                  setState(() => _activeQuickPresetId = null);
+                }
+              },
             ),
             const SizedBox(height: 14),
             Wrap(
