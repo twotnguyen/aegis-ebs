@@ -26,7 +26,8 @@ void hwLedsUpdate(NetState net, int alertRank, bool acked, int sosMode, int hold
   if (holdState == 1) { set(true, false, false); return; }
   if (holdState == 2 || sosMode == 1) { set(blink(120), false, false); return; }
   if (sosMode == 2 && alertRank <= 0 && sensorVisualStage == 0) { set(true, false, false); return; }
-  if ((int32_t)(confirmUntil - t) > 0) { set(false, false, true); return; }
+  // Chỉ nháy đèn xanh xác nhận khi KHÔNG có cảnh báo khẩn đang hiệu lực (chỉ xanh lại khi Admin báo xanh).
+  if ((int32_t)(confirmUntil - t) > 0 && (alertRank <= 0 || allClear)) { set(false, false, true); return; }
 
   if (alertRank > 0) {
     if (allClear) {

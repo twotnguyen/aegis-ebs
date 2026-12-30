@@ -248,6 +248,23 @@ public final class SensorAutoEscalator {
     return isSensorCode(category) || isSensorCode(kind);
   }
 
+  /**
+   * Returns true when a physical SOS button hold-3s emergency evacuation trigger is received
+   * (either explicit {@code MANUAL_EVAC} from firmware v2.3.1+ or legacy ESP32 v2.3.0
+   * {@code reportType=SOS} with {@code note="button held 3s"}).
+   */
+  public static boolean isManualEvacTrigger(String reportType, String category, String kind, String note) {
+    if (!"SOS".equalsIgnoreCase(reportType == null ? "" : reportType.trim())) {
+      return false;
+    }
+    if ("MANUAL_EVAC".equalsIgnoreCase(category == null ? "" : category.trim())
+        || "MANUAL_EVAC".equalsIgnoreCase(kind == null ? "" : kind.trim())) {
+      return true;
+    }
+    String n = note == null ? "" : note.trim().toLowerCase(Locale.ROOT);
+    return n.equals("button held 3s") || n.startsWith("button held 3s");
+  }
+
   private static boolean isSensorCode(String raw) {
     if (raw == null) return false;
     String u = raw.trim().toUpperCase(Locale.ROOT);
@@ -313,6 +330,32 @@ public final class SensorAutoEscalator {
       String kind,
       String note) {
     ObjectNode outcome = Json.obj();
+    // Physical SOS hold-3s trigger ALWAYS broadcasts an immediate building-wide CRITICAL evacuation alert
+    // (0s delay, no specific hazard stated — remains active/red until Admin sends All-Clear).
+    if (isManualEvacTrigger(reportType, category, kind, note)) {
+      PendingCountdown evacInfo = new PendingCountdown(
+          reportId,
+          deviceId,
+          deviceCode == null || deviceCode.isBlank() ? deviceId : deviceCode,
+          "MANUAL_EVAC",
+          floorNumber,
+          zoneCode == null ? "" : zoneCode,
+          zoneLabel == null ? "" : zoneLabel,
+          note == null ? "" : note,
+          clock.instant(),
+          clock.instant(),
+          0,
+          Priority.CRITICAL,
+          ScopeMode.BUILDING);
+      ObjectNode esc = executeManualEvacBroadcast(evacInfo);
+      outcome.put("sensorAutoAction", esc.path("ok").asBoolean(false) ? "ESCALATED" : "FAILED");
+      outcome.put("manualEvac", true);
+      outcome.put("targetScope", ScopeMode.BUILDING.name());
+      if (esc.hasNonNull("alertId")) {
+        outcome.put("escalatedAlertId", esc.path("alertId").asText());
+      }
+      return outcome;
+    }
     if (!isSensorAlertCategory(reportType, category, kind)) {
       outcome.put("sensorAutoAction", "NONE");
       return outcome;
@@ -490,6 +533,100 @@ public final class SensorAutoEscalator {
       executeEscalation(entry.info, null, "SYSTEM_SENSOR_AUTO");
     } catch (RuntimeException e) {
       LOG.error("Sensor auto-escalation failed for report={}", reportId, e);
+    }
+  }
+
+  private ObjectNode executeManualEvacBroadcast(PendingCountdown info) {
+    Instant now = clock.instant();
+    String locDesc = buildLocationLabel(info);
+    boolean isSimulation = this.systemMode != SystemMode.LIVE;
+    String prefix = isSimulation ? "[SIMULATION] " : "";
+    String title = prefix + "Cảnh báo khẩn cấp — Sơ tán khỏi tòa nhà ngay lập tức";
+    if (title.length() > AlertService.MAX_TITLE) {
+      title = title.substring(0, AlertService.MAX_TITLE);
+    }
+    String instruction =
+        "Yêu cầu toàn bộ người trong tòa nhà sơ tán khẩn cấp ngay lập tức theo cầu thang bộ gần nhất, "
+            + "tuyệt đối không dùng thang máy. Di chuyển ra điểm tập kết an toàn và chỉ quay lại khi "
+            + "phòng Quản trị (Admin) phát tín hiệu Báo an toàn (All-Clear).";
+    if (instruction.length() > AlertService.MAX_INSTRUCTION) {
+      instruction = instruction.substring(0, AlertService.MAX_INSTRUCTION);
+    }
+
+    try {
+      String creatorUserId = resolveCreatorUserId(null);
+      if (creatorUserId == null) {
+        LOG.warn("Manual SOS 3s evacuation aborted: no valid user in DB to own alert");
+        return Json.obj().put("ok", false).put("code", "NO_SYSTEM_USER");
+      }
+
+      // Always BUILDING-wide (floor=null, zone=null) and NO auto-expiry (expiresAt=null):
+      // stays RED / active across every client until Admin issues All-Clear.
+      AlertService.Scope scope = alertService.resolveScope(buildingId, null, null);
+      String requestId = "manual-evac-" + info.reportId();
+      AlertService.CommandOutcome pub = alertService.publish(
+          requestId,
+          creatorUserId,
+          null,
+          scope,
+          "EMERGENCY_EVAC",
+          Priority.CRITICAL,
+          title,
+          instruction,
+          isSimulation,
+          "Immediate",
+          "Extreme",
+          "Observed",
+          null,
+          info.reportId());
+
+      if (!pub.ok()) {
+        LOG.warn("Manual SOS 3s evacuation publish failed report={} code={} msg={}",
+            info.reportId(), pub.code(), pub.message());
+        return Json.obj().put("ok", false).put("code", pub.code()).put("message", pub.message());
+      }
+
+      String noteSummary = "Nút SOS vật lý giữ 3 giây — Đã phát cảnh báo khẩn cấp sơ tán toàn tòa nhà "
+          + "(chỉ tắt/xanh lại khi phòng Admin báo an toàn All-Clear).";
+      Optional<ObjectNode> updatedReport = status.updateReportStatus(
+          info.reportId(), "ESCALATED", "SOS_BUTTON_3S", noteSummary, pub.alertId(), now);
+
+      audit.append(info.deviceId(),
+          "MANUAL_EVAC_BROADCAST",
+          buildingId,
+          "OK",
+          info.reportId(),
+          Json.obj()
+              .put("reportId", info.reportId())
+              .put("alertId", pub.alertId())
+              .put("deviceId", info.deviceId())
+              .put("deviceCode", info.deviceCode())
+              .put("priority", Priority.CRITICAL.name())
+              .put("category", "EMERGENCY_EVAC")
+              .put("targetScope", ScopeMode.BUILDING.name())
+              .put("deliveryCount", pub.deliveryCount())
+              .put("reason", "SOS hold 3s building evacuation"));
+
+      updatedReport.ifPresent(rep -> pushReportUpdateToDevice(info.deviceId(), rep, now));
+      status.recordLiveEvent("CRITICAL", "MANUAL_EVAC_BROADCAST", info.deviceCode(),
+          "Nút SOS giữ 3s tại " + locDesc + " — Đã phát SƠ TÁN KHẨN CẤP TOÀN TÒA NHÀ ("
+              + pub.deliveryCount() + " thiết bị)");
+      notifyChanged();
+      LOG.warn("Manual SOS 3s BUILDING EVACUATION published: report={} -> alert={} ({} deliveries, from={})",
+          info.reportId(), pub.alertId(), pub.deliveryCount(), info.deviceCode());
+
+      ObjectNode out = Json.obj()
+          .put("ok", true)
+          .put("action", "ESCALATED")
+          .put("reportId", info.reportId())
+          .put("alertId", pub.alertId())
+          .put("priority", Priority.CRITICAL.name())
+          .put("deliveryCount", pub.deliveryCount());
+      updatedReport.ifPresent(rep -> out.set("report", rep));
+      return out;
+    } catch (SQLException e) {
+      LOG.error("Manual SOS 3s evacuation SQL error report={}", info.reportId(), e);
+      return Json.obj().put("ok", false).put("code", "INTERNAL");
     }
   }
 

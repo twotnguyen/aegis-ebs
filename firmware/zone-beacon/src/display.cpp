@@ -264,7 +264,9 @@ static void drawBody(const DisplayState& s) {
     lcd.fillRect(0, BODY_Y, W, BODY_H, bodyBg);
     lcd.fillRect(0, BODY_Y, W, 42, bannerBg);
     drawCentered("KHAN CAP - CRITICAL", W / 2, BODY_Y + 3, 2, TFT_WHITE, bannerBg);
-    drawCentered(s.preAlarmKind == "SENSOR_GAS" ? "KHI GAS (OFFLINE)" : "CHAY (OFFLINE)",
+    drawCentered(s.preAlarmKind == "MANUAL_EVAC"
+                     ? "SO TAN TOAN TOA (OFFLINE)"
+                     : (s.preAlarmKind == "SENSOR_GAS" ? "KHI GAS (OFFLINE)" : "CHAY (OFFLINE)"),
                  W / 2, BODY_Y + 22, 2, TFT_YELLOW, bannerBg);
 
     int y = BODY_Y + 54;
@@ -328,7 +330,8 @@ static void drawBody(const DisplayState& s) {
   }
 
   bool allClear = isAllClear(*a);
-  uint32_t bodyBg = allClear ? C(0, 36, 16) : TFT_BLACK;
+  bool isCriticalEvac = !allClear && (a->category == "EMERGENCY_EVAC" || priorityRank(a->priority) >= 4);
+  uint32_t bodyBg = allClear ? C(0, 36, 16) : (isCriticalEvac ? C(58, 0, 0) : TFT_BLACK);
   lcd.fillRect(0, BODY_Y, W, BODY_H, bodyBg);
 
   int y = BODY_Y;
@@ -339,6 +342,14 @@ static void drawBody(const DisplayState& s) {
     drawCentered("DA AN TOAN", W / 2, BODY_Y + 22, 2, TFT_WHITE, bannerBg);
     y = BODY_Y + 46;
     int used = drawWrapped(a->title, MARGIN, y, W - 2 * MARGIN, 2, 2, TFT_WHITE, bodyBg);
+    y += used * 19 + 4;
+  } else if (a->category == "EMERGENCY_EVAC") {
+    uint32_t bannerBg = C(210, 0, 0);
+    lcd.fillRect(0, BODY_Y, W, 40, bannerBg);
+    drawCentered("SO TAN KHAN CAP", W / 2, BODY_Y + 3, 2, TFT_WHITE, bannerBg);
+    drawCentered("TOAN TOA NHA", W / 2, BODY_Y + 22, 2, TFT_YELLOW, bannerBg);
+    y = BODY_Y + 46;
+    int used = drawWrapped(a->title, MARGIN, y, W - 2 * MARGIN, 2, 3, TFT_WHITE, bodyBg);
     y += used * 19 + 4;
   } else {
     const char* label;
@@ -356,13 +367,17 @@ static void drawBody(const DisplayState& s) {
   // Hướng dẫn sơ tán dùng cỡ chữ size=1 (11 px/dòng, ~37 ký tự/dòng) để đọc trọn vẹn câu dài.
   static constexpr int INST_LH = 8 * 1 + 3;
   int maxLines = (sy - 4 - y) / INST_LH;
-  uint32_t instFg = allClear ? C(220, 250, 225) : C(215, 215, 215);
+  uint32_t instFg = allClear ? C(220, 250, 225) : (isCriticalEvac ? C(255, 220, 220) : C(215, 215, 215));
   if (maxLines > 0 && !a->instruction.isEmpty()) {
     drawWrapped(a->instruction, MARGIN, y, W - 2 * MARGIN, 1, maxLines, instFg, bodyBg);
   }
 
   if (a->userAcked) {
-    drawCentered("DA XAC NHAN", W / 2, sy, 2, allClear ? C(130, 255, 160) : TFT_GREEN, bodyBg);
+    if (isCriticalEvac) {
+      drawCentered("CHO ADMIN BAO XANH", W / 2, sy, 2, TFT_YELLOW, bodyBg);
+    } else {
+      drawCentered("DA XAC NHAN", W / 2, sy, 2, allClear ? C(130, 255, 160) : TFT_GREEN, bodyBg);
+    }
   } else {
     String t = "CHO XAC NHAN";
     if (s.otherUnacked > 0) t += " (+" + String(s.otherUnacked) + ")";
@@ -387,7 +402,7 @@ static void drawFooter(const DisplayState& s) {
     int bar = (int)min<uint32_t>(s.sosHoldMs, 3000) * (W - 2 * MARGIN) / 3000;
     lcd.drawRect(MARGIN, FOOT_Y + 4, W - 2 * MARGIN, 14, TFT_RED);
     lcd.fillRect(MARGIN, FOOT_Y + 4, bar, 14, TFT_RED);
-    drawCentered(s.sosHoldMs >= 3000 ? "DA KICH HOAT SOS" : "GIU NUT SOS...", W / 2, FOOT_Y + 24, 2,
+    drawCentered(s.sosHoldMs >= 3000 ? "DA PHAT SO TAN!" : "GIU SOS 3s: SO TAN", W / 2, FOOT_Y + 24, 2,
                  TFT_WHITE, TFT_BLACK);
   } else if (!s.alertUrgentUnacked && s.sensorStage == SensorStage::Verifying) {
     drawCentered("Dang xac minh 5s (chua bao dong)", W / 2, cy + 4, 1, TFT_YELLOW, TFT_BLACK);
@@ -401,18 +416,20 @@ static void drawFooter(const DisplayState& s) {
     footerHasButton = true;
   } else if (s.sosMode == 1) {
     lcd.fillRect(0, FOOT_Y, W, FOOT_H, C(220, 110, 0));
-    drawCentered("DANG GUI SOS...", W / 2, cy, 2, TFT_WHITE, C(220, 110, 0));
+    drawCentered("DANG PHAT SO TAN...", W / 2, cy, 2, TFT_WHITE, C(220, 110, 0));
   } else if (s.sosMode == 2 && !s.alert) {
     lcd.fillRect(0, FOOT_Y, W, FOOT_H, C(200, 0, 0));
-    drawCentered("DA GUI SOS", W / 2, cy, 2, TFT_WHITE, C(200, 0, 0));
+    drawCentered("DA PHAT SO TAN", W / 2, cy, 2, TFT_WHITE, C(200, 0, 0));
   } else if (s.preAlarm && s.preAlarmSilenced) {
-    drawCentered("Nhan ACK de dong khung canh bao", W / 2, cy + 4, 1, TFT_LIGHTGREY, TFT_BLACK);
+    drawCentered("Chi xanh lai khi Admin bao an toan", W / 2, cy + 4, 1, TFT_YELLOW, TFT_BLACK);
   } else if (s.alert && !s.alert->userAcked) {
     lcd.fillRect(4, FOOT_Y + 2, W - 8, FOOT_H - 4, C(0, 150, 60));
     drawCentered("CHAM DE XAC NHAN", W / 2, cy, 2, TFT_WHITE, C(0, 150, 60));
     footerHasButton = true;
+  } else if (s.alert && !isAllClear(*s.alert) && priorityRank(s.alert->priority) >= 4) {
+    drawCentered("Chi xanh lai khi Admin bao an toan", W / 2, cy + 4, 1, TFT_YELLOW, TFT_BLACK);
   } else {
-    drawCentered("SOS 3s: Bao khan | BOOT 6s: Wi-Fi", W / 2, cy + 4, 1, TFT_DARKGREY, TFT_BLACK);
+    drawCentered("SOS 3s: So tan | BOOT 6s: Wi-Fi", W / 2, cy + 4, 1, TFT_DARKGREY, TFT_BLACK);
   }
 }
 
@@ -453,12 +470,13 @@ void displayUpdate(const DisplayState& s) {
     displayNeedsFullRedraw = false;
   }
 
+  bool activeCritical = s.alert && !isAllClear(*s.alert) && priorityRank(s.alert->priority) >= 4;
   int mode = s.portalActive ? 4
            : (!s.alertUrgentUnacked && s.sensorStage == SensorStage::Verifying) ? 3
-           : (s.preAlarm || (!s.alertUrgentUnacked && s.sensorStage == SensorStage::WaitingAdmin)) ? 2
+           : (s.preAlarm || activeCritical || (!s.alertUrgentUnacked && s.sensorStage == SensorStage::WaitingAdmin)) ? 2
            : ((!s.alertUrgentUnacked && s.sensorStage == SensorStage::Dismissed) || (s.alert && isAllClear(*s.alert))) ? 1
            : 0;
-  bool showPill = !s.portalActive && !s.preAlarm && s.sensorStage == SensorStage::Idle &&
+  bool showPill = !s.portalActive && !s.preAlarm && !activeCritical && s.sensorStage == SensorStage::Idle &&
                   (!s.alert || s.alert->userAcked) && s.sosHoldMs == 0 && s.sosMode == 0;
   int hk = (mode << 1) | (showPill ? 1 : 0);
   if (hk != headKey) { headKey = hk; drawHeader(mode, showPill); }

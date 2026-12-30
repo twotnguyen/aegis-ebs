@@ -86,6 +86,8 @@ class AuditRowMeta {
 
     if (action == 'PUBLISH' ||
         action == 'ALERT_PUBLISH' ||
+        action == 'MANUAL_EVAC_BROADCAST' ||
+        action == 'SENSOR_AUTO_ESCALATED' ||
         action == 'UPDATE' ||
         action == 'CANCEL' ||
         action == 'DEVICE_SOS' ||
@@ -94,7 +96,11 @@ class AuditRowMeta {
         action == 'SUPERSEDED' ||
         action == 'DEDUP_SUPPRESS' ||
         action == 'PUBLISH_DUPLICATE') {
-      final color = (action == 'PUBLISH' || action == 'ALERT_PUBLISH' || action == 'DEVICE_SOS')
+      final color = (action == 'PUBLISH' ||
+              action == 'ALERT_PUBLISH' ||
+              action == 'MANUAL_EVAC_BROADCAST' ||
+              action == 'SENSOR_AUTO_ESCALATED' ||
+              action == 'DEVICE_SOS')
           ? AegisColors.emergency
           : AegisColors.warning;
       final note = _alertNote(action, actor, scope, detail);
@@ -103,13 +109,17 @@ class AuditRowMeta {
         accentColor: color,
         highlightRow: action == 'PUBLISH' ||
             action == 'ALERT_PUBLISH' ||
+            action == 'MANUAL_EVAC_BROADCAST' ||
+            action == 'SENSOR_AUTO_ESCALATED' ||
             action == 'DEVICE_SOS' ||
             action == 'RETRY',
         outcomeLabel: outcomeLabel,
         noteVi: note,
         icon: action == 'RETRY'
             ? Icons.replay_rounded
-            : (action == 'DEVICE_SOS' ? Icons.sos_rounded : Icons.campaign_outlined),
+            : ((action == 'DEVICE_SOS' || action == 'MANUAL_EVAC_BROADCAST')
+                ? Icons.sos_rounded
+                : Icons.campaign_outlined),
       );
     }
 
@@ -195,6 +205,10 @@ class AuditRowMeta {
     return switch (action) {
       'PUBLISH' || 'ALERT_PUBLISH' =>
         'Phát cảnh báo khẩn cấp mới tới phạm vi $scope bởi "$actor"$suffix.',
+      'MANUAL_EVAC_BROADCAST' =>
+        'Nút SOS giữ 3 giây từ "$actor" kích hoạt sơ tán khẩn cấp toàn tòa nhà$suffix.',
+      'SENSOR_AUTO_ESCALATED' =>
+        'Cảm biến tự động kích hoạt phát cảnh báo khẩn cấp$suffix.',
       'UPDATE' => 'Cập nhật nội dung cảnh báo (Rev+1) tại $scope bởi "$actor"$suffix.',
       'CANCEL' => 'Hủy / thu hồi cảnh báo (tombstone) tại $scope bởi "$actor"$suffix.',
       'DEVICE_SOS' => 'Thiết bị "$actor" gửi báo khẩn SOS / cảm biến tại $scope$suffix.',
@@ -285,6 +299,8 @@ class _AuditLogTabState extends State<AuditLogTab> {
     'ALL',
     'PUBLISH',
     'ALERT_PUBLISH',
+    'MANUAL_EVAC_BROADCAST',
+    'SENSOR_AUTO_ESCALATED',
     'UPDATE',
     'CANCEL',
     'ACK_USER',

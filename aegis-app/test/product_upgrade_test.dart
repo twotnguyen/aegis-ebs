@@ -764,4 +764,49 @@ void main() {
     expect(find.textContaining('yêu cầu SYSTEM_ADMIN'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  test('sendAllClear cancels building-wide EMERGENCY_EVAC and broadcasts building-wide ALL_CLEAR', () async {
+    final sent = <Map<String, dynamic>>[];
+    final eng = OperatorEngine(caPemBytes: Uint8List(0))
+      ..attachTestSession(
+        username: 'admin',
+        role: 'SYSTEM_ADMIN',
+        activeAlerts: const [
+          ActiveAlertSummary(
+            alertId: 'evac-1',
+            severity: 'CRITICAL',
+            category: 'EMERGENCY_EVAC',
+            floor: 0,
+            zone: 'ALL',
+            message: 'Cảnh báo khẩn cấp — Sơ tán khỏi tòa nhà ngay lập tức',
+            ts: '2026-12-30T03:00:00Z',
+            targeted: 3,
+            userAcknowledged: 2,
+          ),
+        ],
+        onRequest: (type, payload) async {
+          sent.add({'type': type, ...payload});
+          return EbspEnvelope(
+            version: 2,
+            messageId: 'r-${sent.length}',
+            sentAt: '2026-12-30T03:00:01Z',
+            type: 'COMMAND_RESULT',
+            payload: {'ok': true, 'alertId': 'allclear-1', 'deliveryCount': 3},
+          );
+        },
+      );
+
+    // Even when composer defaults to floorNumber=5 and alertId=null, building-wide evac MUST cancel
+    // evac-1 and broadcast ALL_CLEAR to the whole building (floorNumber omitted)!
+    await eng.sendAllClear(alertId: null, floorNumber: 5);
+
+    final cancels = sent.where((m) => m['type'] == 'ALERT_CANCEL').toList();
+    expect(cancels.length, 1);
+    expect(cancels.first['alertId'], 'evac-1');
+
+    final pubs = sent.where((m) => m['type'] == 'ALERT_PUBLISH').toList();
+    expect(pubs.length, 1);
+    expect(pubs.first['category'], 'ALL_CLEAR');
+    expect(pubs.first.containsKey('floorNumber'), isFalse);
+  });
 }

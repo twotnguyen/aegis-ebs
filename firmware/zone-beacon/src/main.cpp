@@ -40,6 +40,8 @@ static ServerInfo server;
 static EbspClient ebsp;
 static Button btnAck(PIN_BTN_ACK), btnSos(PIN_BTN_SOS);
 static bool sosFired = false;
+static bool manualEvacOffline = false;
+static bool manualEvacOfflineSilenced = false;
 static uint32_t preAlarmAlertSeq = 0;
 static uint32_t lastCancelSeq = 0;
 static bool comboActive = false;
@@ -168,12 +170,21 @@ static void onShortPress(InboxAlert* cur) {
     }
     sensors.clearPreAlarm();
   }
+  if (manualEvacOffline && !cur) {
+    if (!manualEvacOfflineSilenced) {
+      ledFlashConfirm();
+      buzzerBeep(80);
+      manualEvacOfflineSilenced = true;
+    }
+    return;
+  }
   if (!cur || cur->userAcked) {
     Serial.println("[btn] short press: nothing to acknowledge");
     return;
   }
   ledFlashConfirm();
-  hwLedsConfirm();
+  // Chỉ nháy đèn xanh khi là tin ALL_CLEAR; cảnh báo khẩn giữ đèn đỏ cho tới khi Admin báo xanh.
+  if (isAllClear(*cur)) hwLedsConfirm();
   buzzerBeep(80);
   ebsp.userAcknowledge(*cur);
 }
@@ -181,7 +192,12 @@ static void onShortPress(InboxAlert* cur) {
 static void onSosHold() {
   ledFlashConfirm();
   buzzerBeep(120, 120, 5);
-  ebsp.requestSos();
+  ebsp.requestSos("MANUAL_EVAC", "button held 3s");
+  if (!ebsp.online()) {
+    manualEvacOffline = true;
+    manualEvacOfflineSilenced = false;
+    Serial.println("[sos] offline hold-3s -> local CRITICAL evacuation alarm engaged");
+  }
 }
 
 static void handleBootButton(InboxAlert* cur) {
@@ -250,8 +266,13 @@ static void handlePanel(InboxAlert* cur) {
 static void updateOutputs(InboxAlert* cur) {
   static uint32_t seenSosConfirm = 0;
   bool portal = netConfig.portalActive();
-  bool localCrit = sensors.preAlarmActive();
-  bool localSilenced = sensors.preAlarmSilenced();
+  if (manualEvacOffline && cur != nullptr) {
+    manualEvacOffline = false;
+    manualEvacOfflineSilenced = false;
+  }
+  bool sensorLocalCrit = sensors.preAlarmActive();
+  bool localCrit = sensorLocalCrit || manualEvacOffline;
+  bool localSilenced = sensorLocalCrit ? sensors.preAlarmSilenced() : manualEvacOfflineSilenced;
 
   int rank = localCrit ? 4 : (cur ? priorityRank(cur->priority) : 0);
   bool acked = localCrit ? localSilenced : (cur ? cur->userAcked : false);
@@ -279,7 +300,9 @@ static void updateOutputs(InboxAlert* cur) {
   int ledSosMode = (localCrit || sensors.isWaitingAdmin() || sensors.isVerifying() || portal) ? 0 : sosMode;
 
   String buzzerKey = localCrit
-      ? ("LOCALCRIT:" + sensors.preAlarmKind() + ":" + String(sensors.preAlarmId()))
+      ? (sensorLocalCrit
+          ? ("LOCALCRIT:" + sensors.preAlarmKind() + ":" + String(sensors.preAlarmId()))
+          : String("MANUAL_EVAC_OFFLINE"))
       : (cur ? cur->alertId + ":" + cur->revision + ":" + cur->category : String());
 
   ledAlert(rank, acked, allClear);
@@ -312,8 +335,10 @@ static void updateOutputs(InboxAlert* cur) {
   ds.sensorStage = sensors.stage();
   ds.preAlarm = localCrit;
   ds.preAlarmSilenced = localSilenced;
-  ds.preAlarmKind = sensors.activeKind();
-  ds.preAlarmDetail = sensors.activeDetail();
+  ds.preAlarmKind = sensorLocalCrit ? sensors.activeKind()
+      : (manualEvacOffline ? String("MANUAL_EVAC") : sensors.activeKind());
+  ds.preAlarmDetail = sensorLocalCrit ? sensors.activeDetail()
+      : (manualEvacOffline ? String("Nut SOS giu 3s (offline) - So tan khan cap toan toa nha!") : sensors.activeDetail());
   ds.verifyElapsedMs = sensors.verifyElapsedMs();
   ds.verifyTargetMs = sensors.verifyTargetMs();
   ds.adminRemSec = sensors.adminRemainingSec();
@@ -337,7 +362,7 @@ void setup() {
   buzzerBeep(100);
   inbox.begin();
   hwSelfTest.begin();
-  Serial.println("\n=== AEGIS Zone Beacon v2.3.0 (5s Verify -> 10s Admin -> CRITICAL Continuous + Captive Portal) ===");
+  Serial.println("\n=== AEGIS Zone Beacon v2.3.1 (SOS 3s Evac + 5s Verify -> 10s Admin -> CRITICAL + Captive Portal) ===");
   Serial.printf("device %s (Serial CLI: type 'help')\n", netConfig.deviceCode().c_str());
   startWifi();
 }

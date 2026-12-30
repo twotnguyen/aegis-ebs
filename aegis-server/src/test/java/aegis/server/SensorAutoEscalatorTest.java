@@ -361,4 +361,63 @@ class SensorAutoEscalatorTest {
       assertTrue(events.isArray() && events.size() >= 1, "liveEvents must record recent system activity");
     }
   }
+
+  @Test
+  void manualSosHold3sImmediatelyBroadcastsBuildingWideEvacuationUntilAdminAllClear() throws Exception {
+    Path tmp = Files.createTempDirectory("aegis-sos-3s-evac");
+    // Even when sensor policy is MANUAL (or COUNTDOWN), holding physical SOS 3s MUST broadcast immediately!
+    try (AegisServer srv = startServer(tmp, SensorAutoEscalator.Mode.MANUAL, 10, 60);
+         TestTlsClient esp32 = new TestTlsClient(srv.tlsPort(), true, true);
+         TestTlsClient floor1Client = new TestTlsClient(srv.tlsPort(), true, true);
+         TestTlsClient op = new TestTlsClient(srv.tlsPort(), true, true)) {
+      String espId = authDevice(esp32, "DEV-A-F05-A-01").payload().path("deviceId").asText();
+      authDevice(floor1Client, "DEV-A-F01-A-01"); // Different floor -> verifies BUILDING-wide reach
+      authOperator(op, "admin", "admin-demo-secret");
+
+      // 1) Firmware v2.3.0 wire payload (kind="SOS", note="button held 3s") triggers immediate evacuation
+      Envelope sos1 = esp32.request("DEVICE_SOS", Json.obj()
+          .put("deviceId", espId)
+          .put("reportType", "SOS")
+          .put("kind", "SOS")
+          .put("note", "button held 3s"), 5000);
+      assertTrue(sos1.payload().path("ok").asBoolean(false), sos1.payload().toString());
+      assertEquals("ESCALATED", sos1.payload().path("sensorAutoAction").asText());
+      assertTrue(sos1.payload().path("manualEvac").asBoolean(false));
+      assertEquals("BUILDING", sos1.payload().path("targetScope").asText());
+      String alertId1 = sos1.payload().path("escalatedAlertId").asText();
+      assertFalse(alertId1.isBlank());
+
+      Envelope push1 = floor1Client.await("ALERT_PUSH", 5000);
+      assertEquals(alertId1, push1.payload().path("alertId").asText());
+      assertEquals("CRITICAL", push1.payload().path("priority").asText());
+      assertEquals("EMERGENCY_EVAC", push1.payload().path("category").asText());
+      String title1 = push1.payload().path("title").asText();
+      String instr1 = push1.payload().path("instruction").asText();
+      assertTrue(title1.contains("Sơ tán khỏi tòa nhà ngay lập tức"), title1);
+      assertTrue(instr1.contains("All-Clear"), instr1);
+      // Cause-agnostic: must NOT claim specific fire/gas sensor cause
+      assertFalse(title1.contains("CHÁY") || title1.contains("GAS") || title1.contains("KY-026"), title1);
+      assertFalse(instr1.contains("KY-026") || instr1.contains("MQ-2"), instr1);
+      assertTrue(push1.payload().path("expiresAt").isMissingNode() || push1.payload().path("expiresAt").isNull(),
+          "Evacuation alert must not auto-expire before Admin All-Clear");
+
+      // 2) Admin cancels the evacuation alert -> clears SOS dedup so v2.3.1 MANUAL_EVAC can trigger right away
+      Envelope cancelRes = op.request("ALERT_CANCEL", Json.obj()
+          .put("requestId", Json.uuid())
+          .put("alertId", alertId1)
+          .put("reason", "ALL_CLEAR"), 5000);
+      assertTrue(cancelRes.payload().path("ok").asBoolean(false), cancelRes.payload().toString());
+
+      // 3) Explicit firmware v2.3.1 payload (category="MANUAL_EVAC") also triggers immediate evacuation
+      Envelope sos2 = esp32.request("DEVICE_SOS", Json.obj()
+          .put("deviceId", espId)
+          .put("reportType", "SOS")
+          .put("category", "MANUAL_EVAC")
+          .put("kind", "MANUAL_EVAC")
+          .put("note", "SOS hold 3s"), 5000);
+      assertTrue(sos2.payload().path("ok").asBoolean(false), sos2.payload().toString());
+      assertEquals("ESCALATED", sos2.payload().path("sensorAutoAction").asText());
+      assertNotEquals(alertId1, sos2.payload().path("escalatedAlertId").asText());
+    }
+  }
 }

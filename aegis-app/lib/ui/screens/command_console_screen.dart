@@ -1656,27 +1656,55 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
                         ],
                       ),
                       const SizedBox(height: 8),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.end,
-                        children: [
-                          OutlinedButton(
-                            style: OutlinedButton.styleFrom(
-                              visualDensity: VisualDensity.compact,
-                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          alignment: WrapAlignment.end,
+                          children: [
+                            if (!a.isAllClear)
+                              FilledButton.icon(
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: AegisColors.ok,
+                                  foregroundColor: Colors.white,
+                                  visualDensity: VisualDensity.compact,
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                ),
+                                onPressed: () async {
+                                  final messenger = ScaffoldMessenger.of(context);
+                                  final msg = await eng.sendAllClear(
+                                    alertId: a.alertId,
+                                    floorNumber: a.floor > 0 ? a.floor : null,
+                                    zoneCode: (a.zone.isNotEmpty && a.zone.toUpperCase() != 'ALL')
+                                        ? a.zone
+                                        : null,
+                                  );
+                                  if (mounted) {
+                                    messenger.showSnackBar(SnackBar(content: Text(msg)));
+                                  }
+                                },
+                                icon: const Icon(Icons.verified_user, size: 15),
+                                label: const Text('Báo xanh (All-Clear)'),
+                              ),
+                            OutlinedButton(
+                              style: OutlinedButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                              ),
+                              onPressed: () => eng.fetchRollCall(a.alertId),
+                              child: const Text('Roll-Call'),
                             ),
-                            onPressed: () => eng.fetchRollCall(a.alertId),
-                            child: const Text('Roll-Call'),
-                          ),
-                          const SizedBox(width: 6),
-                          TextButton(
-                            style: TextButton.styleFrom(
-                              visualDensity: VisualDensity.compact,
-                              foregroundColor: critFg,
+                            TextButton(
+                              style: TextButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                foregroundColor: critFg,
+                              ),
+                              onPressed: () => eng.cancelAlert(a.alertId),
+                              child: const Text('Hủy'),
                             ),
-                            onPressed: () => eng.cancelAlert(a.alertId),
-                            child: const Text('Hủy'),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
                     ],
                   ),

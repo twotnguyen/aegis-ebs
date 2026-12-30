@@ -851,6 +851,8 @@ public final class MessageRouter {
       extra.put("revision", outcome.revision());
       extra.put("duplicate", outcome.duplicate());
       if (outcome.ok() && !outcome.duplicate()) {
+        // Allow immediate re-trigger of physical SOS hold-3s after Admin cancels/clears an active evacuation.
+        lastSosAt.keySet().removeIf(k -> k.endsWith("|SOS|MANUAL_EVAC") || k.endsWith("|SOS|SOS"));
         status.recordLiveEvent("OK", "ALERT_CANCEL", outcome.alertId(),
             "Đã tắt/hủy cảnh báo" + (Json.optText(p, "reason", "").isBlank()
                 ? "" : ": " + Json.optText(p, "reason", "")));

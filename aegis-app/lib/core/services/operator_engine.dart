@@ -19,6 +19,7 @@ class ActiveAlertSummary {
     required this.zone,
     required this.message,
     required this.ts,
+    this.category = '',
     this.targeted = 0,
     this.userAcknowledged = 0,
   });
@@ -29,11 +30,16 @@ class ActiveAlertSummary {
   final String zone;
   final String message;
   final String ts;
+  final String category;
   final int targeted;
   final int userAcknowledged;
 
   String get priority => severity;
   int? get scopeFloorNumber => floor > 0 ? floor : null;
+  bool get isAllClear =>
+      category.toUpperCase() == 'ALL_CLEAR' ||
+      message.toUpperCase().contains('ALL-CLEAR') ||
+      message.toUpperCase().contains('BÁO AN TOÀN');
 
   factory ActiveAlertSummary.fromJson(Map<String, dynamic> j) => ActiveAlertSummary(
         alertId: (j['alertId'] ?? '').toString(),
@@ -42,6 +48,7 @@ class ActiveAlertSummary {
         zone: (j['scopeZoneCode'] ?? j['zoneCode'] ?? 'ALL').toString(),
         message: (j['message'] ?? j['title'] ?? '').toString(),
         ts: (j['ts'] ?? '').toString(),
+        category: (j['category'] ?? '').toString(),
         targeted: (j['targeted'] as num?)?.toInt() ?? 0,
         userAcknowledged: (j['userAcknowledged'] as num?)?.toInt() ?? 0,
       );
@@ -758,8 +765,7 @@ class OperatorEngine extends ChangeNotifier {
     int? expiresInMinutes,
     bool simulation = true,
   }) async {
-    final cli = _client;
-    if (cli == null || !_connected) return 'Chưa kết nối server.';
+    if (!_hasTransport || !_connected) return 'Chưa kết nối server.';
     final p = <String, dynamic>{
       'requestId': _uuid.v4(),
       'buildingId': _buildingId,
@@ -777,7 +783,7 @@ class OperatorEngine extends ChangeNotifier {
           .add(Duration(minutes: expiresInMinutes))
           .toIso8601String();
     }
-    final res = await cli.request('ALERT_PUBLISH', p);
+    final res = await _sendRequest('ALERT_PUBLISH', p);
     if (res.payload['ok'] == true) {
       final id = (res.payload['alertId'] ?? '').toString();
       final count = res.payload['deliveryCount'] ?? 0;
@@ -796,9 +802,8 @@ class OperatorEngine extends ChangeNotifier {
     required String title,
     required String instruction,
   }) async {
-    final cli = _client;
-    if (cli == null || !_connected) return 'Chưa kết nối server.';
-    final res = await cli.request('ALERT_UPDATE', {
+    if (!_hasTransport || !_connected) return 'Chưa kết nối server.';
+    final res = await _sendRequest('ALERT_UPDATE', {
       'requestId': _uuid.v4(),
       'alertId': alertId,
       'title': title.trim(),
@@ -815,15 +820,15 @@ class OperatorEngine extends ChangeNotifier {
   }
 
   Future<String> cancelAlert(String alertId, {String reason = 'Hủy bởi trực ban'}) async {
-    final cli = _client;
-    if (cli == null || !_connected) return 'Chưa kết nối server.';
-    final res = await cli.request('ALERT_CANCEL', {
+    if (!_hasTransport || !_connected) return 'Chưa kết nối server.';
+    final res = await _sendRequest('ALERT_CANCEL', {
       'requestId': _uuid.v4(),
       'alertId': alertId,
       'reason': reason,
     });
     if (res.payload['ok'] == true) {
       _lastLog = 'Đã hủy cảnh báo $alertId (tombstone).';
+      if (_selectedAlertId == alertId) _selectedAlertId = null;
       await refreshLiveStatus();
       return _lastLog;
     }
@@ -832,25 +837,53 @@ class OperatorEngine extends ChangeNotifier {
     return _lastLog;
   }
 
-  /// Compound All-Clear pattern (ADR-0002): cancels active alert + publishes 10m INFO ALL_CLEAR.
+  /// Compound All-Clear pattern (ADR-0002): cancels active emergency alert(s) + publishes
+  /// 10-minute INFO ALL_CLEAR so every affected device (including ESP32-S3) turns GREEN.
   Future<String> sendAllClear({
     String? alertId,
     int? floorNumber,
     String? zoneCode,
   }) async {
-    final cli = _client;
-    if (cli == null || !_connected) return 'Chưa kết nối server.';
+    if (!_hasTransport || !_connected) return 'Chưa kết nối server.';
+    var effectiveFloor = floorNumber;
+    var effectiveZone = zoneCode;
+    final toCancel = <ActiveAlertSummary>[];
+
     if (alertId != null && alertId.isNotEmpty) {
-      await cancelAlert(alertId, reason: 'ALL_CLEAR — Khu vực đã an toàn');
+      final matched = _activeAlerts.where((a) => a.alertId == alertId).toList();
+      if (matched.isNotEmpty) {
+        toCancel.addAll(matched);
+      } else {
+        await cancelAlert(alertId, reason: 'ALL_CLEAR — Phòng Admin báo an toàn');
+      }
+    } else {
+      // No specific alert selected: cancel all active non-All-Clear alerts so nothing stays RED
+      for (final a in _activeAlerts) {
+        if (!a.isAllClear) toCancel.add(a);
+      }
     }
+
+    for (final a in toCancel) {
+      if (a.floor == 0) {
+        // Building-wide alert -> All-Clear MUST also cover the entire building!
+        effectiveFloor = null;
+        effectiveZone = null;
+      }
+      await cancelAlert(a.alertId, reason: 'ALL_CLEAR — Phòng Admin báo an toàn');
+    }
+
+    final isBuildingWide = effectiveFloor == null || effectiveFloor <= 0;
     return publishAlert(
       priority: 'INFO',
       category: 'ALL_CLEAR',
-      title: 'BÁO AN TOÀN (ALL-CLEAR) — Khu vực đã trở lại bình thường',
+      title: isBuildingWide
+          ? 'BÁO AN TOÀN (ALL-CLEAR) — Toàn tòa nhà đã an toàn'
+          : 'BÁO AN TOÀN (ALL-CLEAR) — Khu vực đã trở lại bình thường',
       instruction:
-          'Sự cố đã được xử lý an toàn. Nhân viên có thể quay lại làm việc bình thường. (MÔ PHỎNG)',
-      floorNumber: floorNumber,
-      zoneCode: zoneCode,
+          'Phòng Quản trị (Admin) đã xác nhận tình huống kết thúc an toàn. Mọi người có thể quay lại làm việc bình thường.',
+      floorNumber: effectiveFloor,
+      zoneCode: effectiveZone,
+      simulation: !isLiveMode,
       expiresInMinutes: 10,
     );
   }

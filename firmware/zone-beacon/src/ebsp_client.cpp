@@ -8,7 +8,7 @@
 #include "sensors.h"
 #include "server_cert.h"
 
-static constexpr const char* AEGIS_FW_VERSION = "2.3.0";
+static constexpr const char* AEGIS_FW_VERSION = "2.3.1";
 
 static const uint32_t MAX_FRAME = 65536;       // EBSP/2.0 limit, checked BEFORE allocating
 static const uint32_t HANDSHAKE_TIMEOUT_MS = 8000;
