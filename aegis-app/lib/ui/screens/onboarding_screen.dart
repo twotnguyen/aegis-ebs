@@ -1,5 +1,4 @@
-import 'dart:typed_data';
-
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../core/models/building_directory.dart';
@@ -282,27 +281,28 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                   ),
                   const SizedBox(height: 10),
 
-                  // Quick demo presets: all 40 company workstations (10 floors x 4 zones A..D)
-                  Theme(
-                    data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
-                    child: ExpansionTile(
-                      tilePadding: EdgeInsets.zero,
-                      childrenPadding: const EdgeInsets.only(bottom: 8),
-                      iconColor: p.muted,
-                      collapsedIconColor: p.muted,
-                      title: Text(
-                        'Dùng thiết bị mẫu — 40 máy trạm (10 tầng × 4 khu)',
-                        style: TextStyle(fontSize: 13, color: p.brand, fontWeight: FontWeight.w700),
+                  // Quick demo presets: only visible in debug/demo builds (mitigates APP-04)
+                  if (kDebugMode || const bool.fromEnvironment('AEGIS_DEMO_MODE'))
+                    Theme(
+                      data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+                      child: ExpansionTile(
+                        tilePadding: EdgeInsets.zero,
+                        childrenPadding: const EdgeInsets.only(bottom: 8),
+                        iconColor: p.muted,
+                        collapsedIconColor: p.muted,
+                        title: Text(
+                          'Dùng thiết bị mẫu — 40 máy trạm (10 tầng × 4 khu)',
+                          style: TextStyle(fontSize: 13, color: p.brand, fontWeight: FontWeight.w700),
+                        ),
+                        subtitle: Text(
+                          'Chọn bất kỳ phòng nào trong 10 tầng · Khu A–D (máy tính văn phòng)',
+                          style: TextStyle(fontSize: 11.5, color: p.muted),
+                        ),
+                        children: [
+                          _buildDemoPresetPicker(p, isNarrow),
+                        ],
                       ),
-                      subtitle: Text(
-                        'Chọn bất kỳ phòng nào trong 10 tầng · Khu A–D (máy tính văn phòng)',
-                        style: TextStyle(fontSize: 11.5, color: p.muted),
-                      ),
-                      children: [
-                        _buildDemoPresetPicker(p, isNarrow),
-                      ],
                     ),
-                  ),
                   const SizedBox(height: 14),
 
                   if (isNarrow) ...[

@@ -7,6 +7,8 @@ import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import '../protocol/net_validators.dart';
+
 /// Single source of truth for the running AEGIS-EBS Flutter app version
 /// (keep aligned with `aegis-app/pubspec.yaml` `version: 2.3.0+4`).
 abstract final class AppVersion {
@@ -96,20 +98,267 @@ class UpdateApplyResult {
 }
 
 /// Hybrid Auto-Update service for AEGIS-EBS Desktop & Mobile apps:
-/// 1. Tries local LAN `aegis-server` (`http://<Server-IP>:9447/updates/latest.json`) first
-///    so offline school/company deployments work without Internet access.
-/// 2. Automatically falls back to GitHub Releases (`twotnguyen/aegis-ebs/releases/latest`)
+/// 1. Tries local LAN `aegis-server` over Root-CA-pinned HTTPS (`https://<Server-IP>:9447/updates/latest.json`)
+///    first so offline school/company deployments work securely without Internet access.
+///    Refuses unsigned cleartext HTTP LAN updates unless explicitly opted in via
+///    `--dart-define=AEGIS_ALLOW_INSECURE_LAN_HTTP_UPDATE=true`.
+/// 2. Automatically falls back to GitHub Releases (`https://api.github.com/repos/twotnguyen/aegis-ebs/releases/latest`)
 ///    when LAN has no update manifest or is unreachable.
-/// 3. Streams binary download + computes SHA-256 on the fly; aborts & deletes on mismatch.
-/// 4. Applies updates using OS-native installers (macOS `.app` swap script, Windows PowerShell
-///    swap script preserving custom `aegis-ca.crt`, Android `FileProvider` PackageInstaller,
-///    iOS release link notification).
+/// 3. Enforces strict download origin allowlist, optional Ed25519 manifest signature verification,
+///    mandatory SHA-256 verification (fail-closed if missing or mismatched), and ZIP Zip-Slip /
+///    symlink / `aegis-ca.crt` overwrite protection before OS-native installation.
 class AppUpdateService {
+  AppUpdateService({
+    this.caPemBytes,
+    this.manifestPublicKeyBase64 = defaultManifestPublicKeyBase64,
+    bool? allowInsecureLanHttp,
+  }) : allowInsecureLanHttp = allowInsecureLanHttp ?? defaultAllowInsecureLanHttp;
+
+  static const bool defaultAllowInsecureLanHttp = bool.fromEnvironment(
+    'AEGIS_ALLOW_INSECURE_LAN_HTTP_UPDATE',
+    defaultValue: false,
+  );
+  static const String defaultManifestPublicKeyBase64 = String.fromEnvironment(
+    'AEGIS_UPDATE_PUBKEY_B64',
+    defaultValue: '',
+  );
+
+  final Uint8List? caPemBytes;
+  final String manifestPublicKeyBase64;
+  final bool allowInsecureLanHttp;
+
+  String? _lastVerifiedLanOrigin;
+  bool _lastCheckManifestSignatureVerified = false;
+
   static const MethodChannel _nativeUpdater =
       MethodChannel('vn.edu.hutech.aegis/updater');
 
   static final RegExp _safeFilenameRe = RegExp(r'^[A-Za-z0-9._-]{1,128}$');
   static final RegExp _sha256HexRe = RegExp(r'^[0-9a-fA-F]{64}$');
+  static final RegExp _windowsDrivePrefixRe = RegExp(r'^[A-Za-z]:');
+
+  /// Decodes a base64 Ed25519 public key (raw 32-byte key or 44-byte X.509 SPKI DER).
+  static SimplePublicKey? decodeEd25519PublicKey(String rawBase64) {
+    final trimmed = rawBase64.trim();
+    if (trimmed.isEmpty) return null;
+    try {
+      final bytes = base64Decode(trimmed);
+      if (bytes.length == 32) {
+        return SimplePublicKey(bytes, type: KeyPairType.ed25519);
+      }
+      if (bytes.length == 44) {
+        return SimplePublicKey(bytes.sublist(12), type: KeyPairType.ed25519);
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Deterministic canonical payload signed by an Ed25519 update-signing key.
+  static String buildManifestSigningPayload({
+    required String version,
+    required int buildNumber,
+    required Map<String, dynamic> platforms,
+  }) {
+    final normVersion = _normalizeVersion(version);
+    final keys = platforms.keys.map((k) => k.toString()).toList()..sort();
+    final parts = <String>['AEGIS_UPDATE_MANIFEST_V1', normVersion, '$buildNumber'];
+    for (final key in keys) {
+      final entry = platforms[key];
+      if (entry is! Map) continue;
+      final file = (entry['file'] ?? '').toString().trim();
+      final sha = _normalizeSha256(entry['sha256']) ?? '';
+      parts.add('$key:$file:$sha');
+    }
+    return parts.join('|');
+  }
+
+  /// Verifies the detached Ed25519 `signature` (or `sig`) base64 field in a manifest JSON.
+  /// Accepts a raw base64 string (canonical `publish-lan-update.sh` contract) or an object
+  /// containing `sigBase64` for backwards compatibility.
+  static Future<bool> verifyManifestSignature(
+    Map<String, dynamic> json, {
+    required SimplePublicKey publicKey,
+  }) async {
+    final sigField = json['signature'] ?? json['sig'];
+    final String sigRaw;
+    if (sigField is Map) {
+      sigRaw = (sigField['sigBase64'] ?? sigField['signature'] ?? '').toString().trim();
+    } else {
+      sigRaw = (sigField ?? '').toString().trim();
+    }
+    if (sigRaw.isEmpty) return false;
+    final platforms = json['platforms'];
+    if (platforms is! Map) return false;
+    try {
+      final sigBytes = base64Decode(sigRaw);
+      if (sigBytes.length != 64) return false;
+      final rawVersion = (json['version'] ?? '').toString().trim();
+      final buildNum = (json['buildNumber'] as num?)?.toInt() ??
+          parseBuildNumberSuffix(rawVersion);
+      final canonical = buildManifestSigningPayload(
+        version: rawVersion,
+        buildNumber: buildNum,
+        platforms: Map<String, dynamic>.from(platforms),
+      );
+      return await Ed25519().verify(
+        utf8.encode(canonical),
+        signature: Signature(sigBytes, publicKey: publicKey),
+      );
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Restricts binary download URLs strictly to:
+  /// 1. `https://github.com/twotnguyen/aegis-ebs/...`
+  /// 2. `<allowedLanOrigin>/updates/<safeFilename>` (requiring `https:` unless [allowInsecureLanHttp]).
+  static bool isAllowedDownloadUrl(
+    String downloadUrl, {
+    String? allowedLanOrigin,
+    bool allowInsecureLanHttp = false,
+  }) {
+    final uri = parseSafeExternalHttpUri(downloadUrl);
+    if (uri == null) return false;
+    final decodedPath = Uri.decodeFull(uri.path);
+    if (decodedPath.contains('..') || decodedPath.contains('\\')) return false;
+
+    final hostLower = uri.host.toLowerCase();
+    if (uri.scheme.toLowerCase() == 'https' &&
+        hostLower == 'github.com' &&
+        uri.path.startsWith('/${AppVersion.githubRepo}/')) {
+      return true;
+    }
+
+    if (allowedLanOrigin != null && allowedLanOrigin.trim().isNotEmpty) {
+      final lan = parseSafeExternalHttpUri(allowedLanOrigin.trim());
+      if (lan != null) {
+        final sameScheme = uri.scheme.toLowerCase() == lan.scheme.toLowerCase();
+        final sameHost = hostLower == lan.host.toLowerCase();
+        final samePort = uri.port == lan.port;
+        final schemeAllowed =
+            uri.scheme.toLowerCase() == 'https' || allowInsecureLanHttp;
+        final fileName = p.posix.basename(uri.path);
+        final pathAllowed = uri.path.startsWith('/updates/') &&
+            fileName.isNotEmpty &&
+            _safeFilenameRe.hasMatch(fileName);
+        if (sameScheme && sameHost && samePort && schemeAllowed && pathAllowed) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  static bool _isAllowedRedirectTarget(
+    Uri target, {
+    String? allowedLanOrigin,
+    bool allowInsecureLanHttp = false,
+  }) {
+    if (parseSafeExternalHttpUri(target.toString()) == null) return false;
+    final hostLower = target.host.toLowerCase();
+    if (target.scheme.toLowerCase() == 'https' &&
+        (hostLower == 'github.com' || hostLower.endsWith('.githubusercontent.com'))) {
+      return true;
+    }
+    return isAllowedDownloadUrl(
+      target.toString(),
+      allowedLanOrigin: allowedLanOrigin,
+      allowInsecureLanHttp: allowInsecureLanHttp,
+    );
+  }
+
+  /// Validates every entry path inside a ZIP archive before extraction:
+  /// rejects Zip-Slip (`..`), absolute paths, Windows drive letters, NUL bytes,
+  /// and any attempt to plant/overwrite `aegis-ca.crt`.
+  static void validateArchiveEntryPaths(Iterable<String> entries) {
+    for (final raw in entries) {
+      final entry = raw.trim();
+      if (entry.isEmpty) continue;
+      if (entry.contains('\x00')) {
+        throw const UpdateIntegrityException('Gói cập nhật chứa ký tự NUL không hợp lệ.');
+      }
+      final normalized = entry.replaceAll('\\', '/');
+      if (normalized.startsWith('/') || _windowsDrivePrefixRe.hasMatch(normalized)) {
+        throw UpdateIntegrityException('Từ chối đường dẫn tuyệt đối trong gói ZIP: $entry');
+      }
+      final segments = normalized.split('/');
+      for (final seg in segments) {
+        if (seg == '..') {
+          throw UpdateIntegrityException('Phát hiện Zip-Slip path traversal trong gói ZIP: $entry');
+        }
+        if (seg.toLowerCase() == 'aegis-ca.crt') {
+          throw UpdateIntegrityException('Từ chối gói ZIP cố ghi đè chứng chỉ Root CA ($entry).');
+        }
+      }
+    }
+  }
+
+  /// Verifies an extracted directory contains no escaping symlinks (including chained symlinks
+  /// and macOS `/var/folders` -> `/private/var/folders` symlinked roots) and no `aegis-ca.crt` files.
+  static Future<void> verifyExtractedDirectorySafe(Directory extractDir) async {
+    final canonicalRoot = await extractDir.resolveSymbolicLinks();
+    await for (final entity in extractDir.list(recursive: true, followLinks: false)) {
+      final name = p.basename(entity.path).toLowerCase();
+      if (name == 'aegis-ca.crt') {
+        throw UpdateIntegrityException(
+          'Phát hiện tệp aegis-ca.crt không hợp lệ trong gói cập nhật: ${entity.path}',
+        );
+      }
+      if (entity is Link) {
+        final canonicalParent = await entity.parent.resolveSymbolicLinks();
+        if (canonicalParent != canonicalRoot && !p.isWithin(canonicalRoot, canonicalParent)) {
+          throw UpdateIntegrityException(
+            'Phát hiện symlink nằm ngoài thư mục giải nén: ${entity.path}',
+          );
+        }
+        final rawTarget = await entity.target();
+        final lexicalTarget = p.normalize(
+          p.isAbsolute(rawTarget) ? rawTarget : p.join(canonicalParent, rawTarget),
+        );
+        if (lexicalTarget != canonicalRoot && !p.isWithin(canonicalRoot, lexicalTarget)) {
+          throw UpdateIntegrityException(
+            'Phát hiện symlink thoát khỏi thư mục giải nén: ${entity.path} -> $rawTarget',
+          );
+        }
+        if (p.basename(lexicalTarget).toLowerCase() == 'aegis-ca.crt') {
+          throw UpdateIntegrityException(
+            'Phát hiện symlink trỏ tới aegis-ca.crt: ${entity.path}',
+          );
+        }
+        // Resolve the full symlink chain via OS realpath when target exists (catches a -> b -> /etc/passwd)
+        final targetType = FileSystemEntity.typeSync(entity.path, followLinks: true);
+        if (targetType != FileSystemEntityType.notFound) {
+          final String canonicalTarget;
+          try {
+            canonicalTarget = await entity.resolveSymbolicLinks();
+          } on FileSystemException catch (e) {
+            throw UpdateIntegrityException(
+              'Phát hiện chuỗi symlink không hợp lệ trong gói cập nhật (${entity.path}): $e',
+            );
+          }
+          if (canonicalTarget != canonicalRoot && !p.isWithin(canonicalRoot, canonicalTarget)) {
+            throw UpdateIntegrityException(
+              'Phát hiện chuỗi symlink thoát khỏi thư mục giải nén: ${entity.path} -> $canonicalTarget',
+            );
+          }
+          if (p.basename(canonicalTarget).toLowerCase() == 'aegis-ca.crt') {
+            throw UpdateIntegrityException(
+              'Phát hiện chuỗi symlink trỏ tới aegis-ca.crt: ${entity.path}',
+            );
+          }
+        }
+      } else {
+        final resolved = await entity.resolveSymbolicLinks();
+        if (resolved != canonicalRoot && !p.isWithin(canonicalRoot, resolved)) {
+          throw UpdateIntegrityException(
+            'Phát hiện tệp nằm ngoài thư mục giải nén: ${entity.path}',
+          );
+        }
+      }
+    }
+  }
 
   static String currentPlatformKey() {
     if (Platform.isMacOS) return 'macos';
@@ -211,7 +460,19 @@ class AppUpdateService {
         parseBuildNumberSuffix(rawVersion);
     final notes = (json['notes'] ?? '').toString().trim();
     final publishedAt = json['publishedAt']?.toString();
-    final releaseUrl = json['releaseUrl']?.toString();
+    final rawReleaseUrl = json['releaseUrl']?.toString();
+    final baseUri = parseSafeExternalHttpUri(baseUrl);
+    final parsedReleaseUri =
+        rawReleaseUrl != null ? parseSafeExternalHttpUri(rawReleaseUrl) : null;
+    final releaseUrl = (parsedReleaseUri != null &&
+            ((parsedReleaseUri.scheme.toLowerCase() == 'https' &&
+                    parsedReleaseUri.host.toLowerCase() == 'github.com' &&
+                    parsedReleaseUri.path.startsWith('/${AppVersion.githubRepo}')) ||
+                (baseUri != null &&
+                    parsedReleaseUri.scheme.toLowerCase() == baseUri.scheme.toLowerCase() &&
+                    parsedReleaseUri.host.toLowerCase() == baseUri.host.toLowerCase())))
+        ? rawReleaseUrl
+        : null;
 
     UpdateAssetInfo? asset;
     final platforms = json['platforms'];
@@ -227,25 +488,49 @@ class AppUpdateService {
           final cleanBase = baseUrl.endsWith('/')
               ? baseUrl.substring(0, baseUrl.length - 1)
               : baseUrl;
-          asset = UpdateAssetInfo(
-            platform: platformKey,
-            fileName: file,
-            downloadUrl: explicitUrl.startsWith('http://') || explicitUrl.startsWith('https://')
-                ? explicitUrl
-                : '$cleanBase/updates/$file',
-            sha256: sha,
-            sizeBytes: size,
-          );
-        } else if (explicitUrl.startsWith('http://') || explicitUrl.startsWith('https://')) {
-          final fileName = p.basename(Uri.tryParse(explicitUrl)?.path ?? '');
-          if (platformKey != 'ios' && fileName.isNotEmpty && _safeFilenameRe.hasMatch(fileName)) {
+          final allowHttpForBase = cleanBase.toLowerCase().startsWith('http://');
+          String? resolvedUrl;
+          if (explicitUrl.isEmpty) {
+            resolvedUrl = '$cleanBase/updates/$file';
+          } else if (isAllowedDownloadUrl(
+            explicitUrl,
+            allowedLanOrigin: cleanBase,
+            allowInsecureLanHttp: allowHttpForBase,
+          )) {
+            resolvedUrl = explicitUrl;
+          }
+          if (resolvedUrl != null) {
             asset = UpdateAssetInfo(
               platform: platformKey,
-              fileName: fileName,
-              downloadUrl: explicitUrl,
+              fileName: file,
+              downloadUrl: resolvedUrl,
               sha256: sha,
               sizeBytes: size,
             );
+          }
+        } else if (explicitUrl.isNotEmpty) {
+          final cleanBase = baseUrl.endsWith('/')
+              ? baseUrl.substring(0, baseUrl.length - 1)
+              : baseUrl;
+          final allowHttpForBase = cleanBase.toLowerCase().startsWith('http://');
+          if (isAllowedDownloadUrl(
+            explicitUrl,
+            allowedLanOrigin: cleanBase,
+            allowInsecureLanHttp: allowHttpForBase,
+          )) {
+            final fileName = p.basename(Uri.tryParse(explicitUrl)?.path ?? '');
+            if (platformKey != 'ios' &&
+                fileName.isNotEmpty &&
+                _safeFilenameRe.hasMatch(fileName) &&
+                !fileName.contains('..')) {
+              asset = UpdateAssetInfo(
+                platform: platformKey,
+                fileName: fileName,
+                downloadUrl: explicitUrl,
+                sha256: sha,
+                sizeBytes: size,
+              );
+            }
           }
         }
       }
@@ -281,12 +566,18 @@ class AppUpdateService {
     Map<String, String> checksumsByFile = const {},
     String currentVersion = AppVersion.current,
     int currentBuild = AppVersion.buildNumber,
+    String? allowedTestOrigin,
+    bool allowInsecureLanHttp = false,
   }) {
     final tag = (json['tag_name'] ?? '').toString().trim();
     final latestVersion = _normalizeVersion(tag);
     final latestBuild = parseBuildNumberSuffix(tag);
     final notes = (json['body'] ?? '').toString().trim();
-    final htmlUrl = json['html_url']?.toString();
+    final rawHtmlUrl = json['html_url']?.toString();
+    final safeHtmlUrl = (rawHtmlUrl != null &&
+            parseSafeExternalHttpUri(rawHtmlUrl)?.host.toLowerCase() == 'github.com')
+        ? rawHtmlUrl
+        : null;
     final publishedAt = json['published_at']?.toString();
 
     UpdateAssetInfo? asset;
@@ -298,6 +589,13 @@ class AppUpdateService {
         final url = (item['browser_download_url'] ?? '').toString().trim();
         if (name.isEmpty || url.isEmpty) continue;
         if (!_matchesGitHubAsset(name, platformKey)) continue;
+        if (!isAllowedDownloadUrl(
+          url,
+          allowedLanOrigin: allowedTestOrigin,
+          allowInsecureLanHttp: allowInsecureLanHttp,
+        )) {
+          continue;
+        }
 
         final digestSha = _normalizeSha256(item['digest']);
         final mapSha = _normalizeSha256(checksumsByFile[name]);
@@ -330,7 +628,7 @@ class AppUpdateService {
       source: UpdateSource.githubReleases,
       sourceLabel: 'GitHub Releases (${AppVersion.githubRepo})',
       asset: asset,
-      releasePageUrl: htmlUrl ?? 'https://github.com/${AppVersion.githubRepo}/releases/latest',
+      releasePageUrl: safeHtmlUrl ?? 'https://github.com/${AppVersion.githubRepo}/releases/latest',
       publishedAt: publishedAt,
     );
   }
@@ -375,8 +673,9 @@ class AppUpdateService {
   }
 
   /// Checks for updates using the Hybrid channel:
-  /// 1. LAN `aegis-server` (`http://<lanServerHost>:<lanHttpPort>/updates/latest.json`) first.
-  /// 2. Falls back to GitHub Releases API if LAN has no manifest or is unreachable.
+  /// 1. LAN `aegis-server` over Root-CA-pinned HTTPS (`https://<lanServerHost>:<lanHttpPort>/updates/latest.json`).
+  ///    Refuses unsigned cleartext `http://` LAN updates unless [allowInsecureLanHttp] is opted in.
+  /// 2. Falls back to GitHub Releases API over HTTPS if LAN has no manifest or is unreachable.
   Future<UpdateCheckResult> checkForUpdates({
     String? lanServerHost,
     int lanHttpPort = 9447,
@@ -386,84 +685,142 @@ class AppUpdateService {
   }) async {
     final platform = platformOverride ?? currentPlatformKey();
     final errors = <String>[];
+    _lastCheckManifestSignatureVerified = false;
 
-    // 1. Try LAN Self-Hosted Server first (100% offline capable!)
+    final manifestPubKey = decodeEd25519PublicKey(manifestPublicKeyBase64);
+    if (manifestPublicKeyBase64.trim().isNotEmpty && manifestPubKey == null) {
+      errors.add('Khóa công khai Ed25519 xác thực manifest không hợp lệ.');
+    }
+
+    // 1. Try LAN Self-Hosted Server first (pinned HTTPS by default; cleartext HTTP requires opt-in)
     final host = lanServerHost?.trim() ?? '';
     if (host.isNotEmpty && host.toLowerCase() != 'auto') {
-      final baseUrl = 'http://$host:$lanHttpPort';
-      final lanManifestUrl = '$baseUrl/updates/latest.json';
-      try {
-        final body = await _httpGetText(
-          lanManifestUrl,
-          timeout: const Duration(seconds: 3),
-        );
-        if (body != null) {
-          final decoded = jsonDecode(body);
-          if (decoded is Map<String, dynamic> &&
-              (decoded['version'] ?? '').toString().trim().isNotEmpty) {
-            return parseLanManifest(
-              decoded,
-              baseUrl: baseUrl,
-              platformKey: platform,
+      if (!isValidNetworkHost(host)) {
+        errors.add('LAN host không hợp lệ: $host');
+      } else {
+        final formattedHost =
+            host.contains(':') && !host.startsWith('[') ? '[$host]' : host;
+        final candidates = <({String baseUrl, bool usePinnedCa})>[
+          if (caPemBytes != null && caPemBytes!.isNotEmpty)
+            (baseUrl: 'https://$formattedHost:$lanHttpPort', usePinnedCa: true),
+          if (allowInsecureLanHttp)
+            (baseUrl: 'http://$formattedHost:$lanHttpPort', usePinnedCa: false),
+        ];
+        if (candidates.isEmpty) {
+          errors.add(
+            'LAN ($host:$lanHttpPort): Từ chối cập nhật HTTP không mã hóa (chưa cấu hình HTTPS CA pin hoặc opt-in).',
+          );
+        }
+        for (final cand in candidates) {
+          final lanManifestUrl = '${cand.baseUrl}/updates/latest.json';
+          try {
+            final body = await _httpGetText(
+              lanManifestUrl,
+              timeout: const Duration(seconds: 3),
+              usePinnedCa: cand.usePinnedCa,
             );
+            if (body != null) {
+              final decoded = jsonDecode(body);
+              if (decoded is Map<String, dynamic> &&
+                  (decoded['version'] ?? '').toString().trim().isNotEmpty) {
+                if (manifestPubKey != null) {
+                  final sigOk = await verifyManifestSignature(
+                    decoded,
+                    publicKey: manifestPubKey,
+                  );
+                  if (!sigOk) {
+                    throw const UpdateIntegrityException(
+                      'Chữ ký Ed25519 của manifest cập nhật LAN không hợp lệ hoặc bị thiếu.',
+                    );
+                  }
+                  _lastCheckManifestSignatureVerified = true;
+                }
+                _lastVerifiedLanOrigin = cand.baseUrl;
+                return parseLanManifest(
+                  decoded,
+                  baseUrl: cand.baseUrl,
+                  platformKey: platform,
+                );
+              }
+            }
+          } catch (e) {
+            errors.add('LAN (${cand.baseUrl}): $e');
           }
         }
-      } catch (e) {
-        errors.add('LAN ($host:$lanHttpPort): $e');
       }
     }
 
     // 2. Fall back to GitHub Releases API
     if (allowGitHubFallback) {
-      final apiRoot = (githubApiBaseUrl ?? 'https://api.github.com').replaceAll(RegExp(r'/+$'), '');
-      final url = '$apiRoot/repos/${AppVersion.githubRepo}/releases/latest';
-      try {
-        final body = await _httpGetText(
-          url,
-          timeout: const Duration(seconds: 6),
-          headers: const {
-            'Accept': 'application/vnd.github+json',
-            'User-Agent': 'AEGIS-EBS/${AppVersion.current}',
-          },
-        );
-        if (body != null) {
-          final decoded = jsonDecode(body);
-          if (decoded is Map<String, dynamic> &&
-              (decoded['tag_name'] ?? '').toString().trim().isNotEmpty) {
-            // Optional: fetch checksums-sha256.txt asset from the same release for SHA-256 verification
-            var checksums = const <String, String>{};
-            final assets = decoded['assets'];
-            if (assets is List) {
-              for (final item in assets) {
-                if (item is Map &&
-                    (item['name'] ?? '').toString().toLowerCase() == 'checksums-sha256.txt') {
-                  final sumUrl = (item['browser_download_url'] ?? '').toString();
-                  if (sumUrl.isNotEmpty) {
-                    try {
-                      final sumText = await _httpGetText(
-                        sumUrl,
-                        timeout: const Duration(seconds: 4),
-                        headers: const {'User-Agent': 'AEGIS-EBS/${AppVersion.current}'},
-                      );
-                      if (sumText != null) {
-                        checksums = parseChecksumsText(sumText);
-                      }
-                    } catch (_) {}
+      final apiRoot = (githubApiBaseUrl ?? 'https://api.github.com')
+          .replaceAll(RegExp(r'/+$'), '');
+      final apiUri = parseSafeExternalHttpUri(apiRoot);
+      final isCustomTestApi = githubApiBaseUrl != null;
+      if (apiUri == null ||
+          (apiUri.scheme.toLowerCase() != 'https' && !allowInsecureLanHttp)) {
+        errors.add('GitHub API URL không hợp lệ hoặc không dùng HTTPS: $apiRoot');
+      } else {
+        final url = '$apiRoot/repos/${AppVersion.githubRepo}/releases/latest';
+        try {
+          final body = await _httpGetText(
+            url,
+            timeout: const Duration(seconds: 6),
+            headers: const {
+              'Accept': 'application/vnd.github+json',
+              'User-Agent': 'AEGIS-EBS/${AppVersion.current}',
+            },
+          );
+          if (body != null) {
+            final decoded = jsonDecode(body);
+            if (decoded is Map<String, dynamic> &&
+                (decoded['tag_name'] ?? '').toString().trim().isNotEmpty) {
+              // Fetch checksums-sha256.txt asset from the same release for SHA-256 verification
+              var checksums = const <String, String>{};
+              final assets = decoded['assets'];
+              if (assets is List) {
+                for (final item in assets) {
+                  if (item is Map &&
+                      (item['name'] ?? '').toString().toLowerCase() ==
+                          'checksums-sha256.txt') {
+                    final sumUrl = (item['browser_download_url'] ?? '').toString();
+                    final sumUri = parseSafeExternalHttpUri(sumUrl);
+                    final sumAllowed = sumUri != null &&
+                        ((sumUri.scheme == 'https' &&
+                                sumUri.host.toLowerCase() == 'github.com' &&
+                                sumUri.path.startsWith('/${AppVersion.githubRepo}/')) ||
+                            (isCustomTestApi &&
+                                allowInsecureLanHttp &&
+                                sumUri.host.toLowerCase() == apiUri.host.toLowerCase() &&
+                                sumUri.port == apiUri.port));
+                    if (sumAllowed) {
+                      try {
+                        final sumText = await _httpGetText(
+                          sumUrl,
+                          timeout: const Duration(seconds: 4),
+                          headers: const {'User-Agent': 'AEGIS-EBS/${AppVersion.current}'},
+                        );
+                        if (sumText != null) {
+                          checksums = parseChecksumsText(sumText);
+                        }
+                      } catch (_) {}
+                    }
+                    break;
                   }
-                  break;
                 }
               }
+              return parseGitHubRelease(
+                decoded,
+                platformKey: platform,
+                checksumsByFile: checksums,
+                allowedTestOrigin: isCustomTestApi ? _lastVerifiedLanOrigin ?? apiRoot : null,
+                allowInsecureLanHttp: isCustomTestApi && allowInsecureLanHttp,
+              );
             }
-            return parseGitHubRelease(
-              decoded,
-              platformKey: platform,
-              checksumsByFile: checksums,
-            );
           }
+          errors.add('GitHub Releases chưa có bản phát hành (tag v*).');
+        } catch (e) {
+          errors.add('GitHub Releases: $e');
         }
-        errors.add('GitHub Releases chưa có bản phát hành (tag v*).');
-      } catch (e) {
-        errors.add('GitHub Releases: $e');
       }
     }
 
@@ -483,16 +840,39 @@ class AppUpdateService {
     );
   }
 
-  /// Downloads [asset] with live progress and verifies SHA-256 integrity on the fly.
+  /// Downloads [asset] with live progress and enforces:
+  /// - Safe filename & strict origin allowlist (`github.com/twotnguyen/aegis-ebs` or verified LAN `/updates/`).
+  /// - Mandatory SHA-256 checksum (fails closed BEFORE downloading if missing/invalid).
+  /// - Pinned Root CA TLS when downloading over HTTPS from LAN (never bypasses cert checks).
+  /// - Safe redirect target validation (max 5 hops).
   /// Deletes any tampered/corrupted file immediately and throws [UpdateIntegrityException].
   Future<File> downloadAndVerifyAsset(
     UpdateAssetInfo asset, {
     Directory? targetDir,
+    String? allowedLanOrigin,
     void Function(double progress, String stage)? onProgress,
   }) async {
     final safeName = p.basename(asset.fileName);
     if (!_safeFilenameRe.hasMatch(safeName) || safeName.contains('..')) {
       throw UpdateIntegrityException('Tên tệp cập nhật không hợp lệ: ${asset.fileName}');
+    }
+
+    final expected = _normalizeSha256(asset.sha256);
+    if (expected == null) {
+      throw const UpdateIntegrityException(
+        'Thiếu hoặc sai định dạng SHA-256 — từ chối tải bản cập nhật chưa có mã kiểm tra toàn vẹn.',
+      );
+    }
+
+    final effectiveLanOrigin = allowedLanOrigin ?? _lastVerifiedLanOrigin;
+    if (!isAllowedDownloadUrl(
+      asset.downloadUrl,
+      allowedLanOrigin: effectiveLanOrigin,
+      allowInsecureLanHttp: allowInsecureLanHttp,
+    )) {
+      throw UpdateIntegrityException(
+        'URL tải bản cập nhật nằm ngoài nguồn tin cậy (GitHub repo hoặc LAN đã xác thực): ${asset.downloadUrl}',
+      );
     }
 
     final dir = targetDir ?? await _resolveUpdateCacheDir();
@@ -506,18 +886,55 @@ class AppUpdateService {
       await partFile.delete();
     }
 
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
+    final initialUri = Uri.parse(asset.downloadUrl);
+    final isPinnedLanHttps = effectiveLanOrigin != null &&
+        effectiveLanOrigin.toLowerCase().startsWith('https://') &&
+        initialUri.scheme.toLowerCase() == 'https' &&
+        caPemBytes != null &&
+        caPemBytes!.isNotEmpty &&
+        initialUri.host.toLowerCase() == Uri.parse(effectiveLanOrigin).host.toLowerCase();
+
+    final client = _createHttpClient(
+      timeout: const Duration(seconds: 10),
+      usePinnedCa: isPinnedLanHttps,
+    );
     final hashSink = Sha256().newHashSink();
     IOSink? fileSink;
     try {
       onProgress?.call(0.02, 'Đang kết nối tới nguồn tải (${asset.fileName})...');
-      final req = await client.getUrl(Uri.parse(asset.downloadUrl));
-      req.headers.set('User-Agent', 'AEGIS-EBS/${AppVersion.current}');
-      final resp = await req.close().timeout(const Duration(seconds: 30));
+      var currentUri = initialUri;
+      late HttpClientResponse resp;
+      for (var hop = 0; hop < 5; hop++) {
+        final req = await client.getUrl(currentUri);
+        req.followRedirects = false;
+        req.headers.set('User-Agent', 'AEGIS-EBS/${AppVersion.current}');
+        resp = await req.close().timeout(const Duration(seconds: 30));
+        if (resp.isRedirect) {
+          final loc = resp.headers.value(HttpHeaders.locationHeader);
+          await resp.drain<void>();
+          if (loc == null || loc.trim().isEmpty) {
+            throw const UpdateIntegrityException('Phản hồi chuyển hướng thiếu header Location.');
+          }
+          final nextUri = currentUri.resolve(loc.trim());
+          if (!_isAllowedRedirectTarget(
+            nextUri,
+            allowedLanOrigin: effectiveLanOrigin,
+            allowInsecureLanHttp: allowInsecureLanHttp,
+          )) {
+            throw UpdateIntegrityException(
+              'Từ chối chuyển hướng tải bản cập nhật sang đích không tin cậy: $nextUri',
+            );
+          }
+          currentUri = nextUri;
+          continue;
+        }
+        break;
+      }
+
       if (resp.statusCode != HttpStatus.ok) {
         throw HttpException(
           'HTTP ${resp.statusCode} khi tải ${asset.fileName}',
-          uri: Uri.parse(asset.downloadUrl),
+          uri: currentUri,
         );
       }
 
@@ -553,8 +970,7 @@ class AppUpdateService {
       hashSink.close();
       final actualHash = _toHex((await hashSink.hash()).bytes);
 
-      final expected = _normalizeSha256(asset.sha256);
-      if (expected != null && actualHash != expected) {
+      if (actualHash != expected) {
         if (await partFile.exists()) await partFile.delete();
         if (await outFile.exists()) await outFile.delete();
         throw UpdateIntegrityException(
@@ -633,7 +1049,15 @@ class AppUpdateService {
     void Function(double progress, String stage)? onProgress,
     Future<void> Function()? onBeforeExit,
   }) async {
-    onProgress?.call(0.98, 'Đang giải nén AEGIS-EBS.app...');
+    onProgress?.call(0.98, 'Đang kiểm tra cấu trúc gói ZIP & giải nén AEGIS-EBS.app...');
+    final listRes = await Process.run('zipinfo', ['-1', zipFile.path]);
+    if (listRes.exitCode != 0) {
+      throw UpdateIntegrityException(
+        'Không đọc được danh sách tệp trong gói ZIP macOS: ${listRes.stderr}',
+      );
+    }
+    validateArchiveEntryPaths('${listRes.stdout}'.split('\n'));
+
     final extractDir = Directory(
       p.join(zipFile.parent.path, 'extract_${DateTime.now().millisecondsSinceEpoch}'),
     );
@@ -649,6 +1073,8 @@ class AppUpdateService {
       );
     }
 
+    await verifyExtractedDirectorySafe(extractDir);
+
     Directory? newAppBundle;
     await for (final entity in extractDir.list(recursive: true, followLinks: false)) {
       if (entity is Directory && entity.path.endsWith('.app')) {
@@ -659,6 +1085,13 @@ class AppUpdateService {
     if (newAppBundle == null) {
       throw const UpdateIntegrityException('Gói cập nhật macOS không chứa thư mục .app hợp lệ.');
     }
+
+    final codesignRes = await Process.run(
+      'codesign',
+      ['--verify', '--deep', '--strict', newAppBundle.path],
+    );
+    final allowUnquarantine =
+        codesignRes.exitCode == 0 || _lastCheckManifestSignatureVerified;
 
     final currentAppPath = _resolveRunningMacAppBundlePath();
     if (currentAppPath == null) {
@@ -673,11 +1106,15 @@ class AppUpdateService {
     }
 
     // Write detached updater script that swaps .app after current PID exits, then relaunches.
+    // Only strips com.apple.quarantine when codesign or Ed25519 manifest signature verified.
     final scriptFile = File(p.join(Directory.systemTemp.path, 'aegis_apply_update_$pid.sh'));
     final escapedNew = _shQuote(newAppBundle.path);
     final escapedTarget = _shQuote(currentAppPath);
     final escapedExtract = _shQuote(extractDir.path);
     final escapedSelf = _shQuote(scriptFile.path);
+    final quarantineLine = allowUnquarantine
+        ? '  xattr -dr com.apple.quarantine "\$TARGET" 2>/dev/null || true\n'
+        : '';
     final script = '''#!/bin/sh
 set -eu
 PID=$pid
@@ -697,8 +1134,7 @@ if [ -d "\$TARGET" ]; then
   mv "\$TARGET" "\$BACKUP"
 fi
 if mv "\$NEW_APP" "\$TARGET"; then
-  xattr -dr com.apple.quarantine "\$TARGET" 2>/dev/null || true
-  rm -rf "\$BACKUP" "\$EXTRACT_DIR"
+$quarantineLine  rm -rf "\$BACKUP" "\$EXTRACT_DIR"
   open -n "\$TARGET"
 else
   if [ -d "\$BACKUP" ]; then
@@ -738,7 +1174,24 @@ rm -f $escapedSelf
     void Function(double progress, String stage)? onProgress,
     Future<void> Function()? onBeforeExit,
   }) async {
-    onProgress?.call(0.98, 'Đang giải nén bản cập nhật Windows...');
+    onProgress?.call(0.98, 'Đang kiểm tra gói ZIP & giải nén bản cập nhật Windows...');
+    final escZip = zipFile.path.replaceAll("'", "''");
+    final psList = await Process.run('powershell', [
+      '-NoProfile',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-Command',
+      "Add-Type -AssemblyName System.IO.Compression.FileSystem; "
+          "\$z = [System.IO.Compression.ZipFile]::OpenRead('$escZip'); "
+          "try { \$z.Entries | ForEach-Object { \$_.FullName } } finally { \$z.Dispose() }",
+    ]);
+    if (psList.exitCode != 0) {
+      throw UpdateIntegrityException(
+        'Không đọc được danh sách tệp trong gói ZIP Windows: ${psList.stderr}',
+      );
+    }
+    validateArchiveEntryPaths('${psList.stdout}'.split('\n'));
+
     final extractDir = Directory(
       p.join(zipFile.parent.path, 'extract_${DateTime.now().millisecondsSinceEpoch}'),
     );
@@ -749,12 +1202,14 @@ rm -f $escapedSelf
       '-ExecutionPolicy',
       'Bypass',
       '-Command',
-      "Expand-Archive -LiteralPath '${zipFile.path.replaceAll("'", "''")}' "
+      "Expand-Archive -LiteralPath '$escZip' "
           "-DestinationPath '${extractDir.path.replaceAll("'", "''")}' -Force",
     ]);
     if (psExpand.exitCode != 0) {
       throw ProcessException('powershell', ['Expand-Archive'], '${psExpand.stderr}', psExpand.exitCode);
     }
+
+    await verifyExtractedDirectorySafe(extractDir);
 
     final installDir = File(Platform.resolvedExecutable).parent.path;
     final exePath = Platform.resolvedExecutable;
@@ -765,7 +1220,7 @@ rm -f $escapedSelf
     final escExe = exePath.replaceAll("'", "''");
     final escSelf = scriptFile.path.replaceAll("'", "''");
 
-    // Preserve any user-dropped sidecar `aegis-ca.crt` so LAN Root CA pinning never breaks across updates.
+    // Preserve any existing `aegis-ca.crt` and never allow extracted ZIP contents to overwrite it.
     final psScript = '''
 \$ErrorActionPreference = 'Stop'
 \$pidToWait = $pid
@@ -775,6 +1230,7 @@ for (\$i = 0; \$i -lt 40; \$i++) {
 }
 \$installDir = '$escInstall'
 \$extractDir = '$escExtract'
+Get-ChildItem -LiteralPath \$extractDir -Recurse -Filter 'aegis-ca.crt' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
 \$customCa = Join-Path \$installDir 'aegis-ca.crt'
 \$caBackup = Join-Path \$env:TEMP 'aegis-ca-preserve.crt'
 if (Test-Path \$customCa) {
@@ -829,17 +1285,21 @@ Remove-Item -LiteralPath '$escSelf' -Force -ErrorAction SilentlyContinue
     );
   }
 
-  /// Opens an external HTTP(S) URL cleanly on Desktop or Mobile without third-party plugins.
+  /// Opens an external HTTP(S) URL cleanly on Desktop or Mobile without shell interpolation.
+  /// Rejects non-http(s) schemes, invalid hosts, and shell metacharacters (mitigates APP-02).
   static Future<void> openExternalUrl(String url) async {
+    final safeUri = parseSafeExternalHttpUri(url);
+    if (safeUri == null) return;
+    final clean = safeUri.toString();
     try {
       if (Platform.isMacOS) {
-        await Process.run('open', [url]);
+        await Process.run('open', [clean]);
       } else if (Platform.isWindows) {
-        await Process.run('cmd', ['/c', 'start', '', url]);
+        await Process.run('rundll32.exe', ['url.dll,FileProtocolHandler', clean]);
       } else if (Platform.isLinux) {
-        await Process.run('xdg-open', [url]);
+        await Process.run('xdg-open', [clean]);
       } else if (Platform.isAndroid || Platform.isIOS) {
-        await _nativeUpdater.invokeMethod<bool>('openUrl', {'url': url});
+        await _nativeUpdater.invokeMethod<bool>('openUrl', {'url': clean});
       }
     } catch (_) {}
   }
@@ -862,16 +1322,81 @@ Remove-Item -LiteralPath '$escSelf' -Force -ErrorAction SilentlyContinue
     return Directory(p.join(base.path, 'aegis_updates'));
   }
 
+  HttpClient _createHttpClient({
+    required Duration timeout,
+    bool usePinnedCa = false,
+  }) {
+    if (usePinnedCa && caPemBytes != null && caPemBytes!.isNotEmpty) {
+      final ctx = SecurityContext(withTrustedRoots: false);
+      ctx.setTrustedCertificatesBytes(caPemBytes!);
+      return HttpClient(context: ctx)
+        ..connectionTimeout = timeout
+        ..badCertificateCallback = (_, _, _) => false;
+    }
+    return HttpClient()..connectionTimeout = timeout;
+  }
+
+  static bool _isAllowedTextRedirectTarget(
+    Uri target,
+    Uri initialUri, {
+    required bool usePinnedCa,
+  }) {
+    if (parseSafeExternalHttpUri(target.toString()) == null) return false;
+    final targetScheme = target.scheme.toLowerCase();
+    final targetHost = target.host.toLowerCase();
+    final initialScheme = initialUri.scheme.toLowerCase();
+    final initialHost = initialUri.host.toLowerCase();
+
+    if (usePinnedCa) {
+      return targetScheme == 'https' &&
+          targetHost == initialHost &&
+          target.port == initialUri.port;
+    }
+
+    if (initialScheme == 'https' &&
+        (initialHost == 'api.github.com' || initialHost == 'github.com')) {
+      return targetScheme == 'https' &&
+          (targetHost == 'api.github.com' ||
+              targetHost == 'github.com' ||
+              targetHost.endsWith('.githubusercontent.com'));
+    }
+
+    return targetScheme == initialScheme &&
+        targetHost == initialHost &&
+        target.port == initialUri.port;
+  }
+
   Future<String?> _httpGetText(
     String url, {
     required Duration timeout,
     Map<String, String> headers = const {},
+    bool usePinnedCa = false,
   }) async {
-    final client = HttpClient()..connectionTimeout = timeout;
+    final client = _createHttpClient(timeout: timeout, usePinnedCa: usePinnedCa);
     try {
-      final req = await client.getUrl(Uri.parse(url)).timeout(timeout);
-      headers.forEach(req.headers.set);
-      final resp = await req.close().timeout(timeout);
+      final initialUri = Uri.parse(url);
+      var currentUri = initialUri;
+      late HttpClientResponse resp;
+      for (var hop = 0; hop < 5; hop++) {
+        final req = await client.getUrl(currentUri).timeout(timeout);
+        req.followRedirects = false;
+        headers.forEach(req.headers.set);
+        resp = await req.close().timeout(timeout);
+        if (resp.isRedirect) {
+          final loc = resp.headers.value(HttpHeaders.locationHeader);
+          await resp.drain<void>();
+          if (loc == null || loc.trim().isEmpty) return null;
+          final nextUri = currentUri.resolve(loc.trim());
+          if (!_isAllowedTextRedirectTarget(nextUri, initialUri, usePinnedCa: usePinnedCa)) {
+            throw UpdateIntegrityException(
+              'Từ chối chuyển hướng metadata cập nhật sang đích không tin cậy: $nextUri',
+            );
+          }
+          currentUri = nextUri;
+          continue;
+        }
+        break;
+      }
       if (resp.statusCode != HttpStatus.ok) {
         await resp.drain<void>();
         return null;

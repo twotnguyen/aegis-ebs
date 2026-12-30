@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'ebsp_envelope.dart';
 import 'ebsp_tls_client.dart';
+import 'net_validators.dart';
 
 class DiscoveredServer {
   const DiscoveredServer({
@@ -37,7 +38,9 @@ class UdpDiscoveryService {
     final host = (obj['serverHost'] ?? '').toString().trim();
     final tlsPort = (obj['tlsPort'] as num?)?.toInt() ?? 9443;
     final serverId = (obj['serverId'] ?? '').toString().trim();
-    if (host.isEmpty || serverId.isEmpty || tlsPort < 1 || tlsPort > 65535) return null;
+    if (!isValidNetworkHost(host) || serverId.isEmpty || tlsPort < 1 || tlsPort > 65535) {
+      return null;
+    }
     return DiscoveredServer(
       serverHost: host,
       tlsPort: tlsPort,

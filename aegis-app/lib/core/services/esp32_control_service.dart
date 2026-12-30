@@ -107,11 +107,15 @@ class Esp32ControlService extends ChangeNotifier {
   Esp32ControlService({
     required this.repoPathProvider,
     this.operatorEngine,
+    this.caPemBytes,
+    this.preferHttpsBridgeProvider,
     this.onGlobalLog,
   });
 
   final String Function() repoPathProvider;
   final OperatorEngine? operatorEngine;
+  final Uint8List? caPemBytes;
+  final bool Function()? preferHttpsBridgeProvider;
   final void Function(String line)? onGlobalLog;
 
   static const Map<String, String> componentToSerialCommand = {
@@ -591,13 +595,14 @@ class Esp32ControlService extends ChangeNotifier {
   }
 
   /// Sends `DEVICE_HW_TEST` over Wi-Fi/TLS using either the active `OperatorEngine`
-  /// admin session OR a short-lived loopback Bridge `:9445` admin session.
+  /// admin session OR an explicitly authenticated loopback Bridge `:9445` admin session.
+  /// Never falls back to a hardcoded default password (mitigates APP-13).
   Future<Map<String, dynamic>> runRemoteHwCommand(
     String component, {
     String? deviceCode,
     int durationMs = 1500,
     String adminUsername = 'admin',
-    String adminPassword = 'admin-demo-secret',
+    String? adminPassword,
     bool silentError = false,
   }) async {
     final comp = component.trim().toUpperCase();
@@ -620,13 +625,27 @@ class Esp32ControlService extends ChangeNotifier {
           durationMs: durationMs,
         );
       } else {
-        result = await _runRemoteViaLoopbackBridge(
-          deviceCode: target,
-          component: comp,
-          durationMs: durationMs,
-          username: adminUsername,
-          password: adminPassword,
-        );
+        final resolvedPass = (adminPassword?.isNotEmpty == true)
+            ? adminPassword!
+            : (Platform.environment['AEGIS_ADMIN_PASSWORD'] ?? '');
+        if (resolvedPass.isEmpty) {
+          result = <String, dynamic>{
+            'ok': false,
+            'passed': false,
+            'code': 'AUTH_REQUIRED',
+            'component': comp,
+            'summary':
+                'Cần đăng nhập Admin ở tab Điều hành (hoặc cấu hình AEGIS_ADMIN_PASSWORD) trước khi điều khiển từ xa ESP32.',
+          };
+        } else {
+          result = await _runRemoteViaLoopbackBridge(
+            deviceCode: target,
+            component: comp,
+            durationMs: durationMs,
+            username: adminUsername,
+            password: resolvedPass,
+          );
+        }
       }
       _lastRemoteResult = result;
       final ok = result['ok'] == true && result['passed'] == true;
@@ -653,6 +672,31 @@ class Esp32ControlService extends ChangeNotifier {
     }
   }
 
+  Future<Uint8List?> _resolveBridgeCaBytes() async {
+    if (caPemBytes != null && caPemBytes!.isNotEmpty) return caPemBytes;
+    final repo = repoPathProvider();
+    if (repo.isNotEmpty) {
+      final f = File(p.join(repo, 'certs', 'aegis-ca.crt'));
+      if (await f.exists()) {
+        try {
+          return await f.readAsBytes();
+        } catch (_) {}
+      }
+    }
+    return null;
+  }
+
+  HttpClient _createBridgeClient({Uint8List? pinnedCa}) {
+    if (pinnedCa != null && pinnedCa.isNotEmpty) {
+      final ctx = SecurityContext(withTrustedRoots: false);
+      ctx.setTrustedCertificatesBytes(pinnedCa);
+      return HttpClient(context: ctx)
+        ..connectionTimeout = const Duration(seconds: 3)
+        ..badCertificateCallback = (_, _, _) => false;
+    }
+    return HttpClient()..connectionTimeout = const Duration(seconds: 3);
+  }
+
   Future<Map<String, dynamic>> _runRemoteViaLoopbackBridge({
     required String deviceCode,
     required String component,
@@ -660,14 +704,40 @@ class Esp32ControlService extends ChangeNotifier {
     required String username,
     required String password,
   }) async {
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 3);
+    final pinnedCa = await _resolveBridgeCaBytes();
+    final preferHttps = preferHttpsBridgeProvider?.call() ?? false;
+    final schemes = <bool>[
+      if (preferHttps && pinnedCa != null) true,
+      false,
+      if (!preferHttps && pinnedCa != null) true,
+    ];
+
+    HttpClient? client;
+    var activeUseHttps = false;
     String? token;
     try {
-      final loginResp = await _bridgePostJson(
-        client,
-        '/api/admin/login',
-        {'username': username, 'password': password},
-      );
+      Map<String, dynamic>? loginResp;
+      Object? lastConnErr;
+      for (final useHttps in schemes) {
+        final candidate = _createBridgeClient(pinnedCa: useHttps ? pinnedCa : null);
+        try {
+          loginResp = await _bridgePostJson(
+            candidate,
+            '/api/admin/login',
+            {'username': username, 'password': password},
+            useHttps: useHttps,
+          );
+          client = candidate;
+          activeUseHttps = useHttps;
+          break;
+        } catch (e) {
+          candidate.close(force: true);
+          lastConnErr = e;
+        }
+      }
+      if (loginResp == null || client == null) {
+        throw lastConnErr ?? const SocketException('Bridge :9445 unreachable');
+      }
       if (loginResp['ok'] != true || (loginResp['token'] ?? '').toString().isEmpty) {
         return {
           'ok': false,
@@ -689,6 +759,7 @@ class Esp32ControlService extends ChangeNotifier {
           'component': component,
           'durationMs': durationMs,
         },
+        useHttps: activeUseHttps,
         bearerToken: token,
         timeout: const Duration(seconds: 16),
       );
@@ -702,12 +773,18 @@ class Esp32ControlService extends ChangeNotifier {
         'summary': 'Máy chủ Bridge :9445 chưa chạy. Hãy khởi động Server hoặc dùng chế độ USB Serial.',
       };
     } finally {
-      if (token != null) {
+      if (token != null && client != null) {
         try {
-          await _bridgePostJson(client, '/api/admin/logout', const {}, bearerToken: token);
+          await _bridgePostJson(
+            client,
+            '/api/admin/logout',
+            const {},
+            useHttps: activeUseHttps,
+            bearerToken: token,
+          );
         } catch (_) {}
       }
-      client.close(force: true);
+      client?.close(force: true);
     }
   }
 
@@ -715,12 +792,12 @@ class Esp32ControlService extends ChangeNotifier {
     HttpClient client,
     String path,
     Map<String, dynamic> body, {
+    required bool useHttps,
     String? bearerToken,
     Duration timeout = const Duration(seconds: 6),
   }) async {
-    final req = await client
-        .postUrl(Uri.parse('http://127.0.0.1:9445$path'))
-        .timeout(timeout);
+    final base = useHttps ? 'https://127.0.0.1:9445' : 'http://127.0.0.1:9445';
+    final req = await client.postUrl(Uri.parse('$base$path')).timeout(timeout);
     req.headers.contentType = ContentType.json;
     if (bearerToken != null && bearerToken.isNotEmpty) {
       req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $bearerToken');

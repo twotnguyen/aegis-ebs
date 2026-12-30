@@ -44,6 +44,7 @@ import {
   buildDeviceHwTestPayload,
   classifyHwTestOutcome,
   formatHwTelemetryChips,
+  resolveSafeBridgeUrl,
 } from './logic.js';
 import { renderQrSvg } from './qr.js';
 
@@ -118,7 +119,7 @@ export function createPanels(deps) {
       renderAdmin();
       if (opts.tabEnter) {
         opLoadTemplates();
-        if (!adminState.busy) adminLoadAll();
+        if (!adminState.busy && adminClient.hasToken()) adminLoadAll();
       }
     }
   }
@@ -296,7 +297,7 @@ export function createPanels(deps) {
     renderWebClientQrModal();
   });
   $('wc-qr-open-tab')?.addEventListener('click', () => {
-    if (wcQrState.selected) window.open(wcQrState.selected, '_blank', 'noopener');
+    if (wcQrState.selected) window.open(wcQrState.selected, '_blank', 'noopener,noreferrer');
   });
   $('wc-qr-copy')?.addEventListener('click', () => {
     copyToClipboard(wcQrState.selected, $('wc-qr-copy'), 'webclient.copyLink');
@@ -760,17 +761,8 @@ export function createPanels(deps) {
   // http://localhost:9445 forwards commands to the real client/server stack.
   // The Chaos tab stays mock-only.
 
-  const OP_DEFAULT_HOST = (globalThis.location?.hostname === '127.0.0.1')
-    ? '127.0.0.1' : 'localhost';
-  const OP_DEFAULT_BRIDGE = `http://${OP_DEFAULT_HOST}:9445`;
   const OP_BUTTONS = ['op-login', 'op-logout', 'op-ping', 'op-fleet-start', 'op-fleet-stop', 'op-publish', 'op-update', 'op-all-clear', 'op-retry-demo', 'op-cancel', 'op-rollcall-btn', 'op-report-html', 'op-report-csv'];
-  const BRIDGE_BASE = (() => {
-    let override = '';
-    try {
-      override = new URLSearchParams(globalThis.location?.search ?? '').get('bridge')?.trim() ?? '';
-    } catch { /* keep default */ }
-    return (override || OP_DEFAULT_BRIDGE).replace(/\/+$/, '');
-  })();
+  const BRIDGE_BASE = resolveSafeBridgeUrl(globalThis.location?.search ?? '', globalThis.location);
   const opState = {
     busy: false, lastAlertId: null, stats: null, health: null, templates: [], zones: [], floors: [],
     templatesLoaded: false, templatesInFlight: null,
@@ -981,11 +973,16 @@ export function createPanels(deps) {
   }
 
   async function opShowStats() {
+    const token = adminClient.getToken() || operatorClient.getToken();
+    if (!token) return;
     try {
-      opState.stats = await opFetch('/api/fleet/stats');
+      opState.stats = await opFetch('/api/fleet/stats', undefined, {
+        Authorization: `Bearer ${token}`,
+      });
       renderOperator();
       opLogLine(`${t('operator.fleetStats')} · ${JSON.stringify(opState.stats)}`);
     } catch (err) {
+      if (err?.status === 401 || err?.status === 403) return;
       opLogLine(`${t('operator.fleetStats')} ${t('operator.errorShort')} · ${err.message}`, 'error');
     }
   }
@@ -1342,6 +1339,7 @@ export function createPanels(deps) {
       await adminClient.logout();
       clearAdminViewForSignOut();
     }
+    if ($('op-pass')) $('op-pass').value = '';
     opLogLine(t('operator.logLogoutOk'), 'info');
     renderOperatorSession();
   }));
@@ -1357,7 +1355,9 @@ export function createPanels(deps) {
   $('op-fleet-start').addEventListener('click', () => opWithBusy(t('operator.fleetStart'), async () => {
     const count = Math.max(1, Math.min(500, Number($('op-count').value) || 20));
     const body = { count, silentFloor: 1 };
-    const data = await opRequest('/api/fleet/start', body);
+    const data = adminClient.hasToken()
+      ? await adminFetch('/api/fleet/start', body)
+      : await opRequest('/api/fleet/start', body);
     opLogLine(t('operator.logFleetStartOk', {
       count,
       data: data ? ` · ${JSON.stringify(data)}` : '',
@@ -1366,7 +1366,9 @@ export function createPanels(deps) {
   }));
 
   $('op-fleet-stop').addEventListener('click', () => opWithBusy(t('operator.fleetStop'), async () => {
-    const data = await opRequest('/api/fleet/stop', {});
+    const data = adminClient.hasToken()
+      ? await adminFetch('/api/fleet/stop', {})
+      : await opRequest('/api/fleet/stop', {});
     opLogLine(t('operator.logFleetStopOk', { data: data ? ` · ${JSON.stringify(data)}` : '' }), 'ok');
     await opShowStats();
   }));
@@ -2368,6 +2370,7 @@ export function createPanels(deps) {
       await adminClient.logout();
     } finally {
       adminState.busy = false;
+      if ($('op-pass')) $('op-pass').value = '';
       clearAdminViewForSignOut();
       adminButtonsDisabled(false);
       renderOperatorSession();
@@ -2497,7 +2500,7 @@ export function createPanels(deps) {
   });
   $('admin-secret-open-tab')?.addEventListener('click', () => {
     const link = buildWebClientMagicLink(secretModalState.selectedUrl, secretModalState.target, secretModalState.secret);
-    if (link) window.open(link, '_blank', 'noopener');
+    if (link) window.open(link, '_blank', 'noopener,noreferrer');
   });
 
   // Modal openers

@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import '../../core/audio/alarm_sound_service.dart';
 import '../../core/models/alert_item.dart';
 import '../../core/models/server_profile.dart';
+import '../../core/protocol/net_validators.dart';
 import '../../core/services/app_update_service.dart';
 import '../../core/services/desktop_integration.dart';
 import '../../core/services/esp32_control_service.dart';
@@ -55,7 +56,7 @@ class _AppShellState extends State<AppShell> {
   late final HostServerController _hostServer;
   late final Esp32ControlService _esp32;
   final MobileBackgroundService _mobileBg = MobileBackgroundService();
-  final AppUpdateService _updater = AppUpdateService();
+  late final AppUpdateService _updater = AppUpdateService(caPemBytes: widget.caPemBytes);
   DesktopIntegration? _desktop;
 
   late List<ServerProfile> _serverProfiles;
@@ -87,10 +88,12 @@ class _AppShellState extends State<AppShell> {
 
     _alarmSound = AlarmSoundService()..enabled = widget.settings.loadSoundEnabled();
     _operator = OperatorEngine(caPemBytes: widget.caPemBytes);
-    _hostServer = HostServerController();
+    _hostServer = HostServerController(caPemBytes: widget.caPemBytes);
     _esp32 = Esp32ControlService(
       repoPathProvider: () => _hostServer.repoPath,
       operatorEngine: _operator,
+      caPemBytes: widget.caPemBytes,
+      preferHttpsBridgeProvider: () => _hostServer.wsTls || _hostServer.liveBridgeHttps,
       onGlobalLog: _hostServer.appendExternalLog,
     );
 
@@ -180,9 +183,13 @@ class _AppShellState extends State<AppShell> {
   }
 
   String? _resolveUpdateServerHost() {
-    if (_workstation.resolvedHost.isNotEmpty) return _workstation.resolvedHost;
+    // Only trust a host that completed pinned-CA TLS + SERVER_HELLO (never unverified UDP replies).
+    if (_workstation.verifiedTlsHost.isNotEmpty) return _workstation.verifiedTlsHost;
     final configured = _activeServer.host.trim();
-    if (!_activeServer.autoDiscover && configured.isNotEmpty && configured.toLowerCase() != 'auto') {
+    if (!_activeServer.autoDiscover &&
+        configured.isNotEmpty &&
+        configured.toLowerCase() != 'auto' &&
+        isValidNetworkHost(configured)) {
       return configured;
     }
     if (_canHostServer && _hostServer.running) {
@@ -323,16 +330,10 @@ class _AppShellState extends State<AppShell> {
         : (_activeServer.host.trim().isNotEmpty && _activeServer.host.toLowerCase() != 'auto'
             ? _activeServer.host.trim()
             : '127.0.0.1');
-    final url = 'http://$host:9445/';
-    try {
-      if (Platform.isMacOS) {
-        await Process.run('open', [url]);
-      } else if (Platform.isWindows) {
-        await Process.run('cmd', ['/c', 'start', '', url]);
-      } else if (Platform.isLinux) {
-        await Process.run('xdg-open', [url]);
-      }
-    } catch (_) {}
+    if (!isValidNetworkHost(host)) return;
+    final formattedHost = host.contains(':') && !host.startsWith('[') ? '[$host]' : host;
+    final scheme = (_hostServer.wsTls || _hostServer.liveBridgeHttps) ? 'https' : 'http';
+    await AppUpdateService.openExternalUrl('$scheme://$formattedHost:9445/');
   }
 
   Future<void> _updateServer(List<ServerProfile> profiles, ServerProfile selected) async {

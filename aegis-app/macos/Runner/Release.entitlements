@@ -2,10 +2,16 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<!-- Unified Desktop build embeds the Host Server & ESP32 Control Center, which spawns
+	     mvn, openssl, pio, adb, and ./run scripts; App Sandbox must remain false for this
+	     developer/host-controller distribution. A standalone workstation-only App Store build
+	     should set com.apple.security.app-sandbox to true and omit host-launcher features. -->
 	<key>com.apple.security.app-sandbox</key>
 	<false/>
+	<!-- Outbound EBSP/2.0 TLS (:9443) and HTTPS update connections -->
 	<key>com.apple.security.network.client</key>
 	<true/>
+	<!-- Required for binding local UDP multicast hint listener (:9998) -->
 	<key>com.apple.security.network.server</key>
 	<true/>
 </dict>

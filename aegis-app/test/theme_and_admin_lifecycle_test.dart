@@ -122,7 +122,12 @@ void main() {
         wsTls: false,
         requireMtls: false,
       );
-      expect(headlessLoopbackArgs[1], isNot(contains('--lan-status')));
+      expect(
+        HostServerController.startServerExecutable(startDashboard: false, isWindows: false),
+        'mvn',
+      );
+      expect(headlessLoopbackArgs, isNot(contains('-lc')));
+      expect(headlessLoopbackArgs.join(' '), isNot(contains('--lan-status')));
     });
 
     test('buildWipeArgs builds exact ./run demo wipe args for FACTORY and HISTORY_ONLY', () {

@@ -39,6 +39,10 @@ class AegisAlertService : Service() {
         var isRunning: Boolean = false
             private set
 
+        @Volatile
+        var activeUrgentAlertId: String? = null
+            private set
+
         fun ensureChannels(context: Context) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -83,6 +87,7 @@ class AegisAlertService : Service() {
             body: String
         ) {
             ensureChannels(context)
+            activeUrgentAlertId = alertId
             val launchIntent = Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or
                     Intent.FLAG_ACTIVITY_SINGLE_TOP or
@@ -132,6 +137,7 @@ class AegisAlertService : Service() {
         }
 
         fun cancelUrgentNotification(context: Context) {
+            activeUrgentAlertId = null
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             nm.cancel(CRITICAL_NOTIF_ID)
         }

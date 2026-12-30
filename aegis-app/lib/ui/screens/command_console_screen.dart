@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
@@ -1078,51 +1079,52 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
                     ),
                   ),
                   const SizedBox(height: 10),
-                  Theme(
-                    data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
-                    child: ExpansionTile(
-                      tilePadding: EdgeInsets.zero,
-                      childrenPadding: const EdgeInsets.only(bottom: 4),
-                      iconColor: p.muted,
-                      collapsedIconColor: p.muted,
-                      title: Text(
-                        'Tài khoản mẫu (Chỉ dùng khi Diễn tập)',
-                        style: TextStyle(fontSize: 12.5, color: p.brand, fontWeight: FontWeight.w600),
-                      ),
-                      children: [
-                        Align(
-                          alignment: Alignment.centerLeft,
-                          child: Wrap(
-                            spacing: 8,
-                            runSpacing: 6,
-                            children: [
-                              ActionChip(
-                                label: const Text('admin'),
-                                onPressed: () {
-                                  _userCtrl.text = 'admin';
-                                  _passCtrl.text = 'admin-demo-secret';
-                                },
-                              ),
-                              ActionChip(
-                                label: const Text('secops'),
-                                onPressed: () {
-                                  _userCtrl.text = 'secops';
-                                  _passCtrl.text = 'secops-demo-secret';
-                                },
-                              ),
-                              ActionChip(
-                                label: const Text('floor7 (RBAC)'),
-                                onPressed: () {
-                                  _userCtrl.text = 'floor7';
-                                  _passCtrl.text = 'floor7-demo-secret';
-                                },
-                              ),
-                            ],
-                          ),
+                  if (kDebugMode || const bool.fromEnvironment('AEGIS_DEMO_MODE'))
+                    Theme(
+                      data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+                      child: ExpansionTile(
+                        tilePadding: EdgeInsets.zero,
+                        childrenPadding: const EdgeInsets.only(bottom: 4),
+                        iconColor: p.muted,
+                        collapsedIconColor: p.muted,
+                        title: Text(
+                          'Tài khoản mẫu (Chỉ dùng khi Diễn tập)',
+                          style: TextStyle(fontSize: 12.5, color: p.brand, fontWeight: FontWeight.w600),
                         ),
-                      ],
+                        children: [
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: Wrap(
+                              spacing: 8,
+                              runSpacing: 6,
+                              children: [
+                                ActionChip(
+                                  label: const Text('admin'),
+                                  onPressed: () {
+                                    _userCtrl.text = 'admin';
+                                    _passCtrl.text = 'admin-demo-secret';
+                                  },
+                                ),
+                                ActionChip(
+                                  label: const Text('secops'),
+                                  onPressed: () {
+                                    _userCtrl.text = 'secops';
+                                    _passCtrl.text = 'secops-demo-secret';
+                                  },
+                                ),
+                                ActionChip(
+                                  label: const Text('floor7 (RBAC)'),
+                                  onPressed: () {
+                                    _userCtrl.text = 'floor7';
+                                    _passCtrl.text = 'floor7-demo-secret';
+                                  },
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
                   const SizedBox(height: 14),
                   if (isCompact) ...[
                     FilledButton.icon(

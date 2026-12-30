@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
 import '../protocol/udp_discovery.dart';
+import 'app_update_service.dart';
 
 /// Status of a single Pre-Flight 6-Green-Lights readiness check.
 enum PreFlightStatus { idle, checking, pass, warn, fail }
@@ -98,12 +99,18 @@ class _HttpReachProbe {
 /// - Controls virtual Fleet simulator, Clean DB Wipe (`./run demo wipe`), Pre-Flight 6-Green-Lights,
 ///   Audit Verify / Tamper Sandbox, RMI/Archive inspection, JavaFX launchers, and LAN OTA publishing.
 class HostServerController extends ChangeNotifier {
-  HostServerController() : _preFlightItems = defaultIdlePreFlightItems();
+  HostServerController({this.caPemBytes})
+      : _preFlightItems = defaultIdlePreFlightItems();
+
+  /// Pinned Internal Root CA (`aegis-ca.crt`) used for loopback HTTPS `:9445` / `:9447`
+  /// when the server runs with `--ws-tls`.
+  final Uint8List? caPemBytes;
 
   Process? _serverProcess;
   String _repoPath = '';
   bool _running = false;
   bool _externalServerRunning = false;
+  bool _liveBridgeHttps = false;
   bool _busy = false;
   bool _preFlightRunning = false;
   bool _toolchainRunning = false;
@@ -146,6 +153,7 @@ class HostServerController extends ChangeNotifier {
   String get repoPath => _repoPath;
   bool get running => _running;
   bool get externalServerRunning => _externalServerRunning;
+  bool get liveBridgeHttps => _liveBridgeHttps;
   bool get isServerActive => _running || _externalServerRunning;
   bool get isExternalServer => !_running && _externalServerRunning;
   bool get busy => _busy;
@@ -196,12 +204,31 @@ class HostServerController extends ChangeNotifier {
 
   String get primaryLanIp => _lanIps.isNotEmpty ? _lanIps.first : '127.0.0.1';
 
-  /// LAN URL for the built-in browser Web Client (`http://<IP>:9445/client`).
-  String get webClientUrl => buildWebClientUrl(primaryLanIp);
+  /// LAN URL for the built-in browser Web Client (`http(s)://<IP>:9445/client`).
+  String get webClientUrl => buildWebClientUrl(
+        primaryLanIp,
+        useHttps: _wsTls || _liveBridgeHttps,
+      );
 
-  static String buildWebClientUrl(String host, {int bridgePort = 9445}) {
+  static String buildWebClientUrl(
+    String host, {
+    int bridgePort = 9445,
+    bool useHttps = false,
+  }) {
     final cleanHost = host.trim().isEmpty ? '127.0.0.1' : host.trim();
-    return 'http://$cleanHost:$bridgePort/client';
+    final scheme = useHttps ? 'https' : 'http';
+    return '$scheme://$cleanHost:$bridgePort/client';
+  }
+
+  /// Builds a loopback Bridge/API URI honoring active TLS mode (`--ws-tls`).
+  static Uri buildLoopbackBridgeUri(
+    String path, {
+    required bool useHttps,
+    int port = 9445,
+  }) {
+    final scheme = useHttps ? 'https' : 'http';
+    final normalizedPath = path.startsWith('/') ? path : '/$path';
+    return Uri.parse('$scheme://127.0.0.1:$port$normalizedPath');
   }
 
   /// True when every active LAN IP on this Mac is already present in `aegis-server.crt` SAN.
@@ -308,21 +335,20 @@ class HostServerController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Probes local ports (`:9443`, `:9445/api/health`, `:9445/api/fleet/stats`, `:5173`, `:9447/metrics`)
+  /// Probes local ports (`:9443`, `:9445/api/health`, `:5173`, `:9447/metrics`)
   /// so the Desktop Control Center detects externally started servers & live fleet state automatically.
+  /// Never calls unauthenticated `/api/fleet/stats` (fleet count comes from `/api/health`).
   Future<void> refreshLiveStatus() async {
     final results = await Future.wait<Object?>([
       _probeTcpPort('127.0.0.1', 9443), // 0
       _probeBridgeHealth(), // 1
-      _httpGet('http://127.0.0.1:9445/api/fleet/stats'), // 2
-      _probeWeb3dDashboard(), // 3
-      _probePrometheusMetrics(), // 4
+      _probeWeb3dDashboard(), // 2
+      _probePrometheusMetrics(), // 3
     ]);
     final tcp9443 = results[0]! as bool;
     final bridge = results[1]! as _BridgeHealthProbe;
-    final fleetRes = results[2]! as _HttpReachProbe;
-    final web3d = results[3]! as _HttpReachProbe;
-    final metrics = results[4]! as _HttpReachProbe;
+    final web3d = results[2]! as _HttpReachProbe;
+    final metrics = results[3]! as _HttpReachProbe;
 
     _externalServerRunning = !_running && (tcp9443 || bridge.ok);
     _liveWeb3dUp = web3d.reachable && web3d.statusCode >= 200 && web3d.statusCode < 400;
@@ -340,16 +366,7 @@ class HostServerController extends ChangeNotifier {
       _liveDbDialect = '';
       _liveFleetCount = 0;
       _liveFleetSilentFloor = 0;
-    }
-
-    if (fleetRes.reachable && fleetRes.statusCode == 200) {
-      final fMap = tryExtractJsonObject(fleetRes.body);
-      if (fMap != null) {
-        _liveFleetCount = (fMap['active'] as num?)?.toInt() ??
-            (fMap['count'] as num?)?.toInt() ??
-            _liveFleetCount;
-        _liveFleetSilentFloor = (fMap['silentFloor'] as num?)?.toInt() ?? 0;
-      }
+      _liveBridgeHttps = false;
     }
 
     _liveOnlineDevices = metrics.reachable
@@ -781,6 +798,20 @@ class HostServerController extends ChangeNotifier {
   static String launcherExecutable({bool? isWindows}) =>
       (isWindows ?? Platform.isWindows) ? 'cmd.exe' : '/bin/bash';
 
+  /// Executable used by `startServer()`.
+  /// Uses direct `mvn` (no shell interpolation) for headless POSIX SQLite launches (mitigates APP-10).
+  static String startServerExecutable({
+    required bool startDashboard,
+    ServerRunMode mode = ServerRunMode.sqliteEdge,
+    bool? isWindows,
+  }) {
+    final win = isWindows ?? Platform.isWindows;
+    if (!win && !startDashboard && mode == ServerRunMode.sqliteEdge) {
+      return 'mvn';
+    }
+    return launcherExecutable(isWindows: win);
+  }
+
   /// Builds cross-platform arguments to invoke `./run <subArgs...>` (pure & unit-testable).
   static List<String> buildLauncherInvocation(
     String repoPath,
@@ -794,7 +825,8 @@ class HostServerController extends ChangeNotifier {
   }
 
   /// Builds exact launch arguments for `startServer()` (pure & unit-testable).
-  /// Preserves exact bash `./run` contract on macOS/Linux and `run.cmd` on Windows.
+  /// Preserves exact bash `./run` contract on macOS/Linux, `run.cmd` on Windows, and uses direct
+  /// `mvn` argument arrays (zero shell string interpolation) for headless POSIX SQLite mode.
   static List<String> buildStartServerArgs({
     required String repoPath,
     required bool startDashboard,
@@ -843,13 +875,30 @@ class HostServerController extends ChangeNotifier {
       );
     }
 
+    final execArgs = <String>[
+      '--db',
+      'aegis.db',
+      '--keystore',
+      'certs/aegis-server.p12',
+      '--storepass',
+      'aegis-demo',
+      '--truststore',
+      'certs/aegis-truststore.p12',
+      '--trustpass',
+      'aegis-demo',
+      '--bridge-port',
+      '9445',
+      if (lanStatus) '--lan-status',
+      if (wsTls) '--ws-tls',
+      if (requireMtls) '--require-mtls',
+    ];
     return <String>[
-      '-lc',
-      'cd "${repoPath.replaceAll('"', '\\"')}" && '
-          'mvn -q -pl aegis-server exec:java -Dexec.mainClass=aegis.server.ServerMain '
-          '-Dexec.args="--db aegis.db --keystore certs/aegis-server.p12 --storepass aegis-demo '
-          '--truststore certs/aegis-truststore.p12 --trustpass aegis-demo --bridge-port 9445'
-          '${lanStatus ? ' --lan-status' : ''}${wsTls ? ' --ws-tls' : ''}${requireMtls ? ' --require-mtls' : ''}"',
+      '-q',
+      '-pl',
+      'aegis-server',
+      'exec:java',
+      '-Dexec.mainClass=aegis.server.ServerMain',
+      '-Dexec.args=${execArgs.join(' ')}',
     ];
   }
 
@@ -909,7 +958,11 @@ class HostServerController extends ChangeNotifier {
       };
       _appendLog('🚀 Khởi động AEGIS-EBS Server ($modeName · LAN IP: $primaryLanIp)...');
       final proc = await Process.start(
-        launcherExecutable(),
+        startServerExecutable(
+          startDashboard: _startDashboard,
+          mode: _serverMode,
+          isWindows: Platform.isWindows,
+        ),
         args,
         workingDirectory: _repoPath,
         environment: _serverEnv(),
@@ -998,10 +1051,14 @@ class HostServerController extends ChangeNotifier {
 
   Future<void> _openExternalTarget(String target, String label) async {
     try {
+      if (target.startsWith('http://') || target.startsWith('https://')) {
+        await AppUpdateService.openExternalUrl(target);
+        return;
+      }
       if (Platform.isMacOS) {
         await Process.run('open', [target]);
       } else if (Platform.isWindows) {
-        await Process.run('cmd.exe', ['/c', 'start', '', target]);
+        await Process.run('explorer.exe', [target]);
       } else {
         await Process.run('xdg-open', [target]);
       }
@@ -1062,27 +1119,35 @@ class HostServerController extends ChangeNotifier {
     required int count,
     int silentFloor = 0,
     String username = 'admin',
-    String password = 'admin-demo-secret',
+    String? password,
   }) async {
+    final resolvedPassword = (password != null && password.isNotEmpty)
+        ? password
+        : (Platform.environment['AEGIS_ADMIN_PASSWORD'] ?? '');
+    if (resolvedPassword.isEmpty) {
+      _fleetOk = false;
+      _fleetStatus =
+          'Vui lòng nhập mật khẩu Admin (hoặc đặt biến môi trường AEGIS_ADMIN_PASSWORD) để bật Fleet ảo.';
+      _appendLog('✕ $_fleetStatus');
+      notifyListeners();
+      return false;
+    }
     _busy = true;
     _fleetOk = null;
     _fleetStatus = 'Đang khởi động đội máy ảo ($count thiết bị)...';
     notifyListeners();
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 3);
     try {
-      final req = await client
-          .postUrl(Uri.parse('http://127.0.0.1:9445/api/fleet/start'))
-          .timeout(const Duration(seconds: 15));
-      req.headers.contentType = ContentType.json;
-      req.write(jsonEncode({
-        'username': username,
-        'password': password,
-        'count': count.clamp(1, 200),
-        'silentFloor': silentFloor.clamp(0, 10),
-      }));
-      final resp = await req.close().timeout(const Duration(seconds: 15));
-      final body = await resp.transform(utf8.decoder).join().timeout(const Duration(seconds: 5));
-      final parsed = tryExtractJsonObject(body) ?? const <String, dynamic>{};
+      final resp = await _postLoopbackBridgeJson(
+        '/api/fleet/start',
+        {
+          'username': username.trim().isEmpty ? 'admin' : username.trim(),
+          'password': resolvedPassword,
+          'count': count.clamp(1, 200),
+          'silentFloor': silentFloor.clamp(0, 10),
+        },
+        timeout: const Duration(seconds: 15),
+      );
+      final parsed = tryExtractJsonObject(resp.body) ?? const <String, dynamic>{};
       final ok = resp.statusCode == 200 && parsed['ok'] != false;
       _fleetOk = ok;
       if (ok) {
@@ -1095,7 +1160,7 @@ class HostServerController extends ChangeNotifier {
             'Đang chạy $active máy ảo${silentFloor > 0 ? ' (Tầng $silentFloor mô phỏng mất kết nối)' : ''}.';
         _appendLog('🤖 Fleet Simulator: $_fleetStatus');
       } else {
-        _fleetStatus = 'Không bật được Fleet (${resp.statusCode}): ${parsed['error'] ?? body}';
+        _fleetStatus = 'Không bật được Fleet (${resp.statusCode}): ${parsed['error'] ?? resp.body}';
         _appendLog('✕ $_fleetStatus');
       }
       await refreshLiveStatus();
@@ -1106,7 +1171,6 @@ class HostServerController extends ChangeNotifier {
       _appendLog('✕ $_fleetStatus');
       return false;
     } finally {
-      client.close(force: true);
       _busy = false;
       notifyListeners();
     }
@@ -1114,27 +1178,38 @@ class HostServerController extends ChangeNotifier {
 
   Future<bool> stopFleet({
     String username = 'admin',
-    String password = 'admin-demo-secret',
+    String? password,
   }) async {
+    final resolvedPassword = (password != null && password.isNotEmpty)
+        ? password
+        : (Platform.environment['AEGIS_ADMIN_PASSWORD'] ?? '');
+    if (resolvedPassword.isEmpty) {
+      _fleetOk = false;
+      _fleetStatus =
+          'Vui lòng nhập mật khẩu Admin (hoặc đặt biến môi trường AEGIS_ADMIN_PASSWORD) để dừng Fleet ảo.';
+      _appendLog('✕ $_fleetStatus');
+      notifyListeners();
+      return false;
+    }
     _busy = true;
     _fleetOk = null;
     _fleetStatus = 'Đang dừng đội máy ảo...';
     notifyListeners();
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 3);
     try {
-      final req = await client
-          .postUrl(Uri.parse('http://127.0.0.1:9445/api/fleet/stop'))
-          .timeout(const Duration(seconds: 10));
-      req.headers.contentType = ContentType.json;
-      req.write(jsonEncode({'username': username, 'password': password}));
-      final resp = await req.close().timeout(const Duration(seconds: 10));
-      final body = await resp.transform(utf8.decoder).join().timeout(const Duration(seconds: 5));
-      final parsed = tryExtractJsonObject(body) ?? const <String, dynamic>{};
+      final resp = await _postLoopbackBridgeJson(
+        '/api/fleet/stop',
+        {
+          'username': username.trim().isEmpty ? 'admin' : username.trim(),
+          'password': resolvedPassword,
+        },
+        timeout: const Duration(seconds: 10),
+      );
+      final parsed = tryExtractJsonObject(resp.body) ?? const <String, dynamic>{};
       final ok = resp.statusCode == 200 && parsed['ok'] == true;
       _fleetOk = ok;
       _fleetStatus = ok
           ? 'Đã dừng toàn bộ đội máy ảo (${parsed['stopped'] ?? 0} phiên đã đóng).'
-          : 'Không dừng được Fleet (${resp.statusCode}): ${parsed['error'] ?? body}';
+          : 'Không dừng được Fleet (${resp.statusCode}): ${parsed['error'] ?? resp.body}';
       _appendLog('${ok ? '✓' : '✕'} Fleet Simulator: $_fleetStatus');
       await refreshLiveStatus();
       return ok;
@@ -1144,7 +1219,6 @@ class HostServerController extends ChangeNotifier {
       _appendLog('✕ $_fleetStatus');
       return false;
     } finally {
-      client.close(force: true);
       _busy = false;
       notifyListeners();
     }
@@ -1448,8 +1522,9 @@ class HostServerController extends ChangeNotifier {
       }
       final ok = res.exitCode == 0;
       _lanUpdateOk = ok;
+      final lanScheme = (_wsTls || _liveBridgeHttps) ? 'https' : 'http';
       _lanUpdateStatus = ok
-          ? 'Đã sẵn sàng phát hành LAN tại http://$primaryLanIp:9447/updates/latest.json (nhớ bật cổng HTTP LAN :9447).'
+          ? 'Đã sẵn sàng phát hành LAN tại $lanScheme://$primaryLanIp:9447/updates/latest.json (cổng LAN :9447${(_wsTls || _liveBridgeHttps) ? ' · HTTPS --ws-tls' : ''}).'
           : 'Đóng gói thất bại (exit ${res.exitCode}) — xem nhật ký bên dưới.';
       return ok;
     } catch (e) {
@@ -1480,15 +1555,107 @@ class HostServerController extends ChangeNotifier {
     }
   }
 
+  Future<Uint8List?> _resolvePinnedCaBytes() async {
+    if (caPemBytes != null && caPemBytes!.isNotEmpty) return caPemBytes;
+    if (_repoPath.isNotEmpty) {
+      final f = File(p.join(_repoPath, 'certs', 'aegis-ca.crt'));
+      if (await f.exists()) {
+        try {
+          return await f.readAsBytes();
+        } catch (_) {}
+      }
+    }
+    return null;
+  }
+
+  HttpClient _createLoopbackHttpClient({
+    required Duration timeout,
+    Uint8List? pinnedCa,
+  }) {
+    if (pinnedCa != null && pinnedCa.isNotEmpty) {
+      final ctx = SecurityContext(withTrustedRoots: false);
+      ctx.setTrustedCertificatesBytes(pinnedCa);
+      return HttpClient(context: ctx)
+        ..connectionTimeout = timeout
+        ..badCertificateCallback = (_, _, _) => false;
+    }
+    return HttpClient()..connectionTimeout = timeout;
+  }
+
+  Future<({int statusCode, String body})> _postLoopbackBridgeJson(
+    String path,
+    Map<String, dynamic> payload, {
+    required Duration timeout,
+  }) async {
+    final pinnedCa = await _resolvePinnedCaBytes();
+    final preferHttps = _wsTls || _liveBridgeHttps;
+    final schemes = <bool>[
+      if (preferHttps && pinnedCa != null) true,
+      false,
+      if (!preferHttps && pinnedCa != null) true,
+    ];
+    Object? lastError;
+    for (final useHttps in schemes) {
+      final client = _createLoopbackHttpClient(
+        timeout: const Duration(seconds: 3),
+        pinnedCa: useHttps ? pinnedCa : null,
+      );
+      try {
+        final uri = buildLoopbackBridgeUri(path, useHttps: useHttps);
+        final req = await client.postUrl(uri).timeout(timeout);
+        req.headers.contentType = ContentType.json;
+        req.write(jsonEncode(payload));
+        final resp = await req.close().timeout(timeout);
+        final body = await resp.transform(utf8.decoder).join().timeout(const Duration(seconds: 5));
+        _liveBridgeHttps = useHttps;
+        return (statusCode: resp.statusCode, body: body);
+      } catch (e) {
+        lastError = e;
+      } finally {
+        client.close(force: true);
+      }
+    }
+    throw lastError ?? const SocketException('Bridge :9445 unreachable');
+  }
+
+  Future<({_HttpReachProbe probe, bool usedHttps})> _httpGetLoopback(
+    int port,
+    String path, {
+    required bool preferHttps,
+  }) async {
+    final pinnedCa = await _resolvePinnedCaBytes();
+    final schemes = <bool>[
+      if (preferHttps && pinnedCa != null) true,
+      false,
+      if (!preferHttps && pinnedCa != null) true,
+    ];
+    for (final useHttps in schemes) {
+      final uri = buildLoopbackBridgeUri(path, useHttps: useHttps, port: port);
+      final res = await _httpGet(
+        uri.toString(),
+        pinnedCa: useHttps ? pinnedCa : null,
+      );
+      if (res.reachable) {
+        return (probe: res, usedHttps: useHttps);
+      }
+    }
+    return (probe: const _HttpReachProbe(reachable: false), usedHttps: false);
+  }
+
   Future<_BridgeHealthProbe> _probeBridgeHealth() async {
-    final res = await _httpGet('http://127.0.0.1:9445/api/health');
-    if (!res.reachable) {
+    final attempt = await _httpGetLoopback(
+      9445,
+      '/api/health',
+      preferHttps: _wsTls || _liveBridgeHttps,
+    );
+    if (!attempt.probe.reachable) {
       return const _BridgeHealthProbe(reachable: false, error: 'connection refused');
     }
-    final map = tryExtractJsonObject(res.body) ?? const <String, dynamic>{};
+    _liveBridgeHttps = attempt.usedHttps;
+    final map = tryExtractJsonObject(attempt.probe.body) ?? const <String, dynamic>{};
     return _BridgeHealthProbe(
       reachable: true,
-      statusCode: res.statusCode,
+      statusCode: attempt.probe.statusCode,
       payload: map,
     );
   }
@@ -1500,11 +1667,19 @@ class HostServerController extends ChangeNotifier {
   }
 
   Future<_HttpReachProbe> _probePrometheusMetrics() async {
-    return _httpGet('http://127.0.0.1:9447/metrics');
+    final attempt = await _httpGetLoopback(
+      9447,
+      '/metrics',
+      preferHttps: _wsTls || _liveBridgeHttps,
+    );
+    return attempt.probe;
   }
 
-  Future<_HttpReachProbe> _httpGet(String url) async {
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 2);
+  Future<_HttpReachProbe> _httpGet(String url, {Uint8List? pinnedCa}) async {
+    final client = _createLoopbackHttpClient(
+      timeout: const Duration(seconds: 2),
+      pinnedCa: pinnedCa,
+    );
     try {
       final req = await client.getUrl(Uri.parse(url)).timeout(const Duration(seconds: 2));
       final resp = await req.close().timeout(const Duration(seconds: 2));

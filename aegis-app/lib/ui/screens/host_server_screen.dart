@@ -45,6 +45,8 @@ class _HostServerScreenState extends State<HostServerScreen> {
   late final TextEditingController _pgUserCtrl;
   late final TextEditingController _pgPassCtrl;
   late final TextEditingController _fleetCountCtrl;
+  late final TextEditingController _fleetUserCtrl;
+  late final TextEditingController _fleetPassCtrl;
 
   Esp32ControlService? _ownedEsp32;
   int _fleetSilentFloor = 0;
@@ -62,6 +64,8 @@ class _HostServerScreenState extends State<HostServerScreen> {
     _pgUserCtrl = TextEditingController(text: ctrl.pgUser);
     _pgPassCtrl = TextEditingController(text: ctrl.pgPass);
     _fleetCountCtrl = TextEditingController(text: '24');
+    _fleetUserCtrl = TextEditingController(text: 'admin');
+    _fleetPassCtrl = TextEditingController();
     if (widget.esp32Controller == null) {
       _ownedEsp32 = Esp32ControlService(
         repoPathProvider: () => widget.controller.repoPath,
@@ -78,6 +82,8 @@ class _HostServerScreenState extends State<HostServerScreen> {
     _pgUserCtrl.dispose();
     _pgPassCtrl.dispose();
     _fleetCountCtrl.dispose();
+    _fleetUserCtrl.dispose();
+    _fleetPassCtrl.dispose();
     _ownedEsp32?.dispose();
     super.dispose();
   }
@@ -990,12 +996,38 @@ class _HostServerScreenState extends State<HostServerScreen> {
                         },
                       ),
                     ),
+                    SizedBox(
+                      width: 140,
+                      child: TextField(
+                        controller: _fleetUserCtrl,
+                        decoration: const InputDecoration(
+                          isDense: true,
+                          labelText: 'Tài khoản Admin',
+                        ),
+                      ),
+                    ),
+                    SizedBox(
+                      width: 170,
+                      child: TextField(
+                        controller: _fleetPassCtrl,
+                        obscureText: true,
+                        decoration: const InputDecoration(
+                          isDense: true,
+                          labelText: 'Mật khẩu Admin',
+                        ),
+                      ),
+                    ),
                     FilledButton.icon(
                       onPressed: ctrl.busy
                           ? null
                           : () {
                               final cnt = int.tryParse(_fleetCountCtrl.text.trim()) ?? 24;
-                              ctrl.startFleet(count: cnt, silentFloor: _fleetSilentFloor);
+                              ctrl.startFleet(
+                                count: cnt,
+                                silentFloor: _fleetSilentFloor,
+                                username: _fleetUserCtrl.text.trim(),
+                                password: _fleetPassCtrl.text,
+                              );
                             },
                       icon: const Icon(Icons.play_arrow_rounded, size: 19),
                       label: const Text('Bật Fleet ảo'),
@@ -1005,7 +1037,12 @@ class _HostServerScreenState extends State<HostServerScreen> {
                         foregroundColor: critFg,
                         side: BorderSide(color: AegisColors.critical.withValues(alpha: 0.45)),
                       ),
-                      onPressed: ctrl.busy ? null : () => ctrl.stopFleet(),
+                      onPressed: ctrl.busy
+                          ? null
+                          : () => ctrl.stopFleet(
+                                username: _fleetUserCtrl.text.trim(),
+                                password: _fleetPassCtrl.text,
+                              ),
                       icon: const Icon(Icons.stop_rounded, size: 18),
                       label: const Text('Dừng Fleet ảo'),
                     ),

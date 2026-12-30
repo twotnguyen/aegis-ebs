@@ -76,6 +76,7 @@ class WorkstationEngine extends ChangeNotifier {
   WorkstationLinkState _state = WorkstationLinkState.unconfigured;
   String _statusMessage = 'Chưa cấu hình máy trạm';
   String _resolvedHost = '';
+  String _verifiedTlsHost = '';
   int _resolvedPort = 9443;
   String _serverId = '';
   String _authenticatedDeviceId = '';
@@ -101,6 +102,9 @@ class WorkstationEngine extends ChangeNotifier {
   ServerProfile? get serverProfile => _serverProfile;
   DeviceProfile? get deviceProfile => _deviceProfile;
   String get resolvedHost => _resolvedHost;
+  /// Hostname/IP that has passed pinned CA TLS handshake AND `SERVER_HELLO` verification.
+  /// Security-sensitive consumers (such as LAN OTA updates) MUST read this instead of [resolvedHost].
+  String get verifiedTlsHost => _verifiedTlsHost;
   int get resolvedPort => _resolvedPort;
   String get serverId => _serverId;
   String get authenticatedDeviceId => _authenticatedDeviceId;
@@ -161,6 +165,7 @@ class WorkstationEngine extends ChangeNotifier {
     _generation++;
     final myGen = _generation;
     _reconnectAttempt = 0;
+    _verifiedTlsHost = '';
     await _disconnectTransport();
 
     if (_db == null || prevDeviceCode != device.deviceCode) {
@@ -185,6 +190,7 @@ class WorkstationEngine extends ChangeNotifier {
 
   Future<void> stop() async {
     _generation++;
+    _verifiedTlsHost = '';
     await _disconnectTransport();
     await _multicast.stop();
     alarmSound.stopLoop();
@@ -239,6 +245,7 @@ class WorkstationEngine extends ChangeNotifier {
           nonce: discoveryNonce,
           expectedServerId: expectedServerId,
         );
+        _verifiedTlsHost = host;
         _serverId = (hello.payload['serverId'] ?? 'AEGIS-BLD-A').toString();
         final hb = hello.payload['heartbeatIntervalMs'];
         if (hb is num && hb.toInt() >= 1000) _heartbeatIntervalMs = hb.toInt();

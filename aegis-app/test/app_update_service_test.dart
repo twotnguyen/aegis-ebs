@@ -230,7 +230,7 @@ void main() {
     });
 
     test('prioritizes LAN server, downloads asset, and verifies SHA-256', () async {
-      final svc = AppUpdateService();
+      final svc = AppUpdateService(allowInsecureLanHttp: true);
       final check = await svc.checkForUpdates(
         lanServerHost: '127.0.0.1',
         lanHttpPort: server.port,
@@ -257,7 +257,7 @@ void main() {
     });
 
     test('aborts and deletes file immediately on SHA-256 mismatch (tamper defense)', () async {
-      final svc = AppUpdateService();
+      final svc = AppUpdateService(allowInsecureLanHttp: true);
       final check = await svc.checkForUpdates(
         lanServerHost: '127.0.0.1',
         lanHttpPort: server.port,
@@ -300,7 +300,7 @@ void main() {
                   'name': 'AEGIS-EBS-Android.apk',
                   'size': payloadBytes.length,
                   'browser_download_url':
-                      'http://127.0.0.1:${server.port}/updates/AEGIS-EBS-Android.apk',
+                      'https://github.com/${AppVersion.githubRepo}/releases/download/v2.4.0/AEGIS-EBS-Android.apk',
                 },
               ],
             }));
@@ -325,7 +325,7 @@ void main() {
         await req.response.close();
       });
 
-      final svc = AppUpdateService();
+      final svc = AppUpdateService(allowInsecureLanHttp: true);
       final res = await svc.checkForUpdates(
         lanServerHost: '127.0.0.1',
         lanHttpPort: emptyLan.port,

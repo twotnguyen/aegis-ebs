@@ -6,6 +6,7 @@ import 'package:uuid/uuid.dart';
 
 import '../../core/models/server_profile.dart';
 import '../../core/protocol/connection_tester.dart';
+import '../../core/protocol/net_validators.dart';
 import '../../core/protocol/udp_discovery.dart';
 import '../theme/aegis_theme.dart';
 import 'qr_scanner_dialog.dart';
@@ -56,6 +57,7 @@ class _ServerSwitcherDialogState extends State<ServerSwitcherDialog> {
   bool _testing = false;
   List<ConnectionCheckStep> _steps = const [];
   ConnectionTestResult? _testResult;
+  String? _hostError;
 
   @override
   void initState() {
@@ -136,8 +138,20 @@ class _ServerSwitcherDialogState extends State<ServerSwitcherDialog> {
     }
   }
 
+  bool _validateHostDraft(ServerProfile draft) {
+    if (draft.autoDiscover || isValidNetworkHost(draft.host)) {
+      if (_hostError != null) setState(() => _hostError = null);
+      return true;
+    }
+    setState(() {
+      _hostError = 'Địa chỉ IP / Tên miền không hợp lệ (chỉ nhận IPv4, IPv6 hoặc tên miền RFC-1123).';
+    });
+    return false;
+  }
+
   Future<void> _runTest() async {
     final draft = _currentDraft();
+    if (!_validateHostDraft(draft)) return;
     setState(() {
       _testing = true;
       _testResult = null;
@@ -195,7 +209,6 @@ class _ServerSwitcherDialogState extends State<ServerSwitcherDialog> {
   @override
   Widget build(BuildContext context) {
     final pal = AegisPalette.of(context);
-    final draft = _currentDraft();
     final screenW = MediaQuery.sizeOf(context).width;
     final dialogW = math.min(680.0, math.max(280.0, screenW - 48));
     final isNarrow = dialogW < 480;
@@ -208,11 +221,15 @@ class _ServerSwitcherDialogState extends State<ServerSwitcherDialog> {
     final hostField = TextField(
       controller: _hostCtrl,
       enabled: !_autoDiscover,
-      decoration: const InputDecoration(
+      decoration: InputDecoration(
         labelText: 'Địa chỉ IP / Tên miền Server',
         hintText: 'VD: 192.168.1.145 hoặc aegis.example.com',
+        errorText: _autoDiscover ? null : _hostError,
       ),
-      onChanged: (_) => _saveDraftIntoList(),
+      onChanged: (_) {
+        if (_hostError != null) setState(() => _hostError = null);
+        _saveDraftIntoList();
+      },
     );
     final portField = TextField(
       controller: _portCtrl,
@@ -454,10 +471,12 @@ class _ServerSwitcherDialogState extends State<ServerSwitcherDialog> {
         ),
         FilledButton.icon(
           onPressed: () {
+            final current = _currentDraft();
+            if (!_validateHostDraft(current)) return;
             _saveDraftIntoList();
             Navigator.of(context).pop(ServerSwitcherResult(
               profiles: _profiles,
-              selectedProfile: draft,
+              selectedProfile: current,
             ));
           },
           icon: const Icon(Icons.save_alt, size: 18),

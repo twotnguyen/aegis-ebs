@@ -164,7 +164,7 @@ class _UpdateDialogState extends State<UpdateDialog> {
                     const SizedBox(height: 4),
                     Text(
                       widget.lanServerHost != null && widget.lanServerHost!.isNotEmpty
-                          ? 'Kênh ưu tiên: LAN Server (http://${widget.lanServerHost}:9447/updates/) → Dự phòng: GitHub Releases'
+                          ? 'Kênh ưu tiên: LAN Server (${(widget.updateService.caPemBytes != null && widget.updateService.caPemBytes!.isNotEmpty) ? 'https' : 'http'}://${widget.lanServerHost}:9447/updates/) → Dự phòng: GitHub Releases'
                           : 'Kênh kiểm tra: GitHub Releases (${AppVersion.githubRepo})',
                       style: TextStyle(color: p.muted, fontSize: 12),
                     ),

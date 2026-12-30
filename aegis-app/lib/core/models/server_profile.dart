@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import '../protocol/net_validators.dart';
+
 /// Saved server endpoint preset (e.g. Home Wi-Fi, School Phone Hotspot, Localhost).
 class ServerProfile {
   const ServerProfile({
@@ -140,10 +142,12 @@ class OnboardingQrPayload {
       final decoded = jsonDecode(trimmed);
       if (decoded is! Map<String, dynamic>) return null;
       final host = (decoded['host'] ?? '').toString().trim();
-      if (host.isEmpty) return null;
+      if (!isValidNetworkHost(host)) return null;
+      final rawPort = (decoded['port'] as num?)?.toInt() ?? 9443;
+      if (rawPort < 1 || rawPort > 65535) return null;
       return OnboardingQrPayload(
         host: host,
-        port: (decoded['port'] as num?)?.toInt() ?? 9443,
+        port: rawPort,
         serverId: (decoded['serverId'] ?? 'AEGIS-BLD-A').toString(),
         deviceCode: decoded['deviceCode']?.toString(),
         secret: decoded['secret']?.toString(),
@@ -154,7 +158,7 @@ class OnboardingQrPayload {
       final uri = Uri.tryParse(trimmed);
       if (uri != null &&
           (uri.scheme == 'http' || uri.scheme == 'https') &&
-          uri.host.isNotEmpty) {
+          isValidNetworkHost(uri.host)) {
         final fragParams = uri.fragment.isNotEmpty
             ? Uri.splitQueryString(uri.fragment)
             : <String, String>{};
@@ -173,12 +177,13 @@ class OnboardingQrPayload {
       // Also allow plain host:port or plain IP/domain pasted directly
       final parts = trimmed.split(':');
       if (parts.length == 2) {
+        final hostPart = parts[0].trim();
         final p = int.tryParse(parts[1]);
-        if (p != null && p > 0 && p <= 65535) {
-          return OnboardingQrPayload(host: parts[0].trim(), port: p);
+        if (isValidNetworkHost(hostPart) && p != null && p > 0 && p <= 65535) {
+          return OnboardingQrPayload(host: hostPart, port: p);
         }
       }
-      if (RegExp(r'^[A-Za-z0-9._-]+$').hasMatch(trimmed)) {
+      if (isValidNetworkHost(trimmed)) {
         return OnboardingQrPayload(host: trimmed);
       }
       return null;

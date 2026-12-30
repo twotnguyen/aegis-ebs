@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 
 import '../../core/services/operator_engine.dart';
+import '../../core/services/post_incident_exporter.dart';
 import '../theme/aegis_theme.dart';
 
 /// Semantic grouping for visual color-coding and 1-click filtering in the Audit Log tab.
@@ -387,11 +388,11 @@ class _AuditLogTabState extends State<AuditLogTab> {
     final buf = StringBuffer(
       'seq_no,occurred_at,outcome,action,actor,scope,note_vi,sha256_hash,prev_hash\n',
     );
-    String esc(String s) => '"${s.replaceAll('"', '""')}"';
+    String esc(Object? s) => PostIncidentExporter.escapeCsvCell(s);
     for (final item in rows) {
       final r = item.row;
       buf.writeln([
-        (r['seqNo'] ?? '').toString(),
+        esc(r['seqNo']),
         esc((r['occurredAt'] ?? '').toString()),
         esc((r['outcome'] ?? '').toString()),
         esc((r['action'] ?? '').toString()),

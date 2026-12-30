@@ -1,8 +1,6 @@
 package vn.edu.hutech.aegis.aegis_app
 
 import android.Manifest
-import android.app.KeyguardManager
-import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -26,7 +24,6 @@ class MainActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        applyLockScreenFlags()
         AegisAlertService.ensureChannels(this)
         handleEmergencyLaunchIntent(intent)
     }
@@ -37,31 +34,29 @@ class MainActivity : FlutterActivity() {
         handleEmergencyLaunchIntent(intent)
     }
 
-    private fun applyLockScreenFlags() {
+    private fun setLockScreenFlags(enabled: Boolean) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-            setShowWhenLocked(true)
-            setTurnScreenOn(true)
+            setShowWhenLocked(enabled)
+            setTurnScreenOn(enabled)
         } else {
             @Suppress("DEPRECATION")
-            window.addFlags(
-                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
-                    WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
-            )
+            val flags = WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+            if (enabled) {
+                window.addFlags(flags)
+            } else {
+                window.clearFlags(flags)
+            }
         }
     }
 
     private fun handleEmergencyLaunchIntent(intent: Intent?) {
-        if (intent?.hasExtra(AegisAlertService.EXTRA_ALERT_ID) == true) {
-            applyLockScreenFlags()
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                try {
-                    val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
-                    if (km.isKeyguardLocked) {
-                        km.requestDismissKeyguard(this, null)
-                    }
-                } catch (_: Exception) {}
-            }
-        }
+        val intentAlertId = intent?.getStringExtra(AegisAlertService.EXTRA_ALERT_ID)
+        val activeId = AegisAlertService.activeUrgentAlertId
+        // Only show over the lock screen when an in-process urgent alert is genuinely active (mitigates APP-06).
+        // Never dismiss keyguard so full phone/admin UI remains locked behind device authentication.
+        val isVerifiedActiveEmergency = !intentAlertId.isNullOrBlank() && intentAlertId == activeId
+        setLockScreenFlags(isVerifiedActiveEmergency)
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -76,12 +71,19 @@ class MainActivity : FlutterActivity() {
                             result.error("INVALID_PATH", "APK path is empty", null)
                             return@setMethodCallHandler
                         }
-                        val file = File(path)
-                        if (!file.exists()) {
-                            result.error("FILE_NOT_FOUND", "APK file not found: $path", null)
-                            return@setMethodCallHandler
-                        }
                         try {
+                            val allowedDir = File(cacheDir, "aegis_updates").canonicalFile
+                            val file = File(path).canonicalFile
+                            if (!file.path.startsWith(allowedDir.path + File.separator) ||
+                                !file.name.endsWith(".apk", ignoreCase = true)
+                            ) {
+                                result.error("INVALID_PATH", "APK path outside verified updates cache", null)
+                                return@setMethodCallHandler
+                            }
+                            if (!file.exists()) {
+                                result.error("FILE_NOT_FOUND", "APK file not found: $path", null)
+                                return@setMethodCallHandler
+                            }
                             val authority = "${applicationContext.packageName}.fileprovider"
                             val apkUri = FileProvider.getUriForFile(this, authority, file)
                             val intent = Intent(Intent.ACTION_VIEW).apply {
@@ -103,7 +105,15 @@ class MainActivity : FlutterActivity() {
                             return@setMethodCallHandler
                         }
                         try {
-                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                            val parsed = Uri.parse(url)
+                            val scheme = parsed.scheme
+                            val validScheme = scheme.equals("http", ignoreCase = true) ||
+                                scheme.equals("https", ignoreCase = true)
+                            if (!validScheme || parsed.host.isNullOrBlank()) {
+                                result.error("INVALID_URL", "Only http/https URLs are permitted", null)
+                                return@setMethodCallHandler
+                            }
+                            val intent = Intent(Intent.ACTION_VIEW, parsed).apply {
                                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                             }
                             startActivity(intent)
@@ -182,6 +192,7 @@ class MainActivity : FlutterActivity() {
                                 title,
                                 body
                             )
+                            runOnUiThread { setLockScreenFlags(true) }
                             result.success(true)
                         } catch (e: Exception) {
                             result.error("URGENT_NOTIF_ERROR", e.message, null)
@@ -190,6 +201,7 @@ class MainActivity : FlutterActivity() {
 
                     "cancelUrgentNotification" -> {
                         AegisAlertService.cancelUrgentNotification(this)
+                        runOnUiThread { setLockScreenFlags(false) }
                         result.success(true)
                     }
 

@@ -59,9 +59,14 @@ class PostIncidentExporter {
         .replaceAll("'", '&#39;');
   }
 
-  /// Escapes a single CSV cell following RFC 4180.
+  static final RegExp _csvFormulaLeadRe = RegExp(r'^[=+\-@\t\r]');
+
+  /// Escapes a single CSV cell following RFC 4180 while neutralizing spreadsheet formula injection.
   static String escapeCsvCell(Object? raw) {
-    final value = raw == null ? '' : raw.toString();
+    var value = raw == null ? '' : raw.toString();
+    if (raw is! num && _csvFormulaLeadRe.hasMatch(value)) {
+      value = "'$value";
+    }
     final needsQuote = value.contains(',') ||
         value.contains('"') ||
         value.contains('\n') ||
@@ -470,7 +475,7 @@ class PostIncidentExporter {
     return file;
   }
 
-  /// Opens the saved report file using the native OS launcher (macOS `open`, Windows `cmd /c start`, Linux `xdg-open`).
+  /// Opens the saved report file using the native OS launcher (macOS `open`, Windows `explorer.exe`, Linux `xdg-open`).
   static Future<bool> openFile(File file) async {
     try {
       if (Platform.isMacOS) {
@@ -478,7 +483,7 @@ class PostIncidentExporter {
         return res.exitCode == 0;
       }
       if (Platform.isWindows) {
-        final res = await Process.run('cmd', ['/c', 'start', '', file.path]);
+        final res = await Process.run('explorer.exe', [file.path]);
         return res.exitCode == 0;
       }
       if (Platform.isLinux) {

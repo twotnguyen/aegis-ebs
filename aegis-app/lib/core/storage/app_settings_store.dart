@@ -37,8 +37,23 @@ class AppSettingsStore {
     File? credFile;
     try {
       final dir = await getApplicationSupportDirectory();
-      if (!await dir.exists()) await dir.create(recursive: true);
-      credFile = File(p.join(dir.path, 'device_profiles.json'));
+      final secretsDir = Directory(p.join(dir.path, 'secrets'));
+      if (!await secretsDir.exists()) {
+        await secretsDir.create(recursive: true);
+      }
+      if (Platform.isMacOS || Platform.isLinux) {
+        await Process.run('chmod', ['700', secretsDir.path]);
+      }
+      credFile = File(p.join(secretsDir.path, 'device_profiles.json'));
+      // One-time migration from legacy top-level device_profiles.json into 0700 secrets/
+      final legacy = File(p.join(dir.path, 'device_profiles.json'));
+      if (!await credFile.exists() && await legacy.exists()) {
+        final raw = await legacy.readAsString();
+        await _writeFileAtomicOwnerOnly(credFile, raw);
+        try {
+          await legacy.delete();
+        } catch (_) {}
+      }
     } catch (_) {}
     return AppSettingsStore._(prefs, credFile);
   }
@@ -47,6 +62,32 @@ class AppSettingsStore {
   @visibleForTesting
   factory AppSettingsStore.fromPreferences(SharedPreferences prefs) =>
       AppSettingsStore._(prefs, null);
+
+  /// File-backed store for security tests verifying atomic 0600 credential storage.
+  @visibleForTesting
+  factory AppSettingsStore.forTestingFile(SharedPreferences prefs, File credFile) =>
+      AppSettingsStore._(prefs, credFile);
+
+  static Future<void> _writeFileAtomicOwnerOnly(File target, String content) async {
+    final parent = target.parent;
+    if (!await parent.exists()) {
+      await parent.create(recursive: true);
+    }
+    if (Platform.isMacOS || Platform.isLinux) {
+      await Process.run('chmod', ['700', parent.path]);
+    }
+    final tmp = File('${target.path}.tmp.$pid');
+    // Create empty temp file and restrict permissions BEFORE writing secret bytes (prevents 0644 TOCTOU).
+    await tmp.create(recursive: false);
+    if (Platform.isMacOS || Platform.isLinux) {
+      await Process.run('chmod', ['600', tmp.path]);
+    }
+    await tmp.writeAsString(content, flush: true);
+    if (Platform.isMacOS || Platform.isLinux) {
+      await Process.run('chmod', ['600', tmp.path]);
+    }
+    await tmp.rename(target.path);
+  }
 
   // ---- Server Network Profiles --------------------------------------------
 
@@ -120,14 +161,14 @@ class AppSettingsStore {
   Future<void> saveDeviceProfiles(List<DeviceProfile> devices) async {
     final encoded = jsonEncode(devices.map((e) => e.toJson()).toList());
     if (_credFile != null) {
-      try {
-        await _credFile.writeAsString(encoded, flush: true);
-        if (Platform.isMacOS || Platform.isLinux) {
-          await Process.run('chmod', ['600', _credFile.path]);
-        }
-        return;
-      } catch (_) {}
+      await _writeFileAtomicOwnerOnly(_credFile, encoded);
+      // Scrub any legacy SharedPreferences copy so secrets never linger in plaintext XML/plist.
+      if (_prefs.containsKey(_kDeviceProfilesFallback)) {
+        await _prefs.remove(_kDeviceProfilesFallback);
+      }
+      return;
     }
+    // Only used in fromPreferences() unit tests where _credFile is intentionally null.
     await _prefs.setString(_kDeviceProfilesFallback, encoded);
   }
 

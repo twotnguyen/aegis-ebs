@@ -49,6 +49,7 @@ import {
   buildWallboardUrl,
   readPanelThemePref,
   writePanelThemePref,
+  resolveSafeWsUrl,
 } from './logic.js';
 
 // --- 3D modules (foundation + 9 base modules + extras) -----------------------
@@ -894,7 +895,7 @@ store.subscribe(() => panels.refreshIfActive('incidents'));
 
 // --- data feed ---------------------------------------------------------------------
 
-const wsUrl = new URLSearchParams(window.location.search).get('ws') || WS_URL;
+const wsUrl = resolveSafeWsUrl(window.location.search, window.location, WS_URL);
 
 const feed = createStatusFeed({
   url: wsUrl,

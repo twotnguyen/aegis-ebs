@@ -67,10 +67,13 @@ export function createMetricsHistory({ limit = 900 } = {}) {
 
 // --- export helpers -----------------------------------------------------------
 
-/** rows: array of objects; columns: [{key, label?}] → RFC4180-ish CSV. */
+/** rows: array of objects; columns: [{key, label?}] → RFC4180-ish CSV with formula-injection neutralization. */
 export function toCSV(rows, columns) {
   const esc = (v) => {
-    const s = v == null ? '' : String(v);
+    let s = v == null ? '' : String(v);
+    if (typeof v !== 'number' && /^[=+\-@\t\r]/.test(s)) {
+      s = `'${s}`;
+    }
     return /[",\n\r]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s;
   };
   const lines = [columns.map((c) => esc(c.label ?? c.key)).join(',')];

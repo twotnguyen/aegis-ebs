@@ -77,6 +77,9 @@ import {
   buildDeviceHwTestPayload,
   classifyHwTestOutcome,
   formatHwTelemetryChips,
+  isAllowedDashboardHost,
+  resolveSafeBridgeUrl,
+  resolveSafeWsUrl,
 } from '../src/logic.js';
 import { encodeQrMatrix, renderQrSvg } from '../src/qr.js';
 
@@ -2102,7 +2105,7 @@ test('P3-2: fetchPostIncidentReport sends Bearer Authorization header, preserves
   );
 });
 
-test('P3-3: presentPostIncidentBlob opens HTML blob in new tab, handles popup block fallback, and downloads CSV', () => {
+test('P3-3 (APP-07): presentPostIncidentBlob downloads HTML & CSV safely without opening same-origin blob tabs', () => {
   const revoked = [];
   const createdUrls = [];
   const mockUrl = {
@@ -2115,65 +2118,42 @@ test('P3-3: presentPostIncidentBlob opens HTML blob in new tab, handles popup bl
   };
   const immediateRevoke = (fn) => fn();
 
-  // HTML -> opens new tab and clears opener
-  const openedTabs = [];
-  const tabObj = { opener: 'parent-window' };
-  const htmlBlob = new Blob(['<html></html>'], { type: 'text/html;charset=utf-8' });
-  const rTab = presentPostIncidentBlob({
-    blob: htmlBlob,
-    format: 'html',
-    filename: 'aegis-post-incident-AL-1.html',
-    win: {
-      open: (url, target) => {
-        openedTabs.push({ url, target });
-        return tabObj;
-      },
-    },
-    urlApi: mockUrl,
-    scheduleRevoke: immediateRevoke,
-  });
-  assert.equal(rTab.ok, true);
-  assert.equal(rTab.mode, 'tab');
-  assert.equal(openedTabs.length, 1);
-  assert.equal(openedTabs[0].target, '_blank');
-  assert.equal(tabObj.opener, null);
-  assert.equal(revoked.length, 1);
-
-  // HTML when popup is blocked -> falls back to anchor download
+  const htmlBlob = new Blob(['<html><script>alert(1)</script></html>'], { type: 'text/html;charset=utf-8' });
   withMockDom(({ body }) => {
     let clicked = 0;
+    let capturedDownload = '';
     const origCreate = document.createElement;
     document.createElement = (tag) => {
       const el = origCreate(tag);
       if (tag === 'a') {
-        el.click = () => { clicked += 1; };
+        el.click = () => {
+          clicked += 1;
+          capturedDownload = el.download;
+        };
       }
       return el;
     };
-    const rFallback = presentPostIncidentBlob({
+
+    // HTML -> NEVER calls window.open (prevents same-origin blob: XSS); downloads as isolated .html file
+    const rHtml = presentPostIncidentBlob({
       blob: htmlBlob,
       format: 'html',
       filename: 'aegis-post-incident-AL-1.html',
       doc: document,
-      win: { open: () => null },
+      win: { open: () => { throw new Error('HTML must not call window.open on a same-origin blob URL'); } },
       urlApi: mockUrl,
       scheduleRevoke: immediateRevoke,
     });
-    assert.equal(rFallback.ok, true);
-    assert.equal(rFallback.mode, 'fallback-download');
+    assert.equal(rHtml.ok, true);
+    assert.equal(rHtml.mode, 'download');
     assert.equal(clicked, 1);
+    assert.equal(capturedDownload, 'aegis-post-incident-AL-1.html');
     assert.equal(body.children.length, 0);
+    assert.equal(revoked.length, 1);
 
     // CSV -> anchor download with filename
     const csvBlob = new Blob(['a,b\r\n1,2\r\n'], { type: 'text/csv;charset=utf-8' });
-    let capturedDownload = '';
-    document.createElement = (tag) => {
-      const el = origCreate(tag);
-      if (tag === 'a') {
-        el.click = () => { capturedDownload = el.download; };
-      }
-      return el;
-    };
+    capturedDownload = '';
     const rCsv = presentPostIncidentBlob({
       blob: csvBlob,
       format: 'csv',
@@ -2980,4 +2960,140 @@ test('Phase2-5 (#37): formatHwTelemetryChips renders string LOW/HIGH, numeric 0/
   assert.ok(full.some((c) => c.startsWith('MQ-2: 410')));
   assert.ok(full.some((c) => c.startsWith('Flash: 12 KB/3456 KB · inbox 3')));
   assert.ok(full.some((c) => c === 'Wi-Fi RSSI: -47 dBm'));
+});
+
+// --- Security Hardening Regression Tests (APP-03, APP-04, APP-07, APP-12) ---
+
+test('SEC-APP-03: resolveSafeBridgeUrl & resolveSafeWsUrl block external origins, credentialed URLs, and HTTPS downgrades', () => {
+  const httpLoc = { protocol: 'http:', hostname: '192.168.1.50', origin: 'http://192.168.1.50:5173' };
+  const httpsLoc = { protocol: 'https:', hostname: '192.168.1.50', origin: 'https://192.168.1.50:5173' };
+  const loopbackLoc = { protocol: 'http:', hostname: '127.0.0.1', origin: 'http://127.0.0.1:5173' };
+
+  assert.equal(isAllowedDashboardHost('localhost', '192.168.1.50'), true);
+  assert.equal(isAllowedDashboardHost('127.0.0.1', '192.168.1.50'), true);
+  assert.equal(isAllowedDashboardHost('[::1]', '192.168.1.50'), true);
+  assert.equal(isAllowedDashboardHost('192.168.1.50', '192.168.1.50'), true);
+  assert.equal(isAllowedDashboardHost('attacker.example', '192.168.1.50'), false);
+  assert.equal(isAllowedDashboardHost('localhost.attacker.example', 'localhost'), false);
+
+  // Default derivations
+  assert.equal(resolveSafeBridgeUrl('', loopbackLoc), 'http://127.0.0.1:9445');
+  assert.equal(resolveSafeBridgeUrl('', httpsLoc), 'https://192.168.1.50:9445');
+  assert.equal(resolveSafeWsUrl('', loopbackLoc, 'ws://localhost:9444'), 'ws://localhost:9444');
+  assert.equal(resolveSafeWsUrl('', httpsLoc, 'ws://localhost:9444'), 'wss://192.168.1.50:9444');
+
+  // Allowed same-host and loopback overrides
+  assert.equal(resolveSafeBridgeUrl('?bridge=http://localhost:9445/', httpLoc), 'http://localhost:9445');
+  assert.equal(resolveSafeBridgeUrl('?bridge=https://192.168.1.50:9445/', httpsLoc), 'https://192.168.1.50:9445');
+  assert.equal(resolveSafeWsUrl('?ws=wss://192.168.1.50:9444', httpsLoc, 'ws://localhost:9444'), 'wss://192.168.1.50:9444');
+  assert.equal(resolveSafeWsUrl('?ws=ws://127.0.0.1:9444', httpLoc, 'ws://localhost:9444'), 'ws://127.0.0.1:9444');
+
+  // Reject external / phishing origins
+  assert.equal(resolveSafeBridgeUrl('?bridge=https://attacker.example:9445', httpLoc), 'http://192.168.1.50:9445');
+  assert.equal(resolveSafeBridgeUrl('?bridge=https://attacker.example', httpsLoc), 'https://192.168.1.50:9445');
+  assert.equal(resolveSafeWsUrl('?ws=wss://attacker.example/ws', httpsLoc, 'ws://localhost:9444'), 'wss://192.168.1.50:9444');
+  assert.equal(resolveSafeWsUrl('?ws=ws://evil.local:9444', loopbackLoc, 'ws://localhost:9444'), 'ws://localhost:9444');
+
+  // Reject non-http(s)/non-ws(s) schemes and embedded credentials
+  assert.equal(resolveSafeBridgeUrl('?bridge=javascript:alert(1)', loopbackLoc), 'http://127.0.0.1:9445');
+  assert.equal(resolveSafeBridgeUrl('?bridge=http://user:pass@localhost:9445', loopbackLoc), 'http://127.0.0.1:9445');
+  assert.equal(resolveSafeWsUrl('?ws=http://localhost:9444', loopbackLoc, 'ws://localhost:9444'), 'ws://localhost:9444');
+  assert.equal(resolveSafeWsUrl('?ws=ws://admin:secret@localhost:9444', loopbackLoc, 'ws://localhost:9444'), 'ws://localhost:9444');
+
+  // Reject HTTPS -> HTTP and HTTPS -> WS downgrades
+  assert.equal(resolveSafeBridgeUrl('?bridge=http://192.168.1.50:9445', httpsLoc), 'https://192.168.1.50:9445');
+  assert.equal(resolveSafeWsUrl('?ws=ws://192.168.1.50:9444', httpsLoc, 'ws://localhost:9444'), 'wss://192.168.1.50:9444');
+
+  // Wiring check in main.js and panels.js
+  const panelsSrc = readFileSync(fileURLToPath(new URL('../src/panels.js', import.meta.url)), 'utf8');
+  const mainSrc = readFileSync(fileURLToPath(new URL('../src/main.js', import.meta.url)), 'utf8');
+  assert.ok(panelsSrc.includes('resolveSafeBridgeUrl('), 'panels.js must validate ?bridge= via resolveSafeBridgeUrl');
+  assert.ok(mainSrc.includes('resolveSafeWsUrl('), 'main.js must validate ?ws= via resolveSafeWsUrl');
+});
+
+test('SEC-APP-04: index.html has no hardcoded credentials, admin tab does not auto-login, logout clears #op-pass, window.open uses noopener,noreferrer', () => {
+  const html = readFileSync(fileURLToPath(new URL('../index.html', import.meta.url)), 'utf8');
+  const panelsSrc = readFileSync(fileURLToPath(new URL('../src/panels.js', import.meta.url)), 'utf8');
+
+  assert.equal(html.includes('admin-demo-secret'), false, 'index.html must NOT embed hardcoded admin-demo-secret');
+  assert.match(html, /id="op-pass"[^>]*value=""/, '#op-pass must default to empty value');
+  assert.equal(panelsSrc.includes("if (!adminState.busy) adminLoadAll();"), false, 'Admin tab enter must NOT auto-login without an active token');
+  assert.ok(panelsSrc.includes('if (!adminState.busy && adminClient.hasToken()) adminLoadAll();'), 'Admin tab enter should only auto-refresh when already authenticated');
+
+  // Logout handlers clear #op-pass
+  assert.ok(panelsSrc.includes("if ($('op-pass')) $('op-pass').value = '';"), 'logout must scrub #op-pass DOM value');
+
+  // All window.open calls pass noopener,noreferrer
+  const openCalls = [...panelsSrc.matchAll(/window\.open\([^)]*\)/g)].map((m) => m[0]);
+  assert.ok(openCalls.length >= 2, 'expected window.open calls in panels.js');
+  for (const call of openCalls) {
+    assert.ok(call.includes('noopener,noreferrer'), `window.open must include noopener,noreferrer: ${call}`);
+  }
+});
+
+test('SEC-APP-12: toCSV neutralizes spreadsheet formula injection prefixes while preserving plain numbers', () => {
+  const csv = toCSV(
+    [
+      {
+        eq: '=CMD|\' /C calc\'!A0',
+        plus: '+SUM(A1:A2)',
+        minus: '-2+3',
+        at: '@SUM(1,2)',
+        tab: '\t=1+1',
+        cr: '\r=1+1',
+        num: -47,
+        safe: 'Normal text',
+      },
+    ],
+    [
+      { key: 'eq' },
+      { key: 'plus' },
+      { key: 'minus' },
+      { key: 'at' },
+      { key: 'tab' },
+      { key: 'cr' },
+      { key: 'num' },
+      { key: 'safe' },
+    ],
+  );
+  const lines = csv.split('\r\n');
+  assert.equal(lines[0], 'eq,plus,minus,at,tab,cr,num,safe');
+  assert.ok(lines[1].startsWith("'=CMD|"), `expected neutralized '=' cell, got: ${lines[1]}`);
+  assert.ok(lines[1].includes(",'+SUM(A1:A2),'-2+3,\"'@SUM(1,2)\","), `expected neutralized +,-,@ cells, got: ${lines[1]}`);
+  assert.ok(lines[1].includes(",'\t=1+1,"), `expected neutralized tab cell, got: ${lines[1]}`);
+  assert.ok(lines[1].includes(',"\'\r=1+1",'), `expected neutralized CR cell, got: ${lines[1]}`);
+  assert.ok(lines[1].endsWith(',-47,Normal text'), `plain numeric -47 and safe text must stay intact, got: ${lines[1]}`);
+});
+
+test('SEC-Pass2-1: panels.js authenticates /api/fleet/stats & prefers adminClient for /api/fleet/start|stop', () => {
+  const panelsSrc = readFileSync(fileURLToPath(new URL('../src/panels.js', import.meta.url)), 'utf8');
+
+  const statsStart = panelsSrc.indexOf('async function opShowStats()');
+  const statsEnd = panelsSrc.indexOf('function opRenderTemplateOptions()');
+  assert.ok(statsStart > 0 && statsEnd > statsStart, 'expected opShowStats() in panels.js');
+  const statsBlock = panelsSrc.slice(statsStart, statsEnd);
+
+  assert.equal(
+    statsBlock.includes("await opFetch('/api/fleet/stats')"),
+    false,
+    'opShowStats() must NEVER make an unauthenticated GET /api/fleet/stats call',
+  );
+  assert.ok(
+    statsBlock.includes('adminClient.getToken()') && statsBlock.includes('operatorClient.getToken()'),
+    'opShowStats() must check adminClient/operatorClient token before fetching',
+  );
+  assert.ok(
+    statsBlock.includes('Authorization: `Bearer ${token}`'),
+    'opShowStats() must send Bearer Authorization header',
+  );
+
+  // Fleet start/stop prefer adminFetch when adminClient has a token, falling back to opRequest
+  assert.ok(
+    panelsSrc.includes("adminFetch('/api/fleet/start'"),
+    '#op-fleet-start must use adminFetch when adminClient is authenticated',
+  );
+  assert.ok(
+    panelsSrc.includes("adminFetch('/api/fleet/stop'"),
+    '#op-fleet-stop must use adminFetch when adminClient is authenticated',
+  );
 });

@@ -1071,16 +1071,14 @@ export async function fetchPostIncidentReport({
 }
 
 /**
- * Present a fetched Post-Incident Report Blob:
- *  - `html`: opens in a new browser tab for print-to-PDF (falls back to download if popups are blocked).
- *  - `csv`: triggers a `.csv` file download.
+ * Present a fetched Post-Incident Report Blob safely as an isolated file download.
+ * Never opens fetched HTML in a same-origin `blob:` browser tab (mitigates same-origin XSS).
  */
 export function presentPostIncidentBlob({
   blob,
   format = 'html',
   filename,
   doc = globalThis.document,
-  win = globalThis.window,
   urlApi = globalThis.URL,
   scheduleRevoke = (fn, ms) => setTimeout(fn, ms),
 } = {}) {
@@ -1105,16 +1103,6 @@ export function presentPostIncidentBlob({
     scheduleRevoke(() => urlApi.revokeObjectURL?.(objectUrl), 5000);
     return { ok: true, mode, filename: resolvedFilename, objectUrl };
   };
-
-  if (fmt === 'html') {
-    const tab = typeof win?.open === 'function' ? win.open(objectUrl, '_blank') : null;
-    if (tab) {
-      try { tab.opener = null; } catch { /* cross-context or frozen mock */ }
-      scheduleRevoke(() => urlApi.revokeObjectURL?.(objectUrl), 60000);
-      return { ok: true, mode: 'tab', filename: resolvedFilename, objectUrl };
-    }
-    return triggerDownload('fallback-download');
-  }
 
   return triggerDownload('download');
 }
@@ -1615,4 +1603,103 @@ export function formatHwTelemetryChips(details, translate = (k) => k) {
   }
 
   return chips;
+}
+
+// --- Safe URL validation for ?bridge= and ?ws= query overrides (APP-03) ---
+
+function normalizeDashboardHostname(hostname) {
+  return String(hostname ?? '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+}
+
+/**
+ * Allowlist check for dashboard endpoint overrides (`?bridge=` and `?ws=`):
+ * permits loopback (`localhost`, `127.0.0.1`, `::1`) or exact match with the
+ * page's own hostname so query parameters cannot redirect credentials or status
+ * feeds to an attacker-controlled origin.
+ */
+export function isAllowedDashboardHost(hostname, locHostname = '') {
+  const host = normalizeDashboardHostname(hostname);
+  if (!host) return false;
+  if (host === 'localhost' || host === '127.0.0.1' || host === '::1') return true;
+  const pageHost = normalizeDashboardHostname(locHostname);
+  return Boolean(pageHost) && host === pageHost;
+}
+
+/**
+ * Resolve the HTTP(S) Operator/Admin bridge base URL safely.
+ * Derives scheme from `loc.protocol` (`https:` -> `https:`, otherwise `http:`)
+ * and validates any `?bridge=` override against `isAllowedDashboardHost`.
+ */
+export function resolveSafeBridgeUrl(search = '', loc = globalThis.location) {
+  const isHttps = loc?.protocol === 'https:';
+  const defaultProto = isHttps ? 'https:' : 'http:';
+  const pageHost = normalizeDashboardHostname(loc?.hostname);
+  const hostForUrl = pageHost
+    ? (pageHost.includes(':') ? `[${pageHost}]` : pageHost)
+    : 'localhost';
+  const fallback = `${defaultProto}//${hostForUrl}:9445`;
+
+  let override = '';
+  try {
+    override = new URLSearchParams(search ?? '').get('bridge')?.trim() ?? '';
+  } catch {
+    return fallback;
+  }
+  if (!override) return fallback;
+
+  try {
+    const parsed = new URL(override);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return fallback;
+    if (parsed.username || parsed.password) return fallback;
+    if (isHttps && parsed.protocol !== 'https:') return fallback;
+    const sameOrigin = Boolean(loc?.origin) && parsed.origin === loc.origin;
+    if (!sameOrigin && !isAllowedDashboardHost(parsed.hostname, loc?.hostname)) {
+      return fallback;
+    }
+    const cleanPath = parsed.pathname.replace(/\/+$/, '');
+    return `${parsed.origin}${cleanPath}`;
+  } catch {
+    return fallback;
+  }
+}
+
+/**
+ * Resolve the WebSocket status feed URL safely.
+ * Upgrades default `ws:` to `wss:` when the page is served over HTTPS, and
+ * validates any `?ws=` override against `isAllowedDashboardHost`.
+ */
+export function resolveSafeWsUrl(search = '', loc = globalThis.location, fallbackWsUrl = 'ws://localhost:9444') {
+  const isHttps = loc?.protocol === 'https:';
+  let defaultUrl = String(fallbackWsUrl || 'ws://localhost:9444').replace(/\/+$/, '');
+  if (isHttps) {
+    try {
+      const u = new URL(defaultUrl);
+      u.protocol = 'wss:';
+      const pageHost = normalizeDashboardHostname(loc?.hostname);
+      if (pageHost) u.hostname = pageHost.includes(':') ? `[${pageHost}]` : pageHost;
+      defaultUrl = `${u.protocol}//${u.host}${u.pathname.replace(/\/+$/, '')}`;
+    } catch {
+      defaultUrl = 'wss://localhost:9444';
+    }
+  }
+
+  let override = '';
+  try {
+    override = new URLSearchParams(search ?? '').get('ws')?.trim() ?? '';
+  } catch {
+    return defaultUrl;
+  }
+  if (!override) return defaultUrl;
+
+  try {
+    const parsed = new URL(override);
+    if (parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') return defaultUrl;
+    if (parsed.username || parsed.password) return defaultUrl;
+    if (isHttps && parsed.protocol !== 'wss:') return defaultUrl;
+    if (!isAllowedDashboardHost(parsed.hostname, loc?.hostname)) return defaultUrl;
+    const cleanPath = parsed.pathname.replace(/\/+$/, '');
+    return `${parsed.protocol}//${parsed.host}${cleanPath}${parsed.search}`;
+  } catch {
+    return defaultUrl;
+  }
 }
