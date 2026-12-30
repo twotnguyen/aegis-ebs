@@ -7,9 +7,14 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import com.sun.net.httpserver.HttpsConfigurator;
+import com.sun.net.httpserver.HttpsParameters;
+import com.sun.net.httpserver.HttpsServer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLParameters;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -129,15 +134,32 @@ final class HttpApiServer {
     return null;
   }
 
-  int start(int port) throws IOException {
-    http = HttpServer.create(config.lanStatus() ? new InetSocketAddress(port)
-        : new InetSocketAddress(InetAddress.getLoopbackAddress(), port), 64);
+  int start(int port) throws Exception {
+    InetSocketAddress bindAddr = config.lanStatus() ? new InetSocketAddress(port)
+        : new InetSocketAddress(InetAddress.getLoopbackAddress(), port);
+    if (config.wsTls()) {
+      SSLContext serverSsl = TlsGateway.sslContext(config);
+      HttpsServer https = HttpsServer.create(bindAddr, 64);
+      https.setHttpsConfigurator(new HttpsConfigurator(serverSsl) {
+        @Override
+        public void configure(HttpsParameters params) {
+          SSLParameters sslParams = getSSLContext().getDefaultSSLParameters();
+          sslParams.setNeedClientAuth(false);
+          params.setSSLParameters(sslParams);
+        }
+      });
+      http = https;
+    } else {
+      http = HttpServer.create(bindAddr, 64);
+    }
     executor = Executors.newVirtualThreadPerTaskExecutor();
     http.setExecutor(executor);
     http.createContext("/", this::handle);
     http.start();
     return http.getAddress().getPort();
   }
+
+  boolean isTls() { return config.wsTls(); }
 
   int port() { return http == null ? -1 : http.getAddress().getPort(); }
 
@@ -230,7 +252,8 @@ final class HttpApiServer {
     String host = Optional.ofNullable(ex.getRequestHeaders().getFirst("Host"))
         .filter(h -> h.matches("[A-Za-z0-9.:\\[\\]-]{1,255}")) // reflect only a sane Host header
         .orElse("localhost:" + port());
-    return CapXml.atomFeed("urn:aegis:" + config.buildingId() + ":active", "http://" + host,
+    String scheme = config.wsTls() ? "https://" : "http://";
+    return CapXml.atomFeed("urn:aegis:" + config.buildingId() + ":active", scheme + host,
         clock.instant(), active, current);
   }
 
@@ -263,17 +286,34 @@ final class HttpApiServer {
       contentType = "application/octet-stream";
     } else if (lower.endsWith(".txt")) {
       contentType = "text/plain; charset=utf-8";
+    } else if (lower.endsWith(".sig")) {
+      contentType = "application/octet-stream";
+    } else if (lower.endsWith(".pem")) {
+      contentType = "application/x-pem-file; charset=utf-8";
     } else {
       send(ex, 404, "text/plain", "unsupported update file type\n");
       return;
     }
     Path dir = resolveUpdatesDir();
-    Path file = dir.resolve(filename).normalize();
-    if (!file.startsWith(dir) || !Files.isRegularFile(file) || !Files.isReadable(file)) {
+    Path realDir;
+    Path realFile;
+    try {
+      realDir = dir.toRealPath();
+      Path candidate = dir.resolve(filename).normalize();
+      if (!candidate.startsWith(dir)) {
+        send(ex, 404, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"update asset not found\"}\n");
+        return;
+      }
+      realFile = candidate.toRealPath();
+    } catch (IOException e) {
       send(ex, 404, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"update asset not found\"}\n");
       return;
     }
-    long size = Files.size(file);
+    if (!realFile.startsWith(realDir) || !Files.isRegularFile(realFile) || !Files.isReadable(realFile)) {
+      send(ex, 404, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"update asset not found\"}\n");
+      return;
+    }
+    long size = Files.size(realFile);
     if (size <= 0 || size > MAX_UPDATE_ASSET_BYTES) {
       send(ex, 404, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"invalid update asset size\"}\n");
       return;
@@ -291,7 +331,7 @@ final class HttpApiServer {
       return;
     }
     ex.sendResponseHeaders(200, size);
-    try (InputStream in = Files.newInputStream(file);
+    try (InputStream in = Files.newInputStream(realFile);
          OutputStream os = ex.getResponseBody()) {
       in.transferTo(os);
     }

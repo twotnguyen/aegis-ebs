@@ -21,11 +21,18 @@ import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.security.MessageDigest;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.HexFormat;
 import java.util.Objects;
+import java.util.Properties;
 import java.util.UUID;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -71,6 +78,52 @@ final class HaStandbyAgent {
     this.config = Objects.requireNonNull(config);
     this.clock = Objects.requireNonNull(clock);
     this.onPromote = Objects.requireNonNull(onPromote);
+    long persisted = loadPersistedEpochIfPresent();
+    if (persisted > 0L) {
+      this.highestSeenEpoch.set(persisted);
+    }
+  }
+
+  private long loadPersistedEpochIfPresent() {
+    if (config.dbDialect() != DbDialect.SQLITE || config.dbFile() == null || !Files.exists(config.dbFile())) {
+      return 0L;
+    }
+    try {
+      if (Files.size(config.dbFile()) == 0L) return 0L;
+    } catch (IOException e) {
+      return 0L;
+    }
+    Properties props = new Properties();
+    props.setProperty("open_mode", "1"); // SQLITE_OPEN_READONLY
+    long count = 0L;
+    long maxPayloadEpoch = 0L;
+    try (Connection c = DriverManager.getConnection("jdbc:sqlite:" + config.dbFile().toAbsolutePath(), props);
+         PreparedStatement ps = c.prepareStatement(
+             "SELECT payload_json FROM audit_events WHERE action = 'HA_PROMOTED' AND scope = ?")) {
+      ps.setString(1, config.buildingId());
+      try (ResultSet rs = ps.executeQuery()) {
+        while (rs.next()) {
+          count++;
+          String raw = rs.getString(1);
+          if (raw != null && !raw.isBlank()) {
+            try {
+              long ep = Json.MAPPER.readTree(raw).path("epoch").asLong(0L);
+              if (ep > maxPayloadEpoch) maxPayloadEpoch = ep;
+            } catch (Exception ignored) {
+              // tolerate legacy HA_PROMOTED rows without numeric epoch
+            }
+          }
+        }
+      }
+      if (count == 0L && maxPayloadEpoch == 0L) return 0L;
+      long epoch = Math.max(1L + count, maxPayloadEpoch);
+      LOG.info("HA standby reloaded persisted epoch={} from {}", epoch, config.dbFile());
+      return epoch;
+    } catch (SQLException e) {
+      LOG.debug("HA standby could not read persisted epoch from {} (treating as 0): {}",
+          config.dbFile(), e.toString());
+      return 0L;
+    }
   }
 
   void start(Executor executor) {
@@ -209,8 +262,7 @@ final class HaStandbyAgent {
               receiveSnapshot(in, header, bodyLen);
               lastContactMs = clock.millis();
             } else {
-              lastContactMs = clock.millis();
-              skipExact(in, bodyLen);
+              throw new IOException("unexpected HA frame type: " + (type & 0xFF));
             }
           }
         } finally {
@@ -299,6 +351,11 @@ final class HaStandbyAgent {
           remaining -= n;
         }
         out.flush();
+      }
+      try {
+        Files.setPosixFilePermissions(tmpFile, PosixFilePermissions.fromString("rw-------"));
+      } catch (UnsupportedOperationException ignored) {
+        // non-POSIX filesystem
       }
 
       String actualSha = HexFormat.of().formatHex(md.digest());

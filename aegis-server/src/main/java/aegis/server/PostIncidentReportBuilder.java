@@ -862,7 +862,10 @@ final class PostIncidentReportBuilder {
     String s = raw;
     if (!s.isEmpty()) {
       char first = s.charAt(0);
-      if (first == '=' || first == '+' || first == '@' || first == '\t' || first == '\r') {
+      String stripped = s.stripLeading();
+      char firstNonWs = stripped.isEmpty() ? '\0' : stripped.charAt(0);
+      if (first == '=' || first == '+' || first == '-' || first == '@' || first == '\t' || first == '\r'
+          || firstNonWs == '=' || firstNonWs == '+' || firstNonWs == '-' || firstNonWs == '@') {
         s = "'" + s;
       }
     }

@@ -238,15 +238,15 @@ class AdminDbResetAndHwTestSuite {
           .put("username", "custom_admin").put("role", "SYSTEM_ADMIN")
           .put("password", "CustomAdmin!123"), 10000).payload().path("ok").asBoolean());
       assertTrue(admin.request("ADMIN_DEVICE_ENROLL", Json.obj()
-          .put("deviceCode", "DEV-TEMP-99").put("floorNumber", 5).put("zoneCode", "A")
+          .put("deviceCode", "BEACON-TEMP-99").put("floorNumber", 5).put("zoneCode", "A")
           .put("secret", "TempDevSecret!9"), 10000).payload().path("ok").asBoolean());
       assertTrue(admin.request("ADMIN_USER_TOGGLE", Json.obj()
           .put("username", "secops").put("enabled", false), 10000).payload().path("ok").asBoolean());
 
-      try (TestTlsClient customDev = loginDevice("DEV-TEMP-99", "TempDevSecret!9");
+      try (TestTlsClient customDev = loginDevice("BEACON-TEMP-99", "TempDevSecret!9");
            TestTlsClient customAdminConn = loginOp("custom_admin", "CustomAdmin!123")) {
         // Trigger a sensor countdown on customDev so we can verify it is cleared
-        String customDevId = server.store().deviceIdByCode("DEV-TEMP-99").orElseThrow();
+        String customDevId = server.store().deviceIdByCode("BEACON-TEMP-99").orElseThrow();
         Envelope sensorSos = customDev.request("DEVICE_SOS", Json.obj()
             .put("deviceId", customDevId).put("reportType", "SOS")
             .put("category", "SENSOR_FIRE").put("note", "Flame detected"), 10000);

@@ -26,6 +26,7 @@ class SensorAutoEscalatorTest {
         .tlsBindHost("127.0.0.1")
         .wsPort(0)
         .devicesPerZone(1)
+        .includeHardwareBeacon(true)
         .argon2(1, 4096, 1)
         .sensorAutoPolicy(mode, countdownSec, cooldownSec,
             SensorAutoEscalator.ScopeMode.BUILDING, SensorAutoEscalator.ScopeMode.FLOOR)
@@ -57,7 +58,7 @@ class SensorAutoEscalatorTest {
     try (AegisServer srv = startServer(tmp, SensorAutoEscalator.Mode.MANUAL, 1, 60);
          TestTlsClient sensor = new TestTlsClient(srv.tlsPort(), true, true);
          TestTlsClient op = new TestTlsClient(srv.tlsPort(), true, true)) {
-      String sensorId = authDevice(sensor, "DEV-A-F05-A-01").payload().path("deviceId").asText();
+      String sensorId = authDevice(sensor, ServerStore.HARDWARE_BEACON_CODE).payload().path("deviceId").asText();
       authOperator(op, "admin", "admin-demo-secret");
 
       Envelope sos = sensor.request("DEVICE_SOS", Json.obj()
@@ -83,7 +84,7 @@ class SensorAutoEscalatorTest {
          TestTlsClient sensor = new TestTlsClient(srv.tlsPort(), true, true);
          TestTlsClient watcher = new TestTlsClient(srv.tlsPort(), true, true);
          TestTlsClient op = new TestTlsClient(srv.tlsPort(), true, true)) {
-      String sensorId = authDevice(sensor, "DEV-A-F05-A-01").payload().path("deviceId").asText();
+      String sensorId = authDevice(sensor, ServerStore.HARDWARE_BEACON_CODE).payload().path("deviceId").asText();
       authDevice(watcher, "DEV-A-F01-A-01"); // Floor 1 client receives BUILDING-wide fire alert
       authOperator(op, "admin", "admin-demo-secret");
 
@@ -145,9 +146,14 @@ class SensorAutoEscalatorTest {
          TestTlsClient sensor1 = new TestTlsClient(srv.tlsPort(), true, true);
          TestTlsClient sensor2 = new TestTlsClient(srv.tlsPort(), true, true);
          TestTlsClient watcher = new TestTlsClient(srv.tlsPort(), true, true);
-         TestTlsClient op = new TestTlsClient(srv.tlsPort(), true, true)) {
-      String dev1 = authDevice(sensor1, "DEV-A-F05-A-01").payload().path("deviceId").asText();
-      String dev2 = authDevice(sensor2, "DEV-A-F06-A-01").payload().path("deviceId").asText();
+         TestTlsClient op = new TestTlsClient(srv.tlsPort(), true, true);
+         TestTlsClient admin = new TestTlsClient(srv.tlsPort(), true, true)) {
+      authOperator(admin, "admin", "admin-demo-secret");
+      assertTrue(admin.request("ADMIN_DEVICE_ENROLL", Json.obj()
+          .put("deviceCode", "BEACON-F06-A").put("floorNumber", 6).put("zoneCode", "A")
+          .put("secret", "device-demo-secret"), 10000).payload().path("ok").asBoolean(false));
+      String dev1 = authDevice(sensor1, ServerStore.HARDWARE_BEACON_CODE).payload().path("deviceId").asText();
+      String dev2 = authDevice(sensor2, "BEACON-F06-A").payload().path("deviceId").asText();
       authDevice(watcher, "DEV-A-F01-A-01");
       authOperator(op, "secops", "secops-demo-secret");
 
@@ -232,6 +238,7 @@ class SensorAutoEscalatorTest {
         .wsPort(0)
         .bridge(0)
         .devicesPerZone(1)
+        .includeHardwareBeacon(true)
         .argon2(1, 4096, 1)
         .sensorAutoPolicy(SensorAutoEscalator.Mode.COUNTDOWN, 20, 0,
             SensorAutoEscalator.ScopeMode.BUILDING, SensorAutoEscalator.ScopeMode.FLOOR)
@@ -242,7 +249,7 @@ class SensorAutoEscalatorTest {
       var http = java.net.http.HttpClient.newHttpClient();
       try (TestTlsClient sensor = new TestTlsClient(srv.tlsPort(), true, true);
            TestTlsClient watcher = new TestTlsClient(srv.tlsPort(), true, true)) {
-        String sensorId = authDevice(sensor, "DEV-A-F05-A-01").payload().path("deviceId").asText();
+        String sensorId = authDevice(sensor, ServerStore.HARDWARE_BEACON_CODE).payload().path("deviceId").asText();
         authDevice(watcher, "DEV-A-F02-A-01");
 
         // Login as secops on WebBridge
@@ -299,7 +306,7 @@ class SensorAutoEscalatorTest {
          TestTlsClient sensor = new TestTlsClient(srv.tlsPort(), true, true);
          TestTlsClient floorPeer = new TestTlsClient(srv.tlsPort(), true, true);
          TestTlsClient op = new TestTlsClient(srv.tlsPort(), true, true)) {
-      String sensorId = authDevice(sensor, "DEV-A-F05-A-01").payload().path("deviceId").asText();
+      String sensorId = authDevice(sensor, ServerStore.HARDWARE_BEACON_CODE).payload().path("deviceId").asText();
       authDevice(floorPeer, "DEV-A-F05-B-01");
       authOperator(op, "admin", "admin-demo-secret");
 
@@ -350,7 +357,7 @@ class SensorAutoEscalatorTest {
       JsonNode telArr = snap.payload().path("deviceTelemetry");
       assertTrue(telArr.isArray() && telArr.size() >= 1, snap.payload().toString());
       JsonNode devTel = telArr.get(0);
-      assertEquals("DEV-A-F05-A-01", devTel.path("deviceCode").asText());
+      assertEquals(ServerStore.HARDWARE_BEACON_CODE, devTel.path("deviceCode").asText());
       assertEquals(3120, devTel.path("ky026AoMv").asInt());
       assertEquals(-86, devTel.path("rssiDbm").asInt());
       assertTrue(devTel.path("online").asBoolean(false));
@@ -370,7 +377,7 @@ class SensorAutoEscalatorTest {
          TestTlsClient esp32 = new TestTlsClient(srv.tlsPort(), true, true);
          TestTlsClient floor1Client = new TestTlsClient(srv.tlsPort(), true, true);
          TestTlsClient op = new TestTlsClient(srv.tlsPort(), true, true)) {
-      String espId = authDevice(esp32, "DEV-A-F05-A-01").payload().path("deviceId").asText();
+      String espId = authDevice(esp32, ServerStore.HARDWARE_BEACON_CODE).payload().path("deviceId").asText();
       authDevice(floor1Client, "DEV-A-F01-A-01"); // Different floor -> verifies BUILDING-wide reach
       authOperator(op, "admin", "admin-demo-secret");
 

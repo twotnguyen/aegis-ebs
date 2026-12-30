@@ -80,11 +80,13 @@ public final class ServerMain {
           : config.multicastGroup() + ":" + config.multicastPort() + " (ALERT_HINT, ttl=1)"));
       System.out.println("  discovery    : " + (server.discoveryPort() < 0 ? "off"
           : "udp :" + server.discoveryPort()));
+      String httpScheme = server.isHttpApiTls() ? "https" : "http";
       System.out.println("  http api     : " + (server.httpPort() < 0 ? "off"
-          : "http://localhost:" + server.httpPort() + "/cap/active · /metrics · /healthz"));
-      String bridgeHost = config.lanStatus() ? AegisServer.detectLanAddress() : "127.0.0.1";
+          : httpScheme + "://localhost:" + server.httpPort() + "/cap/active · /metrics · /healthz"));
+      String bridgeHost = server.isWebBridgeLoopbackOnly() ? "127.0.0.1" : AegisServer.detectLanAddress();
+      String bridgeScheme = server.isWebBridgeTls() ? "https" : "http";
       System.out.println("  web bridge   : " + (server.bridgePort() < 0 ? "off"
-          : "http://" + bridgeHost + ":" + server.bridgePort()
+          : bridgeScheme + "://" + bridgeHost + ":" + server.bridgePort()
               + "/client (Java -> loopback TLS :" + server.tlsPort() + ")"));
       System.out.println("  rmi stats    : " + (server.rmiPort() < 0 ? "off"
           : "rmi+tls://127.0.0.1:" + server.rmiPort() + "/" + EbsStatsService.NAME + " (read-only)"));
@@ -122,6 +124,7 @@ public final class ServerMain {
     // pass --target-all to also target offline registered devices.
     boolean targetOnlineOnly = true;
     boolean seed = true;
+    Boolean allowDbReset = null;
     long heartbeatMs = 10_000;
     long retryBaseMs = 3_000;
     String mcastGroup = "239.10.10.10";
@@ -244,6 +247,8 @@ public final class ServerMain {
         case "--sensor-gas-scope" -> sensorGasScope = SensorAutoEscalator.ScopeMode.parse(requireArg(args, ++i, "--sensor-gas-scope"));
         case "--target-all" -> targetOnlineOnly = false;
         case "--target-online-only" -> targetOnlineOnly = true;
+        case "--allow-db-reset" -> allowDbReset = Boolean.TRUE;
+        case "--no-db-reset" -> allowDbReset = Boolean.FALSE;
         default -> throw new IllegalArgumentException("unknown option: " + args[i]);
       }
     }
@@ -285,6 +290,9 @@ public final class ServerMain {
         .operatorSessionTtlMs(operatorTtlMs)
         .uniqueDeviceSecrets(uniqueDeviceSecrets)
         .sensorAutoPolicy(sensorMode, sensorCountdownSec, sensorCooldownSec, sensorFireScope, sensorGasScope);
+    if (allowDbReset != null) {
+      builder.allowDbReset(allowDbReset);
+    }
 
     return builder.build();
   }

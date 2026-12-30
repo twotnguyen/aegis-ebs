@@ -24,8 +24,10 @@ import org.slf4j.LoggerFactory;
 import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -64,8 +66,11 @@ public final class FanoutEngine implements DeliveryEnqueuer {
 
   private record Dispatch(String deliveryId) {}
 
+  private static final int MAX_SHARD_QUEUE = 65_536;
+  private static final int MAX_COUNTED_DELIVERIES = 100_000;
+
   private static final class Shard {
-    final PriorityScheduler<Dispatch> scheduler = new PriorityScheduler<>();
+    final PriorityScheduler<Dispatch> scheduler = new PriorityScheduler<>(MAX_SHARD_QUEUE);
     final Semaphore signal = new Semaphore(0);
     volatile Thread thread;
   }
@@ -87,10 +92,19 @@ public final class FanoutEngine implements DeliveryEnqueuer {
   private final Map<String, Integer> generations = new ConcurrentHashMap<>();
   private volatile DedupIndex dedup = new DedupIndex();
   private volatile AckLedger ledger = new AckLedger();
-  private final Set<String> receivedCounted = ConcurrentHashMap.newKeySet();
-  private final Set<String> userAckCounted = ConcurrentHashMap.newKeySet();
-  private final Set<String> failedCounted = ConcurrentHashMap.newKeySet();
+  private final Set<String> receivedCounted = boundedSet(MAX_COUNTED_DELIVERIES);
+  private final Set<String> userAckCounted = boundedSet(MAX_COUNTED_DELIVERIES);
+  private final Set<String> failedCounted = boundedSet(MAX_COUNTED_DELIVERIES);
   private final AtomicBoolean running = new AtomicBoolean(true);
+
+  private static Set<String> boundedSet(int maxSize) {
+    return Collections.newSetFromMap(Collections.synchronizedMap(
+        new LinkedHashMap<>(256, 0.75f, false) {
+          @Override protected boolean removeEldestEntry(Map.Entry<String, Boolean> eldest) {
+            return size() > maxSize;
+          }
+        }));
+  }
 
   public FanoutEngine(AlertRepo alerts, DeliveryRepo deliveries, SessionRegistry sessions,
                       RetryPolicy retryPolicy, ScheduledExecutorService timers, Clock clock,
@@ -131,8 +145,11 @@ public final class FanoutEngine implements DeliveryEnqueuer {
 
   private void offerDispatch(Tracked t) {
     Shard shard = shardFor(t.deviceId());
-    shard.scheduler.offer(t.alert().priority(), new Dispatch(t.deliveryId()));
-    shard.signal.release();
+    if (shard.scheduler.tryOffer(t.alert().priority(), new Dispatch(t.deliveryId()))) {
+      shard.signal.release();
+    } else {
+      LOG.warn("fanout shard queue full (cap={}); deferring delivery={}", MAX_SHARD_QUEUE, t.deliveryId());
+    }
   }
 
   public int workerCount() { return shards.length; }
@@ -174,8 +191,8 @@ public final class FanoutEngine implements DeliveryEnqueuer {
       if (alertOpt.isEmpty()) return;
       Alert alert = alertOpt.get();
       if (alert.state() != AlertState.ACTIVE) {
-        // tombstoned while queued: nothing to deliver
-        deliveries.updateState(d.id(), DeliveryState.CANCELLED, null, d.attemptCount());
+        // tombstoned while queued: cancel only if still active (never regress ACKed deliveries)
+        deliveries.cancelIfActive(d.id());
         return;
       }
       String revKey = d.alertId() + "#" + d.revision();
@@ -313,16 +330,17 @@ public final class FanoutEngine implements DeliveryEnqueuer {
       Optional<Alert> currentAlert = alerts.findById(d.alertId());
       if (currentAlert.isEmpty()) { untrack(deliveryId); return; }
       if (currentAlert.get().state() != AlertState.ACTIVE) {
-        deliveries.updateState(deliveryId, DeliveryState.CANCELLED, null, d.attemptCount());
+        deliveries.cancelIfActive(deliveryId);
         untrack(deliveryId);
         return;
       }
       if (d.revision() < currentAlert.get().currentRevision()) {
-        // superseded revision (ALERT_UPDATE went out): tombstone the stale delivery
-        deliveries.updateState(deliveryId, DeliveryState.CANCELLED, null, d.attemptCount());
-        audit.append(null, "SUPERSEDED", d.alertId(), "CANCELLED", deliveryId,
-            Json.obj().put("revision", d.revision())
-                .put("currentRevision", currentAlert.get().currentRevision()));
+        // superseded revision (ALERT_UPDATE went out): tombstone the stale delivery only if still active
+        if (deliveries.cancelIfActive(deliveryId)) {
+          audit.append(null, "SUPERSEDED", d.alertId(), "CANCELLED", deliveryId,
+              Json.obj().put("revision", d.revision())
+                  .put("currentRevision", currentAlert.get().currentRevision()));
+        }
         untrack(deliveryId);
         return;
       }
@@ -338,9 +356,10 @@ public final class FanoutEngine implements DeliveryEnqueuer {
     if (t.fresh() && d.attemptCount() == 0
         && dedup.seen(d.alertId(), d.revision(), d.deviceId())) {
       try {
-        deliveries.updateState(deliveryId, DeliveryState.CANCELLED, null, d.attemptCount());
-        audit.append(null, "DEDUP_SUPPRESS", d.alertId(), "SUPPRESSED", deliveryId,
-            Json.obj().put("deviceId", d.deviceId()).put("revision", d.revision()));
+        if (deliveries.cancelIfActive(deliveryId)) {
+          audit.append(null, "DEDUP_SUPPRESS", d.alertId(), "SUPPRESSED", deliveryId,
+              Json.obj().put("deviceId", d.deviceId()).put("revision", d.revision()));
+        }
       } catch (SQLException e) {
         LOG.warn("dedup suppress failed delivery={}: {}", deliveryId, e.toString());
       }
@@ -557,13 +576,15 @@ public final class FanoutEngine implements DeliveryEnqueuer {
     }
   }
 
-  /** Cancel tombstone: stop retries for the alert (DB states set by AlertService). */
+  /** Cancel tombstone: stop retries and release in-memory ledger/dedup state for the alert. */
   public void cancelAlert(String alertId) {
     for (Tracked t : tracked.values()) {
       if (t.alert().id().equals(alertId)) {
         untrack(t.deliveryId());
       }
     }
+    ledger.closeAlert(alertId);
+    dedup.removeAlert(alertId);
   }
 
   /** Direct control fanout (CANCEL_PUSH etc.) to online devices, priority-queued. */

@@ -67,7 +67,35 @@ public record ServerConfig(
     boolean uniqueDeviceSecrets,
     SensorAutoEscalator.Policy sensorPolicy,
     boolean includeHardwareBeacon,
-    boolean targetOnlineOnly) {
+    boolean targetOnlineOnly,
+    boolean allowDbReset) {
+
+  /** Backward-compatible 53-arg constructor (allowDbReset defaults to seedDemo). */
+  public ServerConfig(
+      int tlsPort, int wsPort, Path dbFile, Path keystore, String keystorePassword,
+      String buildingId, long heartbeatIntervalMs, int heartbeatMaxMissed, long retryBaseDelayMs,
+      int maxRetries, int writerQueueCapacity, long statusBatchMs, boolean seedDemo,
+      int devicesPerZone, int argon2Iterations, int argon2MemoryKib, int argon2Parallelism,
+      long preAuthTimeoutMs, int maxConnections, String multicastGroup, int multicastPort,
+      String multicastInterface, int discoveryPort, String advertiseHost, int rmiPort,
+      int httpPort, boolean lanStatus, int bridgePort, String bridgeOrigins, String tlsBindHost,
+      DbDialect dbDialect, String pgUrl, String pgUser, String pgPassword, int pgPoolSize,
+      HaRole haRole, int haPort, String haPrimaryHost, int haPrimaryPort, String haSecret,
+      long haFailoverMs, boolean wsTls, boolean requireMtls, Path truststore,
+      String truststorePassword, int archivePort, String rmiToken, int fanoutWorkers,
+      long operatorSessionTtlMs, boolean uniqueDeviceSecrets,
+      SensorAutoEscalator.Policy sensorPolicy, boolean includeHardwareBeacon,
+      boolean targetOnlineOnly) {
+    this(tlsPort, wsPort, dbFile, keystore, keystorePassword, buildingId, heartbeatIntervalMs,
+        heartbeatMaxMissed, retryBaseDelayMs, maxRetries, writerQueueCapacity, statusBatchMs,
+        seedDemo, devicesPerZone, argon2Iterations, argon2MemoryKib, argon2Parallelism,
+        preAuthTimeoutMs, maxConnections, multicastGroup, multicastPort, multicastInterface,
+        discoveryPort, advertiseHost, rmiPort, httpPort, lanStatus, bridgePort, bridgeOrigins,
+        tlsBindHost, dbDialect, pgUrl, pgUser, pgPassword, pgPoolSize, haRole, haPort,
+        haPrimaryHost, haPrimaryPort, haSecret, haFailoverMs, wsTls, requireMtls, truststore,
+        truststorePassword, archivePort, rmiToken, fanoutWorkers, operatorSessionTtlMs,
+        uniqueDeviceSecrets, sensorPolicy, includeHardwareBeacon, targetOnlineOnly, seedDemo);
+  }
 
   /** Backward-compatible 52-arg constructor (targets all registered devices for unit tests). */
   public ServerConfig(
@@ -297,6 +325,7 @@ public record ServerConfig(
     private SensorAutoEscalator.Policy sensorPolicy = SensorAutoEscalator.Policy.manualDefault();
     private boolean includeHardwareBeacon = false;
     private boolean targetOnlineOnly = false;
+    private Boolean allowDbReset = null;
 
     private Builder(Path dbFile, Path keystore, String keystorePassword) {
       this.dbFile = dbFile;
@@ -398,8 +427,10 @@ public record ServerConfig(
 
     public Builder includeHardwareBeacon(boolean v) { this.includeHardwareBeacon = v; return this; }
     public Builder targetOnlineOnly(boolean v) { this.targetOnlineOnly = v; return this; }
+    public Builder allowDbReset(boolean v) { this.allowDbReset = v; return this; }
 
     public ServerConfig build() {
+      boolean effectiveAllowDbReset = allowDbReset != null ? allowDbReset : seedDemo;
       return new ServerConfig(tlsPort, wsPort, dbFile, keystore, keystorePassword, buildingId,
           heartbeatIntervalMs, heartbeatMaxMissed, retryBaseDelayMs, maxRetries,
           writerQueueCapacity, statusBatchMs, seedDemo, devicesPerZone,
@@ -410,7 +441,7 @@ public record ServerConfig(
           haRole, haPort, haPrimaryHost, haPrimaryPort, haSecret, haFailoverMs,
           wsTls, requireMtls, truststore, truststorePassword, archivePort, rmiToken,
           fanoutWorkers, operatorSessionTtlMs, uniqueDeviceSecrets, sensorPolicy,
-          includeHardwareBeacon, targetOnlineOnly);
+          includeHardwareBeacon, targetOnlineOnly, effectiveAllowDbReset);
     }
   }
 }

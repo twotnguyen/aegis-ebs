@@ -144,6 +144,23 @@ public final class SessionRegistry {
     return sweepExpiredOperators(clock.instant(), operatorSessionTtlMs);
   }
 
+  /** Unauthenticated sessions that exceeded {@code preAuthTimeoutMs} (catches slow TLS handshakes too). */
+  public List<ClientSession> sweepExpiredPreAuth(Instant now, long preAuthTimeoutMs) {
+    if (preAuthTimeoutMs <= 0) return List.of();
+    List<ClientSession> expired = new ArrayList<>();
+    for (ClientSession s : byId.values()) {
+      if (s.isClosed() || s.isAuthenticated()) continue;
+      if (Duration.between(s.createdAt(), now).toMillis() >= preAuthTimeoutMs) {
+        expired.add(s);
+      }
+    }
+    return expired;
+  }
+
+  public List<ClientSession> sweepExpiredPreAuth(Clock clock, long preAuthTimeoutMs) {
+    return sweepExpiredPreAuth(clock.instant(), preAuthTimeoutMs);
+  }
+
   public void closeAll() {
     for (ClientSession s : List.copyOf(byId.values())) {
       s.close();

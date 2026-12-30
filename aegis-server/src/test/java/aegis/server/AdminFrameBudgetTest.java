@@ -361,20 +361,23 @@ class AdminFrameBudgetTest {
     assertTrue(fitted.size() > 0 && fitted.size() < 50);
     assertTrue(extra.path("truncated").asBoolean());
 
-    // Even with a large correlationId, remainingArrayBudget keeps the full encoded envelope <= 65,536 B
+    // Even with a max-length correlationId (128 chars) + large pre-existing payload metadata,
+    // remainingArrayBudget keeps the full encoded envelope <= 65,536 B
     Envelope bigCorrReq = new Envelope(Protocol.VERSION, "ADMIN_QUERY",
-        "c".repeat(12_000), null, Json.ts(Instant.now()), Json.obj().put("kind", "DEVICES"));
+        "c".repeat(128), null, Json.ts(Instant.now()), Json.obj().put("kind", "DEVICES"));
     com.fasterxml.jackson.databind.node.ArrayNode bigSrc = Json.MAPPER.createArrayNode();
     for (int i = 0; i < 480; i++) {
       bigSrc.addObject().put("deviceCode", "DEV-" + i)
           .put("zoneLabel", "Phòng Kỹ thuật điện & UPS — Tầng " + (i % 10 + 1));
     }
-    com.fasterxml.jackson.databind.node.ObjectNode out = Json.obj().put("kind", "DEVICES");
+    com.fasterxml.jackson.databind.node.ObjectNode out = Json.obj()
+        .put("kind", "DEVICES")
+        .put("note", "n".repeat(12_000));
     int budget = MessageRouter.remainingArrayBudget(bigCorrReq, out, MessageRouter.MAX_REPLY_ARRAY_BYTES);
     MessageRouter.fitArrayToFrameBudget(out, "devices", bigSrc, budget);
     out.put("ok", true);
     Envelope reply = new Envelope(Protocol.VERSION, "COMMAND_RESULT", Json.uuid(),
         bigCorrReq.messageId(), Json.ts(Instant.now()), out);
-    assertWithinFrameBudget(reply, "synthetic large correlationId reply");
+    assertWithinFrameBudget(reply, "synthetic max-length correlationId + large metadata reply");
   }
 }

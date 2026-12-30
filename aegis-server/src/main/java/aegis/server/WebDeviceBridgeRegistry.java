@@ -10,6 +10,7 @@ import org.slf4j.LoggerFactory;
 
 import javax.net.ssl.SSLContext;
 import java.io.IOException;
+import java.net.InetAddress;
 import java.security.SecureRandom;
 import java.time.Clock;
 import java.util.ArrayDeque;
@@ -50,17 +51,28 @@ final class WebDeviceBridgeRegistry {
     CapacityExceededException(String msg) { super(msg); }
   }
 
+  static final class BeaconForbiddenException extends RuntimeException {
+    BeaconForbiddenException(String msg) { super(msg); }
+  }
+
   private final SSLContext ssl;
   private final int tlsPort;
   private final Clock clock;
+  private final Map<Integer, InetAddress> bridgeClientIps;
   private final Map<String, DeviceSession> byToken = new ConcurrentHashMap<>();
   private final Map<String, DeviceSession> byDeviceCode = new ConcurrentHashMap<>();
   private final Object[] deviceLockStripes = new Object[64];
 
   WebDeviceBridgeRegistry(SSLContext ssl, int tlsPort, Clock clock) {
+    this(ssl, tlsPort, clock, null);
+  }
+
+  WebDeviceBridgeRegistry(SSLContext ssl, int tlsPort, Clock clock,
+                          Map<Integer, InetAddress> bridgeClientIps) {
     this.ssl = ssl;
     this.tlsPort = tlsPort;
     this.clock = clock;
+    this.bridgeClientIps = bridgeClientIps;
     for (int i = 0; i < deviceLockStripes.length; i++) {
       deviceLockStripes[i] = new Object();
     }
@@ -139,8 +151,17 @@ final class WebDeviceBridgeRegistry {
 
   DeviceSession login(String rawDeviceCode, String secret)
       throws IOException, FrameException, LoopbackEbspClient.AuthFailure {
+    return login(rawDeviceCode, secret, null);
+  }
+
+  DeviceSession login(String rawDeviceCode, String secret, InetAddress clientIp)
+      throws IOException, FrameException, LoopbackEbspClient.AuthFailure {
     cleanupExpired();
     String deviceCode = rawDeviceCode == null ? "" : rawDeviceCode.trim();
+    if (ServerStore.isHardwareBeaconCode(deviceCode)) {
+      throw new BeaconForbiddenException(
+          "hardware sensor beacons cannot authenticate via browser web client");
+    }
     Object lock = deviceLockStripes[Math.floorMod(deviceCode.hashCode(), deviceLockStripes.length)];
     synchronized (lock) {
       cleanupExpired();
@@ -176,7 +197,8 @@ final class WebDeviceBridgeRegistry {
             () -> {
               DeviceSession s = ref.get();
               if (s != null) onTlsClosed(s);
-            });
+            },
+            clientIp, bridgeClientIps);
       } catch (Throwable t) {
         if (existing != null) existing.cancelReplacement();
         throw t;
@@ -397,6 +419,19 @@ final class WebDeviceBridgeRegistry {
           }
         }
       }
+    }
+    // Normalize reportType identically to MessageRouter.deviceSos() so non-"FACILITY" values
+    // (e.g. "BYPASS") cannot slip past the browser sensor/MANUAL_EVAC rejection gate.
+    String rawType = p.path("reportType").asText("SOS").trim().toUpperCase(Locale.ROOT);
+    String normType = "FACILITY".equals(rawType) ? "FACILITY" : "SOS";
+    p.put("reportType", normType);
+    String category = p.path("category").asText("");
+    String kind = p.path("kind").asText("");
+    String note = p.path("note").asText("");
+    if (SensorAutoEscalator.isManualEvacTrigger(normType, category, kind, note)
+        || SensorAutoEscalator.isSensorAlertCategory(normType, category, kind)) {
+      throw new IllegalArgumentException(
+          "browser web client cannot submit hardware sensor or manual evacuation triggers");
     }
     return session.client.request("DEVICE_SOS", p);
   }

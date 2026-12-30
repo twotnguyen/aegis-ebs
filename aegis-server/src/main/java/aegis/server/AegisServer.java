@@ -44,6 +44,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Properties;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -75,6 +76,7 @@ public final class AegisServer implements AutoCloseable {
   private final ExecutorService ioExecutor;
   private final HintSigner hintSigner = new HintSigner();
   private final Object lifecycleLock = new Object();
+  private final ConcurrentHashMap<Integer, InetAddress> bridgeClientIps = new ConcurrentHashMap<>();
 
   private volatile HaRole currentRole;
   private volatile long haEpoch = 1L;
@@ -298,13 +300,14 @@ public final class AegisServer implements AutoCloseable {
           fanout, sessions, serverStore, alertRepo, deliveryRepo, users, auditSvc, statusSvc, clock,
           new AdminService(openedDb, clock, hasher), AuthRateLimiter.defaults(), hintSigner.publicKeyBase64());
       msgRouter.setSensorAutoEscalator(sensorAuto);
+      msgRouter.setBridgeClientIps(bridgeClientIps);
       msgRouter.setStateChangeHook(this::notifyHaStateChanged);
       msgRouter.setPostDbResetHook(this::onDatabaseReset);
 
       TlsGateway tlsGw = new TlsGateway(config, sessions, msgRouter, ioExecutor, clock, auditSvc, metrics, statusSvc);
       SSLContext wsSsl = config.wsTls() ? TlsGateway.sslContext(config) : null;
       StatusFeedServer wsSrv = new StatusFeedServer(config.wsPort(), config.lanStatus(), statusSvc, ioExecutor,
-          StatusFeedServer.DEFAULT_HANDSHAKE_TIMEOUT_MS, config.bridgeOrigins(), wsSsl);
+          StatusFeedServer.DEFAULT_HANDSHAKE_TIMEOUT_MS, config.bridgeOrigins(), wsSsl, config.advertiseHost());
 
       this.haEpoch = nextEpoch;
       this.db = openedDb;
@@ -436,7 +439,9 @@ public final class AegisServer implements AutoCloseable {
     startUdpChannels();
     if (config.httpEnabled() && httpApi.port() < 0) {
       try {
-        LOG.info("HTTP API (CAP 1.2 /cap/active, /metrics, /healthz) on :{}", httpApi.start(config.httpPort()));
+        int boundHttp = httpApi.start(config.httpPort());
+        LOG.info("HTTP{} API (CAP 1.2 /cap/active, /metrics, /healthz, /updates/*) on :{}",
+            httpApi.isTls() ? "S" : "", boundHttp);
       } catch (Exception e) {
         LOG.warn("HTTP API disabled: {}", e.toString());
       }
@@ -445,11 +450,13 @@ public final class AegisServer implements AutoCloseable {
       try {
         webBridge = new WebBridgeServer(config, gateway.port(), store, db, alertService, status, clock,
             this::haRole, this::haEpoch, this::wsPort);
+        webBridge.setBridgeClientIps(bridgeClientIps);
         int boundBridgePort = webBridge.start(config.bridgePort());
         feedServer.setDeviceBridge(webBridge.deviceBridge(), this::bridgePort);
-        String bindHost = config.lanStatus() ? "0.0.0.0" : "127.0.0.1";
-        LOG.info("Java HTTP command bridge on http://{}:{} (-> loopback TLS :{})",
-            bindHost, boundBridgePort, gateway.port());
+        String bindHost = webBridge.isLoopbackOnly() ? "127.0.0.1" : "0.0.0.0";
+        String scheme = webBridge.isTls() ? "https" : "http";
+        LOG.info("Java HTTP command bridge on {}://{}:{} (-> loopback TLS :{}, mTLS={})",
+            scheme, bindHost, boundBridgePort, gateway.port(), config.requireMtls() && webBridge.isTls());
       } catch (Exception e) {
         LOG.warn("Java HTTP bridge disabled: {}", e.toString());
       }
@@ -464,16 +471,12 @@ public final class AegisServer implements AutoCloseable {
     }
     if (config.archiveEnabled()) {
       try {
-        // When --require-mtls is active, keep AlertArchive strictly loopback-only (even if
-        // --lan-status is set) AND enforce client-certificate authentication consistently.
-        boolean loopbackOnly = !config.lanStatus() || config.requireMtls();
+        // Keep AlertArchive strictly loopback-only (never expose unauthenticated archive on LAN),
+        // and pass needClientAuth atomically BEFORE bind() to eliminate the startup accept race.
+        boolean loopbackOnly = true;
         this.archiveLoopbackOnly = loopbackOnly;
-        SSLServerSocket srv = AlertArchive.serveTls(TlsGateway.sslContext(config), config.archivePort(),
-            loopbackOnly, this::snapshotArchive);
-        if (config.requireMtls()) {
-          srv.setNeedClientAuth(true);
-        }
-        archiveServer = srv;
+        archiveServer = AlertArchive.serveTls(TlsGateway.sslContext(config), config.archivePort(),
+            loopbackOnly, config.requireMtls(), this::snapshotArchive);
         LOG.info("TLS AlertArchive (Bài 6) listening on :{} (loopbackOnly={}, mTLS={})",
             archiveServer.getLocalPort(), loopbackOnly, config.requireMtls());
       } catch (Exception e) {
@@ -492,6 +495,8 @@ public final class AegisServer implements AutoCloseable {
     if (ttlSweepMs < hb) {
       timers.scheduleAtFixedRate(this::sweepOperatorTtl, ttlSweepMs, ttlSweepMs, TimeUnit.MILLISECONDS);
     }
+    long preAuthSweepMs = Math.min(hb, Math.max(100L, config.preAuthTimeoutMs() / 2));
+    timers.scheduleAtFixedRate(this::sweepPreAuth, preAuthSweepMs, preAuthSweepMs, TimeUnit.MILLISECONDS);
     timers.scheduleAtFixedRate(status::broadcastDelta, config.statusBatchMs(), config.statusBatchMs(),
         TimeUnit.MILLISECONDS);
     timers.scheduleAtFixedRate(this::expireAlerts, 1000, 1000, TimeUnit.MILLISECONDS);
@@ -644,7 +649,27 @@ public final class AegisServer implements AutoCloseable {
 
   public long hintsSent() { MulticastHintPublisher p = hints; return p == null ? 0 : p.packetsSent(); }
   public int httpPort() { return httpApi != null && config.httpEnabled() ? httpApi.port() : -1; }
+  public boolean isHttpApiTls() { return httpApi != null && httpApi.isTls(); }
   public int bridgePort() { WebBridgeServer b = webBridge; return b == null ? -1 : b.port(); }
+  public boolean isWebBridgeLoopbackOnly() { WebBridgeServer b = webBridge; return b == null || b.isLoopbackOnly(); }
+  public boolean isWebBridgeTls() { WebBridgeServer b = webBridge; return b != null && b.isTls(); }
+  WebBridgeServer webBridgeForTest() { return webBridge; }
+  void setHaAuthTimeoutMsForTest(long timeoutMs) {
+    HaReplicationServer h = this.haServer;
+    if (h != null) h.setAuthTimeoutMsForTest(timeoutMs);
+  }
+  int haActiveConnectionsForTest() {
+    HaReplicationServer h = this.haServer;
+    return h == null ? 0 : h.activeConnections();
+  }
+  void setStatusHandshakeTimeoutMsForTest(int timeoutMs) {
+    StatusFeedServer f = this.feedServer;
+    if (f != null) f.setHandshakeTimeoutMsForTest(timeoutMs);
+  }
+  int statusPendingUpgradesForTest() {
+    StatusFeedServer f = this.feedServer;
+    return f == null ? 0 : f.pendingUpgrades();
+  }
   public int rmiPort() { EbsStatsServer r = rmiStats; return r != null && config.rmiEnabled() ? r.port() : -1; }
   public int discoveryPort() { DiscoveryServer d = discovery; return d == null ? -1 : d.port(); }
   public int archivePort() { SSLServerSocket s = archiveServer; return s == null ? -1 : s.getLocalPort(); }
@@ -683,6 +708,24 @@ public final class AegisServer implements AutoCloseable {
       sweepOperatorTtl();
     } catch (RuntimeException e) {
       LOG.warn("heartbeat sweep failed", e);
+    }
+  }
+
+  private void sweepPreAuth() {
+    try {
+      List<ClientSession> expired = sessions.sweepExpiredPreAuth(clock, config.preAuthTimeoutMs());
+      for (ClientSession s : expired) {
+        if (s.isClosed() || s.isAuthenticated()) continue;
+        AuditService a = this.audit;
+        if (a != null) {
+          a.append(null, "PRE_AUTH_EXPIRED", s.sessionId(), "DISCONNECTED", null,
+              Json.obj().put("reason", "sweep").put("ttlMs", config.preAuthTimeoutMs()));
+        }
+        LOG.info("pre-auth session expired session={} reason=sweep", s.sessionId());
+        s.close();
+      }
+    } catch (RuntimeException e) {
+      LOG.warn("pre-auth sweep failed", e);
     }
   }
 

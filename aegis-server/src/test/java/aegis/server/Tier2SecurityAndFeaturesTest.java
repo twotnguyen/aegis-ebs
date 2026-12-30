@@ -547,11 +547,12 @@ class Tier2SecurityAndFeaturesTest {
           Json.write(Json.obj().put("alertId", acId).put("reason", "test cancel")), opToken);
       assertEquals(200, can.statusCode(), can.body());
 
-      HttpResponse<String> flStart = post(http, base + "/api/fleet/start",
+      // Non-admin operator (secops) MUST be denied fleet start/stop (SRV-06: SYSTEM_ADMIN only)
+      HttpResponse<String> flStartDenied = post(http, base + "/api/fleet/start",
           Json.write(Json.obj().put("count", 2).put("silentFloor", 1)), opToken);
-      assertEquals(200, flStart.statusCode(), flStart.body());
-      HttpResponse<String> flStop = post(http, base + "/api/fleet/stop", "{}", opToken);
-      assertEquals(200, flStop.statusCode(), flStop.body());
+      assertEquals(403, flStartDenied.statusCode(), flStartDenied.body());
+      HttpResponse<String> flStopDenied = post(http, base + "/api/fleet/stop", "{}", opToken);
+      assertEquals(403, flStopDenied.statusCode(), flStopDenied.body());
 
       // POST /api/operator/logout revokes token -> subsequent call returns 401
       HttpResponse<String> opLogout = post(http, base + "/api/operator/logout", "{}", opToken);
@@ -560,11 +561,17 @@ class Tier2SecurityAndFeaturesTest {
           Json.write(Json.obj().put("alertId", alertId)), opToken);
       assertEquals(401, afterLogout.statusCode());
 
-      // 4. GET /api/admin/audit/verify (valid -> tamper -> invalid)
+      // 4. GET /api/admin/audit/verify (valid -> tamper -> invalid) + SYSTEM_ADMIN fleet start/stop
       HttpResponse<String> admLogin = post(http, base + "/api/admin/login",
           Json.write(Json.obj().put("username", "admin").put("password", "admin-demo-secret")), null);
       assertEquals(200, admLogin.statusCode(), admLogin.body());
       String admToken = Json.MAPPER.readTree(admLogin.body()).path("token").asText();
+
+      HttpResponse<String> flStart = post(http, base + "/api/fleet/start",
+          Json.write(Json.obj().put("count", 2).put("silentFloor", 1)), admToken);
+      assertEquals(200, flStart.statusCode(), flStart.body());
+      HttpResponse<String> flStop = post(http, base + "/api/fleet/stop", "{}", admToken);
+      assertEquals(200, flStop.statusCode(), flStop.body());
 
       HttpResponse<String> verOk = http.send(
           HttpRequest.newBuilder(URI.create(base + "/api/admin/audit/verify"))

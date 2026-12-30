@@ -1,15 +1,16 @@
 package aegis.server;
 
+import java.net.InetAddress;
 import java.net.URI;
+import java.util.LinkedHashSet;
 import java.util.Locale;
 import java.util.Set;
 
 /**
- * Shared Origin allowlist + same-origin checker for {@link WebBridgeServer} (:9445)
- * and {@link StatusFeedServer} (:9444). Allows explicitly configured origins, exact
- * same-origin requests matching the HTTP {@code Host} header, and (when configured on
- * {@code StatusFeedServer}) the sibling {@code WebBridgeServer} port on the same host.
- * Strictly rejects empty/blank {@code Origin:} headers and foreign origins.
+ * Shared Origin + Host allowlist and same-origin checker for {@link WebBridgeServer} (:9445)
+ * and {@link StatusFeedServer} (:9444). Validates HTTP {@code Host} headers against configured
+ * loopback/LAN hostnames to block DNS-rebinding attacks, enforces HTTPS on implicit same-host
+ * origins when TLS is enabled, and rejects blank or foreign origins.
  */
 final class OriginPolicy {
 
@@ -25,19 +26,77 @@ final class OriginPolicy {
   }
 
   /**
-   * Returns true if {@code rawOrigin} is allowed for a request carrying {@code rawHost}.
-   *
-   * @param rawOrigin       value of the HTTP {@code Origin} header (present on the request)
-   * @param rawHost         value of the HTTP {@code Host} header (may be null)
-   * @param allowedOrigins  normalized allowlist from {@code --bridge-origins}
-   * @param extraSameHostPort optional additional port allowed on the exact same host as
-   *                          {@code rawHost} (e.g. WebBridgeServer port for WS {@code /device});
-   *                          {@code <= 0} disables
+   * Builds the set of lowercased hostnames/IPs valid in the HTTP {@code Host} header for this
+   * node (always loopback, plus explicit {@code allowedOrigins} hosts, {@code advertiseHost},
+   * and local site-local LAN IPv4 addresses/hostname when {@code lanEnabled} is true).
    */
+  static Set<String> buildAllowedHosts(boolean lanEnabled, Set<String> allowedOrigins,
+                                       String advertiseHost) {
+    Set<String> hosts = new LinkedHashSet<>();
+    hosts.add("127.0.0.1");
+    hosts.add("localhost");
+    hosts.add("::1");
+    hosts.add("[::1]");
+    if (allowedOrigins != null) {
+      for (String origin : allowedOrigins) {
+        try {
+          URI u = URI.create(origin);
+          if (u.getHost() != null && !u.getHost().isBlank()) {
+            hosts.add(u.getHost().toLowerCase(Locale.ROOT));
+          }
+        } catch (IllegalArgumentException ignored) {
+          // ignore malformed origin entries
+        }
+      }
+    }
+    if (advertiseHost != null && !advertiseHost.isBlank()) {
+      String adv = advertiseHost.trim().toLowerCase(Locale.ROOT);
+      hosts.add(adv);
+      if (adv.contains(":") && !adv.startsWith("[")) hosts.add("[" + adv + "]");
+    }
+    if (lanEnabled) {
+      for (String ip : AegisServer.detectLanAddresses()) {
+        hosts.add(ip.toLowerCase(Locale.ROOT));
+      }
+      try {
+        String localName = InetAddress.getLocalHost().getHostName();
+        if (localName != null && !localName.isBlank()) {
+          hosts.add(localName.trim().toLowerCase(Locale.ROOT));
+        }
+      } catch (Exception ignored) {
+        // best-effort local hostname
+      }
+    }
+    return Set.copyOf(hosts);
+  }
+
+  /** Returns true if {@code rawHost} parses as a valid {@code host[:port]} matching {@code allowedHosts}. */
+  static boolean isAllowedHost(String rawHost, Set<String> allowedHosts) {
+    HostPort hp = parseHostHeader(rawHost);
+    if (hp == null) return false;
+    if (allowedHosts == null || allowedHosts.isEmpty()) return true;
+    return allowedHosts.contains(hp.host().toLowerCase(Locale.ROOT));
+  }
+
+  /** Backward-compatible 4-arg overload (no host allowlist restriction, HTTP or HTTPS allowed). */
   static boolean isAllowed(String rawOrigin, String rawHost, Set<String> allowedOrigins,
                            int extraSameHostPort) {
+    return isAllowed(rawOrigin, rawHost, allowedOrigins, extraSameHostPort, null, false);
+  }
+
+  /**
+   * Returns true if {@code rawOrigin} is allowed for a request carrying {@code rawHost}.
+   * Rejects DNS-rebound {@code Host} headers not in {@code allowedHosts} and rejects plaintext
+   * {@code http://} implicit same-host origins when {@code requireHttps} is true.
+   */
+  static boolean isAllowed(String rawOrigin, String rawHost, Set<String> allowedOrigins,
+                           int extraSameHostPort, Set<String> allowedHosts, boolean requireHttps) {
     String norm = normalizeOrigin(rawOrigin);
     if (norm.isEmpty()) return false;
+    if (allowedHosts != null && rawHost != null && !rawHost.isBlank()
+        && !isAllowedHost(rawHost, allowedHosts)) {
+      return false;
+    }
     if (allowedOrigins != null && allowedOrigins.contains(norm)) return true;
     if (rawHost == null || rawHost.isBlank()) return false;
 
@@ -49,6 +108,7 @@ final class OriginPolicy {
     }
     String scheme = originUri.getScheme();
     if (!"http".equals(scheme) && !"https".equals(scheme)) return false;
+    if (requireHttps && !"https".equals(scheme)) return false;
     if (originUri.getRawUserInfo() != null
         || originUri.getRawQuery() != null
         || originUri.getRawFragment() != null) {
@@ -63,6 +123,9 @@ final class OriginPolicy {
 
     HostPort hp = parseHostHeader(rawHost);
     if (hp == null) return false;
+    if (allowedHosts != null && !allowedHosts.contains(hp.host().toLowerCase(Locale.ROOT))) {
+      return false;
+    }
     if (!originHost.equalsIgnoreCase(hp.host())) return false;
 
     if (hp.port() > 0) {

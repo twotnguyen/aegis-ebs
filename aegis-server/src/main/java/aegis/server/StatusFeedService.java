@@ -236,20 +236,29 @@ public final class StatusFeedService implements StatusNotifier {
   public void ackUser(String deviceId) {
     String zone = zoneOf(deviceId);
     if (zone != null) counters(zone).userAcknowledged.incrementAndGet();
-    String code = topology.deviceCodes().getOrDefault(deviceId, deviceId);
+    Topology topo = this.topology;
+    ServerStore.DeviceInfo info = topo.deviceInfo().get(deviceId);
+    int floorNum = info != null ? info.floorNumber() : 0;
+    String code = topo.deviceCodes().getOrDefault(deviceId, deviceId);
     recordLiveEvent("OK", "ACK_USER", code,
-        "Đã xác nhận cảnh báo (ACK_USER)" + (zone != null ? " tại " + zone : ""));
+        "Đã xác nhận cảnh báo (ACK_USER)" + (zone != null ? " tại " + zone : ""), floorNum);
     alertsChanged(); // activeAlerts[] quotes userAcknowledged counts for 3D Twin
   }
 
   /** Appends one compact event to the NOC real-time timeline ring buffer (newest first). */
   public void recordLiveEvent(String level, String kind, String source, String message) {
+    recordLiveEvent(level, kind, source, message, 0);
+  }
+
+  /** Appends one compact event tagged with optional floor scope ({@code 0} = building-wide). */
+  public void recordLiveEvent(String level, String kind, String source, String message, int floorNumber) {
     ObjectNode ev = Json.obj()
         .put("ts", Json.ts(clock.instant()))
         .put("level", level == null || level.isBlank() ? "INFO" : level.trim().toUpperCase(Locale.ROOT))
         .put("kind", kind == null ? "EVENT" : kind)
         .put("source", source == null ? "" : source)
-        .put("message", message == null ? "" : (message.length() > 180 ? message.substring(0, 180) : message));
+        .put("message", message == null ? "" : (message.length() > 180 ? message.substring(0, 180) : message))
+        .put("floorNumber", Math.max(0, floorNumber));
     synchronized (reportLock) {
       liveEvents.addFirst(ev);
       while (liveEvents.size() > LIVE_EVENTS_MAX) liveEvents.removeLast();
@@ -277,14 +286,14 @@ public final class StatusFeedService implements StatusNotifier {
         .put("zoneLabel", zLabel)
         .put("lastSeenAt", Json.ts(clock.instant()));
 
-    if (raw.hasNonNull("ky026Do")) entry.put("ky026Do", raw.path("ky026Do").asText());
+    if (raw.hasNonNull("ky026Do")) entry.put("ky026Do", clampText(raw.path("ky026Do").asText(""), 16));
     if (raw.hasNonNull("ky026AoMv")) entry.put("ky026AoMv", raw.path("ky026AoMv").asInt());
     if (raw.hasNonNull("mq2AoMv")) entry.put("mq2AoMv", raw.path("mq2AoMv").asInt());
     if (raw.hasNonNull("mq2BaselineMv")) entry.put("mq2BaselineMv", raw.path("mq2BaselineMv").asInt());
     if (raw.hasNonNull("mq2Available")) entry.put("mq2Available", raw.path("mq2Available").asBoolean());
     if (raw.hasNonNull("mq2Calibrated")) entry.put("mq2Calibrated", raw.path("mq2Calibrated").asBoolean());
     if (raw.hasNonNull("sensorStage")) {
-      String stage = raw.path("sensorStage").asText("IDLE").trim().toUpperCase(Locale.ROOT);
+      String stage = clampText(raw.path("sensorStage").asText("IDLE").trim().toUpperCase(Locale.ROOT), 32);
       entry.put("sensorStage", stage);
     } else {
       entry.put("sensorStage", "IDLE");
@@ -293,17 +302,40 @@ public final class StatusFeedService implements StatusNotifier {
     if (raw.hasNonNull("uptimeSec")) entry.put("uptimeSec", raw.path("uptimeSec").asLong());
     if (raw.hasNonNull("freeHeap")) entry.put("freeHeap", raw.path("freeHeap").asLong());
     if (raw.hasNonNull("inboxCount")) entry.put("inboxCount", raw.path("inboxCount").asInt());
-    if (raw.hasNonNull("firmwareVersion")) entry.put("firmwareVersion", raw.path("firmwareVersion").asText(""));
+    if (raw.hasNonNull("firmwareVersion")) {
+      entry.put("firmwareVersion", clampText(raw.path("firmwareVersion").asText(""), 64));
+    }
 
     if (deviceTelemetry.size() >= TELEMETRY_MAX && !deviceTelemetry.containsKey(deviceId)) {
-      // Evict oldest offline entry if cap reached
-      String evict = null;
-      for (String k : deviceTelemetry.keySet()) {
-        if (sessions.deviceSession(k) == null) { evict = k; break; }
+      synchronized (deviceTelemetry) {
+        while (deviceTelemetry.size() >= TELEMETRY_MAX && !deviceTelemetry.containsKey(deviceId)) {
+          String evict = null;
+          String oldestKey = null;
+          String oldestTs = null;
+          for (Map.Entry<String, ObjectNode> e : deviceTelemetry.entrySet()) {
+            String k = e.getKey();
+            if (sessions.deviceSession(k) == null) {
+              evict = k;
+              break;
+            }
+            String ts = e.getValue().path("lastSeenAt").asText("");
+            if (oldestTs == null || ts.compareTo(oldestTs) < 0) {
+              oldestTs = ts;
+              oldestKey = k;
+            }
+          }
+          String target = evict != null ? evict : oldestKey;
+          if (target == null) break;
+          deviceTelemetry.remove(target);
+        }
       }
-      if (evict != null) deviceTelemetry.remove(evict);
     }
     deviceTelemetry.put(deviceId, entry);
+  }
+
+  private static String clampText(String s, int maxLen) {
+    if (s == null) return "";
+    return s.length() > maxLen ? s.substring(0, maxLen) : s;
   }
 
   private ArrayNode deviceTelemetryNode() {

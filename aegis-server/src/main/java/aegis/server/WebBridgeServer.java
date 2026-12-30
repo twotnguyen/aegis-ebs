@@ -6,12 +6,16 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import com.sun.net.httpserver.HttpsConfigurator;
+import com.sun.net.httpserver.HttpsParameters;
+import com.sun.net.httpserver.HttpsServer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLParameters;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -36,6 +40,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Function;
 import java.util.function.IntSupplier;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
@@ -74,12 +79,18 @@ final class WebBridgeServer {
   private final LongSupplier haEpochSupplier;
   private final IntSupplier wsPortSupplier;
   private final Set<String> allowedOrigins;
+  private volatile Set<String> allowedHosts;
+  private volatile Map<Integer, InetAddress> bridgeClientIps;
+  private volatile Function<HttpExchange, InetAddress> clientIpResolver =
+      ex -> ex.getRemoteAddress() == null ? null : ex.getRemoteAddress().getAddress();
+  private final AuthRateLimiter bridgeAuthLimiter = AuthRateLimiter.defaults();
   private final Map<String, AdminSession> adminSessions = new ConcurrentHashMap<>();
   static final int MAX_ADMIN_SESSIONS = 32;
   private final AtomicLong adminSessionSeq = new AtomicLong();
-  /** Bearer operator sessions (POST /api/operator/login), TTL 30m, cap 32. */
+  /** Bearer operator sessions (POST /api/operator/login), TTL 30m, cap 32 (max 8 per user). */
   private final Map<String, AdminSession> operatorSessions = new ConcurrentHashMap<>();
   static final int MAX_OPERATOR_SESSIONS = 32;
+  static final int MAX_OPERATOR_SESSIONS_PER_USER = 8;
   private static final long OPERATOR_TTL_MS = 30 * 60_000L;
   private final AtomicLong operatorSessionSeq = new AtomicLong();
   /** Roll-call read sessions reused across /api/alert-status polls (no Argon2id/audit per poll). */
@@ -137,7 +148,34 @@ final class WebBridgeServer {
     this.haEpochSupplier = haEpochSupplier == null ? () -> 1L : haEpochSupplier;
     this.wsPortSupplier = wsPortSupplier == null ? config::wsPort : wsPortSupplier;
     this.allowedOrigins = parseOrigins(config.bridgeOrigins());
+    this.allowedHosts = OriginPolicy.buildAllowedHosts(!isLoopbackOnly(), this.allowedOrigins, config.advertiseHost());
     RANDOM.nextBytes(readSessionKey);
+  }
+
+  void setBridgeClientIps(Map<Integer, InetAddress> map) {
+    this.bridgeClientIps = map;
+  }
+
+  void setClientIpResolverForTest(Function<HttpExchange, InetAddress> resolver) {
+    this.clientIpResolver = resolver == null
+        ? (ex -> ex.getRemoteAddress() == null ? null : ex.getRemoteAddress().getAddress())
+        : resolver;
+  }
+
+  private InetAddress remoteClientIp(HttpExchange ex) {
+    return clientIpResolver.apply(ex);
+  }
+
+  /**
+   * Keeps WebBridgeServer loopback-only whenever {@code --lan-status} is off OR
+   * {@code --require-mtls} is enabled without {@code --ws-tls} (blocks cleartext LAN bypass).
+   */
+  boolean isLoopbackOnly() {
+    return !config.lanStatus() || (config.requireMtls() && !config.wsTls());
+  }
+
+  boolean isTls() {
+    return config.wsTls();
   }
 
   private static Set<String> parseOrigins(String raw) {
@@ -184,12 +222,32 @@ final class WebBridgeServer {
     });
     this.janitor.scheduleAtFixedRate(this::cleanupAdminSessions,
         CLEANUP_INTERVAL_SEC, CLEANUP_INTERVAL_SEC, TimeUnit.SECONDS);
-    this.fleet = new JavaFleetManager(ssl, tlsPort, store, db, alertService, status, executor);
-    this.deviceBridge = new WebDeviceBridgeRegistry(ssl, tlsPort, clock);
-    InetSocketAddress bindAddr = config.lanStatus()
-        ? new InetSocketAddress(port)
-        : new InetSocketAddress(InetAddress.getLoopbackAddress(), port);
-    this.http = HttpServer.create(bindAddr, 64);
+    this.fleet = new JavaFleetManager(ssl, tlsPort, store, db, alertService, status, executor,
+        clock, config.buildingId());
+    this.deviceBridge = new WebDeviceBridgeRegistry(ssl, tlsPort, clock, bridgeClientIps);
+    boolean loopbackOnly = isLoopbackOnly();
+    if (config.lanStatus() && config.requireMtls() && !config.wsTls()) {
+      LOG.warn("--require-mtls without --ws-tls: keeping WebBridgeServer loopback-only (127.0.0.1)");
+    }
+    this.allowedHosts = OriginPolicy.buildAllowedHosts(!loopbackOnly, this.allowedOrigins, config.advertiseHost());
+    InetSocketAddress bindAddr = loopbackOnly
+        ? new InetSocketAddress(InetAddress.getLoopbackAddress(), port)
+        : new InetSocketAddress(port);
+    if (config.wsTls()) {
+      SSLContext serverSsl = TlsGateway.sslContext(config);
+      HttpsServer https = HttpsServer.create(bindAddr, 64);
+      https.setHttpsConfigurator(new HttpsConfigurator(serverSsl) {
+        @Override
+        public void configure(HttpsParameters params) {
+          SSLParameters sslParams = getSSLContext().getDefaultSSLParameters();
+          sslParams.setNeedClientAuth(config.requireMtls());
+          params.setSSLParameters(sslParams);
+        }
+      });
+      this.http = https;
+    } else {
+      this.http = HttpServer.create(bindAddr, 64);
+    }
     this.http.setExecutor(executor);
     this.http.createContext("/", this::handle);
     this.http.start();
@@ -252,6 +310,11 @@ final class WebBridgeServer {
     try {
       String origin = ex.getRequestHeaders().getFirst("Origin");
       String hostHeader = ex.getRequestHeaders().getFirst("Host");
+      if (hostHeader != null && !hostHeader.isBlank()
+          && !OriginPolicy.isAllowedHost(hostHeader, allowedHosts)) {
+        sendJson(ex, 403, Json.obj().put("ok", false).put("error", "host not allowed"));
+        return;
+      }
       addCors(ex, origin, hostHeader);
       String method = ex.getRequestMethod();
       if ("OPTIONS".equalsIgnoreCase(method)) {
@@ -265,7 +328,7 @@ final class WebBridgeServer {
         routeGet(ex, path, rawPath, query);
       } else if ("POST".equalsIgnoreCase(method)) {
         if (ex.getRequestHeaders().containsKey("Origin")) {
-          if (!OriginPolicy.isAllowed(origin, hostHeader, allowedOrigins, -1)) {
+          if (!OriginPolicy.isAllowed(origin, hostHeader, allowedOrigins, -1, allowedHosts, config.wsTls())) {
             sendJson(ex, 403, Json.obj().put("ok", false).put("error", "origin not allowed"));
             return;
           }
@@ -277,10 +340,16 @@ final class WebBridgeServer {
       }
     } catch (BadRequest e) {
       safeSendJson(ex, 400, Json.obj().put("ok", false).put("error", scrub(e.getMessage())));
+    } catch (WebDeviceBridgeRegistry.BeaconForbiddenException e) {
+      safeSendJson(ex, 403, Json.obj().put("ok", false).put("code", "FORBIDDEN")
+          .put("error", scrub(e.getMessage())));
     } catch (WebDeviceBridgeRegistry.CapacityExceededException e) {
       safeSendJson(ex, 503, Json.obj().put("ok", false).put("code", "CAPACITY_EXCEEDED")
           .put("error", scrub(e.getMessage())));
     } catch (LoopbackEbspClient.AuthFailure e) {
+      if (!"RATE_LIMITED".equals(e.code)) {
+        bridgeAuthLimiter.recordFailure(remoteClientIp(ex));
+      }
       int code = "RATE_LIMITED".equals(e.code) ? 429 : 401;
       ObjectNode err = Json.obj().put("ok", false).put("code", e.code)
           .put("error", "authentication rejected: " + e.code);
@@ -350,7 +419,10 @@ final class WebBridgeServer {
         sendJson(ex, 200, o);
       }
       case "/api/device/reports" -> handleDeviceReports(ex, query);
-      case "/api/fleet/stats" -> sendJson(ex, 200, fleet.stats());
+      case "/api/fleet/stats" -> {
+        if (requireFleetAdminBearer(ex) == null) return;
+        sendJson(ex, 200, fleet.stats());
+      }
       case "/api/templates" -> {
         ObjectNode o = Json.obj().put("ok", true).put("buildingId", config.buildingId());
         o.set("templates", store.listTemplates());
@@ -397,24 +469,7 @@ final class WebBridgeServer {
         if (query.containsKey("outcome")) req.put("outcome", query.get("outcome"));
         forwardAdminQuery(ex, req);
       }
-      case "/api/admin/audit/verify" -> {
-        AdminSession s = requireAdmin(ex);
-        if (s == null) return;
-        AuditRepo.ChainVerification v = auditRepo.verifyChain();
-        ObjectNode out = Json.obj()
-            .put("ok", true)
-            .put("valid", v.valid())
-            .put("totalRows", v.totalRows())
-            .put("chainedRows", v.chainedRows())
-            .put("legacyUnchainedRows", v.legacyUnchainedRows())
-            .put("headHash", v.headHash())
-            .put("firstBrokenSeq", v.firstBrokenSeq());
-        if (v.firstBrokenId() == null) out.putNull("firstBrokenId");
-        else out.put("firstBrokenId", v.firstBrokenId());
-        if (v.reason() == null) out.putNull("reason");
-        else out.put("reason", v.reason());
-        sendJson(ex, 200, out);
-      }
+      case "/api/admin/audit/verify" -> forwardAdminQuery(ex, Json.obj().put("kind", "AUDIT_VERIFY"));
       default -> sendJson(ex, 404, Json.obj().put("ok", false).put("error", "unknown endpoint"));
     }
   }
@@ -424,14 +479,21 @@ final class WebBridgeServer {
   private void routePost(HttpExchange ex, String path, JsonNode body) throws Exception {
     switch (path) {
       case "/api/fleet/start" -> {
-        if (!requireFleetAuth(ex, body)) return;
+        String actorId = requireFleetAdmin(ex, body);
+        if (actorId == null) return;
+        if (!config.seedDemo() || config.uniqueDeviceSecrets()) {
+          sendJson(ex, 403, Json.obj().put("ok", false).put("code", "FORBIDDEN")
+              .put("error", "simulated demo fleet is disabled when seedDemo=false or --unique-device-secrets is active"));
+          return;
+        }
         int count = intField(body, "count", 20, 1, 200);
         int silentFloor = intField(body, "silentFloor", 0, 0, 10);
-        sendJson(ex, 200, fleet.start(count, silentFloor));
+        sendJson(ex, 200, fleet.start(count, silentFloor, actorId));
       }
       case "/api/fleet/stop" -> {
-        if (!requireFleetAuth(ex, body)) return;
-        sendJson(ex, 200, Json.obj().put("ok", true).put("stopped", fleet.stop()));
+        String actorId = requireFleetAdmin(ex, body);
+        if (actorId == null) return;
+        sendJson(ex, 200, Json.obj().put("ok", true).put("stopped", fleet.stop(actorId)));
       }
       case "/api/operator/login" -> handleOperatorLogin(ex, body);
       case "/api/operator/logout" -> handleOperatorLogout(ex);
@@ -521,35 +583,86 @@ final class WebBridgeServer {
     }
   }
 
+  private boolean checkBridgeRateLimit(HttpExchange ex) throws IOException {
+    InetAddress ip = remoteClientIp(ex);
+    if (bridgeAuthLimiter.allowed(ip)) return true;
+    sendJson(ex, 429, Json.obj().put("ok", false).put("code", "RATE_LIMITED")
+        .put("error", "authentication rejected: RATE_LIMITED")
+        .put("retryAfterSeconds", bridgeAuthLimiter.retryAfterSeconds(ip)));
+    return false;
+  }
+
   /**
-   * Fleet start/stop requires either a valid operator/admin Bearer session token OR valid
-   * operator username/password credentials (EMPLOYEE/DEVICE rejected with 403).
+   * Validates a Bearer token for fleet endpoints: accepts either an active {@code adminSessions}
+   * token OR an active {@code operatorSessions} token whose role is {@code SYSTEM_ADMIN}.
+   * Non-admin operator tokens get {@code 403 FORBIDDEN}; missing/expired tokens get {@code 401}.
    */
-  private boolean requireFleetAuth(HttpExchange ex, JsonNode body) throws Exception {
+  private String requireFleetAdminBearer(HttpExchange ex) throws IOException {
+    String token = extractBearerToken(ex);
+    if (token == null || token.isEmpty()) {
+      sendJson(ex, 401, Json.obj().put("ok", false).put("error", "admin login required"));
+      return null;
+    }
+    AdminSession adm = adminSessions.get(token);
+    if (adm != null) {
+      if (clock.millis() >= adm.expiresAtMs() || adm.client().isClosed()) {
+        evictAdminSession(token, adm);
+        sendJson(ex, 401, Json.obj().put("ok", false).put("error", "admin session expired"));
+        return null;
+      }
+      return adm.client().userId();
+    }
+    AdminSession op = operatorSessions.get(token);
+    if (op != null) {
+      if (clock.millis() >= op.expiresAtMs() || op.client().isClosed()) {
+        evictOperatorSession(token, op);
+        sendJson(ex, 401, Json.obj().put("ok", false).put("error", "operator session expired"));
+        return null;
+      }
+      if ("SYSTEM_ADMIN".equals(op.role())) {
+        return op.client().userId();
+      }
+      sendJson(ex, 403, Json.obj().put("ok", false).put("code", "FORBIDDEN")
+          .put("error", "SYSTEM_ADMIN role required"));
+      return null;
+    }
+    sendJson(ex, 401, Json.obj().put("ok", false).put("error", "admin login required"));
+    return null;
+  }
+
+  /**
+   * Fleet start/stop strictly requires SYSTEM_ADMIN (either an active admin/SYSTEM_ADMIN Bearer
+   * session OR valid SYSTEM_ADMIN username/password credentials). Non-admin operators get 403.
+   */
+  private String requireFleetAdmin(HttpExchange ex, JsonNode body) throws Exception {
     if (extractBearerToken(ex) != null) {
-      return requireOperatorOrAdminBearer(ex) != null;
+      return requireFleetAdminBearer(ex);
     }
     String username = optText(body, "username", null);
     String password = optText(body, "password", null);
     if (username == null || password == null) {
       sendJson(ex, 401, Json.obj().put("ok", false).put("error", "authentication required"));
-      return false;
+      return null;
     }
-    try (LoopbackEbspClient op = LoopbackEbspClient.openOperator(ssl, tlsPort, username, password)) {
-      if ("EMPLOYEE".equals(op.role()) || "DEVICE".equals(op.role())) {
+    if (!checkBridgeRateLimit(ex)) return null;
+    try (LoopbackEbspClient op = LoopbackEbspClient.openOperator(
+        ssl, tlsPort, username, password, remoteClientIp(ex), bridgeClientIps)) {
+      if (!"SYSTEM_ADMIN".equals(op.role())) {
         sendJson(ex, 403, Json.obj().put("ok", false).put("code", "FORBIDDEN")
-            .put("error", "operator role required"));
-        return false;
+            .put("error", "SYSTEM_ADMIN role required"));
+        return null;
       }
-      return true;
+      return op.userId();
     }
   }
 
   private void handleOperatorLogin(HttpExchange ex, JsonNode body) throws Exception {
     cleanupAdminSessions();
+    if (!checkBridgeRateLimit(ex)) return;
     String username = reqText(body, "username");
     String password = reqText(body, "password");
-    LoopbackEbspClient client = LoopbackEbspClient.openOperator(ssl, tlsPort, username, password);
+    LoopbackEbspClient client = LoopbackEbspClient.openOperator(
+        ssl, tlsPort, username, password, remoteClientIp(ex), bridgeClientIps);
     if ("EMPLOYEE".equals(client.role()) || "DEVICE".equals(client.role())) {
       client.close();
       sendJson(ex, 403, Json.obj().put("ok", false).put("code", "FORBIDDEN")
@@ -561,17 +674,15 @@ final class WebBridgeServer {
     String token = Base64.getUrlEncoder().withoutPadding().encodeToString(raw);
     synchronized (operatorSessions) {
       cleanupAdminSessions();
+      while (countSessionsForUser(operatorSessions, username) >= MAX_OPERATOR_SESSIONS_PER_USER) {
+        AdminSession oldestSame = findOldestSessionForUser(operatorSessions, username);
+        if (oldestSame == null) break;
+        evictOperatorSession(oldestSame.token(), oldestSame);
+      }
       while (operatorSessions.size() >= MAX_OPERATOR_SESSIONS) {
-        AdminSession oldest = null;
-        for (AdminSession existing : operatorSessions.values()) {
-          if (oldest == null
-              || existing.expiresAtMs() < oldest.expiresAtMs()
-              || (existing.expiresAtMs() == oldest.expiresAtMs() && existing.seq() < oldest.seq())) {
-            oldest = existing;
-          }
-        }
-        if (oldest == null) break;
-        evictOperatorSession(oldest.token(), oldest);
+        AdminSession victim = findFairEvictionVictim(operatorSessions);
+        if (victim == null) break;
+        evictOperatorSession(victim.token(), victim);
       }
       operatorSessions.put(token, new AdminSession(token, client, username, client.role(),
           operatorSessionSeq.incrementAndGet(), clock.millis() + OPERATOR_TTL_MS));
@@ -594,6 +705,51 @@ final class WebBridgeServer {
       s.client().close();
     }
     sendJson(ex, 200, Json.obj().put("ok", true));
+  }
+
+  private static int countSessionsForUser(Map<String, AdminSession> map, String username) {
+    int count = 0;
+    for (AdminSession s : map.values()) {
+      if (username.equals(s.username())) count++;
+    }
+    return count;
+  }
+
+  private static AdminSession findOldestSessionForUser(Map<String, AdminSession> map, String username) {
+    AdminSession oldest = null;
+    for (AdminSession s : map.values()) {
+      if (!username.equals(s.username())) continue;
+      if (oldest == null
+          || s.expiresAtMs() < oldest.expiresAtMs()
+          || (s.expiresAtMs() == oldest.expiresAtMs() && s.seq() < oldest.seq())) {
+        oldest = s;
+      }
+    }
+    return oldest;
+  }
+
+  /**
+   * Fairly picks an eviction victim when a session pool hits capacity: always evicts the oldest
+   * session belonging to whichever user currently holds the MOST sessions, preventing one user
+   * from evicting another user's active session.
+   */
+  private static AdminSession findFairEvictionVictim(Map<String, AdminSession> map) {
+    Map<String, Integer> counts = new HashMap<>();
+    int maxCount = 0;
+    for (AdminSession s : map.values()) {
+      int c = counts.merge(s.username(), 1, Integer::sum);
+      if (c > maxCount) maxCount = c;
+    }
+    AdminSession victim = null;
+    for (AdminSession s : map.values()) {
+      if (counts.getOrDefault(s.username(), 0) < maxCount) continue;
+      if (victim == null
+          || s.expiresAtMs() < victim.expiresAtMs()
+          || (s.expiresAtMs() == victim.expiresAtMs() && s.seq() < victim.seq())) {
+        victim = s;
+      }
+    }
+    return victim;
   }
 
   private void evictOperatorSession(String token, AdminSession s) {
@@ -654,9 +810,11 @@ final class WebBridgeServer {
 
   private void handleAdminLogin(HttpExchange ex, JsonNode body) throws Exception {
     cleanupAdminSessions();
+    if (!checkBridgeRateLimit(ex)) return;
     String username = reqText(body, "username");
     String password = reqText(body, "password");
-    LoopbackEbspClient client = LoopbackEbspClient.openOperator(ssl, tlsPort, username, password);
+    LoopbackEbspClient client = LoopbackEbspClient.openOperator(
+        ssl, tlsPort, username, password, remoteClientIp(ex), bridgeClientIps);
     if (!"SYSTEM_ADMIN".equals(client.role())) {
       client.close();
       sendJson(ex, 403, Json.obj().put("ok", false).put("code", "FORBIDDEN")
@@ -669,16 +827,9 @@ final class WebBridgeServer {
     synchronized (adminSessions) {
       cleanupAdminSessions();
       while (adminSessions.size() >= MAX_ADMIN_SESSIONS) {
-        AdminSession oldest = null;
-        for (AdminSession existing : adminSessions.values()) {
-          if (oldest == null
-              || existing.expiresAtMs() < oldest.expiresAtMs()
-              || (existing.expiresAtMs() == oldest.expiresAtMs() && existing.seq() < oldest.seq())) {
-            oldest = existing;
-          }
-        }
-        if (oldest == null) break;
-        evictAdminSession(oldest.token(), oldest);
+        AdminSession victim = findFairEvictionVictim(adminSessions);
+        if (victim == null) break;
+        evictAdminSession(victim.token(), victim);
       }
       adminSessions.put(token, new AdminSession(token, client, username, client.role(),
           adminSessionSeq.incrementAndGet(), clock.millis() + ADMIN_TTL_MS));
@@ -736,19 +887,21 @@ final class WebBridgeServer {
       if (handle == null) return;
       String role = handle.session().role();
       if (silent && fleet.silentCode() == null
-          && !"EMPLOYEE".equals(role) && !"DEVICE".equals(role)) {
-        fleet.start(12, floor == null ? 1 : floor);
+          && "SYSTEM_ADMIN".equals(role) && config.seedDemo() && !config.uniqueDeviceSecrets()) {
+        fleet.start(12, floor == null ? 1 : floor, handle.session().client().userId());
       }
       Envelope rep = operatorRequest(ex, handle, "ALERT_PUBLISH", p);
       if (rep != null) forwardCommandReply(ex, rep);
       return;
     }
+    if (!checkBridgeRateLimit(ex)) return;
     String username = reqText(body, "username");
     String password = reqText(body, "password");
-    try (LoopbackEbspClient op = LoopbackEbspClient.openOperator(ssl, tlsPort, username, password)) {
+    try (LoopbackEbspClient op = LoopbackEbspClient.openOperator(
+        ssl, tlsPort, username, password, remoteClientIp(ex), bridgeClientIps)) {
       if (silent && fleet.silentCode() == null
-          && !"EMPLOYEE".equals(op.role()) && !"DEVICE".equals(op.role())) {
-        fleet.start(12, floor == null ? 1 : floor);
+          && "SYSTEM_ADMIN".equals(op.role()) && config.seedDemo() && !config.uniqueDeviceSecrets()) {
+        fleet.start(12, floor == null ? 1 : floor, op.userId());
       }
       Envelope rep = op.request("ALERT_PUBLISH", p);
       forwardCommandReply(ex, rep);
@@ -772,9 +925,11 @@ final class WebBridgeServer {
       if (rep != null) forwardCommandReply(ex, rep);
       return;
     }
+    if (!checkBridgeRateLimit(ex)) return;
     String username = reqText(body, "username");
     String password = reqText(body, "password");
-    try (LoopbackEbspClient op = LoopbackEbspClient.openOperator(ssl, tlsPort, username, password)) {
+    try (LoopbackEbspClient op = LoopbackEbspClient.openOperator(
+        ssl, tlsPort, username, password, remoteClientIp(ex), bridgeClientIps)) {
       forwardCommandReply(ex, op.request("ALERT_UPDATE", p));
     }
   }
@@ -791,9 +946,11 @@ final class WebBridgeServer {
       if (rep != null) forwardCommandReply(ex, rep);
       return;
     }
+    if (!checkBridgeRateLimit(ex)) return;
     String username = reqText(body, "username");
     String password = reqText(body, "password");
-    try (LoopbackEbspClient op = LoopbackEbspClient.openOperator(ssl, tlsPort, username, password)) {
+    try (LoopbackEbspClient op = LoopbackEbspClient.openOperator(
+        ssl, tlsPort, username, password, remoteClientIp(ex), bridgeClientIps)) {
       forwardCommandReply(ex, op.request("ALERT_CANCEL", p));
     }
   }
@@ -848,9 +1005,11 @@ final class WebBridgeServer {
       return;
     }
 
+    if (!checkBridgeRateLimit(ex)) return;
     String username = reqText(body, "username");
     String password = reqText(body, "password");
-    try (LoopbackEbspClient op = LoopbackEbspClient.openOperator(ssl, tlsPort, username, password)) {
+    try (LoopbackEbspClient op = LoopbackEbspClient.openOperator(
+        ssl, tlsPort, username, password, remoteClientIp(ex), bridgeClientIps)) {
       String cancelledId = null;
       if (alertId != null && !alertId.isBlank()) {
         Envelope c = op.request("ALERT_CANCEL", Json.obj()
@@ -1056,7 +1215,9 @@ final class WebBridgeServer {
     }
     // Cache miss, expired, different password or broken socket: authenticate for real.
     // Wrong password throws AuthFailure -> 401 and never touches cached data.
-    LoopbackEbspClient op = LoopbackEbspClient.openOperator(ssl, tlsPort, username, password);
+    if (!checkBridgeRateLimit(ex)) return;
+    LoopbackEbspClient op = LoopbackEbspClient.openOperator(
+        ssl, tlsPort, username, password, remoteClientIp(ex), bridgeClientIps);
     OperatorReadSession fresh = new OperatorReadSession(username, digest, op,
         clock.millis() + OPERATOR_READ_TTL_MS);
     Envelope rep;
@@ -1233,9 +1394,11 @@ final class WebBridgeServer {
   }
 
   private void handleDeviceLogin(HttpExchange ex, JsonNode body) throws Exception {
+    if (!checkBridgeRateLimit(ex)) return;
     String deviceCode = reqText(body, "deviceCode");
     String secret = reqText(body, "secret");
-    WebDeviceBridgeRegistry.DeviceSession session = deviceBridge.login(deviceCode, secret);
+    WebDeviceBridgeRegistry.DeviceSession session = deviceBridge.login(
+        deviceCode, secret, remoteClientIp(ex));
     ObjectNode out = Json.obj()
         .put("ok", true)
         .put("token", session.token)
@@ -1353,7 +1516,14 @@ final class WebBridgeServer {
       byte[] bytes = is.readAllBytes();
       ex.getResponseHeaders().set("Content-Type", mime);
       ex.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
+      ex.getResponseHeaders().set("X-Frame-Options", "DENY");
+      ex.getResponseHeaders().set("Referrer-Policy", "no-referrer");
       ex.getResponseHeaders().set("Cache-Control", "no-store");
+      if (rel.toLowerCase(Locale.ROOT).endsWith(".html")) {
+        ex.getResponseHeaders().set("Content-Security-Policy",
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+                + "img-src 'self' data:; connect-src 'self' ws: wss:; frame-ancestors 'none'");
+      }
       ex.sendResponseHeaders(200, bytes.length);
       try (OutputStream os = ex.getResponseBody()) {
         os.write(bytes);
@@ -1384,9 +1554,10 @@ final class WebBridgeServer {
     if (hosts.isEmpty()) {
       hosts.add("127.0.0.1");
     }
+    String scheme = config.wsTls() ? "https://" : "http://";
     List<String> urls = new java.util.ArrayList<>(hosts.size());
     for (String host : hosts) {
-      urls.add("http://" + host + ":" + boundPort + "/client");
+      urls.add(scheme + host + ":" + boundPort + "/client");
     }
     return urls;
   }
@@ -1433,7 +1604,7 @@ final class WebBridgeServer {
 
   private void addCors(HttpExchange ex, String origin, String hostHeader) {
     if (origin != null && !origin.isBlank()
-        && OriginPolicy.isAllowed(origin, hostHeader, allowedOrigins, -1)) {
+        && OriginPolicy.isAllowed(origin, hostHeader, allowedOrigins, -1, allowedHosts, config.wsTls())) {
       ex.getResponseHeaders().set("Access-Control-Allow-Origin", origin);
       ex.getResponseHeaders().set("Vary", "Origin");
     }

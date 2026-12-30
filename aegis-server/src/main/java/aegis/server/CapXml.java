@@ -48,6 +48,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import org.w3c.dom.Node;
 import org.w3c.dom.NodeList;
 
 /**
@@ -204,11 +205,13 @@ public final class CapXml {
       Reference ref = fac.newReference(
           "",
           fac.newDigestMethod(DigestMethod.SHA256, null),
-          Collections.singletonList(fac.newTransform(Transform.ENVELOPED, (TransformParameterSpec) null)),
+          List.of(
+              fac.newTransform(Transform.ENVELOPED, (TransformParameterSpec) null),
+              fac.newTransform(CanonicalizationMethod.INCLUSIVE_WITH_COMMENTS, (TransformParameterSpec) null)),
           null,
           null);
       SignedInfo si = fac.newSignedInfo(
-          fac.newCanonicalizationMethod(CanonicalizationMethod.INCLUSIVE, (C14NMethodParameterSpec) null),
+          fac.newCanonicalizationMethod(CanonicalizationMethod.INCLUSIVE_WITH_COMMENTS, (C14NMethodParameterSpec) null),
           fac.newSignatureMethod(SignatureMethod.RSA_SHA256, null),
           Collections.singletonList(ref));
       KeyInfo ki = null;
@@ -236,22 +239,42 @@ public final class CapXml {
     if (signedXml == null || signedXml.isBlank() || publicKey == null) return false;
     try {
       Document doc = parseXml(signedXml);
+      Element root = doc.getDocumentElement();
+      if (root == null || !CAP_NS.equals(root.getNamespaceURI()) || !"alert".equals(root.getLocalName())) {
+        return false;
+      }
+      if (containsCommentNode(doc)) {
+        return false;
+      }
       NodeList nl = doc.getElementsByTagNameNS(XMLSignature.XMLNS, "Signature");
       if (nl.getLength() != 1) return false;
-      org.w3c.dom.Node sigNode = nl.item(0);
-      if (sigNode.getParentNode() != doc.getDocumentElement()) return false;
+      Node sigNode = nl.item(0);
+      if (sigNode.getParentNode() != root) return false;
       XMLSignatureFactory fac = XMLSignatureFactory.getInstance("DOM");
       DOMValidateContext valContext = new DOMValidateContext(
           KeySelector.singletonKeySelector(publicKey), sigNode);
       valContext.setProperty("org.jcp.xml.dsig.secureValidation", Boolean.TRUE);
       XMLSignature signature = fac.unmarshalXMLSignature(valContext);
-      List<?> refs = signature.getSignedInfo().getReferences();
+      SignedInfo si = signature.getSignedInfo();
+      if (si == null
+          || si.getCanonicalizationMethod() == null
+          || !CanonicalizationMethod.INCLUSIVE_WITH_COMMENTS.equals(si.getCanonicalizationMethod().getAlgorithm())
+          || si.getSignatureMethod() == null
+          || !SignatureMethod.RSA_SHA256.equals(si.getSignatureMethod().getAlgorithm())) {
+        return false;
+      }
+      List<?> refs = si.getReferences();
       if (refs.size() != 1) return false;
       Reference ref = (Reference) refs.get(0);
-      if (!"".equals(ref.getURI())) return false;
+      if (!"".equals(ref.getURI())
+          || ref.getDigestMethod() == null
+          || !DigestMethod.SHA256.equals(ref.getDigestMethod().getAlgorithm())) {
+        return false;
+      }
       List<?> transforms = ref.getTransforms();
-      if (transforms == null || transforms.size() != 1
-          || !Transform.ENVELOPED.equals(((Transform) transforms.get(0)).getAlgorithm())) {
+      if (transforms == null || transforms.size() != 2
+          || !Transform.ENVELOPED.equals(((Transform) transforms.get(0)).getAlgorithm())
+          || !CanonicalizationMethod.INCLUSIVE_WITH_COMMENTS.equals(((Transform) transforms.get(1)).getAlgorithm())) {
         return false;
       }
       return signature.validate(valContext);
@@ -279,7 +302,7 @@ public final class CapXml {
       Element link = (Element) e.appendChild(d.createElementNS(ATOM_NS, "link"));
       link.setAttribute("rel", "alternate");
       link.setAttribute("type", "application/cap+xml");
-      link.setAttribute("href", baseUrl + "/cap/" + a.id() + ".xml");
+      link.setAttribute("href", stripIllegalXmlChars(baseUrl + "/cap/" + a.id() + ".xml"));
     }
     return serialize(d, true);
   }
@@ -296,11 +319,54 @@ public final class CapXml {
   }
 
   private static void text(Document d, Element parent, String name, String value) {
-    child(d, parent, name).setTextContent(value);
+    child(d, parent, name).setTextContent(stripIllegalXmlChars(value));
   }
 
   private static void atom(Document d, Element parent, String name, String value) {
-    parent.appendChild(d.createElementNS(ATOM_NS, name)).setTextContent(value);
+    parent.appendChild(d.createElementNS(ATOM_NS, name)).setTextContent(stripIllegalXmlChars(value));
+  }
+
+  /** Strips characters illegal in XML 1.0 (control chars except HT/LF/CR, FFFE/FFFF, lone surrogates). */
+  static String stripIllegalXmlChars(String s) {
+    if (s == null || s.isEmpty()) return s;
+    StringBuilder sb = null;
+    int len = s.length();
+    for (int i = 0; i < len; ) {
+      char c = s.charAt(i);
+      if (Character.isHighSurrogate(c)) {
+        if (i + 1 < len && Character.isLowSurrogate(s.charAt(i + 1))) {
+          if (sb != null) sb.append(c).append(s.charAt(i + 1));
+          i += 2;
+          continue;
+        }
+        if (sb == null) {
+          sb = new StringBuilder(len);
+          sb.append(s, 0, i);
+        }
+        i++;
+        continue;
+      }
+      boolean valid = !Character.isLowSurrogate(c)
+          && (c == 0x09 || c == 0x0A || c == 0x0D
+              || (c >= 0x20 && c <= 0xD7FF)
+              || (c >= 0xE000 && c <= 0xFFFD));
+      if (valid) {
+        if (sb != null) sb.append(c);
+      } else if (sb == null) {
+        sb = new StringBuilder(len);
+        sb.append(s, 0, i);
+      }
+      i++;
+    }
+    return sb == null ? s : sb.toString();
+  }
+
+  private static boolean containsCommentNode(Node node) {
+    if (node.getNodeType() == Node.COMMENT_NODE) return true;
+    for (Node c = node.getFirstChild(); c != null; c = c.getNextSibling()) {
+      if (containsCommentNode(c)) return true;
+    }
+    return false;
   }
 
   private static Document newDocument() {
@@ -316,9 +382,13 @@ public final class CapXml {
   private static Document parseXml(String xml) throws Exception {
     DocumentBuilderFactory f = DocumentBuilderFactory.newInstance();
     f.setNamespaceAware(true);
+    f.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
+    f.setXIncludeAware(false);
+    f.setExpandEntityReferences(false);
     f.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
     f.setFeature("http://xml.org/sax/features/external-general-entities", false);
     f.setFeature("http://xml.org/sax/features/external-parameter-entities", false);
+    f.setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false);
     return f.newDocumentBuilder().parse(new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)));
   }
 

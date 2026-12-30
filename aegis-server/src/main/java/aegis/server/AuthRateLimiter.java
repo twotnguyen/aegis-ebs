@@ -24,6 +24,7 @@ public final class AuthRateLimiter {
   private final LongSupplier nanoClock;
   private final int maxTracked;
   private final Map<String, Bucket> buckets = new ConcurrentHashMap<>();
+  private final Object evictLock = new Object();
 
   public AuthRateLimiter(int capacity, long refillMillisPerToken, LongSupplier nanoClock) {
     this(capacity, refillMillisPerToken, nanoClock, 10_000);
@@ -55,11 +56,33 @@ public final class AuthRateLimiter {
     }
   }
 
-  /** Charge one token for a failed attempt. */
+  /** Charge one token for a failed attempt. Strictly enforces {@code maxTracked} cap. */
   public void recordFailure(InetAddress source) {
-    if (buckets.size() >= maxTracked) prune();
+    String k = key(source);
+    if (buckets.size() >= maxTracked && !buckets.containsKey(k)) {
+      synchronized (evictLock) {
+        if (buckets.size() >= maxTracked && !buckets.containsKey(k)) {
+          prune();
+          while (buckets.size() >= maxTracked) {
+            String victim = null;
+            long oldestNanos = Long.MAX_VALUE;
+            for (Map.Entry<String, Bucket> e : buckets.entrySet()) {
+              Bucket b = e.getValue();
+              long ts;
+              synchronized (b) { ts = b.lastNanos; }
+              if (ts < oldestNanos) {
+                oldestNanos = ts;
+                victim = e.getKey();
+              }
+            }
+            if (victim == null) break;
+            buckets.remove(victim);
+          }
+        }
+      }
+    }
     long now = nanoClock.getAsLong();
-    Bucket b = buckets.computeIfAbsent(key(source), k -> new Bucket(capacity, now));
+    Bucket b = buckets.computeIfAbsent(k, ignored -> new Bucket(capacity, now));
     synchronized (b) {
       refill(b);
       b.tokens = Math.max(0.0, b.tokens - 1.0);

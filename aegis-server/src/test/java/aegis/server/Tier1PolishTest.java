@@ -138,31 +138,20 @@ class Tier1PolishTest {
       }
     }
 
-    // Insert an expired DEVICE_SOS (> 30 min old) directly into audit_events to verify TTL filtering
+    // Insert an expired DEVICE_SOS (> 30 min old) properly hash-chained into audit_events to verify TTL filtering
     Instant oldTs = Instant.now().minus(StatusFeedService.SOS_TTL).minusSeconds(120);
-    try (Connection c = new Db(cfg.dbFile()).open();
-         PreparedStatement ps = c.prepareStatement(
-             "INSERT INTO audit_events(id,occurred_at,actor_id,action,scope,outcome,correlation_id,payload_json) "
-                 + "VALUES(?,?,?,?,?,?,?,?)")) {
-      ps.setString(1, UUID.randomUUID().toString());
-      ps.setString(2, Json.ts(oldTs));
-      ps.setString(3, devId);
-      ps.setString(4, "DEVICE_SOS");
-      ps.setString(5, "F05-A");
-      ps.setString(6, "OK");
-      ps.setString(7, "old-corr");
-      ps.setString(8, Json.write(Json.obj()
-          .put("sosId", "sos-expired-old")
-          .put("deviceId", devId)
-          .put("deviceCode", "DEV-A-F05-A-01")
-          .put("floorNumber", 5)
-          .put("zoneCode", "F05-A")
-          .put("zoneLabel", expectedZoneLabel)
-          .put("kind", "FIRE")
-          .put("note", "Should be expired")
-          .put("at", Json.ts(oldTs))));
-      ps.executeUpdate();
-    }
+    new aegis.persistence.AuditRepo(new Db(cfg.dbFile()), java.time.Clock.fixed(oldTs, java.time.ZoneOffset.UTC))
+        .append(devId, "DEVICE_SOS", "F05-A", "OK", "old-corr",
+            Json.write(Json.obj()
+                .put("sosId", "sos-expired-old")
+                .put("deviceId", devId)
+                .put("deviceCode", "DEV-A-F05-A-01")
+                .put("floorNumber", 5)
+                .put("zoneCode", "F05-A")
+                .put("zoneLabel", expectedZoneLabel)
+                .put("kind", "FIRE")
+                .put("note", "Should be expired")
+                .put("at", Json.ts(oldTs))));
 
     // Restart server on the SAME SQLite DB file
     try (AegisServer restarted = new AegisServer(cfg)) {

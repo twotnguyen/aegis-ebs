@@ -20,6 +20,7 @@ import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.security.MessageDigest;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -84,6 +85,7 @@ final class HaReplicationServer {
 
   private volatile SSLServerSocket serverSocket;
   private volatile ScheduledFuture<?> heartbeatTask;
+  private volatile long authTimeoutMs = 5_000L;
 
   private static final class StandbyPeer {
     final SSLSocket socket;
@@ -257,6 +259,12 @@ final class HaReplicationServer {
 
   int connectedStandbys() { return peers.size(); }
 
+  int activeConnections() { return activeConnections.get(); }
+
+  void setAuthTimeoutMsForTest(long timeoutMs) {
+    this.authTimeoutMs = Math.max(100L, timeoutMs);
+  }
+
   long snapshotsSent() { return snapshotsSent.get(); }
 
   /** Schedules a debounced (~300ms) consistent snapshot stream to all connected standbys. */
@@ -329,13 +337,25 @@ final class HaReplicationServer {
 
   private void handleStandby(SSLSocket socket) {
     StandbyPeer peer = null;
+    long timeoutMs = this.authTimeoutMs;
+    AtomicBoolean authDone = new AtomicBoolean(false);
+    ScheduledFuture<?> authDeadline = null;
     try {
+      authDeadline = timers.schedule(() -> {
+        if (!authDone.get()) {
+          LOG.warn("HA pre-auth/TLS handshake deadline ({}ms) exceeded for {}; closing socket",
+              timeoutMs, socket.getRemoteSocketAddress());
+          try { socket.close(); } catch (IOException ignored) { }
+        }
+      }, timeoutMs, TimeUnit.MILLISECONDS);
       socket.setUseClientMode(false);
       socket.setTcpNoDelay(true);
-      socket.setSoTimeout(5_000);
+      socket.setSoTimeout((int) Math.min(timeoutMs, Integer.MAX_VALUE));
       socket.startHandshake();
 
-      DataInputStream in = new DataInputStream(new BufferedInputStream(socket.getInputStream()));
+      InputStream rawIn = socket.getInputStream();
+      DataInputStream in = new DataInputStream(new BufferedInputStream(
+          new DeadlineInputStream(socket, rawIn, timeoutMs)));
       byte frameType = in.readByte();
       int headerLen = in.readInt();
       if (frameType != FRAME_AUTH || headerLen < 0 || headerLen > MAX_HEADER_BYTES) {
@@ -369,6 +389,9 @@ final class HaReplicationServer {
         return;
       }
 
+      authDone.set(true);
+      if (authDeadline != null) authDeadline.cancel(false);
+
       peer = new StandbyPeer(socket);
       peer.sendControl(FRAME_AUTH_OK, Json.obj()
           .put("ok", true)
@@ -386,14 +409,16 @@ final class HaReplicationServer {
         peer.sendControl(FRAME_HEARTBEAT, heartbeatPayload());
       }
 
-      // Park reading until EOF/disconnect (standby sends no frames after HA_AUTH)
+      // Park reading until EOF/disconnect (standby sends no frames after HA_AUTH; use raw stream without deadline)
       socket.setSoTimeout(0);
       while (running.get() && !peer.closed.get()) {
-        if (in.read() < 0) break;
+        if (rawIn.read() < 0) break;
       }
     } catch (Exception e) {
       LOG.debug("HA standby connection ended: {}", e.toString());
     } finally {
+      authDone.set(true);
+      if (authDeadline != null) authDeadline.cancel(false);
       activeConnections.decrementAndGet();
       if (peer != null) {
         peers.remove(peer);
@@ -460,6 +485,11 @@ final class HaReplicationServer {
         try (Connection c = db.open(); Statement s = c.createStatement()) {
           String escaped = tmpSnap.toAbsolutePath().toString().replace("'", "''");
           s.execute("VACUUM INTO '" + escaped + "'");
+        }
+        try {
+          Files.setPosixFilePermissions(tmpSnap, PosixFilePermissions.fromString("rw-------"));
+        } catch (UnsupportedOperationException ignored) {
+          // non-POSIX filesystem (e.g. Windows)
         }
         try {
           headHash = auditRepo.headHash();

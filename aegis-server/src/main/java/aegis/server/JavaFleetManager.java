@@ -1,5 +1,7 @@
 package aegis.server;
 
+import aegis.persistence.AuditEvent;
+import aegis.persistence.AuditRepo;
 import aegis.protocol.Envelope;
 import aegis.protocol.FrameCodec;
 import aegis.protocol.FrameCodecImpl;
@@ -18,6 +20,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -53,6 +56,8 @@ final class JavaFleetManager {
   private final AlertService alertService;
   private final StatusFeedService status;
   private final ExecutorService executor;
+  private final Clock clock;
+  private final String buildingId;
 
   private final Object lock = new Object();
   private final Map<String, VirtualDevice> active = new LinkedHashMap<>();
@@ -63,6 +68,12 @@ final class JavaFleetManager {
 
   JavaFleetManager(SSLContext ssl, int tlsPort, ServerStore store, aegis.persistence.Db db,
                    AlertService alertService, StatusFeedService status, ExecutorService executor) {
+    this(ssl, tlsPort, store, db, alertService, status, executor, Clock.systemUTC(), "AEGIS-BLD-A");
+  }
+
+  JavaFleetManager(SSLContext ssl, int tlsPort, ServerStore store, aegis.persistence.Db db,
+                   AlertService alertService, StatusFeedService status, ExecutorService executor,
+                   Clock clock, String buildingId) {
     this.ssl = ssl;
     this.tlsPort = tlsPort;
     this.store = store;
@@ -70,12 +81,18 @@ final class JavaFleetManager {
     this.alertService = alertService;
     this.status = status;
     this.executor = executor;
+    this.clock = clock == null ? Clock.systemUTC() : clock;
+    this.buildingId = buildingId == null ? "AEGIS-BLD-A" : buildingId;
   }
 
   ObjectNode start(int requestedCount, int silentFloor) throws Exception {
+    return start(requestedCount, silentFloor, null);
+  }
+
+  ObjectNode start(int requestedCount, int silentFloor, String actorUserId) throws Exception {
     int count = Math.max(1, Math.min(requestedCount, 200));
     synchronized (lock) {
-      stopLocked();
+      stopLocked(actorUserId);
       List<Candidate> candidates = pickCandidates(count, silentFloor);
       if (candidates.isEmpty()) {
         throw new IllegalStateException("no seeded simulation devices available");
@@ -85,7 +102,7 @@ final class JavaFleetManager {
         if (!c.enabled()) toEnable.add(c.id());
       }
       if (!toEnable.isEmpty()) {
-        setEnabledBatch(toEnable, true);
+        setEnabledBatch(toEnable, true, actorUserId);
         temporarilyEnabledIds.addAll(toEnable);
         alertService.refreshTargets();
         status.refreshTopology();
@@ -111,7 +128,7 @@ final class JavaFleetManager {
           active.put(c.code(), dev);
         }
       } catch (Exception e) {
-        stopLocked();
+        stopLocked(actorUserId);
         throw e;
       }
       status.connectivityChanged();
@@ -120,8 +137,12 @@ final class JavaFleetManager {
   }
 
   int stop() {
+    return stop(null);
+  }
+
+  int stop(String actorUserId) {
     synchronized (lock) {
-      return stopLocked();
+      return stopLocked(actorUserId);
     }
   }
 
@@ -168,7 +189,7 @@ final class JavaFleetManager {
     return o;
   }
 
-  private int stopLocked() {
+  private int stopLocked(String actorUserId) {
     int stopped = active.size();
     for (VirtualDevice d : active.values()) {
       d.close();
@@ -177,7 +198,7 @@ final class JavaFleetManager {
     silentCode = null;
     if (!temporarilyEnabledIds.isEmpty()) {
       try {
-        setEnabledBatch(new ArrayList<>(temporarilyEnabledIds), false);
+        setEnabledBatch(new ArrayList<>(temporarilyEnabledIds), false, actorUserId);
         alertService.refreshTargets();
         status.refreshTopology();
       } catch (SQLException e) {
@@ -213,7 +234,7 @@ final class JavaFleetManager {
     return all;
   }
 
-  private void setEnabledBatch(List<String> ids, boolean enabled) throws SQLException {
+  private void setEnabledBatch(List<String> ids, boolean enabled, String actorUserId) throws SQLException {
     try (Connection c = db.open()) {
       db.beginWrite(c);
       try (PreparedStatement ps = c.prepareStatement("UPDATE devices SET enabled=? WHERE id=?")) {
@@ -223,6 +244,15 @@ final class JavaFleetManager {
           ps.addBatch();
         }
         ps.executeBatch();
+        AuditRepo.insertOn(c, new AuditEvent(
+            UUID.randomUUID().toString(),
+            clock.instant(),
+            actorUserId,
+            enabled ? "FLEET_DEVICES_ENABLED" : "FLEET_DEVICES_RESTORED",
+            buildingId,
+            "OK",
+            null,
+            Json.write(Json.obj().put("count", ids.size()).put("enabled", enabled))));
         try (var s = c.createStatement()) { s.execute("COMMIT"); }
       } catch (SQLException | RuntimeException e) {
         try (var s = c.createStatement()) { s.execute("ROLLBACK"); } catch (SQLException ignored) {}

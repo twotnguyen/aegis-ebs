@@ -219,12 +219,16 @@ public final class TlsGateway {
       if (session.socket() instanceof SSLSocket ssl) {
         ssl.startHandshake();
       }
+      // S-07 / SRV-04: absolute monotonic deadline across pre-auth reads prevents
+      // byte-drip slowloris clients from extending SO_TIMEOUT indefinitely.
+      InputStream preAuthIn = new DeadlineInputStream(session.socket(), session.input(),
+          config.preAuthTimeoutMs());
       while (!session.isClosed()) {
         Envelope env;
         try {
-          env = codec.readFrame(session.input());
+          env = codec.readFrame(session.isAuthenticated() ? session.input() : preAuthIn);
         } catch (java.net.SocketTimeoutException e) {
-          // S-07: an idle pre-auth connection hit the read timeout -> drop it.
+          // S-07: an idle or slow-drip pre-auth connection hit the deadline -> drop it.
           if (!session.isAuthenticated()) {
             preAuthExpired(session, "read timeout");
             return;

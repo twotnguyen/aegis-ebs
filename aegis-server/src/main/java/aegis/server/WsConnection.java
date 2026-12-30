@@ -175,42 +175,54 @@ public final class WsConnection {
     }
   }
 
+  /** Maximum permitted payload bytes for the first-frame {@code AUTH} message on {@code /device}. */
+  static final int MAX_AUTH_FRAME_BYTES = 8 * 1024;
+
   /**
    * Reads a single text frame within {@code timeoutMs} (used for first-frame {@code AUTH}
    * on {@code /device}). Answers pings automatically; returns null on timeout, close, or error.
    */
   public String readTextFrame(int timeoutMs) {
-    long deadline = System.currentTimeMillis() + Math.max(50, timeoutMs);
+    return readTextFrame(timeoutMs, MAX_FRAME);
+  }
+
+  /**
+   * Reads a single text frame enforcing both an absolute monotonic wall-clock deadline
+   * ({@link DeadlineInputStream}, blocking byte-drip slowloris) and a strict {@code maxBytes}
+   * ceiling checked BEFORE allocating the payload buffer.
+   */
+  public String readTextFrame(int timeoutMs, int maxBytes) {
+    int limit = Math.max(1, Math.min(maxBytes, MAX_FRAME));
     try {
+      DataInputStream authIn = new DataInputStream(
+          new DeadlineInputStream(socket, socket.getInputStream(), Math.max(50, timeoutMs)));
       while (!closed.get()) {
-        long rem = deadline - System.currentTimeMillis();
-        if (rem <= 0) return null;
-        socket.setSoTimeout((int) Math.min(Integer.MAX_VALUE, rem));
-        int b0 = in.read();
+        int b0 = authIn.read();
         if (b0 < 0) return null;
-        int b1 = in.read();
+        int b1 = authIn.read();
         if (b1 < 0) return null;
         boolean fin = (b0 & 0x80) != 0;
         int opcode = b0 & 0x0F;
         boolean masked = (b1 & 0x80) != 0;
         long len = b1 & 0x7F;
         if (len == 126) {
-          len = in.readUnsignedShort();
+          len = authIn.readUnsignedShort();
         } else if (len == 127) {
-          len = in.readLong();
+          len = authIn.readLong();
         }
         boolean isControl = (opcode & 0x08) != 0;
         if (isControl && (len < 0 || len > MAX_CONTROL_PAYLOAD || !fin)) {
           sendClose(1002);
           return null;
         }
-        if (len < 0 || len > MAX_FRAME) {
+        if (len < 0 || len > limit) {
+          sendClose(1009);
           return null;
         }
         byte[] mask = new byte[4];
-        if (masked) in.readFully(mask);
+        if (masked) authIn.readFully(mask);
         byte[] payload = new byte[(int) len];
-        in.readFully(payload);
+        authIn.readFully(payload);
         if (masked) {
           for (int i = 0; i < payload.length; i++) payload[i] ^= mask[i & 3];
         }

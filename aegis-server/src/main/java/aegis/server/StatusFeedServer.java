@@ -27,7 +27,11 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.IntSupplier;
 
@@ -49,6 +53,8 @@ public final class StatusFeedServer {
   private static final String WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
   /** Subscriber cap (S-05): bounds memory/threads of the unauthenticated read plane. */
   static final int MAX_SUBSCRIBERS = 64;
+  /** Bounds concurrent pre-upgrade HTTP/TLS handshakes against slowloris socket floods. */
+  static final int MAX_PRE_UPGRADE = 128;
   static final int DEFAULT_HANDSHAKE_TIMEOUT_MS = 10_000;
   static final int DEVICE_AUTH_TIMEOUT_MS = 5_000;
   /** Bounds HTTP upgrade header parsing against unbounded-header DoS (P2-D). */
@@ -59,32 +65,47 @@ public final class StatusFeedServer {
   private final StatusFeedService feed;
   private final Executor executor;
   private final boolean lan;
-  private final int handshakeTimeoutMs;
+  private volatile int handshakeTimeoutMs;
   private final Set<String> allowedOrigins;
+  private final Set<String> allowedHosts;
   private final SSLContext tlsContext;
   private final AtomicInteger activeDeviceWs = new AtomicInteger();
+  private final AtomicInteger activeSubscribers = new AtomicInteger();
+  private final AtomicInteger pendingUpgrades = new AtomicInteger();
+  private final ScheduledExecutorService handshakeTimers = Executors.newSingleThreadScheduledExecutor(r -> {
+    Thread t = new Thread(r, "aegis-ws-handshake-timer");
+    t.setDaemon(true);
+    return t;
+  });
   private volatile WebDeviceBridgeRegistry deviceBridge;
   private volatile IntSupplier bridgePortSupplier = () -> -1;
   private volatile ServerSocket serverSocket;
   private volatile boolean running = false;
 
   public StatusFeedServer(int port, boolean lan, StatusFeedService feed, Executor executor) {
-    this(port, lan, feed, executor, DEFAULT_HANDSHAKE_TIMEOUT_MS, null, null);
+    this(port, lan, feed, executor, DEFAULT_HANDSHAKE_TIMEOUT_MS, null, null, null);
   }
 
   StatusFeedServer(int port, boolean lan, StatusFeedService feed, Executor executor,
                    int handshakeTimeoutMs) {
-    this(port, lan, feed, executor, handshakeTimeoutMs, null, null);
+    this(port, lan, feed, executor, handshakeTimeoutMs, null, null, null);
   }
 
   StatusFeedServer(int port, boolean lan, StatusFeedService feed, Executor executor,
                    int handshakeTimeoutMs, String allowedOriginsCsv, SSLContext tlsContext) {
+    this(port, lan, feed, executor, handshakeTimeoutMs, allowedOriginsCsv, tlsContext, null);
+  }
+
+  StatusFeedServer(int port, boolean lan, StatusFeedService feed, Executor executor,
+                   int handshakeTimeoutMs, String allowedOriginsCsv, SSLContext tlsContext,
+                   String advertiseHost) {
     this.port = port;
     this.lan = lan;
     this.feed = feed;
     this.executor = executor;
     this.handshakeTimeoutMs = Math.max(50, handshakeTimeoutMs);
     this.allowedOrigins = parseOrigins(allowedOriginsCsv);
+    this.allowedHosts = OriginPolicy.buildAllowedHosts(lan, this.allowedOrigins, advertiseHost);
     this.tlsContext = tlsContext;
   }
 
@@ -114,6 +135,12 @@ public final class StatusFeedServer {
   }
 
   public boolean isTls() { return tlsContext != null; }
+
+  int pendingUpgrades() { return pendingUpgrades.get(); }
+
+  void setHandshakeTimeoutMsForTest(int timeoutMs) {
+    this.handshakeTimeoutMs = Math.max(50, timeoutMs);
+  }
 
   /** Attaches the real-time Web Device Bridge registry and actual bound bridge port for {@code /device}. */
   void setDeviceBridge(WebDeviceBridgeRegistry bridge, IntSupplier bridgePortSupplier) {
@@ -207,15 +234,36 @@ public final class StatusFeedServer {
   }
 
   private void handle(Socket socket) {
+    if (pendingUpgrades.incrementAndGet() > MAX_PRE_UPGRADE) {
+      pendingUpgrades.decrementAndGet();
+      try {
+        sendHttpErrorAndClose(socket, "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n");
+      } catch (IOException ignored) {
+        try { socket.close(); } catch (IOException ignored2) { }
+      }
+      return;
+    }
+    boolean holdingUpgradeSlot = true;
+    boolean holdingSubscriberSlot = false;
+    int timeoutMs = this.handshakeTimeoutMs;
+    AtomicBoolean upgradeDone = new AtomicBoolean(false);
+    ScheduledFuture<?> upgradeDeadline = null;
     WsConnection conn = null;
     try {
+      // Absolute wall-clock closer: kills slow-dripped TLS ClientHello AND HTTP headers at timeoutMs.
+      upgradeDeadline = handshakeTimers.schedule(() -> {
+        if (!upgradeDone.get()) {
+          try { socket.close(); } catch (IOException ignored) { }
+        }
+      }, timeoutMs, TimeUnit.MILLISECONDS);
       socket.setTcpNoDelay(true);
-      socket.setSoTimeout(handshakeTimeoutMs);
+      socket.setSoTimeout(timeoutMs);
       if (socket instanceof SSLSocket ssl) {
         ssl.setUseClientMode(false);
         ssl.startHandshake();
       }
-      List<String> headerLines = readHeaderLines(socket.getInputStream());
+      InputStream deadlineIn = new DeadlineInputStream(socket, socket.getInputStream(), timeoutMs);
+      List<String> headerLines = readHeaderLines(deadlineIn);
       if (headerLines == null) {
         sendHttpErrorAndClose(socket, "HTTP/1.1 431 Request Header Fields Too Large\r\nConnection: close\r\n\r\n");
         return;
@@ -230,10 +278,16 @@ public final class StatusFeedServer {
           headers.put(line.substring(0, colon).trim().toLowerCase(), line.substring(colon + 1).trim());
         }
       }
+      String hostHeader = headers.get("host");
+      if (hostHeader != null && !hostHeader.isBlank()
+          && !OriginPolicy.isAllowedHost(hostHeader, allowedHosts)) {
+        sendHttpErrorAndClose(socket, "HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+        return;
+      }
       if (headers.containsKey("origin")) {
         int extraBridgePort = bridgePortSupplier.getAsInt();
-        if (!OriginPolicy.isAllowed(headers.get("origin"), headers.get("host"),
-            allowedOrigins, extraBridgePort)) {
+        if (!OriginPolicy.isAllowed(headers.get("origin"), hostHeader,
+            allowedOrigins, extraBridgePort, allowedHosts, tlsContext != null)) {
           sendHttpErrorAndClose(socket, "HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
           return;
         }
@@ -245,15 +299,25 @@ public final class StatusFeedServer {
         return;
       }
       if ("/device".equals(path)) {
+        upgradeDone.set(true);
+        if (upgradeDeadline != null) upgradeDeadline.cancel(false);
+        pendingUpgrades.decrementAndGet();
+        holdingUpgradeSlot = false;
         handleDeviceWs(socket, key);
         return;
       }
-      if (feed.subscriberCount() >= MAX_SUBSCRIBERS) {
-        // S-05: bound the unauthenticated read plane; reject before the upgrade.
+      // S-05: atomic check-and-reserve against MAX_SUBSCRIBERS before upgrading.
+      if (activeSubscribers.incrementAndGet() > MAX_SUBSCRIBERS) {
+        activeSubscribers.decrementAndGet();
         sendHttpErrorAndClose(socket, "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n");
         return;
       }
+      holdingSubscriberSlot = true;
       completeUpgrade(socket, key);
+      upgradeDone.set(true);
+      if (upgradeDeadline != null) upgradeDeadline.cancel(false);
+      pendingUpgrades.decrementAndGet();
+      holdingUpgradeSlot = false;
 
       conn = new WsConnection(socket);
       feed.subscribe(conn); // sends STATUS_SNAPSHOT immediately
@@ -266,6 +330,14 @@ public final class StatusFeedServer {
     } catch (Exception e) {
       LOG.debug("status connection ended: {}", e.toString());
     } finally {
+      upgradeDone.set(true);
+      if (upgradeDeadline != null) upgradeDeadline.cancel(false);
+      if (holdingUpgradeSlot) {
+        pendingUpgrades.decrementAndGet();
+      }
+      if (holdingSubscriberSlot) {
+        activeSubscribers.decrementAndGet();
+      }
       if (conn != null) {
         feed.unsubscribe(conn);
         conn.close();
@@ -316,7 +388,7 @@ public final class StatusFeedServer {
     try {
       completeUpgrade(socket, key);
       conn = new WsConnection(socket);
-      String first = conn.readTextFrame(DEVICE_AUTH_TIMEOUT_MS);
+      String first = conn.readTextFrame(DEVICE_AUTH_TIMEOUT_MS, WsConnection.MAX_AUTH_FRAME_BYTES);
       if (first == null || first.isBlank()) {
         conn.closeWithText(Json.write(Json.obj()
             .put("type", "ERROR").put("code", "AUTH_TIMEOUT").put("message", "AUTH frame required")));
@@ -436,6 +508,7 @@ public final class StatusFeedServer {
 
   public void stop() {
     running = false;
+    handshakeTimers.shutdownNow();
     feed.closeAll();
     try {
       ServerSocket s = serverSocket;

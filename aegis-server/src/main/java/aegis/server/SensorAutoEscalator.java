@@ -330,9 +330,32 @@ public final class SensorAutoEscalator {
       String kind,
       String note) {
     ObjectNode outcome = Json.obj();
-    // Physical SOS hold-3s trigger ALWAYS broadcasts an immediate building-wide CRITICAL evacuation alert
-    // (0s delay, no specific hazard stated — remains active/red until Admin sends All-Clear).
+    boolean isHardwareBeacon = ServerStore.isHardwareBeaconCode(deviceCode);
+    // Physical SOS hold-3s trigger broadcasts an immediate building-wide CRITICAL evacuation alert
+    // STRICTLY for authenticated hardware sensor beacons (never office workstations or web clients).
     if (isManualEvacTrigger(reportType, category, kind, note)) {
+      if (!isHardwareBeacon) {
+        audit.append(deviceId, "MANUAL_EVAC_DENIED", zoneCode, "FORBIDDEN", reportId,
+            Json.obj().put("deviceCode", deviceCode == null ? "" : deviceCode)
+                .put("reason", "non-beacon device cannot trigger MANUAL_EVAC"));
+        LOG.warn("Blocked MANUAL_EVAC from non-beacon device {} ({})", deviceCode, deviceId);
+        outcome.put("sensorAutoAction", "DENIED");
+        return outcome;
+      }
+      Policy cur = this.policy;
+      Instant now = clock.instant();
+      String evacKey = deviceId + "|MANUAL_EVAC";
+      if (cur.cooldownSec() > 0) {
+        Instant last = lastEscalatedBySensorKey.get(evacKey);
+        if (last != null && last.plusSeconds(cur.cooldownSec()).isAfter(now)) {
+          long rem = Math.max(1L, Duration.between(now, last.plusSeconds(cur.cooldownSec())).toSeconds());
+          audit.append(deviceId, "MANUAL_EVAC_COOLDOWN", zoneCode, "COOLDOWN", reportId,
+              Json.obj().put("cooldownRemainingSec", rem));
+          outcome.put("sensorAutoAction", "COOLDOWN");
+          outcome.put("cooldownRemainingSec", rem);
+          return outcome;
+        }
+      }
       PendingCountdown evacInfo = new PendingCountdown(
           reportId,
           deviceId,
@@ -342,8 +365,8 @@ public final class SensorAutoEscalator {
           zoneCode == null ? "" : zoneCode,
           zoneLabel == null ? "" : zoneLabel,
           note == null ? "" : note,
-          clock.instant(),
-          clock.instant(),
+          now,
+          now,
           0,
           Priority.CRITICAL,
           ScopeMode.BUILDING);
@@ -361,6 +384,15 @@ public final class SensorAutoEscalator {
       return outcome;
     }
     String sensorCat = normalizeSensorCategory(category, kind);
+    if (!isHardwareBeacon) {
+      audit.append(deviceId, "SENSOR_AUTO_DENIED", zoneCode, "FORBIDDEN", reportId,
+          Json.obj().put("deviceCode", deviceCode == null ? "" : deviceCode)
+              .put("category", sensorCat)
+              .put("reason", "non-beacon device cannot trigger sensor auto-escalation"));
+      LOG.warn("Blocked {} auto-escalation from non-beacon device {} ({})", sensorCat, deviceCode, deviceId);
+      outcome.put("sensorAutoAction", "DENIED");
+      return outcome;
+    }
     Policy cur = this.policy;
     if (cur.mode() == Mode.MANUAL) {
       outcome.put("sensorAutoAction", "MANUAL");
@@ -431,7 +463,7 @@ public final class SensorAutoEscalator {
     audit.append(deviceId, "SENSOR_AUTO_ARMED", zoneCode, "ARMED", reportId, info.toJson(now));
     status.recordLiveEvent("WARN", "SENSOR_COUNTDOWN_ARMED", info.deviceCode(),
         (isFire ? "Cảm biến Lửa KY-026" : "Cảm biến Khí gas MQ-2") + " xác minh >=5s — chờ Admin "
-            + cur.countdownSec() + "s (" + buildLocationLabel(info) + ")");
+            + cur.countdownSec() + "s (" + buildLocationLabel(info) + ")", info.floorNumber());
     notifyChanged();
     LOG.warn("Sensor Positive Alarm Sequence ARMED: report={} device={} cat={} floor={} countdown={}s",
         reportId, info.deviceCode(), sensorCat, floorNumber, cur.countdownSec());
@@ -466,7 +498,8 @@ public final class SensorAutoEscalator {
             .put("operatorNote", noteText));
     updatedOpt.ifPresent(rep -> pushReportUpdateToDevice(entry.info.deviceId(), rep, now));
     status.recordLiveEvent("OK", "SENSOR_COUNTDOWN_DISMISSED", who,
-        "Đã hủy báo giả cảm biến " + entry.info.deviceCode() + " (" + entry.info.category() + ")");
+        "Đã hủy báo giả cảm biến " + entry.info.deviceCode() + " (" + entry.info.category() + ")",
+        entry.info.floorNumber());
     notifyChanged();
     LOG.info("Sensor countdown DISMISSED (false alarm): report={} by={}", reportId, who);
 
@@ -504,6 +537,11 @@ public final class SensorAutoEscalator {
       if (entry.future != null) entry.future.cancel(false);
     }
     pendingByReportId.clear();
+  }
+
+  /** Clears per-beacon MANUAL_EVAC cooldown after Admin All-Clear / ALERT_CANCEL. */
+  public void clearManualEvacCooldown() {
+    lastEscalatedBySensorKey.keySet().removeIf(k -> k.endsWith("|MANUAL_EVAC"));
   }
 
   /** Cancels active sensor countdowns and clears cooldown timers (used by ADMIN_DB_RESET). */
@@ -586,6 +624,7 @@ public final class SensorAutoEscalator {
         return Json.obj().put("ok", false).put("code", pub.code()).put("message", pub.message());
       }
 
+      lastEscalatedBySensorKey.put(info.deviceId() + "|MANUAL_EVAC", now);
       String noteSummary = "Nút SOS vật lý giữ 3 giây — Đã phát cảnh báo khẩn cấp sơ tán toàn tòa nhà "
           + "(chỉ tắt/xanh lại khi phòng Admin báo an toàn All-Clear).";
       Optional<ObjectNode> updatedReport = status.updateReportStatus(
@@ -718,7 +757,8 @@ public final class SensorAutoEscalator {
       updatedReport.ifPresent(rep -> pushReportUpdateToDevice(info.deviceId(), rep, now));
       status.recordLiveEvent("CRITICAL", "SENSOR_AUTO_ESCALATED", info.deviceCode(),
           "Phát cảnh báo " + priority.name() + " (" + alertCategory + " · " + info.targetScope().name()
-              + ") — " + locDesc + " [" + actorLabel + "]");
+              + ") — " + locDesc + " [" + actorLabel + "]",
+          info.targetScope() == ScopeMode.FLOOR ? info.floorNumber() : 0);
       notifyChanged();
       LOG.warn("Sensor AUTO-ESCALATED: report={} -> alert={} ({} {}, {} deliveries, by={})",
           info.reportId(), pub.alertId(), priority, info.targetScope(), pub.deliveryCount(), actorLabel);

@@ -72,6 +72,7 @@ public final class MessageRouter {
   private volatile Runnable stateChangeHook = () -> { };
   private volatile Consumer<String> postDbResetHook = mode -> { };
   private volatile SensorAutoEscalator sensorEscalator;
+  private volatile java.util.Map<Integer, java.net.InetAddress> bridgeClientIps;
   private volatile long hwTestTimeoutMs = 12_000L;
 
   static final Set<String> HW_TEST_COMPONENTS = Set.of(
@@ -131,6 +132,10 @@ public final class MessageRouter {
 
   void setSensorAutoEscalator(SensorAutoEscalator escalator) {
     this.sensorEscalator = escalator;
+  }
+
+  void setBridgeClientIps(java.util.Map<Integer, java.net.InetAddress> map) {
+    this.bridgeClientIps = map;
   }
 
   private void notifyStateChanged() {
@@ -348,7 +353,8 @@ public final class MessageRouter {
         engine.resumeDevice(d.id());
       }
       status.recordLiveEvent("INFO", "DEVICE_ONLINE", d.deviceCode(),
-          "Thiết bị kết nối trực tuyến (Tầng " + info.floorNumber() + " · " + info.zoneCode() + ")");
+          "Thiết bị kết nối trực tuyến (Tầng " + info.floorNumber() + " · " + info.zoneCode() + ")",
+          info.floorNumber());
       status.connectivityChanged();
     }
   }
@@ -363,8 +369,15 @@ public final class MessageRouter {
     return true;
   }
 
-  private static java.net.InetAddress remote(ClientSession session) {
-    return session.socket() == null ? null : session.socket().getInetAddress();
+  private java.net.InetAddress remote(ClientSession session) {
+    if (session.socket() == null) return null;
+    java.net.InetAddress addr = session.socket().getInetAddress();
+    java.util.Map<Integer, java.net.InetAddress> forwarded = this.bridgeClientIps;
+    if (addr != null && addr.isLoopbackAddress() && forwarded != null) {
+      java.net.InetAddress real = forwarded.get(session.socket().getPort());
+      if (real != null) return real;
+    }
+    return addr;
   }
 
   private void heartbeat(ClientSession session, Envelope env) {
@@ -388,8 +401,86 @@ public final class MessageRouter {
 
   /** Same device pressing SOS again within this window is one report (button bounce / retries). */
   static final java.time.Duration SOS_DEDUP_WINDOW = java.time.Duration.ofSeconds(30);
+  static final int MAX_SOS_DEDUP_ENTRIES = 2048;
+  static final int MAX_PENDING_HW_TESTS = 64;
+  static final int MAX_HW_TEST_SUMMARY_CHARS = 512;
+  static final int MAX_HW_TEST_DETAILS_BYTES = 16_384;
+  private static final int SOS_RATE_CAPACITY = 12;
+  private static final long SOS_RATE_REFILL_MS = 5_000L;
+  private static final int SOS_RATE_MAX_TRACKED = 4096;
+
+  private static final class DeviceRateBucket {
+    double tokens;
+    long lastMs;
+    DeviceRateBucket(double tokens, long nowMs) { this.tokens = tokens; this.lastMs = nowMs; }
+  }
+
   private final java.util.Map<String, java.time.Instant> lastSosAt = new java.util.concurrent.ConcurrentHashMap<>();
   private final java.util.Map<String, String> lastSosId = new java.util.concurrent.ConcurrentHashMap<>();
+  private final java.util.Map<String, DeviceRateBucket> sosRateBuckets = new java.util.concurrent.ConcurrentHashMap<>();
+
+  private boolean allowDeviceSos(String deviceId, long nowMs) {
+    if (sosRateBuckets.size() >= SOS_RATE_MAX_TRACKED && !sosRateBuckets.containsKey(deviceId)) {
+      sosRateBuckets.entrySet().removeIf(e -> {
+        DeviceRateBucket b = e.getValue();
+        synchronized (b) {
+          double added = (double) Math.max(0L, nowMs - b.lastMs) / SOS_RATE_REFILL_MS;
+          if (added > 0) {
+            b.tokens = Math.min(SOS_RATE_CAPACITY, b.tokens + added);
+            b.lastMs = nowMs;
+          }
+          return b.tokens >= SOS_RATE_CAPACITY;
+        }
+      });
+      if (sosRateBuckets.size() >= SOS_RATE_MAX_TRACKED) {
+        String victim = null;
+        long oldest = Long.MAX_VALUE;
+        for (java.util.Map.Entry<String, DeviceRateBucket> e : sosRateBuckets.entrySet()) {
+          if (e.getValue().lastMs < oldest) {
+            oldest = e.getValue().lastMs;
+            victim = e.getKey();
+          }
+        }
+        if (victim != null) sosRateBuckets.remove(victim);
+      }
+    }
+    DeviceRateBucket b = sosRateBuckets.computeIfAbsent(deviceId, k -> new DeviceRateBucket(SOS_RATE_CAPACITY, nowMs));
+    synchronized (b) {
+      double added = (double) Math.max(0L, nowMs - b.lastMs) / SOS_RATE_REFILL_MS;
+      if (added > 0) {
+        b.tokens = Math.min(SOS_RATE_CAPACITY, b.tokens + added);
+        b.lastMs = nowMs;
+      }
+      if (b.tokens < 1.0) return false;
+      b.tokens -= 1.0;
+      return true;
+    }
+  }
+
+  private void pruneSosDedup(java.time.Instant now) {
+    if (lastSosAt.size() < 512) return;
+    java.time.Instant cutoff = now.minus(SOS_DEDUP_WINDOW);
+    for (java.util.Map.Entry<String, java.time.Instant> e : lastSosAt.entrySet()) {
+      if (e.getValue().isBefore(cutoff)) {
+        if (lastSosAt.remove(e.getKey(), e.getValue())) {
+          lastSosId.remove(e.getKey());
+        }
+      }
+    }
+    while (lastSosAt.size() >= MAX_SOS_DEDUP_ENTRIES) {
+      String oldestKey = null;
+      java.time.Instant oldestAt = null;
+      for (java.util.Map.Entry<String, java.time.Instant> e : lastSosAt.entrySet()) {
+        if (oldestAt == null || e.getValue().isBefore(oldestAt)) {
+          oldestAt = e.getValue();
+          oldestKey = e.getKey();
+        }
+      }
+      if (oldestKey == null) break;
+      lastSosAt.remove(oldestKey);
+      lastSosId.remove(oldestKey);
+    }
+  }
 
   /** Valid lifecycle statuses for SOS / Facility Reports (ADR-0005). */
   private static final java.util.Set<String> VALID_REPORT_STATUSES =
@@ -407,6 +498,12 @@ public final class MessageRouter {
     String deviceId = Json.text(p, "deviceId");
     if (!deviceId.equals(session.deviceId())) {
       replyError(session, env, "FORBIDDEN", "SOS for another device");
+      return;
+    }
+    java.time.Instant now = clock.instant();
+    if (!allowDeviceSos(deviceId, now.toEpochMilli())) {
+      audit.append(deviceId, "DEVICE_SOS_THROTTLED", session.zoneCode(), "DENIED", env.messageId());
+      replyOutcome(session, env, false, "RATE_LIMITED", "too many SOS/report submissions", null);
       return;
     }
     String rawType = Json.optText(p, "reportType", "SOS").trim().toUpperCase();
@@ -432,11 +529,14 @@ public final class MessageRouter {
     String affectedAsset = Json.optText(p, "affectedAsset", "").trim();
     if (affectedAsset.length() > 80) affectedAsset = affectedAsset.substring(0, 80);
 
-    String dedupKey = "FACILITY".equals(reportType)
-        ? deviceId + "|FACILITY|" + category + "|" + affectedFloor + "|"
-            + (affectedZone == null ? "" : affectedZone) + "|" + affectedAsset + "|" + note
-        : deviceId + "|SOS|" + category.toUpperCase(java.util.Locale.ROOT);
-    java.time.Instant now = clock.instant();
+    boolean manualEvac = SensorAutoEscalator.isManualEvacTrigger(reportType, category, kind, note);
+    String dedupKey = manualEvac
+        ? deviceId + "|SOS|MANUAL_EVAC"
+        : ("FACILITY".equals(reportType)
+            ? deviceId + "|FACILITY|" + category + "|" + affectedFloor + "|"
+                + (affectedZone == null ? "" : affectedZone) + "|" + affectedAsset + "|" + note
+            : deviceId + "|SOS|" + category.toUpperCase(java.util.Locale.ROOT));
+    pruneSosDedup(now);
     java.time.Instant prev = lastSosAt.get(dedupKey);
     boolean duplicate = prev != null && prev.plus(SOS_DEDUP_WINDOW).isAfter(now);
     String reportId = duplicate ? lastSosId.get(dedupKey) : Json.uuid();
@@ -799,7 +899,8 @@ public final class MessageRouter {
         status.recordLiveEvent(
             priority == Priority.CRITICAL || priority == Priority.EMERGENCY ? "CRITICAL" : "INFO",
             "ALERT_PUBLISH", category,
-            "Phát cảnh báo [" + priority.name() + "] " + title + " (" + outcome.deliveryCount() + " thiết bị)");
+            "Phát cảnh báo [" + priority.name() + "] " + title + " (" + outcome.deliveryCount() + " thiết bị)",
+            scope.floorNumber() != null ? scope.floorNumber() : 0);
       }
     }
     replyOutcome(session, env, outcome.ok(), outcome.code(), outcome.message(), extra);
@@ -825,8 +926,9 @@ public final class MessageRouter {
       extra.put("deliveryCount", outcome.deliveryCount());
       extra.put("duplicate", outcome.duplicate());
       if (outcome.ok() && !outcome.duplicate()) {
+        int evFloor = store.alertScope(outcome.alertId()).map(ServerStore.AlertScope::floorNumber).orElse(0);
         status.recordLiveEvent("INFO", "ALERT_UPDATE", outcome.alertId(),
-            "Cập nhật cảnh báo (bản " + outcome.revision() + ")");
+            "Cập nhật cảnh báo (bản " + outcome.revision() + ")", evFloor == 0 ? 0 : evFloor);
       }
     }
     replyOutcome(session, env, outcome.ok(), outcome.code(), outcome.message(), extra);
@@ -852,10 +954,19 @@ public final class MessageRouter {
       extra.put("duplicate", outcome.duplicate());
       if (outcome.ok() && !outcome.duplicate()) {
         // Allow immediate re-trigger of physical SOS hold-3s after Admin cancels/clears an active evacuation.
-        lastSosAt.keySet().removeIf(k -> k.endsWith("|SOS|MANUAL_EVAC") || k.endsWith("|SOS|SOS"));
+        lastSosAt.keySet().removeIf(k -> {
+          if (k.endsWith("|SOS|MANUAL_EVAC") || k.endsWith("|SOS|SOS")) {
+            lastSosId.remove(k);
+            return true;
+          }
+          return false;
+        });
+        SensorAutoEscalator esc = this.sensorEscalator;
+        if (esc != null) esc.clearManualEvacCooldown();
+        int evFloor = store.alertScope(outcome.alertId()).map(ServerStore.AlertScope::floorNumber).orElse(0);
         status.recordLiveEvent("OK", "ALERT_CANCEL", outcome.alertId(),
             "Đã tắt/hủy cảnh báo" + (Json.optText(p, "reason", "").isBlank()
-                ? "" : ": " + Json.optText(p, "reason", "")));
+                ? "" : ": " + Json.optText(p, "reason", "")), evFloor);
       }
     }
     replyOutcome(session, env, outcome.ok(), outcome.code(), outcome.message(), extra);
@@ -944,17 +1055,26 @@ public final class MessageRouter {
     if (role == Role.FLOOR_MANAGER) {
       scopeSnapshotToGrants(snapshot, session, buildingId, grants);
     }
-    if (utf8Bytes(snapshot) > MAX_REPLY_PAYLOAD_BYTES
-        && snapshot.get("activeAlerts") instanceof ArrayNode alerts) {
-      snapshot.remove("activeAlerts");
-      int budget = remainingArrayBudget(env, snapshot, MAX_REPLY_ARRAY_BYTES);
-      ArrayNode fittedAlerts = fitArrayBytes(alerts, budget);
-      snapshot.set("activeAlerts", fittedAlerts);
-      if (fittedAlerts.size() < alerts.size()) {
-        snapshot.put("truncated", true);
+    trimSnapshotToFrameBudget(snapshot, env);
+    reply(session, "STATUS_SNAPSHOT", env.messageId(), snapshot);
+  }
+
+  private void trimSnapshotToFrameBudget(ObjectNode snapshot, Envelope env) {
+    if (utf8Bytes(snapshot) <= MAX_REPLY_PAYLOAD_BYTES) return;
+    // Trim auxiliary arrays first so critical activeAlerts stay intact whenever possible.
+    String[] trimOrder = {"liveEvents", "deviceTelemetry", "facilityReports", "sosReports", "activeAlerts"};
+    for (String field : trimOrder) {
+      if (utf8Bytes(snapshot) <= MAX_REPLY_PAYLOAD_BYTES) break;
+      if (snapshot.get(field) instanceof ArrayNode arr) {
+        snapshot.remove(field);
+        int budget = remainingArrayBudget(env, snapshot, MAX_REPLY_ARRAY_BYTES);
+        ArrayNode fitted = fitArrayBytes(arr, budget);
+        snapshot.set(field, fitted);
+        if (fitted.size() < arr.size()) {
+          snapshot.put("truncated", true);
+        }
       }
     }
-    reply(session, "STATUS_SNAPSHOT", env.messageId(), snapshot);
   }
 
   /** Filters floors + activeAlerts + sosReports down to the operator's granted floors (S-05). */
@@ -1016,6 +1136,15 @@ public final class MessageRouter {
         if (allowedFloors.contains(t.path("floorNumber").asInt(0))) keptTel.add(t);
       }
       snapshot.set("deviceTelemetry", keptTel);
+    }
+    JsonNode events = snapshot.get("liveEvents");
+    if (events != null) {
+      ArrayNode keptEvents = Json.MAPPER.createArrayNode();
+      for (JsonNode ev : events) {
+        int evFloor = ev.path("floorNumber").asInt(0);
+        if (evFloor == 0 || allowedFloors.contains(evFloor)) keptEvents.add(ev);
+      }
+      snapshot.set("liveEvents", keptEvents);
     }
   }
 
@@ -1171,9 +1300,11 @@ public final class MessageRouter {
         extra.put("chainedRows", v.chainedRows());
         extra.put("legacyUnchainedRows", v.legacyUnchainedRows());
         extra.put("headHash", v.headHash() == null ? "" : v.headHash());
-        if (v.firstBrokenId() != null) extra.put("firstBrokenId", v.firstBrokenId());
-        if (v.firstBrokenSeq() > 0) extra.put("firstBrokenSeq", v.firstBrokenSeq());
-        if (v.reason() != null) extra.put("reason", v.reason());
+        extra.put("firstBrokenSeq", v.firstBrokenSeq());
+        if (v.firstBrokenId() == null) extra.putNull("firstBrokenId");
+        else extra.put("firstBrokenId", v.firstBrokenId());
+        if (v.reason() == null) extra.putNull("reason");
+        else extra.put("reason", v.reason());
       }
       default -> {
         replyOutcome(session, env, false, "BAD_REQUEST", "unknown ADMIN_QUERY kind: " + kind, null);
@@ -1275,6 +1406,16 @@ public final class MessageRouter {
         if (role == Role.FLOOR_MANAGER) {
           java.util.Set<Integer> allowed = grantedFloorNumbers(session, buildingId, grants);
           if (!allowed.contains(pendingOpt.get().floorNumber())) {
+            forbidden(session, env, buildingId, kind);
+            return;
+          }
+        }
+        if ("SENSOR_COUNTDOWN_FIRE".equals(kind)) {
+          SensorAutoEscalator.PendingCountdown pending = pendingOpt.get();
+          String targetFloorId = pending.targetScope() == SensorAutoEscalator.ScopeMode.FLOOR
+              ? store.floorId(buildingId, pending.floorNumber()).orElse(null)
+              : null;
+          if (!rbac.canPublish(role, grants, buildingId, targetFloorId)) {
             forbidden(session, env, buildingId, kind);
             return;
           }
@@ -1515,6 +1656,13 @@ public final class MessageRouter {
       forbidden(session, env, config.buildingId(), "ADMIN_DB_RESET");
       return;
     }
+    if (!config.allowDbReset()) {
+      audit.append(session.userId(), "ADMIN_DB_RESET", config.buildingId(), "FORBIDDEN", env.messageId(),
+          Json.obj().put("reason", "ADMIN_DB_RESET disabled by server configuration"));
+      replyOutcome(session, env, false, "FORBIDDEN",
+          "database reset is disabled on this server (pass --allow-db-reset to enable)", null);
+      return;
+    }
     JsonNode p = env.payload();
     String mode = Json.optText(p, "mode", "FACTORY");
     String confirm = Json.optText(p, "confirm", null);
@@ -1525,6 +1673,14 @@ public final class MessageRouter {
     String normMode = (mode == null || mode.isBlank()) ? "FACTORY" : mode.trim().toUpperCase(Locale.ROOT);
     if (!"FACTORY".equals(normMode) && !"HISTORY_ONLY".equals(normMode)) {
       replyOutcome(session, env, false, "BAD_REQUEST", "mode must be FACTORY or HISTORY_ONLY", null);
+      return;
+    }
+    if ("FACTORY".equals(normMode) && (!config.seedDemo() || config.uniqueDeviceSecrets())) {
+      audit.append(session.userId(), "ADMIN_DB_RESET", config.buildingId(), "FORBIDDEN", env.messageId(),
+          Json.obj().put("mode", normMode)
+              .put("reason", "FACTORY reset disallowed when seedDemo=false or uniqueDeviceSecrets=true"));
+      replyOutcome(session, env, false, "FORBIDDEN",
+          "FACTORY reset is disallowed in non-demo or --unique-device-secrets mode (use HISTORY_ONLY)", null);
       return;
     }
 
@@ -1635,6 +1791,11 @@ public final class MessageRouter {
       return;
     }
 
+    if (pendingHwTests.size() >= MAX_PENDING_HW_TESTS) {
+      replyOutcome(session, env, false, "RATE_LIMITED", "too many concurrent hardware tests in progress", null);
+      return;
+    }
+
     String testId = Json.uuid();
     CompletableFuture<JsonNode> fut = new CompletableFuture<>();
     PendingHwTest pending = new PendingHwTest(testId, deviceIdOpt.get(), deviceCode, component,
@@ -1670,8 +1831,23 @@ public final class MessageRouter {
       boolean devOk = resultNode.path("ok").asBoolean(true);
       boolean passed = resultNode.path("passed").asBoolean(false);
       String summary = resultNode.path("summary").asText(passed ? "PASS" : "FAIL");
+      if (summary.length() > MAX_HW_TEST_SUMMARY_CHARS) {
+        summary = summary.substring(0, MAX_HW_TEST_SUMMARY_CHARS);
+      }
       int respDurationMs = resultNode.path("durationMs").asInt(0);
       JsonNode details = resultNode.get("details");
+      if (details != null && !details.isNull()) {
+        int detailsBytes = utf8Bytes(details);
+        if (detailsBytes > MAX_HW_TEST_DETAILS_BYTES) {
+          if (details.isTextual()) {
+            String rawText = details.asText();
+            String cut = rawText.length() > 4096 ? rawText.substring(0, 4096) + "...[truncated]" : rawText;
+            details = Json.MAPPER.getNodeFactory().textNode(cut);
+          } else {
+            details = Json.obj().put("truncated", true).put("originalBytes", detailsBytes);
+          }
+        }
+      }
 
       ObjectNode auditPayload = Json.obj()
           .put("testId", testId)

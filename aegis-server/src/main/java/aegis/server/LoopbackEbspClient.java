@@ -14,6 +14,7 @@ import javax.net.ssl.TrustManagerFactory;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.InetAddress;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyStore;
@@ -110,7 +111,18 @@ final class LoopbackEbspClient implements AutoCloseable {
   /** Connects over loopback TLS and authenticates an operator; throws AuthFailure if rejected. */
   static LoopbackEbspClient openOperator(SSLContext ssl, int tlsPort, String username, String password)
       throws IOException, FrameException, AuthFailure {
+    return openOperator(ssl, tlsPort, username, password, null, null);
+  }
+
+  /** Connects over loopback TLS attributing the real remote client IP for rate limiting. */
+  static LoopbackEbspClient openOperator(SSLContext ssl, int tlsPort, String username, String password,
+                                         InetAddress clientIp, Map<Integer, InetAddress> bridgeClientIps)
+      throws IOException, FrameException, AuthFailure {
     SSLSocket sock = (SSLSocket) ssl.getSocketFactory().createSocket("127.0.0.1", tlsPort);
+    int localPort = sock.getLocalPort();
+    if (bridgeClientIps != null && clientIp != null && localPort > 0) {
+      bridgeClientIps.put(localPort, clientIp);
+    }
     try {
       sock.setTcpNoDelay(true);
       sock.setSoTimeout(15_000);
@@ -140,6 +152,10 @@ final class LoopbackEbspClient implements AutoCloseable {
       } catch (IOException ignored) {
       }
       throw t;
+    } finally {
+      if (bridgeClientIps != null && localPort > 0) {
+        bridgeClientIps.remove(localPort);
+      }
     }
   }
 
@@ -152,7 +168,18 @@ final class LoopbackEbspClient implements AutoCloseable {
   static LoopbackEbspClient openDevice(SSLContext ssl, int tlsPort, String deviceCode, String secret,
                                        Consumer<Envelope> onPush, Runnable onClose)
       throws IOException, FrameException, AuthFailure {
+    return openDevice(ssl, tlsPort, deviceCode, secret, onPush, onClose, null, null);
+  }
+
+  static LoopbackEbspClient openDevice(SSLContext ssl, int tlsPort, String deviceCode, String secret,
+                                       Consumer<Envelope> onPush, Runnable onClose,
+                                       InetAddress clientIp, Map<Integer, InetAddress> bridgeClientIps)
+      throws IOException, FrameException, AuthFailure {
     SSLSocket sock = (SSLSocket) ssl.getSocketFactory().createSocket("127.0.0.1", tlsPort);
+    int localPort = sock.getLocalPort();
+    if (bridgeClientIps != null && clientIp != null && localPort > 0) {
+      bridgeClientIps.put(localPort, clientIp);
+    }
     try {
       sock.setTcpNoDelay(true);
       sock.setSoTimeout(15_000);
@@ -191,6 +218,10 @@ final class LoopbackEbspClient implements AutoCloseable {
       } catch (IOException ignored) {
       }
       throw t;
+    } finally {
+      if (bridgeClientIps != null && localPort > 0) {
+        bridgeClientIps.remove(localPort);
+      }
     }
   }
 
