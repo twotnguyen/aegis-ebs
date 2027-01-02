@@ -439,6 +439,7 @@
                 <button type="button" class="subtab" data-admintab="devices" data-i18n="adminTabDevices">Thiết bị</button>
                 <button type="button" class="subtab" data-admintab="grants" data-i18n="adminTabGrants">Quyền phát</button>
                 <button type="button" class="subtab" data-admintab="audit" data-i18n="adminTabAudit">Nhật ký Audit</button>
+                <button type="button" class="subtab" data-admintab="offsite" data-i18n="adminTabOffsite">Ngoài LAN</button>
               </div>
               <div class="admin-nav-actions">
                 <button id="btn-admin-refresh" type="button" class="btn btn-quiet btn-sm" data-i18n="btnRefresh">Làm mới</button>
@@ -519,18 +520,76 @@
 
             <!-- Admin: Audit -->
             <div id="admin-pane-audit" class="admin-pane" hidden>
+              <div class="audit-preset-bar" id="admin-audit-presets" role="group">
+                <button type="button" class="seg-btn is-active" data-audit-preset="all" data-i18n="auditPreset_all">Tất cả</button>
+                <button type="button" class="seg-btn" data-audit-preset="today" data-i18n="auditPreset_today">Hôm nay</button>
+                <button type="button" class="seg-btn" data-audit-preset="this_week" data-i18n="auditPreset_this_week">Tuần này</button>
+                <button type="button" class="seg-btn" data-audit-preset="this_month" data-i18n="auditPreset_this_month">Tháng này</button>
+                <button type="button" class="seg-btn" data-audit-preset="last_7d" data-i18n="auditPreset_last_7d">7 ngày</button>
+                <button type="button" class="seg-btn" data-audit-preset="last_30d" data-i18n="auditPreset_last_30d">30 ngày</button>
+                <button type="button" class="seg-btn" data-audit-preset="custom" data-i18n="auditPreset_custom">Tùy chọn</button>
+              </div>
+
+              <div id="admin-audit-custom-dates" class="audit-date-row" hidden>
+                <label class="field-inline">
+                  <span data-i18n="auditFromDate">Từ ngày</span>
+                  <input id="admin-audit-from" class="input input-sm" type="date" />
+                </label>
+                <label class="field-inline">
+                  <span data-i18n="auditToDate">Đến ngày</span>
+                  <input id="admin-audit-to" class="input input-sm" type="date" />
+                </label>
+              </div>
+
               <div class="toolbar">
-                <div class="toolbar-controls wrap">
+                <div class="toolbar-controls wrap audit-filter-controls">
+                  <input id="admin-audit-search" class="input input-sm" type="search" data-i18n-placeholder="auditSearchPlaceholder" placeholder="Tìm tác nhân, hành động, phạm vi, chi tiết..." />
+                  <select id="admin-audit-incident-type" class="select select-sm">
+                    <option value="ALL" data-i18n="auditIncidentAll">Tất cả loại sự cố</option>
+                    <option value="FIRE" data-i18n="inc_FIRE">Cháy</option>
+                    <option value="GAS_LEAK" data-i18n="inc_GAS_LEAK">Khí gas</option>
+                    <option value="EVAC_SOS" data-i18n="inc_EVAC_SOS">Sơ tán / SOS</option>
+                    <option value="SECURITY" data-i18n="inc_SECURITY">An ninh</option>
+                    <option value="INFRASTRUCTURE" data-i18n="inc_INFRASTRUCTURE">Hạ tầng</option>
+                    <option value="ALL_CLEAR" data-i18n="inc_ALL_CLEAR">Báo an toàn</option>
+                    <option value="OFFSITE" data-i18n="inc_OFFSITE">Ngoài LAN</option>
+                    <option value="ADMIN_SECURITY" data-i18n="inc_ADMIN_SECURITY">Quản trị &amp; Bảo mật</option>
+                  </select>
+                  <select id="admin-audit-severity" class="select select-sm">
+                    <option value="ALL" data-i18n="auditSeverityAll">Tất cả mức độ</option>
+                    <option value="CRITICAL">CRITICAL</option>
+                    <option value="EMERGENCY">EMERGENCY</option>
+                    <option value="WARNING">WARNING</option>
+                    <option value="INFO">INFO</option>
+                  </select>
+                  <select id="admin-audit-floor" class="select select-sm">
+                    <option value="ALL" data-i18n="allFloors">Tất cả tầng</option>
+                    <option value="1">F01</option><option value="2">F02</option><option value="3">F03</option>
+                    <option value="4">F04</option><option value="5">F05</option><option value="6">F06</option>
+                    <option value="7">F07</option><option value="8">F08</option><option value="9">F09</option>
+                    <option value="10">F10</option>
+                  </select>
                   <select id="admin-audit-action" class="select select-sm">
-                    <option value="ALL" data-i18n="filterAll">Tất cả</option>
+                    <option value="ALL" data-i18n="auditActionAll">Tất cả hành động</option>
                     <option value="PUBLISH">PUBLISH</option>
+                    <option value="PUBLISH_DUPLICATE">PUBLISH_DUPLICATE</option>
+                    <option value="PUBLISH_CONFLICT">PUBLISH_CONFLICT</option>
                     <option value="UPDATE">UPDATE</option>
                     <option value="CANCEL">CANCEL</option>
                     <option value="ALERT_PUBLISH">ALERT_PUBLISH</option>
                     <option value="ALERT_UPDATE">ALERT_UPDATE</option>
+                    <option value="ALERT_CANCEL">ALERT_CANCEL</option>
+                    <option value="ACK_RECEIVED">ACK_RECEIVED</option>
                     <option value="ACK_USER">ACK_USER</option>
+                    <option value="ACK_CANCEL">ACK_CANCEL</option>
                     <option value="DEVICE_SOS">DEVICE_SOS</option>
+                    <option value="SENSOR_AUTO_ESCALATED">SENSOR_AUTO_ESCALATED</option>
+                    <option value="MANUAL_EVAC_BROADCAST">MANUAL_EVAC_BROADCAST</option>
                     <option value="REPORT_STATUS_UPDATE">REPORT_STATUS_UPDATE</option>
+                    <option value="SYSTEM_MODE_UPDATE">SYSTEM_MODE_UPDATE</option>
+                    <option value="SENSOR_POLICY_UPDATE">SENSOR_POLICY_UPDATE</option>
+                    <option value="OFFSITE_DISPATCH">OFFSITE_DISPATCH</option>
+                    <option value="OFFSITE_CONFIG_UPDATED">OFFSITE_CONFIG_UPDATED</option>
                     <option value="USER_CREATED">USER_CREATED</option>
                     <option value="USER_ROLE_UPDATED">USER_ROLE_UPDATED</option>
                     <option value="USER_PASSWORD_RESET">USER_PASSWORD_RESET</option>
@@ -543,30 +602,248 @@
                     <option value="DEVICE_DISABLED">DEVICE_DISABLED</option>
                     <option value="DEVICE_ENABLED">DEVICE_ENABLED</option>
                     <option value="DEVICE_HW_TEST">DEVICE_HW_TEST</option>
+                    <option value="AUTH_OPERATOR_SUCCESS">AUTH_OPERATOR_SUCCESS</option>
+                    <option value="AUTH_OPERATOR_FAILURE">AUTH_OPERATOR_FAILURE</option>
+                    <option value="AUTH_DEVICE_SUCCESS">AUTH_DEVICE_SUCCESS</option>
+                    <option value="AUTH_DEVICE_FAILURE">AUTH_DEVICE_FAILURE</option>
+                    <option value="RETRY">RETRY</option>
+                    <option value="DELIVERY_FAILED">DELIVERY_FAILED</option>
+                    <option value="HA_PROMOTED">HA_PROMOTED</option>
+                    <option value="RECOVERY">RECOVERY</option>
                     <option value="DB_RESET">DB_RESET</option>
                   </select>
                   <select id="admin-audit-outcome" class="select select-sm">
-                    <option value="ALL" data-i18n="filterAll">Tất cả</option>
+                    <option value="ALL" data-i18n="auditOutcomeAll">Tất cả kết quả</option>
                     <option value="OK">OK</option>
                     <option value="FORBIDDEN">FORBIDDEN</option>
+                    <option value="DENIED">DENIED</option>
+                    <option value="FAILED">FAILED</option>
+                    <option value="PARTIAL">PARTIAL</option>
+                    <option value="TIMEOUT">TIMEOUT</option>
+                    <option value="CONFLICT">CONFLICT</option>
                     <option value="DUPLICATE">DUPLICATE</option>
                   </select>
+                  <select id="admin-audit-limit" class="select select-sm">
+                    <option value="50">50</option>
+                    <option value="100" selected>100</option>
+                    <option value="200">200</option>
+                    <option value="500">500</option>
+                  </select>
+                  <label class="checkbox-inline">
+                    <input id="admin-audit-exclude-dups" type="checkbox" />
+                    <span data-i18n="auditExcludeDuplicates">Ẩn tin trùng</span>
+                  </label>
                 </div>
-                <button id="btn-verify-audit" type="button" class="btn btn-ok-outline btn-sm" data-i18n="btnVerifyAudit">Kiểm tra SHA-256 Audit</button>
+                <div class="toolbar-controls">
+                  <button id="btn-reset-audit-filters" type="button" class="btn btn-quiet btn-sm" data-i18n="btnResetFilters">Đặt lại</button>
+                  <button id="btn-export-audit-csv" type="button" class="btn btn-quiet btn-sm" data-i18n="btnExportCsv">Xuất CSV</button>
+                  <button id="btn-verify-audit" type="button" class="btn btn-ok-outline btn-sm" data-i18n="btnVerifyAudit">Kiểm tra SHA-256 Audit</button>
+                </div>
               </div>
+
+              <div class="audit-sev-bar">
+                <div class="audit-sev-chips" id="admin-audit-sev-chips">
+                  <button type="button" class="sev-chip sev-chip-critical" data-audit-sev-chip="CRITICAL"><span>CRITICAL</span><strong id="wc-audit-cnt-critical" class="tabular">0</strong></button>
+                  <button type="button" class="sev-chip sev-chip-emergency" data-audit-sev-chip="EMERGENCY"><span>EMERGENCY</span><strong id="wc-audit-cnt-emergency" class="tabular">0</strong></button>
+                  <button type="button" class="sev-chip sev-chip-warning" data-audit-sev-chip="WARNING"><span>WARNING</span><strong id="wc-audit-cnt-warning" class="tabular">0</strong></button>
+                  <button type="button" class="sev-chip sev-chip-info" data-audit-sev-chip="INFO"><span>INFO</span><strong id="wc-audit-cnt-info" class="tabular">0</strong></button>
+                </div>
+                <span id="admin-audit-match-count" class="muted-note tabular"></span>
+              </div>
+
               <div id="audit-verify-banner" class="notice-banner compact" hidden></div>
               <div class="table-wrap">
                 <table class="data-table">
                   <thead>
                     <tr>
                       <th data-i18n="colTime">Thời điểm</th>
+                      <th data-i18n="colSeverity">Mức độ</th>
+                      <th data-i18n="colIncidentType">Loại sự cố</th>
                       <th data-i18n="colActor">Chủ thể</th>
                       <th data-i18n="colAction">Hành động</th>
                       <th data-i18n="colScope">Phạm vi</th>
                       <th data-i18n="colOutcome">Kết quả</th>
+                      <th data-i18n="colDetail">Chi tiết</th>
                     </tr>
                   </thead>
                   <tbody id="admin-audit-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- Admin: Off-LAN Notifications -->
+            <div id="admin-pane-offsite" class="admin-pane" hidden>
+              <div class="toolbar">
+                <div>
+                  <h3 class="section-heading" style="margin:0 0 4px" data-i18n="offsiteTitle">Thông báo ngoài LAN (Relay · Telegram · Email · Webhook)</h3>
+                  <p class="section-note" style="margin:0" data-i18n="offsiteDesc">Phát cảnh báo bất đồng bộ khi Sếp/Admin/Nhân viên ở ngoài LAN công ty (không bao giờ chặn luồng LAN). Bí mật đã lưu sẽ được che.</p>
+                </div>
+                <div class="toolbar-controls">
+                  <span id="wc-offsite-status-pill" class="badge badge-muted" data-i18n="offsiteStatusOff">TẮT</span>
+                  <button id="btn-offsite-refresh" type="button" class="btn btn-quiet btn-sm" data-i18n="btnRefresh">Làm mới</button>
+                </div>
+              </div>
+
+              <div id="wc-offsite-channel-badges" class="offsite-badges-row"></div>
+
+              <div class="offsite-section-box">
+                <label class="checkbox-row">
+                  <input id="wc-offsite-enabled" type="checkbox" />
+                  <strong data-i18n="offsiteMasterEnable">Bật thông báo ngoài LAN (Hybrid 2 lớp)</strong>
+                </label>
+                <div class="field-row" style="margin-top:10px">
+                  <div class="field">
+                    <label for="wc-offsite-min-priority" data-i18n="offsiteMinPriority">Mức ưu tiên tối thiểu</label>
+                    <select id="wc-offsite-min-priority" class="select">
+                      <option value="INFO">INFO</option>
+                      <option value="WARNING">WARNING</option>
+                      <option value="EMERGENCY">EMERGENCY</option>
+                      <option value="CRITICAL">CRITICAL</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="wc-offsite-wan-url" data-i18n="offsiteWanUrl">URL WAN tùy chọn (Tailscale / Tunnel)</label>
+                    <input id="wc-offsite-wan-url" class="input" type="text" autocomplete="off" data-i18n-placeholder="offsiteWanUrlPlaceholder" placeholder="https://aegis.company.example:9443" />
+                  </div>
+                </div>
+                <div class="offsite-flags-row">
+                  <label class="checkbox-inline"><input id="wc-offsite-inc-sos" type="checkbox" checked /> <span data-i18n="offsiteIncSos">Gửi SOS</span></label>
+                  <label class="checkbox-inline"><input id="wc-offsite-inc-facility" type="checkbox" checked /> <span data-i18n="offsiteIncFacility">Gửi sự cố CSVC</span></label>
+                  <label class="checkbox-inline"><input id="wc-offsite-inc-clear" type="checkbox" checked /> <span data-i18n="offsiteIncClear">Gửi Hủy &amp; All-Clear</span></label>
+                  <label class="checkbox-inline"><input id="wc-offsite-allow-drill" type="checkbox" checked /> <span data-i18n="offsiteAllowDrill">Cho phép trong DRILL</span></label>
+                </div>
+              </div>
+
+              <div class="offsite-grid">
+                <div class="offsite-card">
+                  <h4 class="offsite-card-title" data-i18n="offsiteChRelay">Lớp 1 · Encrypted Remote Relay (AES-256-GCM)</h4>
+                  <label class="checkbox-row"><input id="wc-offsite-relay-enabled" type="checkbox" /> <span data-i18n="offsiteRelayEnable">Bật Remote Relay (E2EE)</span></label>
+                  <div class="field-row">
+                    <div class="field">
+                      <label for="wc-offsite-relay-url" data-i18n="offsiteRelayUrl">Relay Base URL</label>
+                      <input id="wc-offsite-relay-url" class="input mono" type="text" autocomplete="off" placeholder="https://ntfy.sh" />
+                    </div>
+                    <div class="field">
+                      <label for="wc-offsite-relay-topic" data-i18n="offsiteRelayTopic">Topic</label>
+                      <input id="wc-offsite-relay-topic" class="input mono" type="text" autocomplete="off" />
+                    </div>
+                  </div>
+                  <div class="field">
+                    <label for="wc-offsite-relay-audience" data-i18n="offsiteRelayAudience">Phạm vi cấp khóa E2EE</label>
+                    <select id="wc-offsite-relay-audience" class="select">
+                      <option value="ALL" data-i18n="offsiteAudienceAll">Mọi thiết bị &amp; Tài khoản (ALL)</option>
+                      <option value="ADMIN_OPERATOR_ONLY" data-i18n="offsiteAudienceAdminOp">Chỉ Admin &amp; Trực ban (ADMIN_OPERATOR_ONLY)</option>
+                    </select>
+                  </div>
+                  <div class="offsite-meta-row">
+                    <span id="wc-offsite-relay-key-status" class="muted-note" data-i18n="offsiteRelayKeyUnset">Khóa E2EE: Chưa khởi tạo</span>
+                    <button id="btn-offsite-rotate-key" type="button" class="btn btn-quiet btn-xs" data-i18n="btnOffsiteRotateKey">Xoay khóa E2EE</button>
+                  </div>
+                </div>
+
+                <div class="offsite-card">
+                  <h4 class="offsite-card-title" data-i18n="offsiteChTelegram">Lớp 2a · Telegram Bot API</h4>
+                  <label class="checkbox-row"><input id="wc-offsite-tg-enabled" type="checkbox" /> <span data-i18n="offsiteTgEnable">Bật Telegram Bot</span></label>
+                  <div class="field">
+                    <label for="wc-offsite-tg-token" data-i18n="offsiteTgToken">Bot Token (để trống = giữ nguyên)</label>
+                    <input id="wc-offsite-tg-token" class="input mono" type="password" autocomplete="new-password" data-i18n-placeholder="offsiteTgTokenPlaceholder" placeholder="Nhập Bot Token mới..." />
+                  </div>
+                  <div class="offsite-meta-row">
+                    <span id="wc-offsite-tg-token-status" class="muted-note" data-i18n="offsiteSecretUnset">Chưa thiết lập</span>
+                    <label class="checkbox-inline"><input id="wc-offsite-tg-clear-token" type="checkbox" /> <span data-i18n="offsiteClearSecret">Xóa bí mật đã lưu</span></label>
+                  </div>
+                  <div class="field">
+                    <label for="wc-offsite-tg-chats" data-i18n="offsiteTgChats">Chat IDs (cách nhau bằng dấu phẩy / xuống dòng)</label>
+                    <input id="wc-offsite-tg-chats" class="input mono" type="text" autocomplete="off" placeholder="-1001234567890, 987654321" />
+                  </div>
+                </div>
+
+                <div class="offsite-card">
+                  <h4 class="offsite-card-title" data-i18n="offsiteChSmtp">Lớp 2b · Email SMTP / TLS</h4>
+                  <label class="checkbox-row"><input id="wc-offsite-smtp-enabled" type="checkbox" /> <span data-i18n="offsiteSmtpEnable">Bật Email SMTP / TLS</span></label>
+                  <div class="field-row">
+                    <div class="field">
+                      <label for="wc-offsite-smtp-host" data-i18n="offsiteSmtpHost">SMTP Host</label>
+                      <input id="wc-offsite-smtp-host" class="input mono" type="text" autocomplete="off" placeholder="smtp.gmail.com" />
+                    </div>
+                    <div class="field">
+                      <label for="wc-offsite-smtp-port" data-i18n="offsiteSmtpPort">Cổng (Port)</label>
+                      <input id="wc-offsite-smtp-port" class="input tabular" type="number" min="1" max="65535" value="587" />
+                    </div>
+                  </div>
+                  <label class="checkbox-row"><input id="wc-offsite-smtp-starttls" type="checkbox" checked /> <span data-i18n="offsiteSmtpStartTls">Dùng STARTTLS (:587)</span></label>
+                  <div class="field-row">
+                    <div class="field">
+                      <label for="wc-offsite-smtp-user" data-i18n="offsiteSmtpUser">Tài khoản SMTP</label>
+                      <input id="wc-offsite-smtp-user" class="input" type="text" autocomplete="off" />
+                    </div>
+                    <div class="field">
+                      <label for="wc-offsite-smtp-pass" data-i18n="offsiteSmtpPass">Mật khẩu / App Password (trống = giữ nguyên)</label>
+                      <input id="wc-offsite-smtp-pass" class="input" type="password" autocomplete="new-password" />
+                    </div>
+                  </div>
+                  <div class="offsite-meta-row">
+                    <span id="wc-offsite-smtp-pass-status" class="muted-note" data-i18n="offsiteSecretUnset">Chưa thiết lập</span>
+                    <label class="checkbox-inline"><input id="wc-offsite-smtp-clear-pass" type="checkbox" /> <span data-i18n="offsiteClearSecret">Xóa bí mật đã lưu</span></label>
+                  </div>
+                  <div class="field-row">
+                    <div class="field">
+                      <label for="wc-offsite-smtp-from" data-i18n="offsiteSmtpFrom">Địa chỉ gửi (From)</label>
+                      <input id="wc-offsite-smtp-from" class="input" type="text" autocomplete="off" />
+                    </div>
+                    <div class="field">
+                      <label for="wc-offsite-smtp-recipients" data-i18n="offsiteSmtpRecipients">Email người nhận (cách nhau dấu phẩy)</label>
+                      <input id="wc-offsite-smtp-recipients" class="input" type="text" autocomplete="off" />
+                    </div>
+                  </div>
+                </div>
+
+                <div class="offsite-card">
+                  <h4 class="offsite-card-title" data-i18n="offsiteChWebhook">Lớp 2c · Generic Webhook (HMAC-SHA256)</h4>
+                  <label class="checkbox-row"><input id="wc-offsite-wh-enabled" type="checkbox" /> <span data-i18n="offsiteWhEnable">Bật Generic Webhook</span></label>
+                  <div class="field">
+                    <label for="wc-offsite-wh-url" data-i18n="offsiteWhUrl">Webhook HTTPS URL</label>
+                    <input id="wc-offsite-wh-url" class="input mono" type="text" autocomplete="off" placeholder="https://hooks.example.com/aegis" />
+                  </div>
+                  <div class="field">
+                    <label for="wc-offsite-wh-secret" data-i18n="offsiteWhSecret">Signing Secret HMAC (trống = giữ nguyên)</label>
+                    <input id="wc-offsite-wh-secret" class="input mono" type="password" autocomplete="new-password" />
+                  </div>
+                  <div class="offsite-meta-row">
+                    <span id="wc-offsite-wh-secret-status" class="muted-note" data-i18n="offsiteSecretUnset">Chưa thiết lập</span>
+                    <label class="checkbox-inline"><input id="wc-offsite-wh-clear-secret" type="checkbox" /> <span data-i18n="offsiteClearSecret">Xóa bí mật đã lưu</span></label>
+                  </div>
+                </div>
+              </div>
+
+              <div class="action-bar offsite-action-bar">
+                <button id="btn-offsite-save" type="button" class="btn btn-primary" data-i18n="btnOffsiteSave">Lưu cấu hình</button>
+                <select id="wc-offsite-test-channel" class="select select-sm">
+                  <option value="ALL" data-i18n="offsiteTestAll">Tất cả kênh (ALL)</option>
+                  <option value="RELAY">RELAY</option>
+                  <option value="TELEGRAM">TELEGRAM</option>
+                  <option value="EMAIL">EMAIL</option>
+                  <option value="WEBHOOK">WEBHOOK</option>
+                </select>
+                <button id="btn-offsite-test" type="button" class="btn btn-ok-outline" data-i18n="btnOffsiteTest">Gửi thử nghiệm (Test)</button>
+              </div>
+
+              <div id="wc-offsite-test-results" class="offsite-test-box" hidden></div>
+
+              <h4 class="offsite-recent-title" data-i18n="offsiteRecentTitle">Lịch sử gửi ngoài LAN gần đây</h4>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th data-i18n="colTime">Thời điểm</th>
+                      <th data-i18n="colEvent">Sự kiện</th>
+                      <th data-i18n="colPriority">Mức độ</th>
+                      <th data-i18n="colChannels">Kênh</th>
+                      <th data-i18n="colOutcome">Kết quả</th>
+                      <th data-i18n="colLatency">Độ trễ</th>
+                    </tr>
+                  </thead>
+                  <tbody id="wc-offsite-dispatches-tbody"></tbody>
                 </table>
               </div>
             </div>

@@ -60,7 +60,7 @@ final class WebBridgeServer {
   private static final long CLEANUP_INTERVAL_SEC = 60L;
   private static final SecureRandom RANDOM = new SecureRandom();
   private static final Pattern SECRET_RE = Pattern.compile(
-      "(?i)(\"?(?:one[_-]?time[_-]?)?(?:password(?:_hash|Hash)?|credential(?:_hash|Hash)?|secret|token|api[_-]?key)\"?\\s*[=:]\\s*)(?:\"[^\"]*\"|'[^']*'|[^\\s,;}]+)");
+      "(?i)(\"?(?:one[_-]?time[_-]?)?(?:password(?:_hash|Hash)?|credential(?:_hash|Hash)?|secret|token|bot[_-]?token|keyB64|api[_-]?key)\"?\\s*[=:]\\s*)(?:\"[^\"]*\"|'[^']*'|[^\\s,;}]+)");
   private static final Pattern ARGON2_RE = Pattern.compile(
       "\\$argon2(?:id|i|d)\\$(?:v=\\d+\\$)?[A-Za-z0-9_=,-]+\\$[A-Za-z0-9+/=_-]+(?:\\$[A-Za-z0-9+/=_-]+)?|\\$argon2(?:id|i|d)\\$[^\\s\"';}]+");
   private static final Pattern ZONE_WITH_FLOOR_RE = Pattern.compile("(?i)^F(\\d{1,2})-[A-D]$");
@@ -81,6 +81,7 @@ final class WebBridgeServer {
   private final Set<String> allowedOrigins;
   private volatile Set<String> allowedHosts;
   private volatile Map<Integer, InetAddress> bridgeClientIps;
+  private volatile OffsiteNotificationService offsiteNotifier;
   private volatile Function<HttpExchange, InetAddress> clientIpResolver =
       ex -> ex.getRemoteAddress() == null ? null : ex.getRemoteAddress().getAddress();
   private final AuthRateLimiter bridgeAuthLimiter = AuthRateLimiter.defaults();
@@ -154,6 +155,10 @@ final class WebBridgeServer {
 
   void setBridgeClientIps(Map<Integer, InetAddress> map) {
     this.bridgeClientIps = map;
+  }
+
+  void setOffsiteNotifier(OffsiteNotificationService offsite) {
+    this.offsiteNotifier = offsite;
   }
 
   void setClientIpResolverForTest(Function<HttpExchange, InetAddress> resolver) {
@@ -410,6 +415,15 @@ final class WebBridgeServer {
         }
         h.set("lanUrls", lanUrls);
         if (auditHead != null) h.put("auditHeadHash", auditHead);
+        OffsiteNotificationService offsite = this.offsiteNotifier;
+        if (offsite != null) {
+          h.set("offsiteSummary", offsite.healthSummaryJson());
+        } else {
+          ObjectNode off = Json.obj().put("enabled", false).put("activeChannels", 0);
+          off.putObject("channels").put("relay", false).put("telegram", false)
+              .put("email", false).put("webhook", false);
+          h.set("offsiteSummary", off);
+        }
         sendJson(ex, 200, h);
       }
       case "/api/client/topology" -> {
@@ -463,13 +477,12 @@ final class WebBridgeServer {
         forwardAdminQuery(ex, req);
       }
       case "/api/admin/audit" -> {
-        ObjectNode req = Json.obj().put("kind", "AUDIT")
-            .put("limit", parseInt(query.get("limit"), 100, 1, 300));
-        if (query.containsKey("action")) req.put("action", query.get("action"));
-        if (query.containsKey("outcome")) req.put("outcome", query.get("outcome"));
+        ObjectNode req = buildAuditQueryPayload(query, parseInt(query.get("limit"), 100, 1, 300));
         forwardAdminQuery(ex, req);
       }
+      case "/api/admin/audit/export.csv" -> handleAdminAuditExportCsv(ex, query);
       case "/api/admin/audit/verify" -> forwardAdminQuery(ex, Json.obj().put("kind", "AUDIT_VERIFY"));
+      case "/api/admin/offsite/config" -> forwardAdminQuery(ex, Json.obj().put("kind", "OFFSITE_CONFIG_GET"));
       default -> sendJson(ex, 404, Json.obj().put("ok", false).put("error", "unknown endpoint"));
     }
   }
@@ -543,6 +556,17 @@ final class WebBridgeServer {
         String confirm = optText(body, "confirm", null);
         if (confirm != null) p.put("confirm", confirm);
         forwardAdminCommand(ex, "ADMIN_DB_RESET", p);
+      }
+      case "/api/admin/offsite/config" -> {
+        ObjectNode p = body instanceof ObjectNode obj ? obj.deepCopy() : Json.obj();
+        p.put("kind", "OFFSITE_CONFIG_SET");
+        forwardAdminQuery(ex, p);
+      }
+      case "/api/admin/offsite/test" -> {
+        ObjectNode p = Json.obj().put("kind", "OFFSITE_TEST");
+        String channel = optText(body, "channel", null);
+        if (channel != null) p.put("channel", channel);
+        forwardAdminQuery(ex, p);
       }
       case "/api/admin/devices/toggle" -> {
         ObjectNode p = Json.obj().put("enabled", reqBool(body, "enabled"));
@@ -1295,6 +1319,82 @@ final class WebBridgeServer {
       evictAdminSession(s.token(), s);
       sendJson(ex, 401, Json.obj().put("ok", false).put("error", "admin session expired"));
       return null;
+    }
+  }
+
+  private ObjectNode buildAuditQueryPayload(Map<String, String> query, int limit) {
+    ObjectNode req = Json.obj().put("kind", "AUDIT").put("limit", limit);
+    if (query.containsKey("offset")) {
+      req.put("offset", parseInt(query.get("offset"), 0, 0, Integer.MAX_VALUE));
+    }
+    String action = query.get("action");
+    if (action != null && !action.isBlank()) req.put("action", action.trim());
+    String outcome = query.get("outcome");
+    if (outcome != null && !outcome.isBlank()) req.put("outcome", outcome.trim());
+    String q = query.get("query");
+    if (q != null && !q.isBlank()) req.put("query", q.trim());
+    String excl = query.get("excludeDuplicates");
+    if (excl != null && !excl.isBlank()) {
+      req.put("excludeDuplicates", "true".equalsIgnoreCase(excl.trim()) || "1".equals(excl.trim()));
+    }
+    String from = query.get("from");
+    if (from != null && !from.isBlank()) req.put("from", from.trim());
+    String to = query.get("to");
+    if (to != null && !to.isBlank()) req.put("to", to.trim());
+    String incidentType = query.get("incidentType");
+    if (incidentType != null && !incidentType.isBlank()) req.put("incidentType", incidentType.trim());
+    String severity = query.get("severity");
+    if (severity != null && !severity.isBlank()) req.put("severity", severity.trim());
+    String rawFloor = query.get("floorNumber");
+    if (rawFloor == null || rawFloor.isBlank()) rawFloor = query.get("floor");
+    if (rawFloor != null && !rawFloor.isBlank()) req.put("floorNumber", rawFloor.trim());
+    return req;
+  }
+
+  private void handleAdminAuditExportCsv(HttpExchange ex, Map<String, String> query) throws Exception {
+    AdminSession s = requireAdmin(ex);
+    if (s == null) return;
+    ObjectNode checkReq = buildAuditQueryPayload(query, 1);
+    // Validate live SYSTEM_ADMIN RBAC/revocation & filter syntax inside MessageRouter over TLS.
+    Envelope check = adminRequest(ex, s, "ADMIN_QUERY", checkReq);
+    if (check == null) return;
+    if ("ERROR".equals(check.type()) || !check.payload().path("ok").asBoolean(false)) {
+      forwardDenied(ex, check);
+      return;
+    }
+    ServerStore.AuditFilter filter;
+    try {
+      filter = MessageRouter.parseAuditFilterFromJson(checkReq);
+    } catch (IllegalArgumentException bad) {
+      sendJson(ex, 400, Json.obj().put("ok", false).put("code", "BAD_REQUEST")
+          .put("error", scrub(bad.getMessage())));
+      return;
+    }
+    List<ServerStore.AuditExportRow> rows = store.exportAuditRows(filter, 5000);
+    StringBuilder csv = new StringBuilder(Math.max(256, rows.size() * 160));
+    csv.append("seq_no,occurred_at,severity,incident_type,outcome,action,actor,scope,detail,sha256_hash,prev_hash\r\n");
+    for (ServerStore.AuditExportRow r : rows) {
+      csv.append(r.seqNo() == null ? "" : r.seqNo()).append(',')
+          .append(PostIncidentReportBuilder.csvCell(r.occurredAt())).append(',')
+          .append(PostIncidentReportBuilder.csvCell(r.severity())).append(',')
+          .append(PostIncidentReportBuilder.csvCell(r.incidentType())).append(',')
+          .append(PostIncidentReportBuilder.csvCell(r.outcome())).append(',')
+          .append(PostIncidentReportBuilder.csvCell(r.action())).append(',')
+          .append(PostIncidentReportBuilder.csvCell(r.actor())).append(',')
+          .append(PostIncidentReportBuilder.csvCell(r.scope())).append(',')
+          .append(PostIncidentReportBuilder.csvCell(r.detail())).append(',')
+          .append(PostIncidentReportBuilder.csvCell(r.entryHash())).append(',')
+          .append(PostIncidentReportBuilder.csvCell(r.prevHash()))
+          .append("\r\n");
+    }
+    byte[] bytes = csv.toString().getBytes(StandardCharsets.UTF_8);
+    ex.getResponseHeaders().set("Content-Type", "text/csv; charset=utf-8");
+    ex.getResponseHeaders().set("Content-Disposition", "attachment; filename=\"aegis-audit-export.csv\"");
+    ex.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
+    ex.getResponseHeaders().set("Cache-Control", "no-store");
+    ex.sendResponseHeaders(200, bytes.length);
+    try (OutputStream os = ex.getResponseBody()) {
+      os.write(bytes);
     }
   }
 

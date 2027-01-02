@@ -49,6 +49,8 @@ class _ServerSwitcherDialogState extends State<ServerSwitcherDialog> {
   late TextEditingController _nameCtrl;
   late TextEditingController _hostCtrl;
   late TextEditingController _portCtrl;
+  late TextEditingController _wanHostCtrl;
+  late TextEditingController _wanPortCtrl;
   bool _autoDiscover = false;
 
   bool _scanning = false;
@@ -58,6 +60,7 @@ class _ServerSwitcherDialogState extends State<ServerSwitcherDialog> {
   List<ConnectionCheckStep> _steps = const [];
   ConnectionTestResult? _testResult;
   String? _hostError;
+  String? _wanHostError;
 
   @override
   void initState() {
@@ -67,6 +70,8 @@ class _ServerSwitcherDialogState extends State<ServerSwitcherDialog> {
     _nameCtrl = TextEditingController(text: widget.activeProfile.name);
     _hostCtrl = TextEditingController(text: widget.activeProfile.host);
     _portCtrl = TextEditingController(text: '${widget.activeProfile.port}');
+    _wanHostCtrl = TextEditingController(text: widget.activeProfile.wanHost ?? '');
+    _wanPortCtrl = TextEditingController(text: '${widget.activeProfile.wanPort}');
     _autoDiscover = widget.activeProfile.autoDiscover;
   }
 
@@ -75,6 +80,8 @@ class _ServerSwitcherDialogState extends State<ServerSwitcherDialog> {
     _nameCtrl.dispose();
     _hostCtrl.dispose();
     _portCtrl.dispose();
+    _wanHostCtrl.dispose();
+    _wanPortCtrl.dispose();
     super.dispose();
   }
 
@@ -84,20 +91,28 @@ class _ServerSwitcherDialogState extends State<ServerSwitcherDialog> {
       _nameCtrl.text = p.name;
       _hostCtrl.text = p.host;
       _portCtrl.text = '${p.port}';
+      _wanHostCtrl.text = p.wanHost ?? '';
+      _wanPortCtrl.text = '${p.wanPort}';
       _autoDiscover = p.autoDiscover;
       _steps = const [];
       _testResult = null;
+      _hostError = null;
+      _wanHostError = null;
     });
   }
 
   ServerProfile _currentDraft() {
     final port = int.tryParse(_portCtrl.text.trim()) ?? 9443;
+    final wanHost = _wanHostCtrl.text.trim();
+    final wanPort = int.tryParse(_wanPortCtrl.text.trim()) ?? 9443;
     return ServerProfile(
       id: _selectedId,
       name: _nameCtrl.text.trim().isEmpty ? 'Server tùy chỉnh' : _nameCtrl.text.trim(),
       host: _autoDiscover ? 'auto' : _hostCtrl.text.trim(),
       port: port.clamp(1, 65535),
       autoDiscover: _autoDiscover,
+      wanHost: wanHost.isEmpty ? null : wanHost,
+      wanPort: wanPort.clamp(1, 65535),
     );
   }
 
@@ -139,14 +154,24 @@ class _ServerSwitcherDialogState extends State<ServerSwitcherDialog> {
   }
 
   bool _validateHostDraft(ServerProfile draft) {
-    if (draft.autoDiscover || isValidNetworkHost(draft.host)) {
-      if (_hostError != null) setState(() => _hostError = null);
-      return true;
+    var ok = true;
+    String? nextHostErr;
+    String? nextWanErr;
+    if (!draft.autoDiscover && !isValidNetworkHost(draft.host)) {
+      nextHostErr = 'Địa chỉ IP / Tên miền không hợp lệ (chỉ nhận IPv4, IPv6 hoặc tên miền RFC-1123).';
+      ok = false;
     }
-    setState(() {
-      _hostError = 'Địa chỉ IP / Tên miền không hợp lệ (chỉ nhận IPv4, IPv6 hoặc tên miền RFC-1123).';
-    });
-    return false;
+    if (draft.hasWanFallback && !isValidNetworkHost(draft.wanHost!)) {
+      nextWanErr = 'Địa chỉ WAN dự phòng không hợp lệ (chỉ nhận IPv4, IPv6 hoặc tên miền RFC-1123).';
+      ok = false;
+    }
+    if (_hostError != nextHostErr || _wanHostError != nextWanErr) {
+      setState(() {
+        _hostError = nextHostErr;
+        _wanHostError = nextWanErr;
+      });
+    }
+    return ok;
   }
 
   Future<void> _runTest() async {
@@ -235,6 +260,27 @@ class _ServerSwitcherDialogState extends State<ServerSwitcherDialog> {
       controller: _portCtrl,
       keyboardType: TextInputType.number,
       decoration: const InputDecoration(labelText: 'Cổng TLS'),
+      onChanged: (_) => _saveDraftIntoList(),
+    );
+    final wanHostField = TextField(
+      key: const ValueKey('wan_host_field'),
+      controller: _wanHostCtrl,
+      decoration: InputDecoration(
+        labelText: 'Địa chỉ WAN dự phòng (tùy chọn — Tailscale / Tunnel / IP ngoài)',
+        hintText: 'VD: aegis.tailnet.ts.net hoặc 100.x.y.z',
+        prefixIcon: const Icon(Icons.public_outlined, size: 18),
+        errorText: _wanHostError,
+      ),
+      onChanged: (_) {
+        if (_wanHostError != null) setState(() => _wanHostError = null);
+        _saveDraftIntoList();
+      },
+    );
+    final wanPortField = TextField(
+      key: const ValueKey('wan_port_field'),
+      controller: _wanPortCtrl,
+      keyboardType: TextInputType.number,
+      decoration: const InputDecoration(labelText: 'Cổng WAN'),
       onChanged: (_) => _saveDraftIntoList(),
     );
 
@@ -340,7 +386,15 @@ class _ServerSwitcherDialogState extends State<ServerSwitcherDialog> {
                     SizedBox(width: 88, child: portField),
                   ],
                 ),
-              ] else
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(child: wanHostField),
+                    const SizedBox(width: 8),
+                    SizedBox(width: 88, child: wanPortField),
+                  ],
+                ),
+              ] else ...[
                 Row(
                   children: [
                     Expanded(flex: 2, child: nameField),
@@ -350,6 +404,15 @@ class _ServerSwitcherDialogState extends State<ServerSwitcherDialog> {
                     SizedBox(width: 96, child: portField),
                   ],
                 ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(flex: 4, child: wanHostField),
+                    const SizedBox(width: 10),
+                    SizedBox(width: 96, child: wanPortField),
+                  ],
+                ),
+              ],
               const SizedBox(height: 10),
               if (isNarrow) ...[
                 SwitchListTile(

@@ -9,6 +9,7 @@ import 'package:intl/intl.dart';
 import '../../core/models/building_topology.dart';
 import '../../core/models/field_report.dart';
 import '../../core/models/building_directory.dart';
+import '../../core/models/offsite_models.dart';
 import '../../core/models/server_profile.dart';
 import '../../core/services/operator_engine.dart';
 import '../../core/services/post_incident_exporter.dart';
@@ -16,6 +17,7 @@ import '../theme/aegis_theme.dart';
 import '../widgets/admin_noc_dashboard.dart';
 import '../widgets/admin_ops_dialogs.dart';
 import '../widgets/audit_log_tab.dart';
+import '../widgets/offsite_config_card.dart';
 import '../widgets/qr_dialog.dart';
 
 /// Prominent sensor badge chip for hardware-originated SOS reports (KY-026 Flame & MQ-2 Gas).
@@ -399,6 +401,13 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
   int _devFloorFilter = 0;
   bool _devOnlyOnline = true;
 
+  // Reports (Tab Sự cố) unified filters
+  final _reportSearchCtrl = TextEditingController();
+  LogTimePreset _reportTimePreset = LogTimePreset.all;
+  DateTimeRange? _reportCustomRange;
+  String _reportTypeFilter = 'ALL'; // ALL | SOS | SENSOR_FIRE | SENSOR_GAS | POWER_OUTAGE | NET_OUTAGE | WATER_LEAK | HARDWARE | HVAC
+  String _reportStatusFilter = 'ALL'; // ALL | OPEN | ACKNOWLEDGED | IN_PROGRESS | ESCALATED | RESOLVED
+
   // Sensor auto-alert policy draft state
   String _sensorPolicyKey = '';
   String _sensorMode = 'COUNTDOWN';
@@ -445,6 +454,7 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
     _titleCtrl.dispose();
     _instrCtrl.dispose();
     _devSearchCtrl.dispose();
+    _reportSearchCtrl.dispose();
     super.dispose();
   }
 
@@ -944,6 +954,15 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
                   icon: Icons.admin_panel_settings,
                   compact: true,
                 ),
+                if (eng.isViaWanFallback) ...[
+                  const SizedBox(width: 6),
+                  const AegisStatusBadge(
+                    label: 'WAN TLS',
+                    color: AegisColors.remoteRelay,
+                    icon: Icons.public_outlined,
+                    compact: true,
+                  ),
+                ],
                 const SizedBox(width: 10),
                 Text(
                   '${eng.buildingId} @ ${eng.host}:${eng.port}',
@@ -1186,6 +1205,108 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
                   if (eng.lastLog.isNotEmpty) ...[
                     const SizedBox(height: 12),
                     Text(eng.lastLog, style: TextStyle(color: p.muted, fontSize: 12)),
+                  ],
+                  if (eng.remoteRelayActive || eng.remoteAlerts.isNotEmpty) ...[
+                    const SizedBox(height: 14),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: AegisColors.remoteRelay.withValues(alpha: p.isDark ? 0.16 : 0.08),
+                        borderRadius: BorderRadius.circular(11),
+                        border: Border.all(color: AegisColors.remoteRelay.withValues(alpha: 0.48)),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              const Flexible(
+                                child: AegisStatusBadge(
+                                  label: 'NGOÀI LAN · REMOTE RELAY (E2EE)',
+                                  color: AegisColors.remoteRelay,
+                                  icon: Icons.cloud_sync_outlined,
+                                  compact: true,
+                                ),
+                              ),
+                              if (eng.remoteAlerts.isNotEmpty) ...[
+                                const Spacer(),
+                                TextButton(
+                                  style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+                                  onPressed: eng.clearRemoteAlerts,
+                                  child: const Text('Xóa danh sách'),
+                                ),
+                              ],
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            eng.remoteAlerts.isEmpty
+                                ? 'Đang lắng nghe cảnh báo mã hóa AES-256-GCM ngoài LAN — sẽ bật popup/chuông ngay khi tòa nhà phát sự cố.'
+                                : 'Đã nhận ${eng.remoteAlerts.length} cảnh báo từ xa (AES-256-GCM):',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: p.textSecondary,
+                              height: 1.35,
+                            ),
+                          ),
+                          if (eng.remoteAlerts.isNotEmpty) ...[
+                            const SizedBox(height: 8),
+                            ...eng.remoteAlerts.take(5).map((ev) {
+                              final c = _priorityColor(ev.priority.wire);
+                              return Container(
+                                margin: const EdgeInsets.only(bottom: 6),
+                                padding: const EdgeInsets.all(9),
+                                decoration: BoxDecoration(
+                                  color: p.surface,
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(color: c.withValues(alpha: 0.5)),
+                                ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Wrap(
+                                      spacing: 6,
+                                      runSpacing: 4,
+                                      crossAxisAlignment: WrapCrossAlignment.center,
+                                      children: [
+                                        AegisStatusBadge(
+                                          label: ev.isAllClear ? 'ALL-CLEAR' : ev.priority.wire,
+                                          color: ev.isAllClear ? AegisColors.ok : c,
+                                          compact: true,
+                                        ),
+                                        Text(
+                                          _fmtTime(ev.sentAt),
+                                          style: TextStyle(fontSize: 11, color: p.muted),
+                                        ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      ev.title.isNotEmpty ? ev.title : ev.category,
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.w700,
+                                        fontSize: 12.5,
+                                        color: p.text,
+                                      ),
+                                    ),
+                                    if (ev.body.isNotEmpty) ...[
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        ev.body,
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(fontSize: 12, color: p.textSecondary),
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                              );
+                            }),
+                          ],
+                        ],
+                      ),
+                    ),
                   ],
                 ],
               ),
@@ -1927,12 +2048,239 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
     );
   }
 
-  // ---- Tab 2: Sự cố (SOS & Facility Reports Inbox) -------------------------
+  // ---- Tab 2: Sự cố (SOS & Facility Reports Inbox + Unified Filter Bar) ---
+
+  bool get _hasReportFilters =>
+      _reportTimePreset != LogTimePreset.all ||
+      _reportTypeFilter != 'ALL' ||
+      _reportStatusFilter != 'ALL' ||
+      _reportSearchCtrl.text.trim().isNotEmpty;
+
+  void _resetReportFilters() {
+    setState(() {
+      _reportTimePreset = LogTimePreset.all;
+      _reportCustomRange = null;
+      _reportTypeFilter = 'ALL';
+      _reportStatusFilter = 'ALL';
+      _reportSearchCtrl.clear();
+    });
+  }
+
+  Future<void> _pickReportDateRange() async {
+    final now = DateTime.now();
+    final picked = await showDateRangePicker(
+      context: context,
+      firstDate: DateTime(now.year - 3),
+      lastDate: DateTime(now.year + 1),
+      initialDateRange: _reportCustomRange ??
+          DateTimeRange(start: now.subtract(const Duration(days: 6)), end: now),
+      helpText: 'Chọn khoảng thời gian lọc sự cố',
+      confirmText: 'Áp dụng',
+      cancelText: 'Hủy',
+    );
+    if (picked == null || !mounted) return;
+    setState(() {
+      _reportCustomRange = picked;
+      _reportTimePreset = LogTimePreset.custom;
+    });
+  }
+
+  bool _matchesReportFilter(FieldReport r) {
+    if (_reportTimePreset != LogTimePreset.all) {
+      final bounds = computeLogTimePresetBounds(
+        _reportTimePreset,
+        customStartLocal: _reportCustomRange?.start,
+        customEndLocal: _reportCustomRange?.end,
+      );
+      final parsed = DateTime.tryParse(r.at)?.toUtc();
+      if (parsed != null) {
+        if (bounds.fromUtc != null && parsed.isBefore(bounds.fromUtc!)) return false;
+        if (bounds.toUtc != null && parsed.isAfter(bounds.toUtc!)) return false;
+      }
+    }
+    if (_reportTypeFilter != 'ALL') {
+      final cat = r.category.trim().toUpperCase();
+      if (_reportTypeFilter == 'SOS') {
+        if (!r.isSos) return false;
+      } else if (_reportTypeFilter == 'SENSOR_FIRE') {
+        if (!r.isSensorFire && !cat.contains('FIRE')) return false;
+      } else if (_reportTypeFilter == 'SENSOR_GAS') {
+        if (!r.isSensorGas && !cat.contains('GAS')) return false;
+      } else if (cat != _reportTypeFilter) {
+        return false;
+      }
+    }
+    if (_reportStatusFilter != 'ALL' && r.status.wire != _reportStatusFilter) {
+      return false;
+    }
+    final q = _reportSearchCtrl.text.trim().toLowerCase();
+    if (q.isNotEmpty) {
+      final hay = [
+        r.reportId,
+        r.reportType,
+        r.category,
+        r.deviceCode,
+        r.zoneCode,
+        r.zoneLabel,
+        r.affectedZone,
+        r.affectedZoneLabel,
+        r.affectedAsset,
+        r.note,
+        r.operatorNote ?? '',
+      ].join(' ').toLowerCase();
+      if (!hay.contains(q)) return false;
+    }
+    return true;
+  }
+
+  Widget _buildReportsFilterBar(BuildContext context, bool isMobile) {
+    final p = AegisPalette.of(context);
+    final customLabel = _reportCustomRange == null
+        ? 'Chọn ngày...'
+        : '${DateFormat('dd/MM').format(_reportCustomRange!.start)} – ${DateFormat('dd/MM').format(_reportCustomRange!.end)}';
+
+    final searchField = TextField(
+      key: const ValueKey('reports_search_field'),
+      controller: _reportSearchCtrl,
+      decoration: InputDecoration(
+        isDense: true,
+        hintText: 'Tìm mã máy, phòng/tầng, nội dung sự cố, ghi chú...',
+        prefixIcon: const Icon(Icons.search_rounded, size: 18),
+        suffixIcon: _reportSearchCtrl.text.isNotEmpty
+            ? IconButton(
+                icon: const Icon(Icons.close_rounded, size: 16),
+                onPressed: () => setState(() => _reportSearchCtrl.clear()),
+              )
+            : null,
+      ),
+      onChanged: (_) => setState(() {}),
+    );
+
+    final typeDropdown = DropdownButtonFormField<String>(
+      key: ValueKey('reports_type_$_reportTypeFilter'),
+      isExpanded: true,
+      initialValue: _reportTypeFilter,
+      decoration: const InputDecoration(isDense: true, labelText: 'Loại sự cố'),
+      items: const [
+        DropdownMenuItem(value: 'ALL', child: Text('Tất cả loại sự cố', style: TextStyle(fontSize: 12.5))),
+        DropdownMenuItem(value: 'SOS', child: Text('SOS sinh mạng', style: TextStyle(fontSize: 12.5))),
+        DropdownMenuItem(value: 'SENSOR_FIRE', child: Text('Cháy / Lửa (KY-026)', style: TextStyle(fontSize: 12.5))),
+        DropdownMenuItem(value: 'SENSOR_GAS', child: Text('Khí gas (MQ-2)', style: TextStyle(fontSize: 12.5))),
+        DropdownMenuItem(value: 'POWER_OUTAGE', child: Text('Mất điện (POWER)', style: TextStyle(fontSize: 12.5))),
+        DropdownMenuItem(value: 'NET_OUTAGE', child: Text('Mất mạng (NET)', style: TextStyle(fontSize: 12.5))),
+        DropdownMenuItem(value: 'WATER_LEAK', child: Text('Nước / Rò rỉ (WATER)', style: TextStyle(fontSize: 12.5))),
+        DropdownMenuItem(value: 'HARDWARE', child: Text('Phần cứng (HARDWARE)', style: TextStyle(fontSize: 12.5))),
+        DropdownMenuItem(value: 'HVAC', child: Text('Điều hòa / Điện lạnh (HVAC)', style: TextStyle(fontSize: 12.5))),
+      ],
+      onChanged: (v) => setState(() => _reportTypeFilter = v ?? 'ALL'),
+    );
+
+    final statusDropdown = DropdownButtonFormField<String>(
+      key: ValueKey('reports_status_$_reportStatusFilter'),
+      isExpanded: true,
+      initialValue: _reportStatusFilter,
+      decoration: const InputDecoration(isDense: true, labelText: 'Trạng thái'),
+      items: const [
+        DropdownMenuItem(value: 'ALL', child: Text('Tất cả trạng thái', style: TextStyle(fontSize: 12.5))),
+        DropdownMenuItem(value: 'OPEN', child: Text('Mới tiếp nhận (OPEN)', style: TextStyle(fontSize: 12.5))),
+        DropdownMenuItem(value: 'ACKNOWLEDGED', child: Text('Đã tiếp nhận', style: TextStyle(fontSize: 12.5))),
+        DropdownMenuItem(value: 'IN_PROGRESS', child: Text('Đang xử lý', style: TextStyle(fontSize: 12.5))),
+        DropdownMenuItem(value: 'ESCALATED', child: Text('Đã nâng cấp cảnh báo', style: TextStyle(fontSize: 12.5))),
+        DropdownMenuItem(value: 'RESOLVED', child: Text('Đã khắc phục', style: TextStyle(fontSize: 12.5))),
+      ],
+      onChanged: (v) => setState(() => _reportStatusFilter = v ?? 'ALL'),
+    );
+
+    final resetBtn = OutlinedButton.icon(
+      key: const ValueKey('reports_reset_filters_btn'),
+      style: OutlinedButton.styleFrom(visualDensity: VisualDensity.compact),
+      onPressed: _hasReportFilters ? _resetReportFilters : null,
+      icon: const Icon(Icons.filter_alt_off_outlined, size: 15),
+      label: const Text('Đặt lại', style: TextStyle(fontSize: 12)),
+    );
+
+    return Card(
+      margin: const EdgeInsets.only(bottom: 14),
+      child: Padding(
+        padding: EdgeInsets.all(isMobile ? 10 : 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Icon(Icons.calendar_today_outlined, size: 15, color: p.muted),
+                Text(
+                  'Thời gian:',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.muted),
+                ),
+                for (final preset in const [
+                  LogTimePreset.all,
+                  LogTimePreset.today,
+                  LogTimePreset.thisWeek,
+                  LogTimePreset.thisMonth,
+                  LogTimePreset.custom,
+                ])
+                  ChoiceChip(
+                    key: ValueKey('reports_time_${preset.wire}'),
+                    selected: _reportTimePreset == preset,
+                    showCheckmark: false,
+                    visualDensity: VisualDensity.compact,
+                    label: Text(
+                      preset == LogTimePreset.custom ? customLabel : preset.labelVi,
+                      style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
+                    ),
+                    onSelected: (_) {
+                      if (preset == LogTimePreset.custom) {
+                        _pickReportDateRange();
+                      } else {
+                        setState(() => _reportTimePreset = preset);
+                      }
+                    },
+                  ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            if (isMobile) ...[
+              searchField,
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(child: typeDropdown),
+                  const SizedBox(width: 8),
+                  Expanded(child: statusDropdown),
+                ],
+              ),
+              const SizedBox(height: 8),
+              resetBtn,
+            ] else
+              Row(
+                children: [
+                  Expanded(flex: 4, child: searchField),
+                  const SizedBox(width: 8),
+                  Expanded(flex: 3, child: typeDropdown),
+                  const SizedBox(width: 8),
+                  Expanded(flex: 3, child: statusDropdown),
+                  const SizedBox(width: 8),
+                  resetBtn,
+                ],
+              ),
+          ],
+        ),
+      ),
+    );
+  }
 
   Widget _buildReportsTab(BuildContext context, OperatorEngine eng, double width) {
     final p = AegisPalette.of(context);
     final isSplit = width >= 1000;
+    final isMobile = width < 720;
     final pad = width < 640 ? 12.0 : 18.0;
+
+    final filteredSos = eng.sosReports.where(_matchesReportFilter).toList();
+    final filteredFacility = eng.facilityReports.where(_matchesReportFilter).toList();
 
     final sosColumn = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1943,7 +2291,7 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
             const SizedBox(width: 8),
             Expanded(
               child: Text(
-                'Báo khẩn sinh mạng (SOS · ${eng.sosReports.length})',
+                'Báo khẩn sinh mạng (SOS · ${filteredSos.length}/${eng.sosReports.length})',
                 style: TextStyle(
                   fontSize: 15,
                   fontWeight: FontWeight.w800,
@@ -1954,21 +2302,23 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
           ],
         ),
         const SizedBox(height: 10),
-        if (eng.sosReports.isEmpty)
+        if (filteredSos.isEmpty)
           Card(
             child: Padding(
               padding: const EdgeInsets.all(16),
               child: SizedBox(
                 width: double.infinity,
                 child: Text(
-                  'Không có tín hiệu SOS khẩn cấp trong 30 phút qua.',
+                  _hasReportFilters
+                      ? 'Không có tín hiệu SOS nào khớp bộ lọc hiện tại.'
+                      : 'Không có tín hiệu SOS khẩn cấp trong 30 phút qua.',
                   style: TextStyle(color: p.muted, fontSize: 13),
                 ),
               ),
             ),
           )
         else
-          ...eng.sosReports.map((r) => _buildReportCard(context, eng, r)),
+          ...filteredSos.map((r) => _buildReportCard(context, eng, r)),
       ],
     );
 
@@ -1981,7 +2331,7 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
             const SizedBox(width: 8),
             Expanded(
               child: Text(
-                'Sự cố vận hành (Facility · ${eng.facilityReports.length})',
+                'Sự cố vận hành (Facility · ${filteredFacility.length}/${eng.facilityReports.length})',
                 style: TextStyle(
                   fontSize: 15,
                   fontWeight: FontWeight.w800,
@@ -1992,23 +2342,27 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
           ],
         ),
         const SizedBox(height: 10),
-        if (eng.facilityReports.isEmpty)
+        if (filteredFacility.isEmpty)
           Card(
             child: Padding(
               padding: const EdgeInsets.all(16),
               child: SizedBox(
                 width: double.infinity,
                 child: Text(
-                  'Chưa có báo cáo sự cố vận hành nào từ nhân viên.',
+                  _hasReportFilters
+                      ? 'Không có báo cáo sự cố vận hành nào khớp bộ lọc hiện tại.'
+                      : 'Chưa có báo cáo sự cố vận hành nào từ nhân viên.',
                   style: TextStyle(color: p.muted, fontSize: 13),
                 ),
               ),
             ),
           )
         else
-          ...eng.facilityReports.map((r) => _buildReportCard(context, eng, r)),
+          ...filteredFacility.map((r) => _buildReportCard(context, eng, r)),
       ],
     );
+
+    final filterBar = _buildReportsFilterBar(context, isMobile);
 
     if (isSplit) {
       return SingleChildScrollView(
@@ -2017,12 +2371,18 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
           alignment: Alignment.topCenter,
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 1560),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Expanded(child: sosColumn),
-                const SizedBox(width: 16),
-                Expanded(child: facilityColumn),
+                filterBar,
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(child: sosColumn),
+                    const SizedBox(width: 16),
+                    Expanded(child: facilityColumn),
+                  ],
+                ),
               ],
             ),
           ),
@@ -2035,6 +2395,7 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          filterBar,
           sosColumn,
           const SizedBox(height: 18),
           facilityColumn,
@@ -2678,6 +3039,8 @@ class _CommandConsoleScreenState extends State<CommandConsoleScreen>
                 const SizedBox(height: 12),
                 auditDisclosure,
               ],
+              const SizedBox(height: 16),
+              OffsiteConfigCard(engine: eng),
             ],
           ),
         ),

@@ -799,4 +799,152 @@ class OperatorSessionTest {
       assertEquals("HW_TEST_BLOCKED", blocked.path("code").asText());
     }
   }
+
+  @Test
+  void adminAuditPayloadBuilderOmitsDefaultsAndIncludesUnifiedFilters() {
+    JsonNode minimal = OperatorSession.buildAdminAuditPayload(
+        80, 0, "ALL", "ALL", "   ", null, "", "ALL", "all", null, false);
+    assertEquals("AUDIT", minimal.path("kind").asText());
+    assertEquals(80, minimal.path("limit").asInt());
+    assertFalse(minimal.has("offset"), "offset=0 must be omitted");
+    assertFalse(minimal.has("action"), "ALL action must be omitted");
+    assertFalse(minimal.has("outcome"), "ALL outcome must be omitted");
+    assertFalse(minimal.has("query"), "blank query must be omitted");
+    assertFalse(minimal.has("from"), "null fromIso must be omitted");
+    assertFalse(minimal.has("to"), "blank toIso must be omitted");
+    assertFalse(minimal.has("incidentType"), "ALL incidentType must be omitted");
+    assertFalse(minimal.has("severity"), "ALL severity must be omitted");
+    assertFalse(minimal.has("floorNumber"), "null floorNumber must be omitted");
+    assertFalse(minimal.has("excludeDuplicates"), "false excludeDuplicates must be omitted");
+
+    // Non-positive limit & floorNumber are omitted
+    JsonNode nonPos = OperatorSession.buildAdminAuditPayload(
+        0, -5, null, null, "ALL", null, null, null, null, 0, false);
+    assertFalse(nonPos.has("limit"));
+    assertFalse(nonPos.has("offset"));
+    assertFalse(nonPos.has("floorNumber"));
+    assertEquals("ALL", nonPos.path("query").asText(), "free-text query 'ALL' must not be stripped");
+
+    // Full unified filter set
+    JsonNode full = OperatorSession.buildAdminAuditPayload(
+        120, 40, " OFFSITE_DISPATCH ", " PARTIAL ", "  F05-A  ",
+        " 2026-12-20T00:00:00Z ", " 2026-12-25T23:59:59.999Z ",
+        " FIRE ", " CRITICAL ", 5, true);
+    assertEquals("AUDIT", full.path("kind").asText());
+    assertEquals(120, full.path("limit").asInt());
+    assertEquals(40, full.path("offset").asInt());
+    assertEquals("OFFSITE_DISPATCH", full.path("action").asText());
+    assertEquals("PARTIAL", full.path("outcome").asText());
+    assertEquals("F05-A", full.path("query").asText());
+    assertEquals("2026-12-20T00:00:00Z", full.path("from").asText());
+    assertEquals("2026-12-25T23:59:59.999Z", full.path("to").asText());
+    assertEquals("FIRE", full.path("incidentType").asText());
+    assertEquals("CRITICAL", full.path("severity").asText());
+    assertEquals(5, full.path("floorNumber").asInt());
+    assertTrue(full.path("excludeDuplicates").asBoolean());
+  }
+
+  @Test
+  void adminAuditOverloadSendsUnifiedFilterContractOverTlsAndKeepsBackwardCompat() throws Exception {
+    java.util.List<JsonNode> seenQueries = new java.util.concurrent.CopyOnWriteArrayList<>();
+    TestUtil.TlsPair tls = TestUtil.generateTls(tmp.resolve("mock-audit-tls"));
+    javax.net.ssl.SSLContext serverCtx = TlsSupport.serverContext(tls.keystore(), tls.password());
+    try (TestServer mock = new TestServer((idx, s) -> {
+      aegis.protocol.Envelope hello = s.read();
+      com.fasterxml.jackson.databind.node.ObjectNode sh = TestServer.MAPPER.createObjectNode()
+          .put("version", aegis.protocol.Protocol.VERSION)
+          .put("serverId", "MOCK-BLD")
+          .put("heartbeatIntervalMs", 10_000);
+      sh.putArray("supportedVersions").add(aegis.protocol.Protocol.VERSION);
+      s.write("SERVER_HELLO", hello.messageId(), sh);
+
+      aegis.protocol.Envelope auth = s.read();
+      s.write("AUTH_RESULT", auth.messageId(), TestServer.MAPPER.createObjectNode()
+          .put("ok", true).put("userId", "u-admin").put("role", "SYSTEM_ADMIN")
+          .put("heartbeatIntervalMs", 10_000));
+
+      while (!s.socket.isClosed()) {
+        aegis.protocol.Envelope req = s.read();
+        if ("ADMIN_QUERY".equals(req.type())) {
+          seenQueries.add(req.payload());
+          com.fasterxml.jackson.databind.node.ObjectNode reply = TestServer.MAPPER.createObjectNode()
+              .put("ok", true)
+              .put("dbTotalCount", 5)
+              .put("offset", req.payload().path("offset").asInt(0))
+              .put("hasMore", false);
+          reply.putObject("severityCounts")
+              .put("CRITICAL", 2).put("EMERGENCY", 1).put("WARNING", 1).put("INFO", 1);
+          reply.putArray("audit").addObject()
+              .put("seqNo", 9)
+              .put("occurredAt", "2026-12-25T10:00:00Z")
+              .put("severity", "CRITICAL")
+              .put("incidentType", "FIRE")
+              .put("actor", "admin")
+              .put("action", "PUBLISH")
+              .put("scope", "F05-A")
+              .put("outcome", "OK")
+              .put("detail", "Fire F05-A");
+          s.write("COMMAND_RESULT", req.messageId(), reply);
+        }
+      }
+    }, serverCtx);
+         OperatorSession op = OperatorSession.connect("127.0.0.1", mock.port(),
+             tls.truststore(), tls.password(), "admin", "secret")) {
+
+      // 1. Legacy 3-arg overload remains 100% compatible
+      JsonNode r1 = op.adminAudit(20, "PUBLISH", "OK");
+      assertTrue(r1.path("ok").asBoolean());
+      assertEquals(5, r1.path("dbTotalCount").asInt());
+      assertEquals(2, r1.path("severityCounts").path("CRITICAL").asInt());
+
+      // 2. Full 11-arg overload with all optional filters active
+      JsonNode r2 = op.adminAudit(100, 20, "OFFSITE_DISPATCH", "PARTIAL", "F05-A",
+          "2026-12-01T00:00:00Z", "2026-12-25T16:59:59.999Z",
+          "FIRE", "CRITICAL", 5, true);
+      assertTrue(r2.path("ok").asBoolean());
+      assertEquals("FIRE", r2.path("audit").get(0).path("incidentType").asText());
+
+      // 3. Full 11-arg overload with ALL/blank/null defaults omits optional fields
+      JsonNode r3 = op.adminAudit(80, 0, "ALL", "ALL", "  ", "", null, "ALL", "ALL", null, false);
+      assertTrue(r3.path("ok").asBoolean());
+    }
+
+    assertEquals(3, seenQueries.size());
+
+    JsonNode q1 = seenQueries.get(0);
+    assertEquals("AUDIT", q1.path("kind").asText());
+    assertEquals(20, q1.path("limit").asInt());
+    assertEquals("PUBLISH", q1.path("action").asText());
+    assertEquals("OK", q1.path("outcome").asText());
+    assertFalse(q1.has("offset"));
+    assertFalse(q1.has("excludeDuplicates"));
+
+    JsonNode q2 = seenQueries.get(1);
+    assertEquals("AUDIT", q2.path("kind").asText());
+    assertEquals(100, q2.path("limit").asInt());
+    assertEquals(20, q2.path("offset").asInt());
+    assertEquals("OFFSITE_DISPATCH", q2.path("action").asText());
+    assertEquals("PARTIAL", q2.path("outcome").asText());
+    assertEquals("F05-A", q2.path("query").asText());
+    assertEquals("2026-12-01T00:00:00Z", q2.path("from").asText());
+    assertEquals("2026-12-25T16:59:59.999Z", q2.path("to").asText());
+    assertEquals("FIRE", q2.path("incidentType").asText());
+    assertEquals("CRITICAL", q2.path("severity").asText());
+    assertEquals(5, q2.path("floorNumber").asInt());
+    assertTrue(q2.path("excludeDuplicates").asBoolean());
+
+    JsonNode q3 = seenQueries.get(2);
+    assertEquals("AUDIT", q3.path("kind").asText());
+    assertEquals(80, q3.path("limit").asInt());
+    assertFalse(q3.has("offset"));
+    assertFalse(q3.has("action"));
+    assertFalse(q3.has("outcome"));
+    assertFalse(q3.has("query"));
+    assertFalse(q3.has("from"));
+    assertFalse(q3.has("to"));
+    assertFalse(q3.has("incidentType"));
+    assertFalse(q3.has("severity"));
+    assertFalse(q3.has("floorNumber"));
+    assertFalse(q3.has("excludeDuplicates"));
+  }
 }

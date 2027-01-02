@@ -476,7 +476,13 @@ export function resetAdminStateForAccountChange(state) {
   state.devicesTotal = 0;
   state.devicesTruncated = false;
   state.audit = [];
+  state.auditTotal = 0;
+  state.auditSeverityCounts = { CRITICAL: 0, EMERGENCY: 0, WARNING: 0, INFO: 0 };
   state.auditVerify = null;
+  state.offsiteConfig = null;
+  state.offsiteDispatches = [];
+  state.offsiteTestResult = null;
+  state.offsiteFeedback = null;
   return state;
 }
 
@@ -1702,4 +1708,405 @@ export function resolveSafeWsUrl(search = '', loc = globalThis.location, fallbac
   } catch {
     return defaultUrl;
   }
+}
+
+// --- Unified Audit Filter & Off-LAN Notification Helpers --------------------
+
+export const AUDIT_TIME_PRESETS = Object.freeze([
+  'all',
+  'today',
+  'this_week',
+  'this_month',
+  'last_7d',
+  'last_30d',
+  'custom',
+]);
+
+export const AUDIT_INCIDENT_TYPES = Object.freeze([
+  'ALL',
+  'FIRE',
+  'GAS_LEAK',
+  'EVAC_SOS',
+  'SECURITY',
+  'INFRASTRUCTURE',
+  'ALL_CLEAR',
+  'OFFSITE',
+  'ADMIN_SECURITY',
+]);
+
+export const AUDIT_SEVERITIES = Object.freeze([
+  'ALL',
+  'CRITICAL',
+  'EMERGENCY',
+  'WARNING',
+  'INFO',
+]);
+
+export const OFFSITE_CHANNELS = Object.freeze([
+  'ALL',
+  'RELAY',
+  'TELEGRAM',
+  'EMAIL',
+  'WEBHOOK',
+]);
+
+export const OFFSITE_PRIORITIES = Object.freeze([
+  'INFO',
+  'WARNING',
+  'EMERGENCY',
+  'CRITICAL',
+]);
+
+export const OFFSITE_AUDIENCES = Object.freeze([
+  'ALL',
+  'ADMIN_OPERATOR_ONLY',
+]);
+
+const YMD_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+function parseLocalYmd(value) {
+  if (value instanceof Date && !Number.isNaN(value.getTime())) {
+    return { y: value.getFullYear(), m: value.getMonth(), d: value.getDate() };
+  }
+  const s = String(value ?? '').trim();
+  if (!s) return null;
+  const m = YMD_RE.exec(s);
+  if (!m) return null;
+  const y = Number(m[1]);
+  const mo = Number(m[2]) - 1;
+  const d = Number(m[3]);
+  const check = new Date(y, mo, d, 0, 0, 0, 0);
+  if (check.getFullYear() !== y || check.getMonth() !== mo || check.getDate() !== d) {
+    return null;
+  }
+  return { y, m: mo, d };
+}
+
+function localDayStart(y, m, d) {
+  return new Date(y, m, d, 0, 0, 0, 0);
+}
+
+function localDayEnd(y, m, d) {
+  return new Date(y, m, d, 23, 59, 59, 999);
+}
+
+/**
+ * Compute exact local day boundaries (00:00:00.000 .. 23:59:59.999) converted
+ * to UTC ISO-8601 strings for audit log time presets:
+ * `all | today | this_week | this_month | last_7d | last_30d | custom`.
+ */
+export function computeDatePresetRange(preset, nowDate = new Date(), customFrom = '', customTo = '') {
+  const key = String(preset ?? 'all').trim().toLowerCase();
+  if (!key || key === 'all') return { from: null, to: null };
+
+  const base = nowDate instanceof Date && !Number.isNaN(nowDate.getTime())
+    ? nowDate
+    : new Date(nowDate ?? Date.now());
+  const safeNow = Number.isNaN(base.getTime()) ? new Date() : base;
+  const y = safeNow.getFullYear();
+  const m = safeNow.getMonth();
+  const d = safeNow.getDate();
+
+  if (key === 'today') {
+    return {
+      from: localDayStart(y, m, d).toISOString(),
+      to: localDayEnd(y, m, d).toISOString(),
+    };
+  }
+  if (key === 'this_week') {
+    // ISO week: Monday 00:00:00.000 local through today 23:59:59.999 local
+    const daysSinceMonday = (safeNow.getDay() + 6) % 7;
+    return {
+      from: localDayStart(y, m, d - daysSinceMonday).toISOString(),
+      to: localDayEnd(y, m, d).toISOString(),
+    };
+  }
+  if (key === 'this_month') {
+    return {
+      from: localDayStart(y, m, 1).toISOString(),
+      to: localDayEnd(y, m, d).toISOString(),
+    };
+  }
+  if (key === 'last_7d') {
+    return {
+      from: localDayStart(y, m, d - 6).toISOString(),
+      to: localDayEnd(y, m, d).toISOString(),
+    };
+  }
+  if (key === 'last_30d') {
+    return {
+      from: localDayStart(y, m, d - 29).toISOString(),
+      to: localDayEnd(y, m, d).toISOString(),
+    };
+  }
+  if (key === 'custom') {
+    const f = parseLocalYmd(customFrom);
+    const tEnd = parseLocalYmd(customTo);
+    if (!f && !tEnd) return { from: null, to: null };
+    let start = f ? localDayStart(f.y, f.m, f.d) : null;
+    let end = tEnd ? localDayEnd(tEnd.y, tEnd.m, tEnd.d) : null;
+    if (start && end && start.getTime() > end.getTime()) {
+      // Swap reversed custom date range cleanly so boundaries remain valid
+      start = localDayStart(tEnd.y, tEnd.m, tEnd.d);
+      end = localDayEnd(f.y, f.m, f.d);
+    }
+    return {
+      from: start ? start.toISOString() : null,
+      to: end ? end.toISOString() : null,
+    };
+  }
+  return { from: null, to: null };
+}
+
+/**
+ * Build URLSearchParams for `GET /api/admin/audit` and `GET /api/admin/audit/export.csv`.
+ * Omits `ALL`/blank values cleanly and resolves `preset` when explicit `from`/`to` are absent.
+ */
+export function buildAuditQueryParams(filters = {}) {
+  const f = filters && typeof filters === 'object' ? filters : {};
+  const params = new URLSearchParams();
+  const forExport = Boolean(f.forExport);
+
+  if (!forExport) {
+    if (f.limit !== undefined && f.limit !== null && f.limit !== '') {
+      const n = Number(f.limit);
+      if (Number.isFinite(n)) {
+        params.set('limit', String(Math.max(1, Math.min(500, Math.trunc(n)))));
+      }
+    }
+    if (f.offset !== undefined && f.offset !== null && f.offset !== '') {
+      const off = Number(f.offset);
+      if (Number.isFinite(off) && off > 0) {
+        params.set('offset', String(Math.trunc(off)));
+      }
+    }
+  }
+
+  const action = String(f.action ?? '').trim().toUpperCase();
+  if (action && action !== 'ALL') params.set('action', action);
+
+  const outcome = String(f.outcome ?? '').trim().toUpperCase();
+  if (outcome && outcome !== 'ALL') params.set('outcome', outcome);
+
+  const query = String(f.query ?? '').trim();
+  if (query) params.set('query', query);
+
+  if (typeof f.excludeDuplicates === 'boolean') {
+    params.set('excludeDuplicates', f.excludeDuplicates ? 'true' : 'false');
+  }
+
+  let fromIso = typeof f.from === 'string' && f.from.trim() ? f.from.trim() : null;
+  let toIso = typeof f.to === 'string' && f.to.trim() ? f.to.trim() : null;
+  if (!fromIso && !toIso && f.preset && String(f.preset).toLowerCase() !== 'all') {
+    const range = computeDatePresetRange(f.preset, f.nowDate, f.customFrom, f.customTo);
+    fromIso = range.from;
+    toIso = range.to;
+  }
+  if (fromIso) params.set('from', fromIso);
+  if (toIso) params.set('to', toIso);
+
+  const incidentType = String(f.incidentType ?? '').trim().toUpperCase();
+  if (incidentType && incidentType !== 'ALL') params.set('incidentType', incidentType);
+
+  const severity = String(f.severity ?? '').trim().toUpperCase();
+  if (severity && severity !== 'ALL') params.set('severity', severity);
+
+  const floorRaw = String(f.floorNumber ?? '').trim();
+  if (floorRaw && floorRaw.toUpperCase() !== 'ALL') {
+    const fn = Number(floorRaw);
+    if (Number.isInteger(fn) && fn >= 1 && fn <= 10) {
+      params.set('floorNumber', String(fn));
+    }
+  }
+
+  return params;
+}
+
+/**
+ * Extract `severityCounts` from `/api/admin/audit` response with safe fallback
+ * computation when connected to an older bridge that omits `severityCounts`.
+ */
+export function computeAuditSeverityCounts(data) {
+  const counts = { CRITICAL: 0, EMERGENCY: 0, WARNING: 0, INFO: 0 };
+  const raw = data?.severityCounts;
+  if (raw && typeof raw === 'object') {
+    for (const k of ['CRITICAL', 'EMERGENCY', 'WARNING', 'INFO']) {
+      const n = Number(raw[k]);
+      counts[k] = Number.isFinite(n) && n >= 0 ? Math.trunc(n) : 0;
+    }
+    return counts;
+  }
+  const rows = Array.isArray(data?.audit) ? data.audit : (Array.isArray(data) ? data : []);
+  for (const row of rows) {
+    const sev = String(row?.severity ?? 'INFO').trim().toUpperCase();
+    if (Object.hasOwn(counts, sev)) counts[sev] += 1;
+    else counts.INFO += 1;
+  }
+  return counts;
+}
+
+/**
+ * Fetch filtered Audit CSV from `GET /api/admin/audit/export.csv` using Admin
+ * Bearer Authorization header (never embedding credentials in URLs).
+ */
+export async function fetchAdminAuditCsv({
+  bridgeBase,
+  filters = {},
+  token,
+  fetchFn = globalThis.fetch,
+  timeoutMs = 15000,
+} = {}) {
+  const tok = String(token ?? '').trim();
+  if (!tok) {
+    const err = new Error('Active Admin Bearer session is required');
+    err.status = 401;
+    err.code = 'NOT_AUTHENTICATED';
+    err.detail = 'Active Admin Bearer session is required';
+    throw err;
+  }
+  const base = String(bridgeBase ?? '').trim().replace(/\/+$/, '');
+  const params = buildAuditQueryParams({ ...filters, forExport: true });
+  const qs = params.toString();
+  const url = `${base}/api/admin/audit/export.csv${qs ? `?${qs}` : ''}`;
+
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    const res = await fetchFn(url, {
+      method: 'GET',
+      signal: controller?.signal,
+      headers: {
+        Authorization: `Bearer ${tok}`,
+        Accept: 'text/csv, application/json',
+      },
+    });
+    if (!res?.ok) {
+      const raw = typeof res?.text === 'function' ? await res.text() : '';
+      let data = null;
+      try { data = raw ? JSON.parse(raw) : null; } catch { /* non-JSON */ }
+      const detail = data?.error ?? data?.message ?? raw?.slice(0, 200) ?? '';
+      const status = typeof res?.status === 'number' ? res.status : 500;
+      const err = new Error(`/api/admin/audit/export.csv → HTTP ${status}${detail ? ` · ${detail}` : ''}`);
+      err.status = status;
+      err.code = data?.code ?? null;
+      err.detail = detail;
+      err.data = data;
+      if (typeof data?.retryAfterSeconds === 'number') err.retryAfterSeconds = data.retryAfterSeconds;
+      throw err;
+    }
+
+    let blob;
+    if (typeof res.blob === 'function') {
+      const rawBlob = await res.blob();
+      blob = new Blob([rawBlob], { type: 'text/csv;charset=utf-8' });
+    } else if (typeof res.arrayBuffer === 'function') {
+      blob = new Blob([await res.arrayBuffer()], { type: 'text/csv;charset=utf-8' });
+    } else {
+      const text = typeof res.text === 'function' ? await res.text() : '';
+      blob = new Blob([text], { type: 'text/csv;charset=utf-8' });
+    }
+
+    const cdHeader = typeof res.headers?.get === 'function' ? res.headers.get('content-disposition') : null;
+    const stamp = new Date().toISOString().slice(0, 10);
+    const filename = parseContentDispositionFilename(cdHeader) || `aegis-audit-${stamp}.csv`;
+    return { ok: true, url, filename, blob };
+  } catch (err) {
+    if (err?.name === 'AbortError') {
+      const timeoutErr = new Error('/api/admin/audit/export.csv timeout');
+      timeoutErr.name = 'AbortError';
+      timeoutErr.isTimeout = true;
+      throw timeoutErr;
+    }
+    throw err;
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
+}
+
+/** Parse comma-, semicolon-, or newline-delimited identifiers (chatIds / emails) cleanly. */
+export function parseOffsiteList(raw) {
+  if (Array.isArray(raw)) {
+    return [...new Set(raw.map((x) => String(x ?? '').trim()).filter(Boolean))];
+  }
+  return [...new Set(
+    String(raw ?? '')
+      .split(/[\r\n,;]+/)
+      .map((s) => s.trim())
+      .filter(Boolean),
+  )];
+}
+
+/**
+ * Build POST /api/admin/offsite/config payload cleanly.
+ * Blank secret inputs are OMITTED so the server preserves stored secrets;
+ * explicit `clear*` flags or `rotateRelayKey` are attached only when set.
+ */
+export function buildOffsiteConfigPayload(form = {}, { rotateRelayKey = false } = {}) {
+  const f = form && typeof form === 'object' ? form : {};
+  const minPrio = String(f.minPriority ?? 'INFO').trim().toUpperCase();
+  const safeMinPrio = OFFSITE_PRIORITIES.includes(minPrio) ? minPrio : 'INFO';
+  const rawAud = String(f.relay?.audience ?? 'ALL').trim().toUpperCase();
+  const safeAud = OFFSITE_AUDIENCES.includes(rawAud) ? rawAud : 'ALL';
+  const rawPort = Number(f.smtp?.port);
+  const safePort = Number.isInteger(rawPort) && rawPort >= 1 && rawPort <= 65535 ? rawPort : 587;
+
+  const relay = {
+    enabled: Boolean(f.relay?.enabled),
+    baseUrl: String(f.relay?.baseUrl ?? '').trim() || 'https://ntfy.sh',
+    topic: String(f.relay?.topic ?? '').trim(),
+    audience: safeAud,
+  };
+
+  const telegram = {
+    enabled: Boolean(f.telegram?.enabled),
+    chatIds: parseOffsiteList(f.telegram?.chatIds),
+  };
+  const tgToken = String(f.telegram?.botToken ?? '').trim();
+  if (tgToken && !f.clearTelegramToken) {
+    telegram.botToken = tgToken;
+  }
+
+  const smtp = {
+    enabled: Boolean(f.smtp?.enabled),
+    host: String(f.smtp?.host ?? '').trim(),
+    port: safePort,
+    startTls: f.smtp?.startTls !== false,
+    username: String(f.smtp?.username ?? '').trim(),
+    from: String(f.smtp?.from ?? '').trim(),
+    recipients: parseOffsiteList(f.smtp?.recipients),
+  };
+  const smtpPass = String(f.smtp?.password ?? '');
+  if (smtpPass.trim() && !f.clearSmtpPassword) {
+    smtp.password = smtpPass;
+  }
+
+  const webhook = {
+    enabled: Boolean(f.webhook?.enabled),
+    url: String(f.webhook?.url ?? '').trim(),
+  };
+  const whSecret = String(f.webhook?.secret ?? '');
+  if (whSecret.trim() && !f.clearWebhookSecret) {
+    webhook.secret = whSecret;
+  }
+
+  const payload = {
+    enabled: Boolean(f.enabled),
+    minPriority: safeMinPrio,
+    includeSos: f.includeSos !== false,
+    includeFacility: f.includeFacility !== false,
+    includeCancelAndAllClear: f.includeCancelAndAllClear !== false,
+    allowInDrill: f.allowInDrill !== false,
+    wanPublicUrl: String(f.wanPublicUrl ?? '').trim(),
+    relay,
+    telegram,
+    smtp,
+    webhook,
+  };
+
+  if (rotateRelayKey || f.rotateRelayKey) payload.rotateRelayKey = true;
+  if (f.clearTelegramToken) payload.clearTelegramToken = true;
+  if (f.clearSmtpPassword) payload.clearSmtpPassword = true;
+  if (f.clearWebhookSecret) payload.clearWebhookSecret = true;
+
+  return payload;
 }

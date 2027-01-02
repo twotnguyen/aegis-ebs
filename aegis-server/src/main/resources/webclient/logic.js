@@ -630,3 +630,246 @@ export function extractHwTelemetryChips(details) {
   }
   return chips;
 }
+
+// ---- Unified Audit Filters & Off-LAN Notification Helpers ------------------
+
+export const AUDIT_TIME_PRESETS = ['all', 'today', 'this_week', 'this_month', 'last_7d', 'last_30d', 'custom'];
+export const AUDIT_INCIDENT_TYPES = [
+  'ALL',
+  'FIRE',
+  'GAS_LEAK',
+  'EVAC_SOS',
+  'SECURITY',
+  'INFRASTRUCTURE',
+  'ALL_CLEAR',
+  'OFFSITE',
+  'ADMIN_SECURITY',
+];
+export const AUDIT_SEVERITIES = ['ALL', 'CRITICAL', 'EMERGENCY', 'WARNING', 'INFO'];
+export const OFFSITE_CHANNELS = ['ALL', 'RELAY', 'TELEGRAM', 'EMAIL', 'WEBHOOK'];
+export const OFFSITE_PRIORITIES = ['INFO', 'WARNING', 'EMERGENCY', 'CRITICAL'];
+export const OFFSITE_AUDIENCES = ['ALL', 'ADMIN_OPERATOR_ONLY'];
+
+const YMD_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+function parseLocalYmd(value) {
+  if (value instanceof Date && !Number.isNaN(value.getTime())) {
+    return { y: value.getFullYear(), m: value.getMonth(), d: value.getDate() };
+  }
+  const s = String(value ?? '').trim();
+  const m = YMD_RE.exec(s);
+  if (!m) return null;
+  const y = Number(m[1]);
+  const mo = Number(m[2]) - 1;
+  const d = Number(m[3]);
+  const check = new Date(y, mo, d, 0, 0, 0, 0);
+  if (check.getFullYear() !== y || check.getMonth() !== mo || check.getDate() !== d) return null;
+  return { y, m: mo, d };
+}
+
+/**
+ * Computes exact local day boundaries (`00:00:00.000` .. `23:59:59.999`) converted
+ * to UTC ISO-8601 strings for `all | today | this_week | this_month | last_7d | last_30d | custom`.
+ */
+export function computeDatePresetRange(preset, nowDate = new Date(), customFrom = '', customTo = '') {
+  const key = String(preset || 'all').trim().toLowerCase();
+  if (!key || key === 'all') return { from: null, to: null };
+
+  const base = nowDate instanceof Date && !Number.isNaN(nowDate.getTime())
+    ? nowDate
+    : new Date(nowDate ?? Date.now());
+  const safeNow = Number.isNaN(base.getTime()) ? new Date() : base;
+  const y = safeNow.getFullYear();
+  const m = safeNow.getMonth();
+  const d = safeNow.getDate();
+
+  const dayStart = (yy, mm, dd) => new Date(yy, mm, dd, 0, 0, 0, 0);
+  const dayEnd = (yy, mm, dd) => new Date(yy, mm, dd, 23, 59, 59, 999);
+
+  if (key === 'today') {
+    return { from: dayStart(y, m, d).toISOString(), to: dayEnd(y, m, d).toISOString() };
+  }
+  if (key === 'this_week') {
+    const daysSinceMonday = (safeNow.getDay() + 6) % 7;
+    return { from: dayStart(y, m, d - daysSinceMonday).toISOString(), to: dayEnd(y, m, d).toISOString() };
+  }
+  if (key === 'this_month') {
+    return { from: dayStart(y, m, 1).toISOString(), to: dayEnd(y, m, d).toISOString() };
+  }
+  if (key === 'last_7d') {
+    return { from: dayStart(y, m, d - 6).toISOString(), to: dayEnd(y, m, d).toISOString() };
+  }
+  if (key === 'last_30d') {
+    return { from: dayStart(y, m, d - 29).toISOString(), to: dayEnd(y, m, d).toISOString() };
+  }
+  if (key === 'custom') {
+    const f = parseLocalYmd(customFrom);
+    const tEnd = parseLocalYmd(customTo);
+    if (!f && !tEnd) return { from: null, to: null };
+    let start = f ? dayStart(f.y, f.m, f.d) : null;
+    let end = tEnd ? dayEnd(tEnd.y, tEnd.m, tEnd.d) : null;
+    if (start && end && start.getTime() > end.getTime()) {
+      start = dayStart(tEnd.y, tEnd.m, tEnd.d);
+      end = dayEnd(f.y, f.m, f.d);
+    }
+    return { from: start ? start.toISOString() : null, to: end ? end.toISOString() : null };
+  }
+  return { from: null, to: null };
+}
+
+/**
+ * Builds URLSearchParams for `GET /api/admin/audit` and `GET /api/admin/audit/export.csv`.
+ */
+export function buildAuditQueryParams(filters = {}) {
+  const f = filters && typeof filters === 'object' ? filters : {};
+  const params = new URLSearchParams();
+  const forExport = Boolean(f.forExport);
+
+  if (!forExport) {
+    if (f.limit !== undefined && f.limit !== null && f.limit !== '') {
+      const n = Number(f.limit);
+      if (Number.isFinite(n)) {
+        params.set('limit', String(Math.max(1, Math.min(500, Math.trunc(n)))));
+      }
+    }
+    if (f.offset !== undefined && f.offset !== null && f.offset !== '') {
+      const off = Number(f.offset);
+      if (Number.isFinite(off) && off > 0) params.set('offset', String(Math.trunc(off)));
+    }
+  }
+
+  const action = String(f.action || '').trim().toUpperCase();
+  if (action && action !== 'ALL') params.set('action', action);
+
+  const outcome = String(f.outcome || '').trim().toUpperCase();
+  if (outcome && outcome !== 'ALL') params.set('outcome', outcome);
+
+  const query = String(f.query || '').trim();
+  if (query) params.set('query', query);
+
+  if (typeof f.excludeDuplicates === 'boolean') {
+    params.set('excludeDuplicates', f.excludeDuplicates ? 'true' : 'false');
+  }
+
+  let fromIso = typeof f.from === 'string' && f.from.trim() ? f.from.trim() : null;
+  let toIso = typeof f.to === 'string' && f.to.trim() ? f.to.trim() : null;
+  if (!fromIso && !toIso && f.preset && String(f.preset).toLowerCase() !== 'all') {
+    const range = computeDatePresetRange(f.preset, f.nowDate, f.customFrom, f.customTo);
+    fromIso = range.from;
+    toIso = range.to;
+  }
+  if (fromIso) params.set('from', fromIso);
+  if (toIso) params.set('to', toIso);
+
+  const incidentType = String(f.incidentType || '').trim().toUpperCase();
+  if (incidentType && incidentType !== 'ALL') params.set('incidentType', incidentType);
+
+  const severity = String(f.severity || '').trim().toUpperCase();
+  if (severity && severity !== 'ALL') params.set('severity', severity);
+
+  const floorRaw = String(f.floorNumber ?? '').trim();
+  if (floorRaw && floorRaw.toUpperCase() !== 'ALL') {
+    const fn = Number(floorRaw);
+    if (Number.isInteger(fn) && fn >= 1 && fn <= 10) params.set('floorNumber', String(fn));
+  }
+
+  return params;
+}
+
+export function computeAuditSeverityCounts(data) {
+  const counts = { CRITICAL: 0, EMERGENCY: 0, WARNING: 0, INFO: 0 };
+  const raw = data?.severityCounts;
+  if (raw && typeof raw === 'object') {
+    for (const k of ['CRITICAL', 'EMERGENCY', 'WARNING', 'INFO']) {
+      const n = Number(raw[k]);
+      counts[k] = Number.isFinite(n) && n >= 0 ? Math.trunc(n) : 0;
+    }
+    return counts;
+  }
+  const rows = Array.isArray(data?.audit) ? data.audit : [];
+  for (const row of rows) {
+    const sev = String(row?.severity || 'INFO').trim().toUpperCase();
+    if (Object.prototype.hasOwnProperty.call(counts, sev)) counts[sev] += 1;
+    else counts.INFO += 1;
+  }
+  return counts;
+}
+
+export function parseOffsiteList(raw) {
+  if (Array.isArray(raw)) {
+    return [...new Set(raw.map((x) => String(x ?? '').trim()).filter(Boolean))];
+  }
+  return [...new Set(
+    String(raw ?? '')
+      .split(/[\r\n,;]+/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+  )];
+}
+
+/**
+ * Builds POST /api/admin/offsite/config payload cleanly; omits blank secrets
+ * so the server preserves stored credentials.
+ */
+export function buildOffsiteConfigPayload(form = {}, { rotateRelayKey = false } = {}) {
+  const f = form && typeof form === 'object' ? form : {};
+  const minPrio = String(f.minPriority || 'INFO').trim().toUpperCase();
+  const safeMinPrio = OFFSITE_PRIORITIES.includes(minPrio) ? minPrio : 'INFO';
+  const rawAud = String(f.relay?.audience || 'ALL').trim().toUpperCase();
+  const safeAud = OFFSITE_AUDIENCES.includes(rawAud) ? rawAud : 'ALL';
+  const rawPort = Number(f.smtp?.port);
+  const safePort = Number.isInteger(rawPort) && rawPort >= 1 && rawPort <= 65535 ? rawPort : 587;
+
+  const relay = {
+    enabled: Boolean(f.relay?.enabled),
+    baseUrl: String(f.relay?.baseUrl || '').trim() || 'https://ntfy.sh',
+    topic: String(f.relay?.topic || '').trim(),
+    audience: safeAud,
+  };
+
+  const telegram = {
+    enabled: Boolean(f.telegram?.enabled),
+    chatIds: parseOffsiteList(f.telegram?.chatIds),
+  };
+  const tgToken = String(f.telegram?.botToken || '').trim();
+  if (tgToken && !f.clearTelegramToken) telegram.botToken = tgToken;
+
+  const smtp = {
+    enabled: Boolean(f.smtp?.enabled),
+    host: String(f.smtp?.host || '').trim(),
+    port: safePort,
+    startTls: f.smtp?.startTls !== false,
+    username: String(f.smtp?.username || '').trim(),
+    from: String(f.smtp?.from || '').trim(),
+    recipients: parseOffsiteList(f.smtp?.recipients),
+  };
+  const smtpPass = String(f.smtp?.password || '');
+  if (smtpPass.trim() && !f.clearSmtpPassword) smtp.password = smtpPass;
+
+  const webhook = {
+    enabled: Boolean(f.webhook?.enabled),
+    url: String(f.webhook?.url || '').trim(),
+  };
+  const whSecret = String(f.webhook?.secret || '');
+  if (whSecret.trim() && !f.clearWebhookSecret) webhook.secret = whSecret;
+
+  const payload = {
+    enabled: Boolean(f.enabled),
+    minPriority: safeMinPrio,
+    includeSos: f.includeSos !== false,
+    includeFacility: f.includeFacility !== false,
+    includeCancelAndAllClear: f.includeCancelAndAllClear !== false,
+    allowInDrill: f.allowInDrill !== false,
+    wanPublicUrl: String(f.wanPublicUrl || '').trim(),
+    relay,
+    telegram,
+    smtp,
+    webhook,
+  };
+
+  if (rotateRelayKey || f.rotateRelayKey) payload.rotateRelayKey = true;
+  if (f.clearTelegramToken) payload.clearTelegramToken = true;
+  if (f.clearSmtpPassword) payload.clearSmtpPassword = true;
+  if (f.clearWebhookSecret) payload.clearWebhookSecret = true;
+  return payload;
+}

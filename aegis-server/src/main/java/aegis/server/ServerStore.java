@@ -82,6 +82,40 @@ public final class ServerStore {
   public record DeviceStatus(String deviceCode, int floorNumber, String zoneCode, String zoneLabel,
                              String state, int attempts, boolean received, boolean userAcked) {}
 
+  /** Unified portable filter criteria for Audit Log queries &amp; CSV export (SQLite + PostgreSQL). */
+  public record AuditFilter(
+      String action,
+      String outcome,
+      String query,
+      boolean excludeDuplicates,
+      Instant from,
+      Instant to,
+      String incidentType,
+      String severity,
+      Integer floorNumber) {
+    public static final AuditFilter EMPTY =
+        new AuditFilter(null, null, null, false, null, null, null, null, null);
+    public static final Set<String> VALID_INCIDENT_TYPES = Set.of(
+        "ALL", "FIRE", "GAS_LEAK", "EVAC_SOS", "SECURITY",
+        "INFRASTRUCTURE", "ALL_CLEAR", "OFFSITE", "ADMIN_SECURITY");
+    public static final Set<String> VALID_SEVERITIES = Set.of(
+        "ALL", "CRITICAL", "EMERGENCY", "WARNING", "INFO");
+  }
+
+  /** Full row model for CSV audit exports (includes complete 64-char SHA-256 chain hashes). */
+  public record AuditExportRow(
+      Long seqNo,
+      String occurredAt,
+      String severity,
+      String incidentType,
+      String outcome,
+      String action,
+      String actor,
+      String scope,
+      String detail,
+      String entryHash,
+      String prevHash) {}
+
   /** Raised when an alert state transition lost a TOCTOU race (alert no longer ACTIVE / revision changed). */
   public static final class ConflictException extends SQLException {
     public ConflictException(String message) { super(message); }
@@ -229,6 +263,17 @@ public final class ServerStore {
     try (Connection c = db.open();
          PreparedStatement ps = c.prepareStatement("SELECT id FROM devices WHERE device_code=?")) {
       ps.setString(1, deviceCode);
+      try (ResultSet rs = ps.executeQuery()) {
+        return rs.next() ? Optional.of(rs.getString(1)) : Optional.empty();
+      }
+    }
+  }
+
+  public Optional<String> usernameById(String userId) throws SQLException {
+    if (userId == null || userId.isBlank()) return Optional.empty();
+    try (Connection c = db.open();
+         PreparedStatement ps = c.prepareStatement("SELECT username FROM users WHERE id=?")) {
+      ps.setString(1, userId);
       try (ResultSet rs = ps.executeQuery()) {
         return rs.next() ? Optional.of(rs.getString(1)) : Optional.empty();
       }
@@ -1561,17 +1606,21 @@ public final class ServerStore {
   /** Safe audit list (human actor names resolved, never leaks secrets). */
   public com.fasterxml.jackson.databind.node.ArrayNode listAudit(int limit, String action, String outcome)
       throws SQLException {
-    return listAudit(limit, 0, action, outcome, null, false);
+    return listAudit(limit, 0, new AuditFilter(action, outcome, null, false, null, null, null, null, null));
+  }
+
+  /** Backward-compatible 4-arg count overload. */
+  public int countAudit(String action, String outcome, String query, boolean excludeDuplicates)
+      throws SQLException {
+    return countAudit(new AuditFilter(action, outcome, query, excludeDuplicates, null, null, null, null, null));
   }
 
   /** Counts matching audit events for paginated audit log views (SQLite & PostgreSQL portable). */
-  public int countAudit(String action, String outcome, String query, boolean excludeDuplicates)
-      throws SQLException {
-    StringBuilder sql = new StringBuilder(
-        "SELECT COUNT(*) FROM audit_events a LEFT JOIN users u ON u.id=a.actor_id "
-            + "LEFT JOIN devices d ON d.id=a.actor_id WHERE 1=1");
+  public int countAudit(AuditFilter filter) throws SQLException {
+    AuditFilter f = filter == null ? AuditFilter.EMPTY : filter;
+    StringBuilder sql = new StringBuilder("SELECT COUNT(*) ").append(AUDIT_FROM_JOIN).append(" WHERE 1=1");
     List<Object> params = new ArrayList<>();
-    appendAuditWhere(sql, params, action, outcome, query, excludeDuplicates);
+    appendAuditWhere(sql, params, f);
     try (Connection c = db.open(); PreparedStatement ps = c.prepareStatement(sql.toString())) {
       for (int i = 0; i < params.size(); i++) ps.setObject(i + 1, params.get(i));
       try (ResultSet rs = ps.executeQuery()) {
@@ -1580,22 +1629,61 @@ public final class ServerStore {
     }
   }
 
-  /**
-   * Paginated, frame-safe audit list with SHA-256 chain sequence/hash prefixes and safe compact
-   * detail summaries extracted from {@code payload_json} (never leaks secrets).
-   */
+  /** Returns normalized severity counts ({@code CRITICAL, EMERGENCY, WARNING, INFO}) over the full DB filtered set. */
+  public Map<String, Integer> auditSeverityStats(AuditFilter filter) throws SQLException {
+    AuditFilter f = filter == null ? AuditFilter.EMPTY : filter;
+    Map<String, Integer> counts = new LinkedHashMap<>();
+    counts.put("CRITICAL", 0);
+    counts.put("EMERGENCY", 0);
+    counts.put("WARNING", 0);
+    counts.put("INFO", 0);
+    String sevExpr = auditSeveritySqlExpr();
+    StringBuilder sql = new StringBuilder("SELECT ")
+        .append(sevExpr).append(" AS sev, COUNT(*) ")
+        .append(AUDIT_FROM_JOIN)
+        .append(" WHERE 1=1");
+    List<Object> params = new ArrayList<>();
+    appendAuditWhere(sql, params, f);
+    sql.append(" GROUP BY ").append(sevExpr);
+    try (Connection c = db.open(); PreparedStatement ps = c.prepareStatement(sql.toString())) {
+      for (int i = 0; i < params.size(); i++) ps.setObject(i + 1, params.get(i));
+      try (ResultSet rs = ps.executeQuery()) {
+        while (rs.next()) {
+          String sev = rs.getString(1);
+          if (sev != null && counts.containsKey(sev)) {
+            counts.put(sev, rs.getInt(2));
+          }
+        }
+      }
+    }
+    return counts;
+  }
+
+  /** Backward-compatible 6-arg listAudit overload. */
   public com.fasterxml.jackson.databind.node.ArrayNode listAudit(
       int limit, int offset, String action, String outcome, String query, boolean excludeDuplicates)
       throws SQLException {
+    return listAudit(limit, offset,
+        new AuditFilter(action, outcome, query, excludeDuplicates, null, null, null, null, null));
+  }
+
+  /**
+   * Paginated, frame-safe audit list with SHA-256 chain sequence/hash prefixes, normalized
+   * {@code severity} &amp; {@code incidentType}, and safe compact detail summaries (never leaks secrets).
+   */
+  public com.fasterxml.jackson.databind.node.ArrayNode listAudit(
+      int limit, int offset, AuditFilter filter) throws SQLException {
+    AuditFilter f = filter == null ? AuditFilter.EMPTY : filter;
     com.fasterxml.jackson.databind.node.ArrayNode arr = Json.MAPPER.createArrayNode();
     StringBuilder sql = new StringBuilder(
         "SELECT a.id, a.occurred_at, COALESCE(u.username, d.device_code, a.actor_id, '-'), "
             + "a.action, COALESCE(a.scope, '-'), a.outcome, "
-            + "a.seq_no, a.entry_hash, a.prev_hash, a.payload_json "
-            + "FROM audit_events a LEFT JOIN users u ON u.id=a.actor_id "
-            + "LEFT JOIN devices d ON d.id=a.actor_id WHERE 1=1");
+            + "a.seq_no, a.entry_hash, a.prev_hash, a.payload_json, "
+            + auditSeveritySqlExpr() + " AS severity, "
+            + auditIncidentTypeSqlExpr() + " AS incident_type "
+            + AUDIT_FROM_JOIN + " WHERE 1=1");
     List<Object> params = new ArrayList<>();
-    appendAuditWhere(sql, params, action, outcome, query, excludeDuplicates);
+    appendAuditWhere(sql, params, f);
     sql.append(" ORDER BY COALESCE(a.seq_no, 0) DESC, a.occurred_at DESC, a.id DESC LIMIT ? OFFSET ?");
     params.add(Math.max(1, Math.min(limit, 300)));
     params.add(Math.max(0, offset));
@@ -1609,7 +1697,9 @@ public final class ServerStore {
               .put("actor", rs.getString(3))
               .put("action", rs.getString(4))
               .put("scope", rs.getString(5))
-              .put("outcome", rs.getString(6));
+              .put("outcome", rs.getString(6))
+              .put("severity", rs.getString(11))
+              .put("incidentType", rs.getString(12));
           Object seqObj = rs.getObject(7);
           if (seqObj instanceof Number n) {
             row.put("seqNo", n.longValue());
@@ -1632,21 +1722,175 @@ public final class ServerStore {
     return arr;
   }
 
-  private static void appendAuditWhere(StringBuilder sql, List<Object> params,
-                                       String action, String outcome, String query,
-                                       boolean excludeDuplicates) {
-    if (action != null && !action.isBlank() && !"ALL".equalsIgnoreCase(action)) {
+  /** Streams up to {@code maxRows} filtered audit rows with full SHA-256 hashes for CSV export. */
+  public List<AuditExportRow> exportAuditRows(AuditFilter filter, int maxRows) throws SQLException {
+    AuditFilter f = filter == null ? AuditFilter.EMPTY : filter;
+    int capped = Math.max(1, Math.min(maxRows, 5000));
+    List<AuditExportRow> out = new ArrayList<>();
+    StringBuilder sql = new StringBuilder(
+        "SELECT a.seq_no, a.occurred_at, "
+            + auditSeveritySqlExpr() + " AS severity, "
+            + auditIncidentTypeSqlExpr() + " AS incident_type, "
+            + "a.outcome, a.action, COALESCE(u.username, d.device_code, a.actor_id, '-'), "
+            + "COALESCE(a.scope, '-'), a.payload_json, COALESCE(a.entry_hash, ''), COALESCE(a.prev_hash, '') "
+            + AUDIT_FROM_JOIN + " WHERE 1=1");
+    List<Object> params = new ArrayList<>();
+    appendAuditWhere(sql, params, f);
+    sql.append(" ORDER BY COALESCE(a.seq_no, 0) DESC, a.occurred_at DESC, a.id DESC LIMIT ?");
+    params.add(capped);
+    try (Connection c = db.open(); PreparedStatement ps = c.prepareStatement(sql.toString())) {
+      for (int i = 0; i < params.size(); i++) ps.setObject(i + 1, params.get(i));
+      try (ResultSet rs = ps.executeQuery()) {
+        while (rs.next()) {
+          Object seqObj = rs.getObject(1);
+          Long seqNo = seqObj instanceof Number n ? n.longValue() : null;
+          out.add(new AuditExportRow(
+              seqNo,
+              rs.getString(2),
+              rs.getString(3),
+              rs.getString(4),
+              rs.getString(5),
+              rs.getString(6),
+              rs.getString(7),
+              rs.getString(8),
+              summarizeAuditPayload(rs.getString(9)),
+              rs.getString(10),
+              rs.getString(11)));
+        }
+      }
+    }
+    return out;
+  }
+
+  private static final String AUDIT_FROM_JOIN =
+      "FROM audit_events a "
+          + "LEFT JOIN users u ON u.id=a.actor_id "
+          + "LEFT JOIN devices d ON d.id=a.actor_id "
+          + "LEFT JOIN floors df ON df.id=d.floor_id "
+          + "LEFT JOIN alerts al_s ON al_s.id=a.scope "
+          + "LEFT JOIN alerts al_c ON al_c.id=a.correlation_id";
+
+  /** Portable ANSI SQL expression normalizing every audit row into CRITICAL | EMERGENCY | WARNING | INFO. */
+  static String auditSeveritySqlExpr() {
+    return "CASE "
+        + "WHEN UPPER(COALESCE(a.outcome, '')) IN ('FORBIDDEN', 'DENIED') THEN 'CRITICAL' "
+        + "WHEN UPPER(COALESCE(a.action, '')) IN ('ACK_RECEIVED', 'ACK_USER', 'ACK_CANCEL', 'ALERT_FULLY_ACKED', 'SYNC', 'LOGOUT') THEN 'INFO' "
+        + "WHEN UPPER(COALESCE(a.action, '')) = 'RETRY' THEN 'WARNING' "
+        + "WHEN UPPER(COALESCE(a.action, '')) IN ('CANCEL', 'ALERT_EXPIRED', 'SUPERSEDED', 'DEDUP_SUPPRESS') "
+        + "     OR (UPPER(COALESCE(a.action, '')) <> 'OFFSITE_DISPATCH' "
+        + "         AND (UPPER(COALESCE(al_s.category, al_c.category, '')) = 'ALL_CLEAR' "
+        + "              OR LOWER(COALESCE(a.payload_json, '')) LIKE '%\"category\":\"all_clear\"%')) THEN 'INFO' "
+        + "WHEN UPPER(COALESCE(a.action, '')) IN ('MANUAL_EVAC_BROADCAST', 'DELIVERY_FAILED', 'DB_RESET') "
+        + "     OR UPPER(COALESCE(al_s.priority, al_c.priority, '')) = 'CRITICAL' "
+        + "     OR LOWER(COALESCE(a.payload_json, '')) LIKE '%\"priority\":\"critical\"%' "
+        + "     OR LOWER(COALESCE(a.payload_json, '')) LIKE '%\"targetpriority\":\"critical\"%' "
+        + "     OR LOWER(COALESCE(a.payload_json, '')) LIKE '%\"sensor_fire\"%' THEN 'CRITICAL' "
+        + "WHEN UPPER(COALESCE(al_s.priority, al_c.priority, '')) = 'EMERGENCY' "
+        + "     OR LOWER(COALESCE(a.payload_json, '')) LIKE '%\"priority\":\"emergency\"%' "
+        + "     OR LOWER(COALESCE(a.payload_json, '')) LIKE '%\"targetpriority\":\"emergency\"%' "
+        + "     OR LOWER(COALESCE(a.payload_json, '')) LIKE '%\"sensor_gas\"%' "
+        + "     OR (UPPER(COALESCE(a.action, '')) = 'DEVICE_SOS' "
+        + "         AND LOWER(COALESCE(a.payload_json, '')) NOT LIKE '%\"reporttype\":\"facility\"%') THEN 'EMERGENCY' "
+        + "WHEN UPPER(COALESCE(al_s.priority, al_c.priority, '')) = 'WARNING' "
+        + "     OR LOWER(COALESCE(a.payload_json, '')) LIKE '%\"priority\":\"warning\"%' "
+        + "     OR LOWER(COALESCE(a.payload_json, '')) LIKE '%\"reporttype\":\"facility\"%' "
+        + "     OR UPPER(COALESCE(a.outcome, '')) IN ('TIMEOUT', 'FAILED', 'PARTIAL', 'CONFLICT', 'ARMED', 'SUSPECT', 'BLOCKED', 'FAIL') "
+        + "     OR UPPER(COALESCE(a.action, '')) IN ('SENSOR_AUTO_ARMED', 'HEARTBEAT_SUSPECT', 'SLOW_CLIENT_DISCONNECT', 'SESSION_TTL_EXPIRED', 'PRE_AUTH_EXPIRED') THEN 'WARNING' "
+        + "ELSE 'INFO' END";
+  }
+
+  /** Portable ANSI SQL expression normalizing every audit row into one of the 8 canonical incidentType buckets. */
+  static String auditIncidentTypeSqlExpr() {
+    return "CASE "
+        + "WHEN UPPER(COALESCE(a.action, '')) IN ('OFFSITE_DISPATCH', 'OFFSITE_CONFIG_UPDATED') THEN 'OFFSITE' "
+        + "WHEN UPPER(COALESCE(a.action, '')) IN ('CANCEL', 'ACK_CANCEL') "
+        + "     OR UPPER(COALESCE(al_s.category, al_c.category, '')) = 'ALL_CLEAR' "
+        + "     OR LOWER(COALESCE(a.payload_json, '')) LIKE '%\"category\":\"all_clear\"%' THEN 'ALL_CLEAR' "
+        + "WHEN UPPER(COALESCE(al_s.category, al_c.category, '')) IN ('FIRE', 'FIRE_DRILL', 'SENSOR_FIRE') "
+        + "     OR LOWER(COALESCE(a.payload_json, '')) LIKE '%\"category\":\"fire\"%' "
+        + "     OR LOWER(COALESCE(a.payload_json, '')) LIKE '%\"category\":\"fire_drill\"%' "
+        + "     OR LOWER(COALESCE(a.payload_json, '')) LIKE '%\"sensor_fire\"%' THEN 'FIRE' "
+        + "WHEN UPPER(COALESCE(al_s.category, al_c.category, '')) IN ('GAS_LEAK', 'HAZMAT', 'SENSOR_GAS') "
+        + "     OR LOWER(COALESCE(a.payload_json, '')) LIKE '%\"category\":\"gas_leak\"%' "
+        + "     OR LOWER(COALESCE(a.payload_json, '')) LIKE '%\"category\":\"hazmat\"%' "
+        + "     OR LOWER(COALESCE(a.payload_json, '')) LIKE '%\"sensor_gas\"%' THEN 'GAS_LEAK' "
+        + "WHEN UPPER(COALESCE(a.action, '')) IN ('MANUAL_EVAC_BROADCAST', 'MANUAL_EVAC_DENIED', 'MANUAL_EVAC_COOLDOWN') "
+        + "     OR UPPER(COALESCE(al_s.category, al_c.category, '')) IN ('EMERGENCY_EVAC', 'EVACUATION', 'MEDICAL', 'SOS') "
+        + "     OR LOWER(COALESCE(a.payload_json, '')) LIKE '%\"category\":\"emergency_evac\"%' "
+        + "     OR LOWER(COALESCE(a.payload_json, '')) LIKE '%\"category\":\"medical\"%' "
+        + "     OR LOWER(COALESCE(a.payload_json, '')) LIKE '%\"manual_evac\"%' "
+        + "     OR (UPPER(COALESCE(a.action, '')) IN ('DEVICE_SOS', 'DEVICE_SOS_THROTTLED') "
+        + "         AND LOWER(COALESCE(a.payload_json, '')) NOT LIKE '%\"reporttype\":\"facility\"%') THEN 'EVAC_SOS' "
+        + "WHEN UPPER(COALESCE(al_s.category, al_c.category, '')) = 'SECURITY' "
+        + "     OR LOWER(COALESCE(a.payload_json, '')) LIKE '%\"category\":\"security\"%' THEN 'SECURITY' "
+        + "WHEN UPPER(COALESCE(a.action, '')) = 'REPORT_STATUS_UPDATE' "
+        + "     OR LOWER(COALESCE(a.payload_json, '')) LIKE '%\"reporttype\":\"facility\"%' "
+        + "     OR UPPER(COALESCE(al_s.category, al_c.category, '')) IN "
+        + "        ('POWER_OUTAGE', 'WATER_LEAK', 'NET_OUTAGE', 'NETWORK_OUTAGE', 'HARDWARE', 'HVAC', 'MAINTENANCE', 'FACILITY', 'OTHER') "
+        + "     OR LOWER(COALESCE(a.payload_json, '')) LIKE '%\"category\":\"power_outage\"%' "
+        + "     OR LOWER(COALESCE(a.payload_json, '')) LIKE '%\"category\":\"water_leak\"%' "
+        + "     OR LOWER(COALESCE(a.payload_json, '')) LIKE '%\"category\":\"net_outage\"%' "
+        + "     OR LOWER(COALESCE(a.payload_json, '')) LIKE '%\"category\":\"network_outage\"%' "
+        + "     OR LOWER(COALESCE(a.payload_json, '')) LIKE '%\"category\":\"hardware\"%' "
+        + "     OR LOWER(COALESCE(a.payload_json, '')) LIKE '%\"category\":\"hvac\"%' "
+        + "     OR LOWER(COALESCE(a.payload_json, '')) LIKE '%\"category\":\"maintenance\"%' "
+        + "     OR LOWER(COALESCE(a.payload_json, '')) LIKE '%\"category\":\"facility\"%' THEN 'INFRASTRUCTURE' "
+        + "ELSE 'ADMIN_SECURITY' END";
+  }
+
+  private static void appendAuditWhere(StringBuilder sql, List<Object> params, AuditFilter f) {
+    if (f.from() != null) {
+      sql.append(" AND a.occurred_at >= ?");
+      params.add(Json.ts(f.from()));
+    }
+    if (f.to() != null) {
+      sql.append(" AND a.occurred_at <= ?");
+      params.add(Json.ts(f.to()));
+    }
+    if (f.action() != null && !f.action().isBlank() && !"ALL".equalsIgnoreCase(f.action())) {
       sql.append(" AND a.action=?");
-      params.add(action.trim());
+      params.add(f.action().trim());
     }
-    if (outcome != null && !outcome.isBlank() && !"ALL".equalsIgnoreCase(outcome)) {
+    if (f.outcome() != null && !f.outcome().isBlank() && !"ALL".equalsIgnoreCase(f.outcome())) {
       sql.append(" AND a.outcome=?");
-      params.add(outcome.trim());
+      params.add(f.outcome().trim());
     }
-    if (excludeDuplicates) {
+    if (f.excludeDuplicates()) {
       sql.append(" AND UPPER(COALESCE(a.outcome, '')) <> 'DUPLICATE'");
     }
-    String norm = normalizeQuery(query);
+    if (f.incidentType() != null && !f.incidentType().isBlank() && !"ALL".equalsIgnoreCase(f.incidentType())) {
+      sql.append(" AND (").append(auditIncidentTypeSqlExpr()).append(") = ?");
+      params.add(f.incidentType().trim().toUpperCase(java.util.Locale.ROOT));
+    }
+    if (f.severity() != null && !f.severity().isBlank() && !"ALL".equalsIgnoreCase(f.severity())) {
+      sql.append(" AND (").append(auditSeveritySqlExpr()).append(") = ?");
+      params.add(f.severity().trim().toUpperCase(java.util.Locale.ROOT));
+    }
+    if (f.floorNumber() != null && f.floorNumber() > 0) {
+      int fl = f.floorNumber();
+      String padZone = String.format("f%02d-", fl);
+      String exactF = "f" + fl;
+      String padF = String.format("f%02d", fl);
+      String noSpacePayload = "REPLACE(LOWER(COALESCE(a.payload_json, '')), ' ', '')";
+      sql.append(" AND (LOWER(COALESCE(a.scope, '')) LIKE ? ESCAPE '!'"
+          + " OR LOWER(COALESCE(a.scope, '')) IN (?, ?)"
+          + " OR ").append(noSpacePayload).append(" LIKE ? ESCAPE '!'"
+          + " OR ").append(noSpacePayload).append(" LIKE ? ESCAPE '!'"
+          + " OR ").append(noSpacePayload).append(" LIKE ? ESCAPE '!'"
+          + " OR ").append(noSpacePayload).append(" LIKE ? ESCAPE '!'"
+          + " OR LOWER(COALESCE(a.payload_json, '')) LIKE ? ESCAPE '!'"
+          + " OR df.floor_number = ?)");
+      params.add(padZone + "%");
+      params.add(exactF);
+      params.add(padF);
+      params.add("%\"floornumber\":" + fl + ",%");
+      params.add("%\"floornumber\":" + fl + "}%");
+      params.add("%\"affectedfloor\":" + fl + ",%");
+      params.add("%\"affectedfloor\":" + fl + "}%");
+      params.add("%" + padZone + "%");
+      params.add(fl);
+    }
+    String norm = normalizeQuery(f.query());
     if (norm != null) {
       String pat = likePattern(norm.toLowerCase(java.util.Locale.ROOT));
       sql.append(" AND (LOWER(COALESCE(a.action, '')) LIKE ? ESCAPE '!'"
@@ -1665,9 +1909,11 @@ public final class ServerStore {
     com.fasterxml.jackson.databind.node.ObjectNode obj = parseObject(payloadJson);
     if (obj == null || obj.isEmpty()) return "";
     String[] safeKeys = {
-        "priority", "title", "category", "mode", "systemMode",
+        "eventKind", "priority", "title", "category", "mode", "systemMode",
         "username", "role", "deviceCode", "component",
-        "floorNumber", "zoneCode", "affectedZone", "status",
+        "floorNumber", "zoneCode", "affectedZone", "status", "outcome", "latencyMs",
+        "enabled", "minPriority", "relayAudience", "relayEnabled", "telegramEnabled",
+        "smtpEnabled", "webhookEnabled",
         "attempt", "deliveryCount", "usersCount", "devicesCount",
         "countdownSec", "fireScope", "gasScope", "reason", "note"
     };

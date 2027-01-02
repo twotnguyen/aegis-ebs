@@ -22,6 +22,7 @@ class AegisColors {
   static const warning = Color(0xFFD97706);
   static const info = Color(0xFF0284C7);
   static const ok = Color(0xFF059669);
+  static const remoteRelay = Color(0xFF6366F1);
 
   static Color forPriority(AlertPriority p, {bool isAllClear = false}) {
     if (isAllClear) return ok;
@@ -136,6 +137,7 @@ class AegisPalette extends ThemeExtension<AegisPalette> {
     if (base == AegisColors.warning) return const Color(0xFFFBBF24);
     if (base == AegisColors.emergency) return const Color(0xFFFB923C);
     if (base == AegisColors.critical) return const Color(0xFFF87171);
+    if (base == AegisColors.remoteRelay) return const Color(0xFFA5B4FC);
     return base;
   }
 

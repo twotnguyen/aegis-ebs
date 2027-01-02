@@ -23,3 +23,6 @@ __pycache__/
 docs/evidence/bridge-inboxes/
 *.db.bak-*
 updates/
+# Off-LAN notification secrets (atomic 0600 local server config) — never commit
+aegis-offsite.json
+*.offsite.json

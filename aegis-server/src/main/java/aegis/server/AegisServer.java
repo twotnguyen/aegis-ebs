@@ -103,6 +103,7 @@ public final class AegisServer implements AutoCloseable {
   private volatile FanoutEngine engine;
   private volatile AlertService alertService;
   private volatile SensorAutoEscalator sensorEscalator;
+  private volatile OffsiteNotificationService offsiteService;
   private volatile MessageRouter router;
   private volatile TlsGateway gateway;
   private volatile StatusFeedServer feedServer;
@@ -296,10 +297,16 @@ public final class AegisServer implements AutoCloseable {
       sensorAuto.setStateChangeHook(this::notifyHaStateChanged);
       statusSvc.setSensorAutoEscalator(sensorAuto);
 
+      OffsiteNotificationService offsiteSvc = new OffsiteNotificationService(
+          config.buildingId(), OffsiteConfig.resolveConfigPath(config), auditSvc, clock);
+      offsiteSvc.setSystemModeSupplier(sensorAuto::systemMode);
+      alertSvc.setOffsiteNotifier(offsiteSvc);
+
       MessageRouter msgRouter = new MessageRouter(config, auth, rbac, alertSvc, incidents, sync,
           fanout, sessions, serverStore, alertRepo, deliveryRepo, users, auditSvc, statusSvc, clock,
           new AdminService(openedDb, clock, hasher), AuthRateLimiter.defaults(), hintSigner.publicKeyBase64());
       msgRouter.setSensorAutoEscalator(sensorAuto);
+      msgRouter.setOffsiteNotifier(offsiteSvc);
       msgRouter.setBridgeClientIps(bridgeClientIps);
       msgRouter.setStateChangeHook(this::notifyHaStateChanged);
       msgRouter.setPostDbResetHook(this::onDatabaseReset);
@@ -321,6 +328,7 @@ public final class AegisServer implements AutoCloseable {
       this.engine = fanout;
       this.alertService = alertSvc;
       this.sensorEscalator = sensorAuto;
+      this.offsiteService = offsiteSvc;
       this.router = msgRouter;
       this.gateway = tlsGw;
       this.feedServer = wsSrv;
@@ -412,6 +420,7 @@ public final class AegisServer implements AutoCloseable {
     }
     if (discovery != null) { discovery.close(); discovery = null; }
     if (hints != null) { hints.close(); hints = null; }
+    if (offsiteService != null) { offsiteService.close(); offsiteService = null; }
     if (engine != null) { engine.shutdown(); engine = null; }
     if (db != null) { db.close(); db = null; }
     releasePgLeaderLock();
@@ -451,6 +460,7 @@ public final class AegisServer implements AutoCloseable {
         webBridge = new WebBridgeServer(config, gateway.port(), store, db, alertService, status, clock,
             this::haRole, this::haEpoch, this::wsPort);
         webBridge.setBridgeClientIps(bridgeClientIps);
+        webBridge.setOffsiteNotifier(offsiteService);
         int boundBridgePort = webBridge.start(config.bridgePort());
         feedServer.setDeviceBridge(webBridge.deviceBridge(), this::bridgePort);
         String bindHost = webBridge.isLoopbackOnly() ? "127.0.0.1" : "0.0.0.0";
@@ -812,6 +822,7 @@ public final class AegisServer implements AutoCloseable {
   public Db db() { return db; }
   public ServerConfig config() { return config; }
   public SensorAutoEscalator sensorEscalator() { return sensorEscalator; }
+  public OffsiteNotificationService offsiteService() { return offsiteService; }
   AuditRepo.ChainVerification verifyAuditChain() throws SQLException {
     return auditRepo.verifyChain();
   }
@@ -824,6 +835,7 @@ public final class AegisServer implements AutoCloseable {
       closing = true;
       started = false;
       if (sensorEscalator != null) sensorEscalator.shutdown();
+      if (offsiteService != null) offsiteService.close();
       if (haStandby != null) haStandby.stop();
       if (haServer != null) haServer.stop();
       if (gateway != null) gateway.stop();

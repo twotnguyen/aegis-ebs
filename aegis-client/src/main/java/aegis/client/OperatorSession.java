@@ -402,10 +402,56 @@ public final class OperatorSession implements AutoCloseable {
   }
 
   public JsonNode adminAudit(int limit, String action, String outcome) throws IOException, FrameException {
-    ObjectNode p = MAPPER.createObjectNode().put("kind", "AUDIT").put("limit", limit);
-    if (action != null && !action.isBlank() && !"ALL".equalsIgnoreCase(action)) p.put("action", action);
-    if (outcome != null && !outcome.isBlank() && !"ALL".equalsIgnoreCase(outcome)) p.put("outcome", outcome);
-    return request("ADMIN_QUERY", p).payload();
+    return adminAudit(limit, 0, action, outcome, null, null, null, null, null, null, false);
+  }
+
+  public JsonNode adminAudit(int limit, int offset, String action, String outcome,
+                             String query, String fromIso, String toIso,
+                             String incidentType, String severity,
+                             Integer floorNumber, boolean excludeDuplicates)
+      throws IOException, FrameException {
+    return request("ADMIN_QUERY", buildAdminAuditPayload(
+        limit, offset, action, outcome, query, fromIso, toIso,
+        incidentType, severity, floorNumber, excludeDuplicates)).payload();
+  }
+
+  static ObjectNode buildAdminAuditPayload(int limit, int offset, String action, String outcome,
+                                           String query, String fromIso, String toIso,
+                                           String incidentType, String severity,
+                                           Integer floorNumber, boolean excludeDuplicates) {
+    ObjectNode p = MAPPER.createObjectNode().put("kind", "AUDIT");
+    if (limit > 0) p.put("limit", limit);
+    if (offset > 0) p.put("offset", offset);
+    putOptionalAuditEnum(p, "action", action);
+    putOptionalAuditEnum(p, "outcome", outcome);
+    putOptionalAuditText(p, "query", query);
+    putOptionalAuditText(p, "from", fromIso);
+    putOptionalAuditText(p, "to", toIso);
+    putOptionalAuditEnum(p, "incidentType", incidentType);
+    putOptionalAuditEnum(p, "severity", severity);
+    if (floorNumber != null && floorNumber > 0) {
+      p.put("floorNumber", floorNumber);
+    }
+    if (excludeDuplicates) {
+      p.put("excludeDuplicates", true);
+    }
+    return p;
+  }
+
+  private static void putOptionalAuditEnum(ObjectNode node, String key, String value) {
+    if (value == null) return;
+    String trimmed = value.trim();
+    if (!trimmed.isEmpty() && !"ALL".equalsIgnoreCase(trimmed)) {
+      node.put(key, trimmed);
+    }
+  }
+
+  private static void putOptionalAuditText(ObjectNode node, String key, String value) {
+    if (value == null) return;
+    String trimmed = value.trim();
+    if (!trimmed.isEmpty()) {
+      node.put(key, trimmed);
+    }
   }
 
   public JsonNode approveGrant(String targetUser, String buildingId, String floorId)

@@ -87,7 +87,23 @@ class _AppShellState extends State<AppShell> {
     }
 
     _alarmSound = AlarmSoundService()..enabled = widget.settings.loadSoundEnabled();
-    _operator = OperatorEngine(caPemBytes: widget.caPemBytes);
+    _operator = OperatorEngine(
+      caPemBytes: widget.caPemBytes,
+      settingsStore: widget.settings,
+      onRemoteEmergencyAlert: (event) async {
+        final alert = event.toAlertItem();
+        unawaited(_alarmSound.playForAlert(alert));
+        await _desktop?.bringToFrontForEmergency(alert);
+        await _desktop?.showNativeCornerNotification(
+          'AEGIS-EBS [${event.priority.wire} · Ngoài LAN]',
+          '${event.title}${event.body.isNotEmpty ? ' — ${event.body}' : ''}',
+        );
+        await _mobileBg.triggerUrgentAlert(alert);
+      },
+      onRemoteInfoNotification: (title, body) async {
+        await _desktop?.showNativeCornerNotification(title, body);
+      },
+    );
     _hostServer = HostServerController(caPemBytes: widget.caPemBytes);
     _esp32 = Esp32ControlService(
       repoPathProvider: () => _hostServer.repoPath,
@@ -110,6 +126,7 @@ class _AppShellState extends State<AppShell> {
     _workstation = WorkstationEngine(
       caPemBytes: widget.caPemBytes,
       alarmSound: _alarmSound,
+      settingsStore: widget.settings,
       onEmergencyWindowTrigger: (alert) async {
         // Dismiss any open modal dialogs/sheets so life-safety CRITICAL/EMERGENCY overlays
         // always render visibly above every dialog route.
@@ -125,11 +142,15 @@ class _AppShellState extends State<AppShell> {
       onTrayStateChanged: (state, hasCritical) async {
         await _desktop?.updateTrayState(state, hasCritical);
         if (_mobileBg.isSupported) {
-          if (state == WorkstationLinkState.online || state == WorkstationLinkState.reconnecting) {
+          if (state == WorkstationLinkState.online ||
+              state == WorkstationLinkState.remoteRelay ||
+              state == WorkstationLinkState.reconnecting) {
             final dev = _activeDevice?.deviceCode ?? 'Thiết bị';
             final body = state == WorkstationLinkState.online
                 ? 'Trực tuyến · $dev (${_workstation.locationDisplay})'
-                : 'Đang tự kết nối lại máy chủ cảnh báo...';
+                : (state == WorkstationLinkState.remoteRelay
+                    ? 'NGOÀI LAN · REMOTE RELAY (E2EE) · $dev'
+                    : 'Đang tự kết nối lại máy chủ cảnh báo...');
             await _mobileBg.startOrUpdateService(
               title: hasCritical ? 'AEGIS-EBS · CÓ CẢNH BÁO KHẨN!' : 'AEGIS-EBS đang trực cảnh báo',
               body: body,
@@ -178,6 +199,10 @@ class _AppShellState extends State<AppShell> {
         (_persona == AppPersona.workstation || _persona == AppPersona.unselected)) {
       await _mobileBg.requestNotificationPermission();
       await _workstation.configureAndConnect(server: _activeServer, device: chosen);
+    }
+    if (_persona == AppPersona.admin) {
+      await _mobileBg.requestNotificationPermission();
+      unawaited(_operator.startBackgroundRemoteRelayIfAvailable());
     }
     unawaited(_silentStartupUpdateCheck());
   }
@@ -611,61 +636,85 @@ class _AppShellState extends State<AppShell> {
             listenable: Listenable.merge([_workstation, _operator]),
             builder: (_, _) {
               final online = _workstation.isOnline || _operator.connected;
-              final dotColor = online ? AegisColors.ok : AegisColors.warning;
-              return Padding(
-                padding: EdgeInsets.only(right: isWide ? 14 : 8, left: 2),
-                child: Tooltip(
-                  message: 'Đổi IP Server & Kiểm tra kết nối 4 bước',
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(10),
-                    onTap: _openServerSwitcher,
-                    child: Container(
-                      constraints: BoxConstraints(maxWidth: isCompactMobile ? 128 : 220),
-                      padding: EdgeInsets.symmetric(
-                        horizontal: isCompactMobile ? 7 : 10,
-                        vertical: 5,
-                      ),
-                      decoration: BoxDecoration(
-                        color: p.surfaceHigh,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(
-                          color: online
-                              ? AegisColors.ok.withValues(alpha: 0.45)
-                              : p.borderStrong,
+              final isRelay = !online && (_workstation.isRemoteRelay || _operator.remoteRelayActive);
+              final dotColor = online
+                  ? AegisColors.ok
+                  : (isRelay ? AegisColors.remoteRelay : AegisColors.warning);
+              return Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (isRelay)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: Tooltip(
+                        message: 'Đang nhận cảnh báo ngoài LAN qua Encrypted Remote Relay (AES-256-GCM)',
+                        child: AegisStatusBadge(
+                          key: const ValueKey('appbar_remote_relay_badge'),
+                          label: isCompactMobile ? 'RELAY E2EE' : 'NGOÀI LAN · REMOTE RELAY (E2EE)',
+                          color: AegisColors.remoteRelay,
+                          icon: Icons.cloud_sync_outlined,
+                          compact: true,
                         ),
                       ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Container(
-                            width: 8,
-                            height: 8,
-                            decoration: BoxDecoration(
-                              color: dotColor,
-                              shape: BoxShape.circle,
+                    ),
+                  Padding(
+                    padding: EdgeInsets.only(right: isWide ? 14 : 8, left: 2),
+                    child: Tooltip(
+                      message: 'Đổi IP Server & Kiểm tra kết nối 4 bước',
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(10),
+                        onTap: _openServerSwitcher,
+                        child: Container(
+                          constraints: BoxConstraints(maxWidth: isCompactMobile ? 116 : 220),
+                          padding: EdgeInsets.symmetric(
+                            horizontal: isCompactMobile ? 7 : 10,
+                            vertical: 5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: p.surfaceHigh,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                              color: online
+                                  ? AegisColors.ok.withValues(alpha: 0.45)
+                                  : (isRelay
+                                      ? AegisColors.remoteRelay.withValues(alpha: 0.55)
+                                      : p.borderStrong),
                             ),
                           ),
-                          const SizedBox(width: 6),
-                          Flexible(
-                            child: Text(
-                              serverLabel,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: isCompactMobile ? 11.5 : 12,
-                                fontWeight: FontWeight.w700,
-                                color: p.text,
-                                fontFeatures: const [FontFeature.tabularFigures()],
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Container(
+                                width: 8,
+                                height: 8,
+                                decoration: BoxDecoration(
+                                  color: dotColor,
+                                  shape: BoxShape.circle,
+                                ),
                               ),
-                            ),
+                              const SizedBox(width: 6),
+                              Flexible(
+                                child: Text(
+                                  serverLabel,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: isCompactMobile ? 11.5 : 12,
+                                    fontWeight: FontWeight.w700,
+                                    color: p.text,
+                                    fontFeatures: const [FontFeature.tabularFigures()],
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 3),
+                              Icon(Icons.unfold_more, size: 14, color: p.muted),
+                            ],
                           ),
-                          const SizedBox(width: 3),
-                          Icon(Icons.unfold_more, size: 14, color: p.muted),
-                        ],
+                        ),
                       ),
                     ),
                   ),
-                ),
+                ],
               );
             },
           ),

@@ -207,6 +207,26 @@ class ServerPostgresIntegrationTest {
         Envelope auditQuery = op.request("ADMIN_QUERY", Json.obj().put("kind", "AUDIT").put("limit", 20), 10000);
         assertTrue(auditQuery.payload().path("ok").asBoolean(), auditQuery.payload().toString());
         assertTrue(auditQuery.payload().path("audit").size() >= 4);
+        assertTrue(auditQuery.payload().has("severityCounts"), auditQuery.payload().toString());
+        assertFalse(auditQuery.payload().path("audit").get(0).path("severity").asText("").isBlank());
+        assertFalse(auditQuery.payload().path("audit").get(0).path("incidentType").asText("").isBlank());
+
+        // Exercise unified portable AuditFilter SQL (from/to/incidentType/severity/floorNumber) on real PostgreSQL
+        Envelope pgFireAudit = op.request("ADMIN_QUERY", Json.obj()
+            .put("kind", "AUDIT")
+            .put("incidentType", "FIRE")
+            .put("severity", "CRITICAL")
+            .put("floorNumber", 5)
+            .put("from", java.time.Instant.now().minusSeconds(300).toString())
+            .put("to", java.time.Instant.now().plusSeconds(300).toString())
+            .put("limit", 20), 10000);
+        assertTrue(pgFireAudit.payload().path("ok").asBoolean(), pgFireAudit.payload().toString());
+        assertTrue(pgFireAudit.payload().path("dbTotalCount").asInt() >= 1, pgFireAudit.payload().toString());
+        assertEquals(pgFireAudit.payload().path("dbTotalCount").asInt(),
+            pgFireAudit.payload().path("severityCounts").path("CRITICAL").asInt());
+
+        Envelope pgOffsiteGet = op.request("ADMIN_QUERY", Json.obj().put("kind", "OFFSITE_CONFIG_GET"), 10000);
+        assertTrue(pgOffsiteGet.payload().path("ok").asBoolean(), pgOffsiteGet.payload().toString());
 
         Envelope devSearch = op.request("ADMIN_QUERY", Json.obj()
             .put("kind", "DEVICES").put("query", "f05-a").put("floorNumber", 5).put("limit", 10), 10000);

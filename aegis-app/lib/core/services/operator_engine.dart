@@ -3,13 +3,18 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:uuid/uuid.dart';
 
+import '../models/alert_item.dart';
 import '../models/building_topology.dart';
 import '../models/field_report.dart';
 import '../models/noc_models.dart';
+import '../models/offsite_models.dart';
 import '../models/server_profile.dart';
 import '../protocol/ebsp_envelope.dart';
 import '../protocol/ebsp_tls_client.dart';
+import '../protocol/net_validators.dart';
 import '../protocol/udp_discovery.dart';
+import '../storage/app_settings_store.dart';
+import 'remote_relay_client.dart';
 
 class ActiveAlertSummary {
   const ActiveAlertSummary({
@@ -190,20 +195,37 @@ class AuditChainVerification {
       );
 }
 
-/// Full Operator & System Admin Command Console engine over a single pinned EBSP/2.0 TLS socket (:9443).
+/// Full Operator & System Admin Command Console engine over a single pinned EBSP/2.0 TLS socket (:9443),
+/// with optional WAN TLS fallback and background Encrypted Remote Relay (`aegis-relay/1`) for off-LAN alerts.
 class OperatorEngine extends ChangeNotifier {
-  OperatorEngine({required this.caPemBytes});
+  OperatorEngine({
+    required this.caPemBytes,
+    this.settingsStore,
+    this.relayClientFactory,
+    this.onRemoteEmergencyAlert,
+    this.onRemoteInfoNotification,
+  });
 
   final Uint8List caPemBytes;
+  final AppSettingsStore? settingsStore;
+  final RemoteRelayClient Function(RemoteRelayBootstrap bootstrap)? relayClientFactory;
+  final Future<void> Function(RemoteAlertEvent event)? onRemoteEmergencyAlert;
+  final Future<void> Function(String title, String body)? onRemoteInfoNotification;
   final Uuid _uuid = const Uuid();
 
   EbspTlsClient? _client;
   Future<EbspEnvelope> Function(String type, Map<String, dynamic> payload)? _testTransport;
+  RemoteRelayBootstrap? _relayBootstrap;
+  RemoteRelayClient? _relayClient;
+  StreamSubscription<RemoteAlertEvent>? _relayEventSub;
+  StreamSubscription<bool>? _relayConnSub;
   Timer? _heartbeatTimer;
   Timer? _pollTimer;
 
+  bool _disposed = false;
   bool _connected = false;
   bool _connecting = false;
+  bool _viaWanFallback = false;
   String _username = '';
   String _role = '';
   String _buildingId = 'AEGIS-BLD-A';
@@ -227,6 +249,15 @@ class OperatorEngine extends ChangeNotifier {
   RollCallResult? _rollCall;
   String? _selectedAlertId;
 
+  // Off-LAN Remote Relay & Admin Offsite Config state
+  List<RemoteAlertEvent> _remoteAlerts = const [];
+  bool _testRemoteRelayActive = false;
+  OffsiteChannelConfig _offsiteConfig = const OffsiteChannelConfig();
+  List<Map<String, dynamic>> _offsiteRecentDispatches = const [];
+  bool _offsiteLoading = false;
+  bool _offsiteTesting = false;
+  OffsiteTestResult? _lastOffsiteTestResult;
+
   // SYSTEM_ADMIN state
   Map<String, dynamic> _overview = const {};
   List<Map<String, dynamic>> _users = const [];
@@ -244,11 +275,33 @@ class OperatorEngine extends ChangeNotifier {
   String _lastAuditAction = 'ALL';
   String _lastAuditOutcome = 'ALL';
   String _lastAuditQuery = '';
+  String? _lastAuditFromIso;
+  String? _lastAuditToIso;
+  String _lastAuditIncidentType = 'ALL';
+  String _lastAuditSeverity = 'ALL';
+  int? _lastAuditFloorNumber;
   bool _lastAuditExcludeDuplicates = true;
   int _lastAuditTargetCount = 1000;
+  Map<String, int> _auditSeverityCounts = const {
+    'CRITICAL': 0,
+    'EMERGENCY': 0,
+    'WARNING': 0,
+    'INFO': 0,
+  };
 
   bool get connected => _connected;
   bool get connecting => _connecting;
+  bool get isViaWanFallback => _viaWanFallback;
+  bool get remoteRelayActive =>
+      _testRemoteRelayActive || (_relayClient != null && _relayClient!.isRunning);
+  bool get remoteRelayConnected => _relayClient?.isConnected == true;
+  RemoteRelayBootstrap? get relayBootstrap => _relayBootstrap;
+  List<RemoteAlertEvent> get remoteAlerts => _remoteAlerts;
+  OffsiteChannelConfig get offsiteConfig => _offsiteConfig;
+  List<Map<String, dynamic>> get offsiteRecentDispatches => _offsiteRecentDispatches;
+  bool get offsiteLoading => _offsiteLoading;
+  bool get offsiteTesting => _offsiteTesting;
+  OffsiteTestResult? get lastOffsiteTestResult => _lastOffsiteTestResult;
   bool get isAdmin => _role == 'SYSTEM_ADMIN';
   bool get canEditSensorPolicy => _role == 'SYSTEM_ADMIN' || _role == 'SECURITY_OPERATOR';
   String get username => _username;
@@ -288,6 +341,11 @@ class OperatorEngine extends ChangeNotifier {
     List<Map<String, dynamic>> grants = const [],
     List<Map<String, dynamic>> devices = const [],
     List<Map<String, dynamic>> audit = const [],
+    Map<String, int>? auditSeverityCounts,
+    OffsiteChannelConfig? offsiteConfig,
+    List<Map<String, dynamic>> offsiteRecentDispatches = const [],
+    List<RemoteAlertEvent> remoteAlerts = const [],
+    bool remoteRelayActive = false,
     List<ActiveAlertSummary> activeAlerts = const [],
     List<FieldReport> sosReports = const [],
     List<FieldReport> facilityReports = const [],
@@ -314,6 +372,13 @@ class OperatorEngine extends ChangeNotifier {
     _audit = audit;
     _auditTotal = audit.length;
     _auditHasMore = false;
+    if (auditSeverityCounts != null) {
+      _auditSeverityCounts = _normalizeSeverityCounts(auditSeverityCounts);
+    }
+    if (offsiteConfig != null) _offsiteConfig = offsiteConfig;
+    _offsiteRecentDispatches = offsiteRecentDispatches;
+    _remoteAlerts = remoteAlerts;
+    _testRemoteRelayActive = remoteRelayActive;
     _activeAlerts = activeAlerts;
     _sosReports = sosReports;
     _facilityReports = facilityReports;
@@ -510,6 +575,61 @@ class OperatorEngine extends ChangeNotifier {
   bool get auditVerifying => _auditVerifying;
   bool get auditExcludeDuplicates => _lastAuditExcludeDuplicates;
   int get auditTargetCount => _lastAuditTargetCount;
+  String get auditAction => _lastAuditAction;
+  String get auditOutcome => _lastAuditOutcome;
+  String get auditQuery => _lastAuditQuery;
+  String? get auditFromIso => _lastAuditFromIso;
+  String? get auditToIso => _lastAuditToIso;
+  String get auditIncidentType => _lastAuditIncidentType;
+  String get auditSeverity => _lastAuditSeverity;
+  int? get auditFloorNumber => _lastAuditFloorNumber;
+  Map<String, int> get auditSeverityCounts => _auditSeverityCounts;
+
+  static Map<String, int> _normalizeSeverityCounts(Map<dynamic, dynamic> raw) {
+    return <String, int>{
+      'CRITICAL': (raw['CRITICAL'] as num?)?.toInt() ?? 0,
+      'EMERGENCY': (raw['EMERGENCY'] as num?)?.toInt() ?? 0,
+      'WARNING': (raw['WARNING'] as num?)?.toInt() ?? 0,
+      'INFO': (raw['INFO'] as num?)?.toInt() ?? 0,
+    };
+  }
+
+  /// Pure EBSP/2.0 `ADMIN_QUERY(AUDIT)` payload builder (tested directly in unit tests).
+  static Map<String, dynamic> buildAuditQueryPayload({
+    required int limit,
+    required int offset,
+    String action = 'ALL',
+    String outcome = 'ALL',
+    String query = '',
+    bool excludeDuplicates = true,
+    String? fromIso,
+    String? toIso,
+    String incidentType = 'ALL',
+    String severity = 'ALL',
+    int? floorNumber,
+  }) {
+    final req = <String, dynamic>{
+      'kind': 'AUDIT',
+      'limit': limit,
+      'offset': offset,
+      'excludeDuplicates': excludeDuplicates,
+    };
+    final act = action.trim().toUpperCase();
+    if (act.isNotEmpty && act != 'ALL') req['action'] = act;
+    final out = outcome.trim().toUpperCase();
+    if (out.isNotEmpty && out != 'ALL') req['outcome'] = out;
+    if (query.trim().isNotEmpty) req['query'] = query.trim();
+    if (fromIso != null && fromIso.trim().isNotEmpty) req['from'] = fromIso.trim();
+    if (toIso != null && toIso.trim().isNotEmpty) req['to'] = toIso.trim();
+    final inc = incidentType.trim().toUpperCase();
+    if (inc.isNotEmpty && inc != 'ALL') req['incidentType'] = inc;
+    final sev = severity.trim().toUpperCase();
+    if (sev.isNotEmpty && sev != 'ALL') req['severity'] = sev;
+    if (floorNumber != null && floorNumber >= 1 && floorNumber <= 10) {
+      req['floorNumber'] = floorNumber;
+    }
+    return req;
+  }
 
   /// Best-effort SHA-256 audit chain head hash from verification, audit query, overview, or rows.
   String? get latestAuditHeadHash {
@@ -532,44 +652,84 @@ class OperatorEngine extends ChangeNotifier {
   }) async {
     await logout();
     _connecting = true;
+    _viaWanFallback = false;
     _lastLog = 'Đang đăng nhập "$username" tới ${server.host}:${server.port}...';
     notifyListeners();
     try {
+      EbspTlsClient? cli;
+      EbspEnvelope? hello;
       var targetHost = server.host.trim();
       var targetPort = server.port;
-      String? nonce;
-      String? expectedServerId;
+      var usedWan = false;
 
-      if (server.autoDiscover || targetHost.toLowerCase() == 'auto' || targetHost.isEmpty) {
-        final found = await UdpDiscoveryService.scanLan();
-        if (found.isEmpty) {
-          throw const EbspTlsException('Không tìm thấy Server qua UDP :9999.');
+      Future<void> tryConnectHost(
+        String host,
+        int port, {
+        String? nonce,
+        String? expectedServerId,
+      }) async {
+        final candidate = await EbspTlsClient.connect(
+          host: host,
+          port: port,
+          caPemBytes: caPemBytes,
+        );
+        try {
+          final h = await candidate.hello(
+            clientType: 'OPERATOR',
+            nonce: nonce,
+            expectedServerId: expectedServerId,
+          );
+          cli = candidate;
+          hello = h;
+          targetHost = host;
+          targetPort = port;
+        } catch (_) {
+          await candidate.close();
+          rethrow;
         }
-        targetHost = found.first.serverHost;
-        targetPort = found.first.tlsPort;
-        nonce = found.first.nonce;
-        expectedServerId = found.first.serverId;
       }
 
-      final cli = await EbspTlsClient.connect(
-        host: targetHost,
-        port: targetPort,
-        caPemBytes: caPemBytes,
-      );
-      final hello = await cli.hello(
-        clientType: 'OPERATOR',
-        nonce: nonce,
-        expectedServerId: expectedServerId,
-      );
-      _buildingId = (hello.payload['serverId'] ?? 'AEGIS-BLD-A').toString();
+      try {
+        String? nonce;
+        String? expectedServerId;
+        if (server.autoDiscover || targetHost.toLowerCase() == 'auto' || targetHost.isEmpty) {
+          final found = await UdpDiscoveryService.scanLan();
+          if (found.isEmpty) {
+            throw const EbspTlsException('Không tìm thấy Server qua UDP :9999.');
+          }
+          targetHost = found.first.serverHost;
+          targetPort = found.first.tlsPort;
+          nonce = found.first.nonce;
+          expectedServerId = found.first.serverId;
+        }
+        await tryConnectHost(
+          targetHost,
+          targetPort,
+          nonce: nonce,
+          expectedServerId: expectedServerId,
+        );
+      } catch (lanErr) {
+        if (server.hasWanFallback && isValidNetworkHost(server.wanHost!)) {
+          _lastLog = 'LAN không phản hồi — đang thử kết nối WAN TLS (${server.wanHost}:${server.wanPort})...';
+          notifyListeners();
+          await tryConnectHost(server.wanHost!.trim(), server.wanPort);
+          usedWan = true;
+        } else {
+          rethrow;
+        }
+      }
 
-      final auth = await cli.request('AUTH_OPERATOR', {
+      final activeCli = cli!;
+      final activeHello = hello!;
+      _buildingId = (activeHello.payload['serverId'] ?? 'AEGIS-BLD-A').toString();
+
+      final auth = await activeCli.request('AUTH_OPERATOR', {
         'username': username.trim(),
         'password': password,
       });
       if (auth.payload['ok'] != true) {
         final code = (auth.payload['code'] ?? 'AUTH_FAILED').toString();
-        await cli.close();
+        await activeCli.close();
         _connecting = false;
         _lastLog = 'Đăng nhập thất bại: $code';
         notifyListeners();
@@ -578,33 +738,42 @@ class OperatorEngine extends ChangeNotifier {
 
       final role = (auth.payload['role'] ?? '').toString();
       if (role == 'EMPLOYEE' || role == 'DEVICE') {
-        await cli.close(sendLogout: true);
+        await activeCli.close(sendLogout: true);
         _connecting = false;
         _lastLog = 'Tài khoản "$username" ($role) không có quyền truy cập Command Console.';
         notifyListeners();
         return _lastLog;
       }
 
-      _client = cli;
+      // Sync Encrypted Remote Relay E2EE bootstrap received inside the authenticated TLS session
+      await _persistRelayBootstrapFromAuth(auth.payload['offsiteRelay']);
+      await _stopRemoteRelay();
+
+      _client = activeCli;
       _connected = true;
       _connecting = false;
+      _viaWanFallback = usedWan;
       _username = username.trim();
       _role = role;
       _host = targetHost;
       _port = targetPort;
-      _lastLog = 'Đã đăng nhập $_username ($role) tại $targetHost:$targetPort.';
+      _lastLog = usedWan
+          ? 'Đã đăng nhập $_username ($role) qua WAN TLS $targetHost:$targetPort.'
+          : 'Đã đăng nhập $_username ($role) tại $targetHost:$targetPort.';
 
-      cli.onClosed.listen((_) {
-        if (_client == cli) {
+      activeCli.onClosed.listen((_) {
+        if (_client == activeCli) {
           _connected = false;
+          _viaWanFallback = false;
           _heartbeatTimer?.cancel();
           _pollTimer?.cancel();
-          _lastLog = 'Phiên TLS điều hành đã đóng.';
+          _lastLog = 'Phiên TLS điều hành đã đóng — kích hoạt Remote Relay ngoài LAN nếu có.';
+          unawaited(startBackgroundRemoteRelayIfAvailable());
           notifyListeners();
         }
       });
 
-      final hbMs = (hello.payload['heartbeatIntervalMs'] as num?)?.toInt() ?? 10000;
+      final hbMs = (activeHello.payload['heartbeatIntervalMs'] as num?)?.toInt() ?? 10000;
       _heartbeatTimer = Timer.periodic(Duration(milliseconds: hbMs), (_) {
         try {
           _client?.send('HEARTBEAT', {'sentAt': EbspTlsClient.utcNowIso()});
@@ -624,21 +793,125 @@ class OperatorEngine extends ChangeNotifier {
     } catch (e) {
       _connecting = false;
       _connected = false;
+      _viaWanFallback = false;
       _lastLog = 'Lỗi kết nối Command Console: $e';
+      unawaited(startBackgroundRemoteRelayIfAvailable());
       notifyListeners();
       return _lastLog;
     }
   }
 
-  Future<void> logout() async {
+  Future<void> _persistRelayBootstrapFromAuth(dynamic rawRelay) async {
+    if (rawRelay is! Map) return;
+    final bs = RemoteRelayBootstrap.fromJson(Map<String, dynamic>.from(rawRelay));
+    _relayBootstrap = bs;
+    try {
+      await settingsStore?.saveRemoteRelayBootstrap(bs);
+    } catch (_) {}
+  }
+
+  /// Starts background Encrypted Remote Relay (`aegis-relay/1`) when disconnected from LAN,
+  /// so Admin/Operator at home (4G / home Wi-Fi) still receives live incident alerts & popups.
+  Future<void> startBackgroundRemoteRelayIfAvailable() async {
+    if (_connected) return;
+    _relayBootstrap ??= await settingsStore?.loadRemoteRelayBootstrap();
+    final bs = _relayBootstrap;
+    if (bs == null || !bs.isUsable) return;
+    if (_relayClient != null && _relayClient!.isRunning) return;
+
+    await _stopRemoteRelay();
+    final client = relayClientFactory?.call(bs) ?? RemoteRelayClient(bootstrap: bs);
+    _relayClient = client;
+    _relayEventSub = client.events.listen((ev) {
+      if (_connected) return;
+      unawaited(_handleRemoteEvent(ev));
+    });
+    _relayConnSub = client.connectionState.listen((_) => notifyListeners());
+    await client.start();
+    notifyListeners();
+  }
+
+  Future<void> _stopRemoteRelay() async {
+    _testRemoteRelayActive = false;
+    await _relayEventSub?.cancel();
+    _relayEventSub = null;
+    await _relayConnSub?.cancel();
+    _relayConnSub = null;
+    final old = _relayClient;
+    _relayClient = null;
+    if (old != null) {
+      await old.dispose();
+    }
+  }
+
+  Future<void> _handleRemoteEvent(RemoteAlertEvent event) async {
+    final next = List<RemoteAlertEvent>.from(_remoteAlerts);
+    next.removeWhere((e) => e.eventId == event.eventId);
+    next.insert(0, event);
+    if (next.length > 50) next.removeRange(50, next.length);
+    _remoteAlerts = next;
+
+    final loc = event.locationSummary;
+    final prefix = event.isSos
+        ? 'SOS Ngoài LAN'
+        : (event.isFacility
+            ? 'Sự cố Ngoài LAN'
+            : (event.isAlertCancel ? 'Hủy cảnh báo' : event.priority.wire));
+    _lastLog = '[$prefix · Remote Relay E2EE] ${event.title}${loc.isNotEmpty ? ' ($loc)' : ''}';
+    notifyListeners();
+
+    final urgent = !event.isAllClear &&
+        !event.isAlertCancel &&
+        !event.isOffsiteTest &&
+        (event.isSos ||
+            event.priority == AlertPriority.critical ||
+            event.priority == AlertPriority.emergency);
+    if (urgent) {
+      await onRemoteEmergencyAlert?.call(event);
+    } else {
+      await onRemoteInfoNotification?.call(
+        'AEGIS-EBS · $prefix (Ngoài LAN)',
+        '${event.title}${event.body.isNotEmpty ? ' — ${event.body}' : ''}',
+      );
+    }
+  }
+
+  void dismissRemoteAlert(String eventId) {
+    _remoteAlerts = _remoteAlerts.where((e) => e.eventId != eventId).toList();
+    notifyListeners();
+  }
+
+  void clearRemoteAlerts() {
+    _remoteAlerts = const [];
+    notifyListeners();
+  }
+
+  @visibleForTesting
+  Future<void> handleRemoteEventForTest(RemoteAlertEvent event) => _handleRemoteEvent(event);
+
+  @visibleForTesting
+  Future<void> activateRemoteRelayForTest(RemoteRelayBootstrap bootstrap) async {
+    _relayBootstrap = bootstrap;
+    await startBackgroundRemoteRelayIfAvailable();
+  }
+
+  void _safeNotify() {
+    if (!_disposed) notifyListeners();
+  }
+
+  Future<void> logout({bool stopRemoteRelay = true}) async {
     _heartbeatTimer?.cancel();
     _heartbeatTimer = null;
     _pollTimer?.cancel();
     _pollTimer = null;
+    if (stopRemoteRelay) {
+      await _stopRemoteRelay();
+    }
     final old = _client;
     _client = null;
     _connected = false;
     _connecting = false;
+    _viaWanFallback = false;
     _role = '';
     _username = '';
     _rollCall = null;
@@ -659,10 +932,14 @@ class OperatorEngine extends ChangeNotifier {
     _auditHeadHash = '';
     _auditVerification = null;
     _auditVerifying = false;
+    _auditSeverityCounts = const {'CRITICAL': 0, 'EMERGENCY': 0, 'WARNING': 0, 'INFO': 0};
+    _offsiteConfig = const OffsiteChannelConfig();
+    _offsiteRecentDispatches = const [];
+    _lastOffsiteTestResult = null;
     if (old != null) {
       await old.close(sendLogout: true);
     }
-    notifyListeners();
+    _safeNotify();
   }
 
   Future<void> loadTemplates() async {
@@ -1053,7 +1330,127 @@ class OperatorEngine extends ChangeNotifier {
       refreshAdminDevices(query: deviceQuery, floorNumber: deviceFloor, onlyOnline: onlyOnline),
       refreshAdminAudit(),
       verifyAdminAuditChain(),
+      refreshOffsiteConfig(),
     ]);
+  }
+
+  // ---- Off-LAN Hybrid Notifications Admin Commands -------------------------
+
+  Future<OffsiteChannelConfig?> refreshOffsiteConfig() async {
+    if (!isAdmin || !_hasTransport) return null;
+    _offsiteLoading = true;
+    notifyListeners();
+    try {
+      final r = await _sendRequest('ADMIN_QUERY', const {'kind': 'OFFSITE_CONFIG_GET'});
+      if (r.payload['ok'] == true) {
+        final cfgRaw = r.payload['config'];
+        if (cfgRaw is Map) {
+          _offsiteConfig = OffsiteChannelConfig.fromJson(Map<String, dynamic>.from(cfgRaw));
+        }
+        final recentRaw = r.payload['recentDispatches'];
+        if (recentRaw is List) {
+          _offsiteRecentDispatches = recentRaw
+              .whereType<Map>()
+              .map((m) => Map<String, dynamic>.from(m))
+              .toList();
+        }
+        return _offsiteConfig;
+      }
+      return null;
+    } catch (_) {
+      return null;
+    } finally {
+      _offsiteLoading = false;
+      notifyListeners();
+    }
+  }
+
+  Future<Map<String, dynamic>> updateOffsiteConfig(Map<String, dynamic> payload) async {
+    if (!isAdmin || !_hasTransport) {
+      return const {'ok': false, 'code': 'FORBIDDEN', 'message': 'Cần quyền SYSTEM_ADMIN'};
+    }
+    final req = <String, dynamic>{...payload, 'kind': 'OFFSITE_CONFIG_SET'};
+    _offsiteLoading = true;
+    notifyListeners();
+    try {
+      final r = await _sendRequest('ADMIN_QUERY', req, timeout: const Duration(seconds: 12));
+      final data = Map<String, dynamic>.from(r.payload);
+      if (data['ok'] == true) {
+        if (data['config'] is Map) {
+          _offsiteConfig = OffsiteChannelConfig.fromJson(
+            Map<String, dynamic>.from(data['config'] as Map),
+          );
+        }
+        _lastLog = 'Đã lưu cấu hình Thông báo ngoài LAN (${_offsiteConfig.activeChannelCount} kênh bật).';
+        unawaited(syncOffsiteRelayBootstrap());
+      } else {
+        _lastLog = 'Lưu cấu hình ngoài LAN thất bại: ${data['message'] ?? data['code']}';
+      }
+      return data;
+    } catch (e) {
+      _lastLog = 'Lỗi lưu cấu hình ngoài LAN: $e';
+      return {'ok': false, 'code': 'ERROR', 'message': e.toString()};
+    } finally {
+      _offsiteLoading = false;
+      notifyListeners();
+    }
+  }
+
+  Future<OffsiteTestResult> testOffsiteChannels({String channel = 'ALL'}) async {
+    if (!isAdmin || !_hasTransport) {
+      return const OffsiteTestResult(
+        ok: false,
+        overall: 'FAILED',
+        results: [],
+        errorMessage: 'Cần quyền SYSTEM_ADMIN',
+      );
+    }
+    _offsiteTesting = true;
+    notifyListeners();
+    try {
+      final r = await _sendRequest(
+        'ADMIN_QUERY',
+        {'kind': 'OFFSITE_TEST', 'channel': channel.trim().toUpperCase()},
+        timeout: const Duration(seconds: 18),
+      );
+      final res = OffsiteTestResult.fromJson(r.payload);
+      _lastOffsiteTestResult = res;
+      _lastLog = res.ok
+          ? 'Gửi thử ngoài LAN ($channel): ${res.overall} (${res.results.length} kênh).'
+          : 'Gửi thử ngoài LAN lỗi: ${res.errorMessage ?? res.overall}';
+      unawaited(refreshOffsiteConfig());
+      return res;
+    } catch (e) {
+      final fail = OffsiteTestResult(
+        ok: false,
+        overall: 'FAILED',
+        results: const [],
+        errorMessage: e.toString(),
+      );
+      _lastOffsiteTestResult = fail;
+      _lastLog = 'Lỗi gửi thử ngoài LAN: $e';
+      return fail;
+    } finally {
+      _offsiteTesting = false;
+      notifyListeners();
+    }
+  }
+
+  Future<RemoteRelayBootstrap?> syncOffsiteRelayBootstrap() async {
+    if (!_hasTransport || !_connected) return null;
+    try {
+      final r = await _sendRequest('ADMIN_QUERY', const {'kind': 'OFFSITE_RELAY_BOOTSTRAP'});
+      if (r.payload['ok'] == true && r.payload['offsiteRelay'] is Map) {
+        final bs = RemoteRelayBootstrap.fromJson(
+          Map<String, dynamic>.from(r.payload['offsiteRelay'] as Map),
+        );
+        _relayBootstrap = bs;
+        await settingsStore?.saveRemoteRelayBootstrap(bs);
+        notifyListeners();
+        return bs;
+      }
+    } catch (_) {}
+    return null;
   }
 
   Future<void> refreshAdminOverview() async {
@@ -1122,6 +1519,14 @@ class OperatorEngine extends ChangeNotifier {
     String? action,
     String? outcome,
     String? query,
+    String? fromIso,
+    bool clearFromIso = false,
+    String? toIso,
+    bool clearToIso = false,
+    String? incidentType,
+    String? severity,
+    int? floorNumber,
+    bool clearFloorNumber = false,
     bool? excludeDuplicates,
     int? targetCount,
     bool append = false,
@@ -1130,11 +1535,28 @@ class OperatorEngine extends ChangeNotifier {
     final effectiveAction = action ?? _lastAuditAction;
     final effectiveOutcome = outcome ?? _lastAuditOutcome;
     final effectiveQuery = query ?? _lastAuditQuery;
+    final effectiveFrom = clearFromIso
+        ? null
+        : (fromIso != null ? (fromIso.trim().isEmpty ? null : fromIso.trim()) : _lastAuditFromIso);
+    final effectiveTo = clearToIso
+        ? null
+        : (toIso != null ? (toIso.trim().isEmpty ? null : toIso.trim()) : _lastAuditToIso);
+    final effectiveIncidentType = incidentType ?? _lastAuditIncidentType;
+    final effectiveSeverity = severity ?? _lastAuditSeverity;
+    final effectiveFloor = clearFloorNumber
+        ? null
+        : (floorNumber != null ? (floorNumber <= 0 ? null : floorNumber) : _lastAuditFloorNumber);
     final effectiveExcludeDup = excludeDuplicates ?? _lastAuditExcludeDuplicates;
     final effectiveTarget = (targetCount ?? _lastAuditTargetCount).clamp(50, 2000);
+
     _lastAuditAction = effectiveAction;
     _lastAuditOutcome = effectiveOutcome;
     _lastAuditQuery = effectiveQuery;
+    _lastAuditFromIso = effectiveFrom;
+    _lastAuditToIso = effectiveTo;
+    _lastAuditIncidentType = effectiveIncidentType;
+    _lastAuditSeverity = effectiveSeverity;
+    _lastAuditFloorNumber = effectiveFloor;
     _lastAuditExcludeDuplicates = effectiveExcludeDup;
     _lastAuditTargetCount = effectiveTarget;
 
@@ -1151,21 +1573,19 @@ class OperatorEngine extends ChangeNotifier {
       while (hasMore && accumulated.length < desiredTotal && pages < 12) {
         final remaining = desiredTotal - accumulated.length;
         final pageLimit = remaining > 180 ? 180 : remaining;
-        final req = <String, dynamic>{
-          'kind': 'AUDIT',
-          'limit': pageLimit,
-          'offset': offset,
-          'excludeDuplicates': effectiveExcludeDup,
-        };
-        if (effectiveAction.isNotEmpty && effectiveAction != 'ALL') {
-          req['action'] = effectiveAction;
-        }
-        if (effectiveOutcome.isNotEmpty && effectiveOutcome != 'ALL') {
-          req['outcome'] = effectiveOutcome;
-        }
-        if (effectiveQuery.trim().isNotEmpty) {
-          req['query'] = effectiveQuery.trim();
-        }
+        final req = buildAuditQueryPayload(
+          limit: pageLimit,
+          offset: offset,
+          action: effectiveAction,
+          outcome: effectiveOutcome,
+          query: effectiveQuery,
+          excludeDuplicates: effectiveExcludeDup,
+          fromIso: effectiveFrom,
+          toIso: effectiveTo,
+          incidentType: effectiveIncidentType,
+          severity: effectiveSeverity,
+          floorNumber: effectiveFloor,
+        );
         final r = await _sendRequest('ADMIN_QUERY', req);
         if (r.payload['ok'] != true) break;
         final rows = (r.payload['audit'] as List? ?? const [])
@@ -1173,6 +1593,10 @@ class OperatorEngine extends ChangeNotifier {
             .toList();
         final head = r.payload['headHash']?.toString().trim();
         if (head != null && head.isNotEmpty) _auditHeadHash = head;
+        final sevCountsRaw = r.payload['severityCounts'];
+        if (sevCountsRaw is Map) {
+          _auditSeverityCounts = _normalizeSeverityCounts(sevCountsRaw);
+        }
         totalCount = ((r.payload['dbTotalCount'] ?? r.payload['totalCount']) as num?)?.toInt() ??
             (offset + rows.length);
         accumulated.addAll(rows);
@@ -1551,6 +1975,7 @@ class OperatorEngine extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     unawaited(logout());
     super.dispose();
   }

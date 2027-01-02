@@ -1,6 +1,7 @@
 package aegis.client;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import javafx.animation.KeyFrame;
 import javafx.animation.PauseTransition;
 import javafx.animation.Timeline;
@@ -17,6 +18,7 @@ import javafx.scene.control.Button;
 import javafx.scene.control.ButtonType;
 import javafx.scene.control.CheckBox;
 import javafx.scene.control.ComboBox;
+import javafx.scene.control.DatePicker;
 import javafx.scene.control.DialogPane;
 import javafx.scene.control.Label;
 import javafx.scene.control.Labeled;
@@ -27,6 +29,7 @@ import javafx.scene.control.ScrollPane;
 import javafx.scene.control.SplitPane;
 import javafx.scene.control.Tab;
 import javafx.scene.control.TabPane;
+import javafx.scene.control.TableCell;
 import javafx.scene.control.TableColumn;
 import javafx.scene.control.TableView;
 import javafx.scene.control.TextArea;
@@ -36,17 +39,27 @@ import javafx.scene.control.Tooltip;
 import javafx.scene.input.Clipboard;
 import javafx.scene.input.ClipboardContent;
 import javafx.scene.layout.BorderPane;
+import javafx.scene.layout.FlowPane;
 import javafx.scene.layout.GridPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.Region;
 import javafx.scene.layout.VBox;
 import javafx.scene.text.TextAlignment;
+import javafx.stage.FileChooser;
 import javafx.stage.Modality;
 import javafx.stage.Stage;
 import javafx.util.Duration;
 
+import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.DayOfWeek;
+import java.time.LocalDate;
+import java.time.LocalTime;
+import java.time.ZoneId;
+import java.time.temporal.TemporalAdjusters;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -120,7 +133,29 @@ public class OperatorApp extends Application {
   private record UserRow(String userId, String username, String role, boolean enabled, String createdAt) {}
   private record GrantRow(String grantId, String username, String role, String buildingId, String floor, String scope, String grantedAt) {}
   private record DeviceRow(String deviceId, String deviceCode, String floor, String zone, String label, boolean enabled, boolean online, String enrolledAt) {}
-  private record AuditRow(String at, String actor, String action, String scope, String outcome) {}
+  record FilterChoice(String code, String label) {
+    @Override public String toString() { return label; }
+  }
+
+  record AuditDateRange(LocalDate fromDate, LocalDate toDate, String fromIso, String toIso) {}
+
+  record AuditFilterState(
+      int limit, int offset, String action, String outcome, String query,
+      String fromIso, String toIso, String incidentType, String severity,
+      Integer floorNumber, boolean excludeDuplicates) {
+    ObjectNode toWirePayload() {
+      return OperatorSession.buildAdminAuditPayload(
+          limit, offset, action, outcome, query, fromIso, toIso,
+          incidentType, severity, floorNumber, excludeDuplicates);
+    }
+  }
+
+  record AuditSeveritySummary(int totalMatched, int shownCount,
+                              int critical, int emergency, int warning, int info) {}
+
+  record AuditRow(String seqNo, String at, String severity, String incidentType,
+                  String actor, String action, String scope, String outcome,
+                  String detail, String hash, String prevHash) {}
 
   private final ExecutorService bg = Executors.newVirtualThreadPerTaskExecutor();
   private volatile OperatorSession session;
@@ -183,7 +218,15 @@ public class OperatorApp extends Application {
   private TableView<UserRow> usersTable;
   private TableView<GrantRow> grantsTable;
   private TableView<DeviceRow> devicesTable;
-  private ComboBox<String> grantUserBox, grantFloorBox, auditActionBox, auditOutcomeBox;
+  private ComboBox<String> grantUserBox, grantFloorBox, auditFloorFilterBox, auditActionBox, auditOutcomeBox;
+  private TextField auditSearchField;
+  private ComboBox<FilterChoice> auditTimePresetBox, auditIncidentTypeBox, auditSeverityBox;
+  private DatePicker auditFromDatePicker, auditToDatePicker;
+  private CheckBox auditExcludeDupBox;
+  private PauseTransition auditSearchDebounce;
+  private boolean resettingAuditFilters;
+  private Label auditTotalBadge, auditCritBadge, auditEmergBadge, auditWarnBadge, auditInfoBadge;
+  private TableView<AuditRow> auditTable;
   private TextField deviceSearchField;
   private ComboBox<String> deviceFloorFilterBox;
   private PauseTransition deviceSearchDebounce;
@@ -637,22 +680,149 @@ public class OperatorApp extends Application {
         col("Kết nối", 85, r -> r.online() ? "ONLINE" : "offline"),
         col("Đăng ký lúc", 170, DeviceRow::enrolledAt)));
 
-    // Audit Log
+    // Audit Log (unified filter contract: time presets + DatePickers, incidentType, severity, floor, action, outcome, search, CSV)
+    auditSearchField = styledField("", 230);
+    auditSearchField.setPromptText("Tìm tác nhân, hành động, phạm vi, chi tiết...");
+
+    auditTimePresetBox = new ComboBox<>(FXCollections.observableArrayList(auditTimePresetChoices()));
+    auditTimePresetBox.setValue(auditTimePresetBox.getItems().get(0));
+
+    auditFromDatePicker = new DatePicker();
+    auditFromDatePicker.setPromptText("Từ ngày");
+    auditFromDatePicker.setPrefWidth(132);
+    auditFromDatePicker.setDisable(true);
+
+    auditToDatePicker = new DatePicker();
+    auditToDatePicker.setPromptText("Đến ngày");
+    auditToDatePicker.setPrefWidth(132);
+    auditToDatePicker.setDisable(true);
+
+    auditIncidentTypeBox = new ComboBox<>(FXCollections.observableArrayList(auditIncidentTypeChoices()));
+    auditIncidentTypeBox.setValue(auditIncidentTypeBox.getItems().get(0));
+
+    auditSeverityBox = new ComboBox<>(FXCollections.observableArrayList(auditSeverityChoices()));
+    auditSeverityBox.setValue(auditSeverityBox.getItems().get(0));
+
+    auditFloorFilterBox = new ComboBox<>(FXCollections.observableArrayList(auditFloorFilterChoices()));
+    auditFloorFilterBox.setValue(AUDIT_FLOOR_ALL_LABEL);
+
     auditActionBox = new ComboBox<>(FXCollections.observableArrayList(auditActionChoices()));
     auditActionBox.setValue("ALL");
-    auditOutcomeBox = new ComboBox<>(FXCollections.observableArrayList("ALL", "OK", "FORBIDDEN", "DENIED", "FAILED", "DUPLICATE"));
-    auditOutcomeBox.setValue("ALL");
-    Button auditRefreshBtn = accentBtn("Lọc nhật ký", "#0284c7");
-    auditRefreshBtn.setOnAction(e -> refreshAdminAudit());
 
-    TableView<AuditRow> auditTable = new TableView<>(auditData);
-    auditTable.setPrefHeight(200);
-    auditTable.getColumns().setAll(List.of(
-        col("Thời gian", 180, AuditRow::at),
-        col("Tác nhân", 150, AuditRow::actor),
-        col("Hành động", 180, AuditRow::action),
-        col("Phạm vi", 200, AuditRow::scope),
-        col("Kết quả", 95, AuditRow::outcome)));
+    auditOutcomeBox = new ComboBox<>(FXCollections.observableArrayList(auditOutcomeChoices()));
+    auditOutcomeBox.setValue("ALL");
+
+    auditExcludeDupBox = noMnemonicCheckBox("Ẩn tin trùng (DUPLICATE)");
+    auditExcludeDupBox.setStyle("-fx-text-fill:" + TEXT_MAIN + ";");
+    auditExcludeDupBox.setMinWidth(Region.USE_PREF_SIZE);
+
+    Button auditRefreshBtn = accentBtn("Lọc nhật ký", "#0284c7");
+    Button auditResetBtn = accentBtn("Đặt lại bộ lọc", "#475569");
+    Button auditExportCsvBtn = accentBtn("Xuất CSV", "#0f766e");
+
+    auditSearchDebounce = new PauseTransition(Duration.millis(300));
+    auditSearchDebounce.setOnFinished(e -> refreshAdminAudit());
+    auditSearchField.textProperty().addListener((obs, oldVal, newVal) -> {
+      if (!resettingAuditFilters) auditSearchDebounce.playFromStart();
+    });
+    auditSearchField.setOnAction(e -> {
+      auditSearchDebounce.stop();
+      refreshAdminAudit();
+    });
+
+    auditTimePresetBox.setOnAction(e -> {
+      if (resettingAuditFilters) return;
+      FilterChoice chosen = auditTimePresetBox.getValue();
+      String code = chosen == null ? "ALL" : chosen.code();
+      boolean custom = "CUSTOM".equals(code);
+      resettingAuditFilters = true;
+      try {
+        auditFromDatePicker.setDisable(!custom);
+        auditToDatePicker.setDisable(!custom);
+        if (!custom) {
+          AuditDateRange range = computeAuditDateRange(code, null, null);
+          auditFromDatePicker.setValue(range.fromDate());
+          auditToDatePicker.setValue(range.toDate());
+        }
+      } finally {
+        resettingAuditFilters = false;
+      }
+      auditSearchDebounce.stop();
+      refreshAdminAudit();
+    });
+
+    Runnable triggerAuditFilterRefresh = () -> {
+      if (!resettingAuditFilters) {
+        auditSearchDebounce.stop();
+        refreshAdminAudit();
+      }
+    };
+    auditFromDatePicker.valueProperty().addListener((obs, oldVal, newVal) -> triggerAuditFilterRefresh.run());
+    auditToDatePicker.valueProperty().addListener((obs, oldVal, newVal) -> triggerAuditFilterRefresh.run());
+    auditIncidentTypeBox.setOnAction(e -> triggerAuditFilterRefresh.run());
+    auditSeverityBox.setOnAction(e -> triggerAuditFilterRefresh.run());
+    auditFloorFilterBox.setOnAction(e -> triggerAuditFilterRefresh.run());
+    auditActionBox.setOnAction(e -> triggerAuditFilterRefresh.run());
+    auditOutcomeBox.setOnAction(e -> triggerAuditFilterRefresh.run());
+    auditExcludeDupBox.setOnAction(e -> triggerAuditFilterRefresh.run());
+    auditRefreshBtn.setOnAction(e -> {
+      auditSearchDebounce.stop();
+      refreshAdminAudit();
+    });
+    auditResetBtn.setOnAction(e -> resetAuditFilters());
+    auditExportCsvBtn.setOnAction(e -> exportAuditCsv());
+
+    FlowPane auditFilterRow1 = new FlowPane(8, 6,
+        fixedLabel("Tìm kiếm:"), auditSearchField,
+        fixedLabel("Thời gian:"), auditTimePresetBox,
+        fixedLabel("Từ ngày:"), auditFromDatePicker,
+        fixedLabel("Đến ngày:"), auditToDatePicker);
+    auditFilterRow1.setAlignment(Pos.CENTER_LEFT);
+
+    FlowPane auditFilterRow2 = new FlowPane(8, 6,
+        fixedLabel("Loại sự cố:"), auditIncidentTypeBox,
+        fixedLabel("Mức độ:"), auditSeverityBox,
+        fixedLabel("Tầng:"), auditFloorFilterBox,
+        fixedLabel("Hành động:"), auditActionBox,
+        fixedLabel("Kết quả:"), auditOutcomeBox);
+    auditFilterRow2.setAlignment(Pos.CENTER_LEFT);
+
+    HBox auditActionRow = new HBox(8,
+        auditExcludeDupBox, auditRefreshBtn, auditResetBtn, auditExportCsvBtn);
+    auditActionRow.setAlignment(Pos.CENTER_LEFT);
+
+    auditTotalBadge = auditSummaryBadge("Tổng khớp: 0", "#334155");
+    auditCritBadge = auditSummaryBadge("CRITICAL: 0", "#991b1b");
+    auditEmergBadge = auditSummaryBadge("EMERGENCY: 0", "#c2410c");
+    auditWarnBadge = auditSummaryBadge("WARNING: 0", "#b45309");
+    auditInfoBadge = auditSummaryBadge("INFO: 0", "#1d4ed8");
+    bindAuditSeverityBadgeClick(auditCritBadge, "CRITICAL");
+    bindAuditSeverityBadgeClick(auditEmergBadge, "EMERGENCY");
+    bindAuditSeverityBadgeClick(auditWarnBadge, "WARNING");
+    bindAuditSeverityBadgeClick(auditInfoBadge, "INFO");
+
+    HBox auditSummaryBar = new HBox(8,
+        auditTotalBadge, auditCritBadge, auditEmergBadge, auditWarnBadge, auditInfoBadge);
+    auditSummaryBar.setAlignment(Pos.CENTER_LEFT);
+    auditSummaryBar.setMinHeight(Region.USE_PREF_SIZE);
+
+    auditTable = new TableView<>(auditData);
+    auditTable.setPrefHeight(260);
+    auditTable.setPlaceholder(new Label("Không có bản ghi nhật ký kiểm toán nào khớp bộ lọc."));
+
+    TableColumn<AuditRow, String> colAt = col("Thời gian", 165, AuditRow::at);
+    TableColumn<AuditRow, String> colSev = styledAuditCol("Mức độ", 95, AuditRow::severity,
+        OperatorApp::auditSeverityCellStyle);
+    TableColumn<AuditRow, String> colInc = styledAuditCol("Loại sự cố", 145,
+        r -> formatIncidentTypeDisplay(r.incidentType()),
+        r -> auditIncidentTypeCellStyle(r.incidentType()));
+    TableColumn<AuditRow, String> colActor = col("Tác nhân", 125, AuditRow::actor);
+    TableColumn<AuditRow, String> colAct = col("Hành động", 165, AuditRow::action);
+    TableColumn<AuditRow, String> colScope = col("Phạm vi", 140, AuditRow::scope);
+    TableColumn<AuditRow, String> colOut = styledAuditCol("Kết quả", 95, AuditRow::outcome,
+        OperatorApp::auditOutcomeCellStyle);
+    TableColumn<AuditRow, String> colDetail = col("Chi tiết", 260, AuditRow::detail);
+    auditTable.getColumns().setAll(List.of(colAt, colSev, colInc, colActor, colAct, colScope, colOut, colDetail));
 
     VBox content = new VBox(12,
         card("Tổng quan hệ thống (ADMIN_QUERY qua TLS)", ovBar, adminFeedback),
@@ -666,7 +836,10 @@ public class OperatorApp extends Application {
             devicesStatusLabel,
             devicesTable),
         card("Nhật ký kiểm toán bất biến (Append-Only Audit)",
-            new HBox(8, muted("Action:"), auditActionBox, muted("Outcome:"), auditOutcomeBox, auditRefreshBtn),
+            auditFilterRow1,
+            auditFilterRow2,
+            auditActionRow,
+            auditSummaryBar,
             auditTable));
     content.setPadding(new Insets(12));
     content.setStyle("-fx-background-color:" + BG_DARK + ";");
@@ -747,6 +920,7 @@ public class OperatorApp extends Application {
   private void disconnectNow() {
     poller.stop();
     if (deviceSearchDebounce != null) deviceSearchDebounce.stop();
+    if (auditSearchDebounce != null) auditSearchDebounce.stop();
     OperatorSession s = session;
     session = null;
     if (s != null) s.close();
@@ -1138,12 +1312,324 @@ public class OperatorApp extends Application {
     return List.of("SYSTEM_ADMIN", "SECURITY_OPERATOR", "FLOOR_MANAGER", "EMPLOYEE");
   }
 
+  static final String AUDIT_FLOOR_ALL_LABEL = "Tất cả";
+  static final LocalTime AUDIT_END_OF_DAY = LocalTime.of(23, 59, 59, 999_000_000);
+  static final String AUDIT_CSV_HEADER =
+      "seq_no,occurred_at,severity,incident_type,outcome,action,actor,scope,detail,sha256_hash,prev_hash";
+
+  static List<FilterChoice> auditTimePresetChoices() {
+    return List.of(
+        new FilterChoice("ALL", "Tất cả"),
+        new FilterChoice("TODAY", "Hôm nay"),
+        new FilterChoice("THIS_WEEK", "Tuần này"),
+        new FilterChoice("THIS_MONTH", "Tháng này"),
+        new FilterChoice("LAST_7D", "7 ngày qua"),
+        new FilterChoice("LAST_30D", "30 ngày qua"),
+        new FilterChoice("CUSTOM", "Tùy chọn"));
+  }
+
+  static List<FilterChoice> auditIncidentTypeChoices() {
+    return List.of(
+        new FilterChoice("ALL", "Tất cả loại sự cố"),
+        new FilterChoice("FIRE", "Cháy (FIRE)"),
+        new FilterChoice("GAS_LEAK", "Khí gas (GAS_LEAK)"),
+        new FilterChoice("EVAC_SOS", "Sơ tán / SOS (EVAC_SOS)"),
+        new FilterChoice("SECURITY", "An ninh (SECURITY)"),
+        new FilterChoice("INFRASTRUCTURE", "Hạ tầng (INFRASTRUCTURE)"),
+        new FilterChoice("ALL_CLEAR", "Báo an toàn (ALL_CLEAR)"),
+        new FilterChoice("OFFSITE", "Ngoài LAN (OFFSITE)"),
+        new FilterChoice("ADMIN_SECURITY", "Quản trị & Bảo mật (ADMIN_SECURITY)"));
+  }
+
+  static List<FilterChoice> auditSeverityChoices() {
+    return List.of(
+        new FilterChoice("ALL", "Tất cả mức độ"),
+        new FilterChoice("CRITICAL", "CRITICAL"),
+        new FilterChoice("EMERGENCY", "EMERGENCY"),
+        new FilterChoice("WARNING", "WARNING"),
+        new FilterChoice("INFO", "INFO"));
+  }
+
+  static List<String> auditFloorFilterChoices() {
+    List<String> choices = new ArrayList<>(11);
+    choices.add(AUDIT_FLOOR_ALL_LABEL);
+    for (int f = 1; f <= 10; f++) {
+      choices.add("Tầng " + f);
+    }
+    return choices;
+  }
+
+  static Integer parseAuditFloorFilter(String choice) {
+    if (choice == null) return null;
+    String s = choice.trim();
+    if (s.isEmpty() || AUDIT_FLOOR_ALL_LABEL.equalsIgnoreCase(s)
+        || DEVICE_FLOOR_ALL_LABEL.equalsIgnoreCase(s) || "ALL".equalsIgnoreCase(s)) {
+      return null;
+    }
+    return parseDeviceFloorFilter(s);
+  }
+
   static List<String> auditActionChoices() {
     return List.of(
         "ALL", "PUBLISH", "UPDATE", "CANCEL", "ACK_RECEIVED", "ACK_USER", "DEVICE_SOS",
+        "OFFSITE_DISPATCH", "OFFSITE_CONFIG_UPDATED", "SENSOR_AUTO_ESCALATED",
+        "MANUAL_EVAC_BROADCAST", "REPORT_STATUS_UPDATE", "SYSTEM_MODE_UPDATE", "SENSOR_POLICY_UPDATE",
         "DEVICE_ENROLLED", "DEVICE_SECRET_ROTATED", "DEVICE_HW_TEST", "DEVICE_DISABLED", "DEVICE_ENABLED",
         "USER_CREATED", "USER_ROLE_UPDATED", "USER_PASSWORD_RESET", "USER_DISABLED", "USER_ENABLED",
         "OPERATOR_GRANT_APPROVED", "OPERATOR_GRANT_REVOKED", "DB_RESET");
+  }
+
+  static List<String> auditOutcomeChoices() {
+    return List.of("ALL", "OK", "FORBIDDEN", "DENIED", "FAILED", "PARTIAL", "TIMEOUT", "CONFLICT", "DUPLICATE");
+  }
+
+  static AuditDateRange computeAuditDateRange(String presetCode, LocalDate customFrom, LocalDate customTo) {
+    return computeAuditDateRange(presetCode, customFrom, customTo, LocalDate.now(), ZoneId.systemDefault());
+  }
+
+  static AuditDateRange computeAuditDateRange(String presetCode, LocalDate customFrom, LocalDate customTo,
+                                              LocalDate today, ZoneId zone) {
+    ZoneId effectiveZone = zone == null ? ZoneId.systemDefault() : zone;
+    LocalDate baseToday = today == null ? LocalDate.now(effectiveZone) : today;
+    String code = presetCode == null ? "ALL" : presetCode.trim().toUpperCase(Locale.ROOT);
+    LocalDate start;
+    LocalDate end;
+    switch (code) {
+      case "TODAY" -> {
+        start = baseToday;
+        end = baseToday;
+      }
+      case "THIS_WEEK" -> {
+        start = baseToday.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
+        end = baseToday;
+      }
+      case "THIS_MONTH" -> {
+        start = baseToday.withDayOfMonth(1);
+        end = baseToday;
+      }
+      case "LAST_7D" -> {
+        start = baseToday.minusDays(6);
+        end = baseToday;
+      }
+      case "LAST_30D" -> {
+        start = baseToday.minusDays(29);
+        end = baseToday;
+      }
+      case "CUSTOM" -> {
+        start = customFrom;
+        end = customTo;
+        if (start != null && end != null && start.isAfter(end)) {
+          LocalDate tmp = start;
+          start = end;
+          end = tmp;
+        }
+      }
+      default -> {
+        return new AuditDateRange(null, null, null, null);
+      }
+    }
+    String fromIso = start == null ? null : start.atStartOfDay(effectiveZone).toInstant().toString();
+    String toIso = end == null ? null : end.atTime(AUDIT_END_OF_DAY).atZone(effectiveZone).toInstant().toString();
+    return new AuditDateRange(start, end, fromIso, toIso);
+  }
+
+  static AuditFilterState buildAuditFilterState(
+      int limit, int offset, String action, String outcome, String query,
+      String timePresetCode, LocalDate customFrom, LocalDate customTo,
+      LocalDate today, ZoneId zone,
+      String incidentType, String severity, String floorChoice, boolean excludeDuplicates) {
+    AuditDateRange range = computeAuditDateRange(timePresetCode, customFrom, customTo, today, zone);
+    return new AuditFilterState(
+        limit, offset, action, outcome, normalizeDeviceSearchQuery(query),
+        range.fromIso(), range.toIso(), incidentType, severity,
+        parseAuditFloorFilter(floorChoice), excludeDuplicates);
+  }
+
+  static String formatIncidentTypeDisplay(String code) {
+    if (code == null || code.isBlank()) return "—";
+    return switch (code.trim().toUpperCase(Locale.ROOT)) {
+      case "FIRE" -> "Cháy (FIRE)";
+      case "GAS_LEAK" -> "Khí gas (GAS_LEAK)";
+      case "EVAC_SOS" -> "Sơ tán / SOS";
+      case "SECURITY" -> "An ninh";
+      case "INFRASTRUCTURE" -> "Hạ tầng";
+      case "ALL_CLEAR" -> "Báo an toàn";
+      case "OFFSITE" -> "Ngoài LAN";
+      case "ADMIN_SECURITY" -> "Quản trị & Bảo mật";
+      default -> code.trim();
+    };
+  }
+
+  static String inferAuditSeverityFallback(String action, String outcome, String detail) {
+    String act = action == null ? "" : action.trim().toUpperCase(Locale.ROOT);
+    String out = outcome == null ? "" : outcome.trim().toUpperCase(Locale.ROOT);
+    String det = detail == null ? "" : detail.toUpperCase(Locale.ROOT);
+    if ("FORBIDDEN".equals(out) || "DENIED".equals(out)
+        || "MANUAL_EVAC_BROADCAST".equals(act) || "DELIVERY_FAILED".equals(act) || "DB_RESET".equals(act)
+        || det.contains("CRITICAL") || det.contains("SENSOR_FIRE")) {
+      return "CRITICAL";
+    }
+    if ("DEVICE_SOS".equals(act) || det.contains("EMERGENCY") || det.contains("SENSOR_GAS")) {
+      return "EMERGENCY";
+    }
+    if ("TIMEOUT".equals(out) || "FAILED".equals(out) || "PARTIAL".equals(out) || "CONFLICT".equals(out)
+        || "RETRY".equals(act) || "SENSOR_AUTO_ARMED".equals(act) || "HEARTBEAT_SUSPECT".equals(act)
+        || "SLOW_CLIENT_DISCONNECT".equals(act) || "SESSION_TTL_EXPIRED".equals(act)
+        || det.contains("WARNING")) {
+      return "WARNING";
+    }
+    return "INFO";
+  }
+
+  static String inferAuditIncidentTypeFallback(String action, String detail) {
+    String act = action == null ? "" : action.trim().toUpperCase(Locale.ROOT);
+    String det = detail == null ? "" : detail.toUpperCase(Locale.ROOT);
+    if (act.startsWith("OFFSITE_")) return "OFFSITE";
+    if ("CANCEL".equals(act) || "ACK_CANCEL".equals(act) || det.contains("ALL_CLEAR")) return "ALL_CLEAR";
+    if ("MANUAL_EVAC_BROADCAST".equals(act) || "DEVICE_SOS".equals(act)) return "EVAC_SOS";
+    if (det.contains("SENSOR_FIRE") || det.contains("FIRE")) return "FIRE";
+    if (det.contains("SENSOR_GAS") || det.contains("GAS_LEAK")) return "GAS_LEAK";
+    if (det.contains("SECURITY")) return "SECURITY";
+    if ("REPORT_STATUS_UPDATE".equals(act) || det.contains("FACILITY")
+        || det.contains("POWER_OUTAGE") || det.contains("WATER_LEAK") || det.contains("NET_OUTAGE")) {
+      return "INFRASTRUCTURE";
+    }
+    if (act.startsWith("USER_") || act.startsWith("DEVICE_") || act.startsWith("OPERATOR_GRANT_")
+        || act.startsWith("AUTH_") || "DB_RESET".equals(act) || "HA_PROMOTED".equals(act)
+        || "RECOVERY".equals(act) || "SENSOR_POLICY_UPDATE".equals(act)
+        || "SYSTEM_MODE_UPDATE".equals(act) || "SESSION_TTL_EXPIRED".equals(act)) {
+      return "ADMIN_SECURITY";
+    }
+    return "";
+  }
+
+  static List<AuditRow> parseAuditRows(JsonNode res) {
+    List<AuditRow> rows = new ArrayList<>();
+    if (res == null || !res.isObject()) return rows;
+    for (JsonNode a : res.path("audit")) {
+      String seqNo = a.has("seqNo") && !a.get("seqNo").isNull() ? a.path("seqNo").asText("") : "";
+      String at = a.path("occurredAt").asText("");
+      String actor = a.path("actor").asText("");
+      String action = a.path("action").asText("");
+      String scope = a.path("scope").asText("");
+      String outcome = a.path("outcome").asText("");
+      String detail = a.path("detail").asText("");
+      String sev = a.path("severity").asText("").trim().toUpperCase(Locale.ROOT);
+      if (sev.isEmpty()) sev = inferAuditSeverityFallback(action, outcome, detail);
+      String inc = a.path("incidentType").asText("").trim().toUpperCase(Locale.ROOT);
+      if (inc.isEmpty()) inc = inferAuditIncidentTypeFallback(action, detail);
+      String hash = a.path("hash").asText("");
+      String prevHash = a.path("prevHash").asText("");
+      rows.add(new AuditRow(seqNo, at, sev, inc, actor, action, scope, outcome, detail, hash, prevHash));
+    }
+    return rows;
+  }
+
+  static AuditSeveritySummary extractAuditSeveritySummary(JsonNode res, List<AuditRow> rows) {
+    int shown = rows == null ? 0 : rows.size();
+    int total = (res != null && res.has("dbTotalCount") && res.get("dbTotalCount").isNumber())
+        ? res.get("dbTotalCount").asInt(shown)
+        : shown;
+    JsonNode sc = res == null ? null : res.get("severityCounts");
+    if (sc != null && sc.isObject()) {
+      return new AuditSeveritySummary(
+          total, shown,
+          sc.path("CRITICAL").asInt(0),
+          sc.path("EMERGENCY").asInt(0),
+          sc.path("WARNING").asInt(0),
+          sc.path("INFO").asInt(0));
+    }
+    int crit = 0, emerg = 0, warn = 0, info = 0;
+    if (rows != null) {
+      for (AuditRow r : rows) {
+        switch (r.severity() == null ? "" : r.severity().toUpperCase(Locale.ROOT)) {
+          case "CRITICAL" -> crit++;
+          case "EMERGENCY" -> emerg++;
+          case "WARNING" -> warn++;
+          default -> info++;
+        }
+      }
+    }
+    return new AuditSeveritySummary(total, shown, crit, emerg, warn, info);
+  }
+
+  static String escapeCsvCell(String raw) {
+    if (raw == null || raw.isEmpty()) return "";
+    String s = raw;
+    char first = s.charAt(0);
+    String stripped = s.stripLeading();
+    char firstNonWs = stripped.isEmpty() ? '\0' : stripped.charAt(0);
+    if (first == '=' || first == '+' || first == '-' || first == '@' || first == '\t' || first == '\r'
+        || firstNonWs == '=' || firstNonWs == '+' || firstNonWs == '-' || firstNonWs == '@') {
+      s = "'" + s;
+    }
+    boolean needQuote = false;
+    for (int i = 0; i < s.length(); i++) {
+      char ch = s.charAt(i);
+      if (ch == ',' || ch == '"' || ch == '\n' || ch == '\r') {
+        needQuote = true;
+        break;
+      }
+    }
+    if (!needQuote) return s;
+    return "\"" + s.replace("\"", "\"\"") + "\"";
+  }
+
+  static String buildAuditCsv(List<AuditRow> rows) {
+    StringBuilder sb = new StringBuilder(AUDIT_CSV_HEADER).append("\r\n");
+    if (rows != null) {
+      for (AuditRow r : rows) {
+        sb.append(escapeCsvCell(r.seqNo())).append(',')
+            .append(escapeCsvCell(r.at())).append(',')
+            .append(escapeCsvCell(r.severity())).append(',')
+            .append(escapeCsvCell(r.incidentType())).append(',')
+            .append(escapeCsvCell(r.outcome())).append(',')
+            .append(escapeCsvCell(r.action())).append(',')
+            .append(escapeCsvCell(r.actor())).append(',')
+            .append(escapeCsvCell(r.scope())).append(',')
+            .append(escapeCsvCell(r.detail())).append(',')
+            .append(escapeCsvCell(r.hash())).append(',')
+            .append(escapeCsvCell(r.prevHash())).append("\r\n");
+      }
+    }
+    return sb.toString();
+  }
+
+  static String auditSeverityCellStyle(AuditRow row) {
+    if (row == null || row.severity() == null) return "";
+    return switch (row.severity().toUpperCase(Locale.ROOT)) {
+      case "CRITICAL" -> "-fx-font-weight:bold;-fx-text-fill:#ffffff;-fx-background-color:#b91c1c;-fx-alignment:CENTER;";
+      case "EMERGENCY" -> "-fx-font-weight:bold;-fx-text-fill:#ffffff;-fx-background-color:#c2410c;-fx-alignment:CENTER;";
+      case "WARNING" -> "-fx-font-weight:bold;-fx-text-fill:#ffffff;-fx-background-color:#b45309;-fx-alignment:CENTER;";
+      case "INFO" -> "-fx-font-weight:bold;-fx-text-fill:#ffffff;-fx-background-color:#1d4ed8;-fx-alignment:CENTER;";
+      default -> "-fx-alignment:CENTER;";
+    };
+  }
+
+  static String auditIncidentTypeCellStyle(String code) {
+    if (code == null || code.isBlank()) return "";
+    return switch (code.trim().toUpperCase(Locale.ROOT)) {
+      case "FIRE" -> "-fx-font-weight:bold;-fx-text-fill:#b91c1c;";
+      case "GAS_LEAK" -> "-fx-font-weight:bold;-fx-text-fill:#c2410c;";
+      case "EVAC_SOS" -> "-fx-font-weight:bold;-fx-text-fill:#be123c;";
+      case "SECURITY" -> "-fx-font-weight:bold;-fx-text-fill:#6d28d9;";
+      case "INFRASTRUCTURE" -> "-fx-font-weight:bold;-fx-text-fill:#b45309;";
+      case "ALL_CLEAR" -> "-fx-font-weight:bold;-fx-text-fill:#15803d;";
+      case "OFFSITE" -> "-fx-font-weight:bold;-fx-text-fill:#0e7490;";
+      case "ADMIN_SECURITY" -> "-fx-font-weight:bold;-fx-text-fill:#334155;";
+      default -> "";
+    };
+  }
+
+  static String auditOutcomeCellStyle(AuditRow row) {
+    if (row == null || row.outcome() == null) return "";
+    return switch (row.outcome().toUpperCase(Locale.ROOT)) {
+      case "OK" -> "-fx-font-weight:bold;-fx-text-fill:#15803d;-fx-alignment:CENTER;";
+      case "FORBIDDEN", "DENIED", "FAILED" -> "-fx-font-weight:bold;-fx-text-fill:#b91c1c;-fx-alignment:CENTER;";
+      case "PARTIAL", "TIMEOUT", "CONFLICT" -> "-fx-font-weight:bold;-fx-text-fill:#b45309;-fx-alignment:CENTER;";
+      case "DUPLICATE" -> "-fx-text-fill:#64748b;-fx-alignment:CENTER;";
+      default -> "-fx-alignment:CENTER;";
+    };
   }
 
   static boolean isResetConfirmationValid(String input) {
@@ -1404,8 +1890,7 @@ public class OperatorApp extends Application {
     boolean onlyEnabled = onlyEnabledBox.isSelected();
     String query = normalizeDeviceSearchQuery(deviceSearchField == null ? null : deviceSearchField.getText());
     Integer floor = parseDeviceFloorFilter(deviceFloorFilterBox == null ? null : deviceFloorFilterBox.getValue());
-    String auditAction = auditActionBox.getValue();
-    String auditOutcome = auditOutcomeBox.getValue();
+    AuditFilterState af = captureAuditFilterState();
     long gen = adminRefreshGen.incrementAndGet();
     long devGen = adminDevicesGen.incrementAndGet();
     long audGen = adminAuditGen.incrementAndGet();
@@ -1415,7 +1900,10 @@ public class OperatorApp extends Application {
         JsonNode us = s.adminUsers();
         JsonNode gr = s.adminGrants();
         JsonNode dv = s.adminDevices(onlyEnabled, OperatorSession.DEFAULT_ADMIN_DEVICES_LIMIT, query, floor);
-        JsonNode au = s.adminAudit(80, auditAction, auditOutcome);
+        JsonNode au = s.adminAudit(
+            af.limit(), af.offset(), af.action(), af.outcome(),
+            af.query(), af.fromIso(), af.toIso(),
+            af.incidentType(), af.severity(), af.floorNumber(), af.excludeDuplicates());
         Platform.runLater(() -> {
           if (session != s || adminRefreshGen.get() != gen) return;
           ovUsers.setText("Users\n" + ov.path("users").asInt());
@@ -1473,15 +1961,129 @@ public class OperatorApp extends Application {
     });
   }
 
+  private AuditFilterState captureAuditFilterState() {
+    FilterChoice preset = auditTimePresetBox == null ? null : auditTimePresetBox.getValue();
+    FilterChoice inc = auditIncidentTypeBox == null ? null : auditIncidentTypeBox.getValue();
+    FilterChoice sev = auditSeverityBox == null ? null : auditSeverityBox.getValue();
+    return buildAuditFilterState(
+        150, 0,
+        auditActionBox == null ? "ALL" : auditActionBox.getValue(),
+        auditOutcomeBox == null ? "ALL" : auditOutcomeBox.getValue(),
+        auditSearchField == null ? null : auditSearchField.getText(),
+        preset == null ? "ALL" : preset.code(),
+        auditFromDatePicker == null ? null : auditFromDatePicker.getValue(),
+        auditToDatePicker == null ? null : auditToDatePicker.getValue(),
+        LocalDate.now(), ZoneId.systemDefault(),
+        inc == null ? "ALL" : inc.code(),
+        sev == null ? "ALL" : sev.code(),
+        auditFloorFilterBox == null ? AUDIT_FLOOR_ALL_LABEL : auditFloorFilterBox.getValue(),
+        auditExcludeDupBox != null && auditExcludeDupBox.isSelected());
+  }
+
+  private void resetAuditFilters() {
+    resettingAuditFilters = true;
+    try {
+      if (auditSearchDebounce != null) auditSearchDebounce.stop();
+      if (auditSearchField != null) auditSearchField.clear();
+      if (auditTimePresetBox != null && !auditTimePresetBox.getItems().isEmpty()) {
+        auditTimePresetBox.setValue(auditTimePresetBox.getItems().get(0));
+      }
+      if (auditFromDatePicker != null) {
+        auditFromDatePicker.setValue(null);
+        auditFromDatePicker.setDisable(true);
+      }
+      if (auditToDatePicker != null) {
+        auditToDatePicker.setValue(null);
+        auditToDatePicker.setDisable(true);
+      }
+      if (auditIncidentTypeBox != null && !auditIncidentTypeBox.getItems().isEmpty()) {
+        auditIncidentTypeBox.setValue(auditIncidentTypeBox.getItems().get(0));
+      }
+      if (auditSeverityBox != null && !auditSeverityBox.getItems().isEmpty()) {
+        auditSeverityBox.setValue(auditSeverityBox.getItems().get(0));
+      }
+      if (auditFloorFilterBox != null) auditFloorFilterBox.setValue(AUDIT_FLOOR_ALL_LABEL);
+      if (auditActionBox != null) auditActionBox.setValue("ALL");
+      if (auditOutcomeBox != null) auditOutcomeBox.setValue("ALL");
+      if (auditExcludeDupBox != null) auditExcludeDupBox.setSelected(false);
+    } finally {
+      resettingAuditFilters = false;
+    }
+    refreshAdminAudit();
+  }
+
+  private void exportAuditCsv() {
+    List<AuditRow> rows = List.copyOf(auditData);
+    if (rows.isEmpty()) {
+      setFeedback(adminFeedback, "Không có dữ liệu nhật ký kiểm toán để xuất CSV.", "#fbbf24");
+      return;
+    }
+    String csv = buildAuditCsv(rows);
+    int count = rows.size();
+    if (primaryStage != null) {
+      try {
+        FileChooser fc = new FileChooser();
+        fc.setTitle("Xuất Nhật ký kiểm toán (CSV)");
+        fc.setInitialFileName("aegis-audit-" + LocalDate.now() + ".csv");
+        fc.getExtensionFilters().add(new FileChooser.ExtensionFilter("CSV (*.csv)", "*.csv"));
+        File target = fc.showSaveDialog(primaryStage);
+        if (target == null) {
+          setFeedback(adminFeedback, "Đã hủy xuất tệp CSV.", TEXT_MUTED);
+          return;
+        }
+        Path targetPath = target.toPath();
+        bg.execute(() -> {
+          try {
+            Files.writeString(targetPath, "\uFEFF" + csv, StandardCharsets.UTF_8);
+            Platform.runLater(() -> setFeedback(adminFeedback,
+                "Đã xuất " + count + " dòng nhật ký kiểm toán ra " + targetPath.getFileName(), "#4ade80"));
+          } catch (Exception ex) {
+            Platform.runLater(() -> copyAuditCsvToClipboardFallback(csv, count, ex.getMessage()));
+          }
+        });
+        return;
+      } catch (Exception ex) {
+        copyAuditCsvToClipboardFallback(csv, count, ex.getMessage());
+        return;
+      }
+    }
+    copyAuditCsvToClipboardFallback(csv, count, null);
+  }
+
+  private void copyAuditCsvToClipboardFallback(String csv, int count, String reason) {
+    ClipboardContent cc = new ClipboardContent();
+    cc.putString(csv);
+    Clipboard.getSystemClipboard().setContent(cc);
+    String suffix = (reason == null || reason.isBlank()) ? "" : (" (" + reason + ")");
+    setFeedback(adminFeedback, "Đã sao chép " + count + " dòng nhật ký CSV vào clipboard" + suffix + ".", "#4ade80");
+  }
+
+  private void bindAuditSeverityBadgeClick(Label badge, String severityCode) {
+    badge.setCursor(javafx.scene.Cursor.HAND);
+    badge.setOnMouseClicked(e -> {
+      if (auditSeverityBox == null) return;
+      FilterChoice current = auditSeverityBox.getValue();
+      String targetCode = (current != null && severityCode.equals(current.code())) ? "ALL" : severityCode;
+      for (FilterChoice choice : auditSeverityBox.getItems()) {
+        if (targetCode.equals(choice.code())) {
+          auditSeverityBox.setValue(choice);
+          break;
+        }
+      }
+    });
+  }
+
   private void refreshAdminAudit() {
     OperatorSession s = session;
     if (s == null || !s.isAdmin()) return;
-    String auditAction = auditActionBox.getValue();
-    String auditOutcome = auditOutcomeBox.getValue();
+    AuditFilterState af = captureAuditFilterState();
     long audGen = adminAuditGen.incrementAndGet();
     bg.execute(() -> {
       try {
-        JsonNode au = s.adminAudit(80, auditAction, auditOutcome);
+        JsonNode au = s.adminAudit(
+            af.limit(), af.offset(), af.action(), af.outcome(),
+            af.query(), af.fromIso(), af.toIso(),
+            af.incidentType(), af.severity(), af.floorNumber(), af.excludeDuplicates());
         Platform.runLater(() -> {
           if (session != s || adminAuditGen.get() != audGen) return;
           applyAudit(au);
@@ -1562,12 +2164,24 @@ public class OperatorApp extends Application {
   }
 
   private void applyAudit(JsonNode res) {
-    List<AuditRow> rows = new ArrayList<>();
-    for (JsonNode a : res.path("audit")) {
-      rows.add(new AuditRow(a.path("occurredAt").asText(), a.path("actor").asText(),
-          a.path("action").asText(), a.path("scope").asText(), a.path("outcome").asText()));
+    if (res != null && res.isObject() && !res.path("ok").asBoolean(true)) {
+      setFeedback(adminFeedback, "Lỗi lọc nhật ký [" + res.path("code").asText("ERROR") + "]: "
+          + res.path("message").asText(""), "#f87171");
+      return;
     }
+    List<AuditRow> rows = parseAuditRows(res);
     auditData.setAll(rows);
+    AuditSeveritySummary sum = extractAuditSeveritySummary(res, rows);
+    if (auditTotalBadge != null) {
+      String totalText = sum.totalMatched() > sum.shownCount()
+          ? ("Tổng khớp: " + sum.totalMatched() + " (hiện " + sum.shownCount() + ")")
+          : ("Tổng khớp: " + sum.totalMatched());
+      auditTotalBadge.setText(totalText);
+    }
+    if (auditCritBadge != null) auditCritBadge.setText("CRITICAL: " + sum.critical());
+    if (auditEmergBadge != null) auditEmergBadge.setText("EMERGENCY: " + sum.emergency());
+    if (auditWarnBadge != null) auditWarnBadge.setText("WARNING: " + sum.warning());
+    if (auditInfoBadge != null) auditInfoBadge.setText("INFO: " + sum.info());
   }
 
   private void openResetDatabaseDialog() {
@@ -2687,6 +3301,48 @@ public class OperatorApp extends Application {
   private static void setFeedback(Label label, String text, String color) {
     label.setText(text);
     label.setStyle("-fx-text-fill:" + color + ";-fx-font-weight:bold;-fx-padding:6 0;");
+  }
+
+  private static Label auditSummaryBadge(String text, String bgColor) {
+    Label l = new Label(text);
+    l.setMnemonicParsing(false);
+    l.setMinHeight(Region.USE_PREF_SIZE);
+    l.setStyle("-fx-background-color:" + bgColor
+        + ";-fx-text-fill:white;-fx-font-weight:bold;-fx-font-size:11;"
+        + "-fx-padding:4 10;-fx-background-radius:12;");
+    return l;
+  }
+
+  private static TableColumn<AuditRow, String> styledAuditCol(
+      String name, double width, Function<AuditRow, String> textFn, Function<AuditRow, String> styleFn) {
+    TableColumn<AuditRow, String> c = col(name, width, textFn);
+    c.setCellFactory(column -> new TableCell<>() {
+      @Override protected void updateItem(String item, boolean empty) {
+        super.updateItem(item, empty);
+        if (empty || item == null) {
+          setText(null);
+          setStyle("");
+        } else {
+          setText(item);
+          applyCellStyle();
+        }
+      }
+
+      @Override public void updateSelected(boolean selected) {
+        super.updateSelected(selected);
+        applyCellStyle();
+      }
+
+      private void applyCellStyle() {
+        if (isEmpty() || getItem() == null) {
+          setStyle("");
+          return;
+        }
+        AuditRow row = getTableRow() == null ? null : getTableRow().getItem();
+        setStyle(isSelected() ? "" : styleFn.apply(row));
+      }
+    });
+    return c;
   }
 
   private static <T> TableColumn<T, String> col(String name, double width, java.util.function.Function<T, String> fn) {

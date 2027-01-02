@@ -99,14 +99,16 @@ class DesktopIntegration with WindowListener, TrayListener {
     if (!isDesktop || !_initialized) return;
     final asset = hasActiveCritical
         ? 'assets/icons/tray_alert.png'
-        : state == WorkstationLinkState.online
+        : (state == WorkstationLinkState.online || state == WorkstationLinkState.remoteRelay)
             ? 'assets/icons/tray_online.png'
             : 'assets/icons/tray_offline.png';
     final statusLabel = hasActiveCritical
         ? 'CẢNH BÁO KHẨN CẤP!'
         : state == WorkstationLinkState.online
             ? 'Trực tuyến (Đang bảo vệ)'
-            : 'Đang kết nối lại...';
+            : state == WorkstationLinkState.remoteRelay
+                ? 'Ngoài LAN · Remote Relay (E2EE)'
+                : 'Đang kết nối lại...';
     try {
       if (_currentIconAsset != asset) {
         await trayManager.setIcon(asset);

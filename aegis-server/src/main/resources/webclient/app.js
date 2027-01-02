@@ -13,6 +13,7 @@ import {
   formatPriority,
   formatReportStatus,
   formatCategory,
+  formatIncidentType,
   formatTime,
 } from '/client/i18n.js';
 import {
@@ -44,6 +45,9 @@ import {
   buildDeviceHwTestPayload,
   classifyHwTestOutcome,
   extractHwTelemetryChips,
+  buildAuditQueryParams,
+  computeAuditSeverityCounts,
+  buildOffsiteConfigPayload,
 } from '/client/logic.js';
 
 // ---- Constants & Storage Keys ----------------------------------------------
@@ -123,14 +127,21 @@ const state = {
     reportsFilterType: 'ALL',
     reportsFilterStatus: 'ALL',
     reports: [],
-    adminTab: 'users', // 'users' | 'devices' | 'grants' | 'audit'
+    adminTab: 'users', // 'users' | 'devices' | 'grants' | 'audit' | 'offsite'
     adminOverview: null,
     adminUsers: [],
     adminGrants: [],
     adminDevices: [],
     adminDevicesTotal: 0,
     adminAudit: [],
+    adminAuditTotal: 0,
+    adminAuditPreset: 'all',
+    adminAuditSeverityCounts: { CRITICAL: 0, EMERGENCY: 0, WARNING: 0, INFO: 0 },
     auditVerify: null,
+    auditSearchTimer: null,
+    offsiteConfig: null,
+    offsiteDispatches: [],
+    offsiteTestResult: null,
     devSearchTimer: null,
   },
 };
@@ -656,21 +667,26 @@ function renderTopologyControls() {
     renderBroadcastZoneOptions();
   }
 
-  // 3. Admin devices floor filter
-  const adminFloor = $('admin-dev-floor');
-  if (adminFloor) {
-    const prev = adminFloor.value;
-    adminFloor.innerHTML =
-      `<option value="ALL">${escapeHtml(t(state.lang, 'allFloors'))}</option>` +
-      floors
-        .map(
-          (f) =>
-            `<option value="${f.floorNumber}">${escapeHtml(
-              t(state.lang, 'floorN', { n: f.floorNumber })
-            )}</option>`
-        )
-        .join('');
-    if (prev) adminFloor.value = prev;
+  // 3. Admin devices & audit floor filters
+  const floorList = floors.length > 0
+    ? floors
+    : Array.from({ length: 10 }, (_, i) => ({ floorNumber: i + 1 }));
+  for (const selId of ['admin-dev-floor', 'admin-audit-floor']) {
+    const floorSel = $(selId);
+    if (floorSel) {
+      const prev = floorSel.value;
+      floorSel.innerHTML =
+        `<option value="ALL">${escapeHtml(t(state.lang, 'allFloors'))}</option>` +
+        floorList
+          .map(
+            (f) =>
+              `<option value="${f.floorNumber}">${escapeHtml(
+                t(state.lang, 'floorN', { n: f.floorNumber })
+              )}</option>`
+          )
+          .join('');
+      if (prev) floorSel.value = prev;
+    }
   }
 }
 
@@ -1679,6 +1695,16 @@ async function logoutCommand() {
   state.cmd.trackedAlertStatus = null;
   state.cmd.pendingEscalationReportId = null;
   state.cmd.auditVerify = null;
+  state.cmd.adminAudit = [];
+  state.cmd.adminAuditTotal = 0;
+  state.cmd.adminAuditSeverityCounts = { CRITICAL: 0, EMERGENCY: 0, WARNING: 0, INFO: 0 };
+  state.cmd.offsiteConfig = null;
+  state.cmd.offsiteDispatches = [];
+  state.cmd.offsiteTestResult = null;
+  for (const id of ['wc-offsite-tg-token', 'wc-offsite-smtp-pass', 'wc-offsite-wh-secret']) {
+    const el = $(id);
+    if (el) el.value = '';
+  }
   state.cmd.sensorCountdowns = [];
   renderSensorCountdownBar();
 
@@ -2313,13 +2339,15 @@ function setAdminSubtab(tab) {
   for (const btn of document.querySelectorAll('#panel-admin [data-admintab]')) {
     btn.classList.toggle('is-active', btn.dataset.admintab === tab);
   }
-  for (const pane of ['users', 'devices', 'grants', 'audit']) {
-    $(`admin-pane-${pane}`).hidden = pane !== tab;
+  for (const pane of ['users', 'devices', 'grants', 'audit', 'offsite']) {
+    const el = $(`admin-pane-${pane}`);
+    if (el) el.hidden = pane !== tab;
   }
   if (tab === 'users') loadAdminUsers();
   if (tab === 'devices') loadAdminDevices();
   if (tab === 'grants') loadAdminGrants();
   if (tab === 'audit') loadAdminAudit();
+  if (tab === 'offsite') loadAdminOffsite();
 }
 
 async function refreshAdminAll() {
@@ -2330,6 +2358,7 @@ async function refreshAdminAll() {
     loadAdminDevices(),
     loadAdminGrants(),
     state.cmd.adminTab === 'audit' ? loadAdminAudit() : Promise.resolve(),
+    state.cmd.adminTab === 'offsite' ? loadAdminOffsite() : Promise.resolve(),
   ]);
 }
 
@@ -2390,21 +2419,361 @@ async function loadAdminGrants() {
   }
 }
 
+function currentAuditFilters() {
+  return {
+    limit: Number($('admin-audit-limit')?.value || 100),
+    action: $('admin-audit-action')?.value || 'ALL',
+    outcome: $('admin-audit-outcome')?.value || 'ALL',
+    query: $('admin-audit-search')?.value || '',
+    excludeDuplicates: Boolean($('admin-audit-exclude-dups')?.checked),
+    preset: state.cmd.adminAuditPreset || 'all',
+    customFrom: $('admin-audit-from')?.value || '',
+    customTo: $('admin-audit-to')?.value || '',
+    incidentType: $('admin-audit-incident-type')?.value || 'ALL',
+    severity: $('admin-audit-severity')?.value || 'ALL',
+    floorNumber: $('admin-audit-floor')?.value || 'ALL',
+  };
+}
+
+function syncAuditPresetUi() {
+  const preset = state.cmd.adminAuditPreset || 'all';
+  for (const btn of document.querySelectorAll('#admin-audit-presets [data-audit-preset]')) {
+    btn.classList.toggle('is-active', btn.dataset.auditPreset === preset);
+  }
+  const customRow = $('admin-audit-custom-dates');
+  if (customRow) customRow.hidden = preset !== 'custom';
+}
+
 async function loadAdminAudit() {
   if (!state.cmd.adminToken) return;
-  const params = new URLSearchParams({ limit: '100' });
-  const act = $('admin-audit-action')?.value;
-  const out = $('admin-audit-outcome')?.value;
-  if (act && act !== 'ALL') params.set('action', act);
-  if (out && out !== 'ALL') params.set('outcome', out);
+  syncAuditPresetUi();
+  const params = buildAuditQueryParams(currentAuditFilters());
   try {
     const res = await apiJson(`/api/admin/audit?${params.toString()}`, {
       token: state.cmd.adminToken,
     });
     state.cmd.adminAudit = Array.isArray(res.audit) ? res.audit : [];
+    state.cmd.adminAuditTotal = Number.isFinite(Number(res.dbTotalCount))
+      ? Number(res.dbTotalCount)
+      : state.cmd.adminAudit.length;
+    state.cmd.adminAuditSeverityCounts = computeAuditSeverityCounts(res);
     renderAdminAuditTable();
   } catch (err) {
     showToast(err.message, 'error');
+  }
+}
+
+async function exportAdminAuditCsv() {
+  if (!state.cmd.adminToken) return;
+  const btn = $('btn-export-audit-csv');
+  if (btn) btn.disabled = true;
+  try {
+    const params = buildAuditQueryParams({ ...currentAuditFilters(), forExport: true });
+    const qs = params.toString();
+    const res = await fetch(`/api/admin/audit/export.csv${qs ? `?${qs}` : ''}`, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${state.cmd.adminToken}`,
+        Accept: 'text/csv, application/json',
+      },
+      cache: 'no-store',
+    });
+    if (!res.ok) {
+      let msg = `HTTP ${res.status}`;
+      try {
+        const d = await res.json();
+        msg = d?.error || d?.message || msg;
+      } catch { /* ignore */ }
+      throw new Error(msg);
+    }
+    const blob = new Blob([await res.blob()], { type: 'text/csv;charset=utf-8' });
+    const cd = res.headers.get('content-disposition') || '';
+    const match = /filename\*?=(?:UTF-8''|")?([^";\r\n]+)"?/i.exec(cd);
+    let filename = match ? match[1].trim() : `aegis-audit-${new Date().toISOString().slice(0, 10)}.csv`;
+    try { filename = decodeURIComponent(filename); } catch { /* keep raw */ }
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    showToast(t(state.lang, 'auditExportCsvToast', { filename }), 'ok');
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function loadAdminOffsite() {
+  if (!state.cmd.adminToken) return;
+  try {
+    const res = await apiJson('/api/admin/offsite/config', { token: state.cmd.adminToken });
+    if (res.config) {
+      state.cmd.offsiteConfig = res.config;
+      populateOffsiteForm(res.config);
+    }
+    state.cmd.offsiteDispatches = Array.isArray(res.recentDispatches) ? res.recentDispatches : [];
+    renderAdminOffsite();
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+function populateOffsiteForm(cfg) {
+  if (!cfg || typeof cfg !== 'object') return;
+  if ($('wc-offsite-enabled')) $('wc-offsite-enabled').checked = Boolean(cfg.enabled);
+  if ($('wc-offsite-min-priority') && cfg.minPriority) $('wc-offsite-min-priority').value = cfg.minPriority;
+  if ($('wc-offsite-wan-url')) $('wc-offsite-wan-url').value = cfg.wanPublicUrl || '';
+  if ($('wc-offsite-inc-sos')) $('wc-offsite-inc-sos').checked = cfg.includeSos !== false;
+  if ($('wc-offsite-inc-facility')) $('wc-offsite-inc-facility').checked = cfg.includeFacility !== false;
+  if ($('wc-offsite-inc-clear')) $('wc-offsite-inc-clear').checked = cfg.includeCancelAndAllClear !== false;
+  if ($('wc-offsite-allow-drill')) $('wc-offsite-allow-drill').checked = cfg.allowInDrill !== false;
+
+  const relay = cfg.relay || {};
+  if ($('wc-offsite-relay-enabled')) $('wc-offsite-relay-enabled').checked = Boolean(relay.enabled);
+  if ($('wc-offsite-relay-url')) $('wc-offsite-relay-url').value = relay.baseUrl || 'https://ntfy.sh';
+  if ($('wc-offsite-relay-topic')) $('wc-offsite-relay-topic').value = relay.topic || '';
+  if ($('wc-offsite-relay-audience') && relay.audience) $('wc-offsite-relay-audience').value = relay.audience;
+
+  const tg = cfg.telegram || {};
+  if ($('wc-offsite-tg-enabled')) $('wc-offsite-tg-enabled').checked = Boolean(tg.enabled);
+  if ($('wc-offsite-tg-token')) $('wc-offsite-tg-token').value = '';
+  if ($('wc-offsite-tg-clear-token')) $('wc-offsite-tg-clear-token').checked = false;
+  if ($('wc-offsite-tg-chats')) $('wc-offsite-tg-chats').value = Array.isArray(tg.chatIds) ? tg.chatIds.join(', ') : '';
+
+  const smtp = cfg.smtp || {};
+  if ($('wc-offsite-smtp-enabled')) $('wc-offsite-smtp-enabled').checked = Boolean(smtp.enabled);
+  if ($('wc-offsite-smtp-host')) $('wc-offsite-smtp-host').value = smtp.host || '';
+  if ($('wc-offsite-smtp-port')) $('wc-offsite-smtp-port').value = String(smtp.port || 587);
+  if ($('wc-offsite-smtp-starttls')) $('wc-offsite-smtp-starttls').checked = smtp.startTls !== false;
+  if ($('wc-offsite-smtp-user')) $('wc-offsite-smtp-user').value = smtp.username || '';
+  if ($('wc-offsite-smtp-pass')) $('wc-offsite-smtp-pass').value = '';
+  if ($('wc-offsite-smtp-clear-pass')) $('wc-offsite-smtp-clear-pass').checked = false;
+  if ($('wc-offsite-smtp-from')) $('wc-offsite-smtp-from').value = smtp.from || '';
+  if ($('wc-offsite-smtp-recipients')) {
+    $('wc-offsite-smtp-recipients').value = Array.isArray(smtp.recipients) ? smtp.recipients.join(', ') : '';
+  }
+
+  const wh = cfg.webhook || {};
+  if ($('wc-offsite-wh-enabled')) $('wc-offsite-wh-enabled').checked = Boolean(wh.enabled);
+  if ($('wc-offsite-wh-url')) $('wc-offsite-wh-url').value = wh.url || '';
+  if ($('wc-offsite-wh-secret')) $('wc-offsite-wh-secret').value = '';
+  if ($('wc-offsite-wh-clear-secret')) $('wc-offsite-wh-clear-secret').checked = false;
+}
+
+function readOffsiteForm() {
+  return {
+    enabled: Boolean($('wc-offsite-enabled')?.checked),
+    minPriority: $('wc-offsite-min-priority')?.value || 'INFO',
+    wanPublicUrl: $('wc-offsite-wan-url')?.value || '',
+    includeSos: Boolean($('wc-offsite-inc-sos')?.checked),
+    includeFacility: Boolean($('wc-offsite-inc-facility')?.checked),
+    includeCancelAndAllClear: Boolean($('wc-offsite-inc-clear')?.checked),
+    allowInDrill: Boolean($('wc-offsite-allow-drill')?.checked),
+    relay: {
+      enabled: Boolean($('wc-offsite-relay-enabled')?.checked),
+      baseUrl: $('wc-offsite-relay-url')?.value || '',
+      topic: $('wc-offsite-relay-topic')?.value || '',
+      audience: $('wc-offsite-relay-audience')?.value || 'ALL',
+    },
+    telegram: {
+      enabled: Boolean($('wc-offsite-tg-enabled')?.checked),
+      botToken: $('wc-offsite-tg-token')?.value || '',
+      chatIds: $('wc-offsite-tg-chats')?.value || '',
+    },
+    smtp: {
+      enabled: Boolean($('wc-offsite-smtp-enabled')?.checked),
+      host: $('wc-offsite-smtp-host')?.value || '',
+      port: $('wc-offsite-smtp-port')?.value || '587',
+      startTls: Boolean($('wc-offsite-smtp-starttls')?.checked),
+      username: $('wc-offsite-smtp-user')?.value || '',
+      password: $('wc-offsite-smtp-pass')?.value || '',
+      from: $('wc-offsite-smtp-from')?.value || '',
+      recipients: $('wc-offsite-smtp-recipients')?.value || '',
+    },
+    webhook: {
+      enabled: Boolean($('wc-offsite-wh-enabled')?.checked),
+      url: $('wc-offsite-wh-url')?.value || '',
+      secret: $('wc-offsite-wh-secret')?.value || '',
+    },
+    clearTelegramToken: Boolean($('wc-offsite-tg-clear-token')?.checked),
+    clearSmtpPassword: Boolean($('wc-offsite-smtp-clear-pass')?.checked),
+    clearWebhookSecret: Boolean($('wc-offsite-wh-clear-secret')?.checked),
+  };
+}
+
+async function saveAdminOffsite({ rotateRelayKey = false } = {}) {
+  if (!state.cmd.adminToken) return;
+  const saveBtn = $('btn-offsite-save');
+  const rotBtn = $('btn-offsite-rotate-key');
+  if (saveBtn) saveBtn.disabled = true;
+  if (rotBtn) rotBtn.disabled = true;
+  try {
+    const payload = buildOffsiteConfigPayload(readOffsiteForm(), { rotateRelayKey });
+    const res = await apiJson('/api/admin/offsite/config', {
+      method: 'POST',
+      token: state.cmd.adminToken,
+      body: payload,
+    });
+    if (res.config) {
+      state.cmd.offsiteConfig = res.config;
+      populateOffsiteForm(res.config);
+    }
+    renderAdminOffsite();
+    showToast(t(state.lang, rotateRelayKey ? 'offsiteRotatedToast' : 'offsiteSavedToast'), 'ok');
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    if (saveBtn) saveBtn.disabled = false;
+    if (rotBtn) rotBtn.disabled = false;
+  }
+}
+
+async function testAdminOffsite() {
+  if (!state.cmd.adminToken) return;
+  const btn = $('btn-offsite-test');
+  if (btn) btn.disabled = true;
+  try {
+    const channel = $('wc-offsite-test-channel')?.value || 'ALL';
+    const res = await apiJson('/api/admin/offsite/test', {
+      method: 'POST',
+      token: state.cmd.adminToken,
+      body: { channel },
+    });
+    state.cmd.offsiteTestResult = res;
+    renderAdminOffsite();
+    await loadAdminOffsite();
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function renderAdminOffsite() {
+  const cfg = state.cmd.offsiteConfig;
+  const channels = [
+    { key: 'offsiteBadgeRelay', on: Boolean(cfg?.relay?.enabled) },
+    { key: 'offsiteBadgeTelegram', on: Boolean(cfg?.telegram?.enabled) },
+    { key: 'offsiteBadgeSmtp', on: Boolean(cfg?.smtp?.enabled) },
+    { key: 'offsiteBadgeWebhook', on: Boolean(cfg?.webhook?.enabled) },
+  ];
+  const activeCount = channels.filter((c) => c.on).length;
+  const masterOn = Boolean(cfg?.enabled);
+
+  const pill = $('wc-offsite-status-pill');
+  if (pill) {
+    pill.className = `badge ${masterOn ? 'badge-ok' : 'badge-muted'}`;
+    pill.textContent = masterOn
+      ? t(state.lang, 'offsiteStatusOn', { count: activeCount })
+      : t(state.lang, 'offsiteStatusOff');
+  }
+
+  const badges = $('wc-offsite-channel-badges');
+  if (badges) {
+    badges.innerHTML = channels
+      .map((c) => {
+        const cls = masterOn && c.on ? 'badge-ok' : c.on ? 'badge-warning' : 'badge-muted';
+        return `<span class="badge ${cls}">${escapeHtml(t(state.lang, c.key))}: ${escapeHtml(
+          t(state.lang, c.on ? 'offsiteChannelOn' : 'offsiteChannelOff')
+        )}</span>`;
+      })
+      .join('');
+  }
+
+  const relayKeyEl = $('wc-offsite-relay-key-status');
+  if (relayKeyEl) {
+    relayKeyEl.textContent = cfg?.relay?.keyConfigured
+      ? t(state.lang, 'offsiteRelayKeySet', { preview: cfg.relay.keyPreview || '***' })
+      : t(state.lang, 'offsiteRelayKeyUnset');
+  }
+  const tgSt = $('wc-offsite-tg-token-status');
+  if (tgSt) {
+    tgSt.textContent = cfg?.telegram?.botTokenConfigured
+      ? t(state.lang, 'offsiteSecretSet', { preview: cfg.telegram.botTokenPreview ? ` (${cfg.telegram.botTokenPreview})` : '' })
+      : t(state.lang, 'offsiteSecretUnset');
+  }
+  const smtpSt = $('wc-offsite-smtp-pass-status');
+  if (smtpSt) {
+    smtpSt.textContent = cfg?.smtp?.passwordConfigured
+      ? t(state.lang, 'offsiteSecretSet', { preview: '' })
+      : t(state.lang, 'offsiteSecretUnset');
+  }
+  const whSt = $('wc-offsite-wh-secret-status');
+  if (whSt) {
+    whSt.textContent = cfg?.webhook?.secretConfigured
+      ? t(state.lang, 'offsiteSecretSet', { preview: '' })
+      : t(state.lang, 'offsiteSecretUnset');
+  }
+
+  const testBox = $('wc-offsite-test-results');
+  if (testBox) {
+    const tr = state.cmd.offsiteTestResult;
+    if (!tr) {
+      testBox.hidden = true;
+      testBox.innerHTML = '';
+    } else {
+      testBox.hidden = false;
+      const overall = String(tr.overall || 'NO_CHANNELS').toUpperCase();
+      const overallCls = overall === 'OK' ? 'badge-ok' : overall === 'PARTIAL' ? 'badge-warning' : overall === 'FAILED' ? 'badge-critical' : 'badge-muted';
+      const rows = (Array.isArray(tr.results) ? tr.results : [])
+        .map((r) => {
+          const st = String(r.status || 'SKIPPED').toUpperCase();
+          const stCls = st === 'OK' ? 'badge-ok' : st === 'FAILED' ? 'badge-critical' : 'badge-muted';
+          const lat = Number.isFinite(Number(r.latencyMs)) ? `${r.latencyMs} ms` : '';
+          return `
+            <div class="offsite-test-row">
+              <span class="badge ${stCls}">${escapeHtml(st)}</span>
+              <strong>${escapeHtml(r.channel || '—')}</strong>
+              ${lat ? `<span class="muted-label tabular">${escapeHtml(lat)}</span>` : ''}
+              <span class="muted-label">${escapeHtml(r.detail || '')}</span>
+            </div>`;
+        })
+        .join('');
+      testBox.innerHTML = `
+        <div class="offsite-test-head">
+          <span class="badge ${overallCls}">${escapeHtml(t(state.lang, 'offsiteTestOverall', { overall }))}</span>
+        </div>
+        <div class="offsite-test-list">${rows}</div>
+      `;
+    }
+  }
+
+  const tbody = $('wc-offsite-dispatches-tbody');
+  if (tbody) {
+    const list = state.cmd.offsiteDispatches || [];
+    if (list.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="6" class="muted-note">${escapeHtml(t(state.lang, 'offsiteRecentEmpty'))}</td></tr>`;
+    } else {
+      const lTime = escapeHtml(t(state.lang, 'colTime'));
+      const lEvent = escapeHtml(t(state.lang, 'colEvent'));
+      const lPrio = escapeHtml(t(state.lang, 'colPriority'));
+      const lCh = escapeHtml(t(state.lang, 'colChannels'));
+      const lOut = escapeHtml(t(state.lang, 'colOutcome'));
+      const lLat = escapeHtml(t(state.lang, 'colLatency'));
+      tbody.innerHTML = list
+        .map((d) => {
+          const out = String(d.outcome || '').toUpperCase();
+          const outCls = out === 'OK' ? 'badge-ok' : out === 'PARTIAL' ? 'badge-warning' : out === 'FAILED' ? 'badge-critical' : 'badge-muted';
+          const prio = String(d.priority || 'INFO').toUpperCase();
+          const prioCls = `badge-${prio.toLowerCase()}`;
+          const chObj = d.channels && typeof d.channels === 'object' ? d.channels : {};
+          const chStr = Object.entries(chObj).map(([k, v]) => `${k}:${v}`).join(' · ') || '—';
+          return `
+            <tr>
+              <td class="tabular" data-label="${lTime}">${escapeHtml(formatTime(d.occurredAt, state.lang))}</td>
+              <td class="cell-wrap" data-label="${lEvent}">${escapeHtml([d.eventKind, d.category].filter(Boolean).join(' · ') || '—')}</td>
+              <td data-label="${lPrio}"><span class="badge ${prioCls}">${escapeHtml(prio)}</span></td>
+              <td class="mono cell-wrap" data-label="${lCh}">${escapeHtml(chStr)}</td>
+              <td data-label="${lOut}"><span class="badge ${outCls}">${escapeHtml(out || '—')}</span></td>
+              <td class="tabular" data-label="${lLat}">${Number.isFinite(Number(d.latencyMs)) ? `${d.latencyMs} ms` : '—'}</td>
+            </tr>`;
+        })
+        .join('');
+    }
   }
 }
 
@@ -2453,6 +2822,7 @@ function renderAdminTables() {
   renderAdminGrantsTable();
   renderAdminAuditTable();
   renderAuditVerifyBanner();
+  renderAdminOffsite();
 }
 
 function renderAdminUsersTable() {
@@ -2575,27 +2945,72 @@ function renderAdminGrantsTable() {
 function renderAdminAuditTable() {
   const tbody = $('admin-audit-tbody');
   if (!tbody) return;
+  syncAuditPresetUi();
+
+  const counts = state.cmd.adminAuditSeverityCounts || { CRITICAL: 0, EMERGENCY: 0, WARNING: 0, INFO: 0 };
+  const activeSev = $('admin-audit-severity')?.value || 'ALL';
+  for (const [sev, id] of [
+    ['CRITICAL', 'wc-audit-cnt-critical'],
+    ['EMERGENCY', 'wc-audit-cnt-emergency'],
+    ['WARNING', 'wc-audit-cnt-warning'],
+    ['INFO', 'wc-audit-cnt-info'],
+  ]) {
+    const el = $(id);
+    if (el) el.textContent = String(counts[sev] ?? 0);
+    const chip = document.querySelector(`#admin-audit-sev-chips [data-audit-sev-chip="${sev}"]`);
+    if (chip) chip.classList.toggle('is-active', activeSev === sev);
+  }
+
   const rows = state.cmd.adminAudit || [];
+  const matchEl = $('admin-audit-match-count');
+  if (matchEl) {
+    const total = Math.max(rows.length, Number(state.cmd.adminAuditTotal || 0));
+    matchEl.textContent = t(state.lang, 'auditMatchCount', { shown: rows.length, total });
+  }
+
   if (rows.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="5" class="muted-note">${escapeHtml(t(state.lang, 'auditEmpty'))}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="8" class="muted-note">${escapeHtml(t(state.lang, 'auditEmpty'))}</td></tr>`;
     return;
   }
   const lblTime = escapeHtml(t(state.lang, 'colTime'));
+  const lblSev = escapeHtml(t(state.lang, 'colSeverity'));
+  const lblInc = escapeHtml(t(state.lang, 'colIncidentType'));
   const lblActor = escapeHtml(t(state.lang, 'colActor'));
   const lblAction = escapeHtml(t(state.lang, 'colAction'));
   const lblScope = escapeHtml(t(state.lang, 'colScope'));
   const lblOutcome = escapeHtml(t(state.lang, 'colOutcome'));
+  const lblDetail = escapeHtml(t(state.lang, 'colDetail'));
+
   tbody.innerHTML = rows
     .map((r) => {
+      const sev = String(r.severity || 'INFO').toUpperCase();
+      const sevClass =
+        sev === 'CRITICAL'
+          ? 'badge-critical'
+          : sev === 'EMERGENCY'
+          ? 'badge-emergency'
+          : sev === 'WARNING'
+          ? 'badge-warning'
+          : 'badge-info';
+      const out = String(r.outcome || '').toUpperCase();
       const outClass =
-        r.outcome === 'OK' ? 'badge-ok' : r.outcome === 'FORBIDDEN' ? 'badge-critical' : 'badge-muted';
+        out === 'OK' || out === 'SENT'
+          ? 'badge-ok'
+          : /PARTIAL|TIMEOUT|ARMED|SUSPECT|DUPLICATE/.test(out)
+          ? 'badge-warning'
+          : /FORBIDDEN|DENIED|FAILED|CONFLICT|ERROR|DISCONNECTED/.test(out)
+          ? 'badge-critical'
+          : 'badge-muted';
       return `
         <tr>
           <td class="tabular" data-label="${lblTime}">${escapeHtml(formatTime(r.occurredAt, state.lang))}</td>
+          <td data-label="${lblSev}"><span class="badge ${sevClass}">${escapeHtml(sev)}</span></td>
+          <td data-label="${lblInc}"><span class="badge badge-muted">${escapeHtml(formatIncidentType(state.lang, r.incidentType))}</span></td>
           <td class="mono" data-label="${lblActor}">${escapeHtml(r.actor)}</td>
           <td class="mono cell-wrap" data-label="${lblAction}">${escapeHtml(r.action)}</td>
           <td class="cell-wrap" data-label="${lblScope}">${escapeHtml(r.scope)}</td>
           <td data-label="${lblOutcome}"><span class="badge ${outClass}">${escapeHtml(r.outcome)}</span></td>
+          <td class="cell-wrap muted-label" data-label="${lblDetail}">${escapeHtml(r.detail || '—')}</td>
         </tr>`;
     })
     .join('');
@@ -3689,8 +4104,65 @@ function wireEvents() {
   });
   $('admin-dev-floor').addEventListener('change', loadAdminDevices);
   $('admin-dev-only-enabled').addEventListener('change', loadAdminDevices);
-  $('admin-audit-action').addEventListener('change', loadAdminAudit);
-  $('admin-audit-outcome').addEventListener('change', loadAdminAudit);
+  $('admin-audit-search')?.addEventListener('input', () => {
+    if (state.cmd.auditSearchTimer) clearTimeout(state.cmd.auditSearchTimer);
+    state.cmd.auditSearchTimer = setTimeout(loadAdminAudit, 250);
+  });
+  $('admin-audit-presets')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-audit-preset]');
+    if (!btn) return;
+    state.cmd.adminAuditPreset = btn.dataset.auditPreset || 'all';
+    syncAuditPresetUi();
+    loadAdminAudit();
+  });
+  for (const id of ['admin-audit-from', 'admin-audit-to']) {
+    $(id)?.addEventListener('change', () => {
+      state.cmd.adminAuditPreset = 'custom';
+      syncAuditPresetUi();
+      loadAdminAudit();
+    });
+  }
+  for (const id of [
+    'admin-audit-incident-type',
+    'admin-audit-severity',
+    'admin-audit-floor',
+    'admin-audit-action',
+    'admin-audit-outcome',
+    'admin-audit-limit',
+    'admin-audit-exclude-dups',
+  ]) {
+    $(id)?.addEventListener('change', loadAdminAudit);
+  }
+  $('admin-audit-sev-chips')?.addEventListener('click', (e) => {
+    const chip = e.target.closest('[data-audit-sev-chip]');
+    if (!chip) return;
+    const sev = chip.dataset.auditSevChip;
+    const sel = $('admin-audit-severity');
+    if (sel) sel.value = sel.value === sev ? 'ALL' : sev;
+    loadAdminAudit();
+  });
+  $('btn-reset-audit-filters')?.addEventListener('click', () => {
+    state.cmd.adminAuditPreset = 'all';
+    if ($('admin-audit-search')) $('admin-audit-search').value = '';
+    if ($('admin-audit-from')) $('admin-audit-from').value = '';
+    if ($('admin-audit-to')) $('admin-audit-to').value = '';
+    if ($('admin-audit-incident-type')) $('admin-audit-incident-type').value = 'ALL';
+    if ($('admin-audit-severity')) $('admin-audit-severity').value = 'ALL';
+    if ($('admin-audit-floor')) $('admin-audit-floor').value = 'ALL';
+    if ($('admin-audit-action')) $('admin-audit-action').value = 'ALL';
+    if ($('admin-audit-outcome')) $('admin-audit-outcome').value = 'ALL';
+    if ($('admin-audit-limit')) $('admin-audit-limit').value = '100';
+    if ($('admin-audit-exclude-dups')) $('admin-audit-exclude-dups').checked = false;
+    syncAuditPresetUi();
+    loadAdminAudit();
+  });
+  $('btn-export-audit-csv')?.addEventListener('click', exportAdminAuditCsv);
+
+  // Admin Off-LAN Notifications controls
+  $('btn-offsite-refresh')?.addEventListener('click', loadAdminOffsite);
+  $('btn-offsite-save')?.addEventListener('click', () => saveAdminOffsite({ rotateRelayKey: false }));
+  $('btn-offsite-rotate-key')?.addEventListener('click', () => saveAdminOffsite({ rotateRelayKey: true }));
+  $('btn-offsite-test')?.addEventListener('click', testAdminOffsite);
 
   // Admin table row delegations
   $('admin-users-tbody').addEventListener('click', async (e) => {

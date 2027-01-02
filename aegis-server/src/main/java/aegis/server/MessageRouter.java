@@ -72,6 +72,7 @@ public final class MessageRouter {
   private volatile Runnable stateChangeHook = () -> { };
   private volatile Consumer<String> postDbResetHook = mode -> { };
   private volatile SensorAutoEscalator sensorEscalator;
+  private volatile OffsiteNotificationService offsiteNotifier;
   private volatile java.util.Map<Integer, java.net.InetAddress> bridgeClientIps;
   private volatile long hwTestTimeoutMs = 12_000L;
 
@@ -132,6 +133,10 @@ public final class MessageRouter {
 
   void setSensorAutoEscalator(SensorAutoEscalator escalator) {
     this.sensorEscalator = escalator;
+  }
+
+  void setOffsiteNotifier(OffsiteNotificationService notifier) {
+    this.offsiteNotifier = notifier;
   }
 
   void setBridgeClientIps(java.util.Map<Integer, java.net.InetAddress> map) {
@@ -291,6 +296,11 @@ public final class MessageRouter {
     payload.put("role", u.role().name());
     payload.put("sessionId", session.sessionId());
     payload.put("heartbeatIntervalMs", config.heartbeatIntervalMs());
+    OffsiteNotificationService offsite = this.offsiteNotifier;
+    if (offsite != null) {
+      ObjectNode relayBoot = offsite.relayBootstrapForOperator(u.role());
+      if (relayBoot != null) payload.set("offsiteRelay", relayBoot);
+    }
     // Queue AUTH_RESULT BEFORE binding operator online so HEARTBEAT/INCIDENT_EVENT
     // can never overtake AUTH_RESULT on the wire (P2-F).
     reply(session, "AUTH_RESULT", env.messageId(), payload);
@@ -340,6 +350,11 @@ public final class MessageRouter {
     payload.put("hintPublicKey", hintPublicKey);
     payload.put("sessionId", session.sessionId());
     payload.put("heartbeatIntervalMs", config.heartbeatIntervalMs());
+    OffsiteNotificationService offsite = this.offsiteNotifier;
+    if (offsite != null) {
+      ObjectNode relayBoot = offsite.relayBootstrapForDevice();
+      if (relayBoot != null) payload.set("offsiteRelay", relayBoot);
+    }
     audit.append(d.id(), "AUTH_DEVICE_SUCCESS", info.zoneCode(), "OK", env.messageId());
     // Queue AUTH_RESULT BEFORE binding/registering online & resuming pending pushes
     // so AUTH_RESULT is guaranteed to be the first frame on the wire (V-P1-3, P2-F).
@@ -583,7 +598,25 @@ public final class MessageRouter {
       // Refresh report detail in case INSTANT mode updated status to ESCALATED
       detail = status.findReport(reportId).orElse(detail);
     }
-    if (!duplicate) notifyStateChanged();
+    if (!duplicate) {
+      OffsiteNotificationService offsite = this.offsiteNotifier;
+      if (offsite != null) {
+        try {
+          SensorAutoEscalator curEsc = this.sensorEscalator;
+          boolean sim = curEsc == null || curEsc.systemMode() != SensorAutoEscalator.SystemMode.LIVE;
+          int evFloor = detail.path("affectedFloor").asInt(session.floorNumber());
+          String evZone = detail.path("affectedZone").asText(session.zoneCode() == null ? "" : session.zoneCode());
+          String evZoneLabel = detail.path("affectedZoneLabel").asText(detail.path("zoneLabel").asText(""));
+          offsite.onFieldReport(
+              reportId, reportType, fCategory, null,
+              deviceId, detail.path("deviceCode").asText(deviceId),
+              evFloor > 0 ? evFloor : null, evZone, evZoneLabel, fNote, sim);
+        } catch (RuntimeException e) {
+          LOG.warn("offsite field report hook failed reportId={}: {}", reportId, e.toString());
+        }
+      }
+      notifyStateChanged();
+    }
     ObjectNode payload = Json.obj();
     payload.put("ok", true);
     payload.put("duplicate", duplicate);
@@ -1202,6 +1235,23 @@ public final class MessageRouter {
       handleSensorPolicyCommand(session, env, kind, p);
       return;
     }
+    if ("OFFSITE_RELAY_BOOTSTRAP".equals(kind)) {
+      OffsiteNotificationService offsite = this.offsiteNotifier;
+      if (session.role() == Role.DEVICE
+          || (session.role() == Role.EMPLOYEE
+              && offsite != null
+              && !OffsiteConfig.AUDIENCE_ALL.equals(offsite.config().relayAudience()))) {
+        forbidden(session, env, config.buildingId(), kind);
+        return;
+      }
+      ObjectNode extra = Json.obj().put("kind", kind);
+      ObjectNode boot = offsite != null
+          ? offsite.relayBootstrapForQuery(session.role())
+          : Json.obj().put("enabled", false).put("buildingId", config.buildingId());
+      extra.set("offsiteRelay", boot);
+      replyOutcome(session, env, true, null, null, extra);
+      return;
+    }
     if (session.role() != Role.SYSTEM_ADMIN) {
       forbidden(session, env, config.buildingId(), "ADMIN_QUERY");
       return;
@@ -1275,14 +1325,23 @@ public final class MessageRouter {
       case "AUDIT" -> {
         int limit = Math.max(1, Math.min(Json.optInt(p, "limit", 150), 300));
         int offset = Math.max(0, Json.optInt(p, "offset", 0));
-        String action = Json.optText(p, "action", null);
-        String outcome = Json.optText(p, "outcome", null);
-        String query = Json.optText(p, "query", null);
-        boolean excludeDuplicates = Json.optBool(p, "excludeDuplicates", false);
-        int dbTotal = store.countAudit(action, outcome, query, excludeDuplicates);
-        ArrayNode auditRows = store.listAudit(limit, offset, action, outcome, query, excludeDuplicates);
+        ServerStore.AuditFilter filter;
+        try {
+          filter = parseAuditFilterFromJson(p);
+        } catch (IllegalArgumentException bad) {
+          replyOutcome(session, env, false, "BAD_REQUEST", bad.getMessage(), null);
+          return;
+        }
+        int dbTotal = store.countAudit(filter);
+        java.util.Map<String, Integer> sevMap = store.auditSeverityStats(filter);
+        ArrayNode auditRows = store.listAudit(limit, offset, filter);
         extra.put("offset", offset);
         extra.put("dbTotalCount", dbTotal);
+        ObjectNode sevNode = extra.putObject("severityCounts");
+        sevNode.put("CRITICAL", sevMap.getOrDefault("CRITICAL", 0));
+        sevNode.put("EMERGENCY", sevMap.getOrDefault("EMERGENCY", 0));
+        sevNode.put("WARNING", sevMap.getOrDefault("WARNING", 0));
+        sevNode.put("INFO", sevMap.getOrDefault("INFO", 0));
         try {
           extra.put("headHash", audit.headHash());
         } catch (SQLException ignore) {
@@ -1292,6 +1351,58 @@ public final class MessageRouter {
             remainingArrayBudget(env, extra, MAX_REPLY_ARRAY_BYTES));
         int returnedCount = fitted.size();
         extra.put("hasMore", offset + returnedCount < dbTotal);
+      }
+      case "OFFSITE_CONFIG_GET" -> {
+        OffsiteNotificationService offsite = this.offsiteNotifier;
+        if (offsite == null) {
+          replyOutcome(session, env, false, "UNAVAILABLE", "offsite notification service unavailable", null);
+          return;
+        }
+        extra.set("config", offsite.sanitizedConfigJson());
+        extra.set("recentDispatches", offsite.recentDispatchesJson());
+      }
+      case "OFFSITE_CONFIG_SET" -> {
+        OffsiteNotificationService offsite = this.offsiteNotifier;
+        if (offsite == null) {
+          replyOutcome(session, env, false, "UNAVAILABLE", "offsite notification service unavailable", null);
+          return;
+        }
+        String actorName = users.findById(session.userId()).map(User::username).orElse(session.userId());
+        try {
+          OffsiteNotificationService.ConfigUpdateOutcome updated =
+              offsite.updateConfig(p, session.userId(), actorName);
+          notifyStateChanged();
+          extra.set("config", updated.config().toSanitizedJson());
+          if (updated.auditId() != null) extra.put("auditId", updated.auditId());
+        } catch (IllegalArgumentException bad) {
+          replyOutcome(session, env, false, "BAD_REQUEST",
+              OffsiteNotificationService.scrubSecrets(bad.getMessage(), offsite.config()), null);
+          return;
+        } catch (java.io.IOException ioe) {
+          LOG.warn("offsite config save failed: {}", ioe.toString());
+          replyOutcome(session, env, false, "INTERNAL", "failed to save offsite configuration", null);
+          return;
+        }
+      }
+      case "OFFSITE_TEST" -> {
+        OffsiteNotificationService offsite = this.offsiteNotifier;
+        if (offsite == null) {
+          replyOutcome(session, env, false, "UNAVAILABLE", "offsite notification service unavailable", null);
+          return;
+        }
+        String actorName = users.findById(session.userId()).map(User::username).orElse(session.userId());
+        String channel = Json.optText(p, "channel", "ALL");
+        try {
+          OffsiteNotificationService.TestOutcome out =
+              offsite.sendTestNotification(session.userId(), actorName, channel);
+          notifyStateChanged();
+          ObjectNode resJson = out.toJson();
+          extra.put("overall", resJson.path("overall").asText());
+          extra.set("results", resJson.get("results"));
+        } catch (IllegalArgumentException bad) {
+          replyOutcome(session, env, false, "BAD_REQUEST", bad.getMessage(), null);
+          return;
+        }
       }
       case "AUDIT_VERIFY" -> {
         aegis.persistence.AuditRepo.ChainVerification v = audit.verifyChain();
@@ -1312,6 +1423,68 @@ public final class MessageRouter {
       }
     }
     replyOutcome(session, env, true, null, null, extra);
+  }
+
+  /** Parses and validates unified AuditFilter fields from an ADMIN_QUERY(AUDIT) JSON payload. */
+  static ServerStore.AuditFilter parseAuditFilterFromJson(JsonNode p) {
+    String action = Json.optText(p, "action", null);
+    String outcome = Json.optText(p, "outcome", null);
+    String query = Json.optText(p, "query", null);
+    boolean excludeDuplicates = Json.optBool(p, "excludeDuplicates", false);
+    java.time.Instant from = parseOptionalIsoInstant(Json.optText(p, "from", null), "from");
+    java.time.Instant to = parseOptionalIsoInstant(Json.optText(p, "to", null), "to");
+    String incidentType = normalizeAuditEnum(Json.optText(p, "incidentType", null),
+        ServerStore.AuditFilter.VALID_INCIDENT_TYPES, "incidentType");
+    String severity = normalizeAuditEnum(Json.optText(p, "severity", null),
+        ServerStore.AuditFilter.VALID_SEVERITIES, "severity");
+    Integer floorNumber = parseOptionalAuditFloor(p.get("floorNumber"));
+    return new ServerStore.AuditFilter(action, outcome, query, excludeDuplicates,
+        from, to, incidentType, severity, floorNumber);
+  }
+
+  static java.time.Instant parseOptionalIsoInstant(String raw, String field) {
+    if (raw == null || raw.isBlank()) return null;
+    String s = raw.trim();
+    try {
+      return java.time.Instant.parse(s);
+    } catch (RuntimeException e1) {
+      try {
+        return java.time.OffsetDateTime.parse(s).toInstant();
+      } catch (RuntimeException e2) {
+        throw new IllegalArgumentException("invalid ISO-8601 timestamp for " + field + ": " + s);
+      }
+    }
+  }
+
+  static String normalizeAuditEnum(String raw, Set<String> allowed, String field) {
+    if (raw == null || raw.isBlank()) return null;
+    String u = raw.trim().toUpperCase(Locale.ROOT);
+    if (!allowed.contains(u)) {
+      throw new IllegalArgumentException("invalid " + field + ": " + raw);
+    }
+    return "ALL".equals(u) ? null : u;
+  }
+
+  private static Integer parseOptionalAuditFloor(JsonNode fn) {
+    if (fn == null || fn.isNull()) return null;
+    int v;
+    if (fn.isIntegralNumber()) {
+      v = fn.asInt();
+    } else if (fn.isTextual()) {
+      String s = fn.asText().trim();
+      if (s.isEmpty() || "ALL".equalsIgnoreCase(s)) return null;
+      if ((s.startsWith("F") || s.startsWith("f")) && s.length() > 1) s = s.substring(1);
+      try {
+        v = Integer.parseInt(s);
+      } catch (NumberFormatException e) {
+        throw new IllegalArgumentException("invalid floorNumber: " + fn.asText());
+      }
+    } else {
+      throw new IllegalArgumentException("invalid floorNumber");
+    }
+    if (v == 0) return null;
+    if (v < 1 || v > 10) throw new IllegalArgumentException("floorNumber out of range 1..10: " + v);
+    return v;
   }
 
   private void handleSensorPolicyCommand(ClientSession session, Envelope env, String kind, JsonNode p)

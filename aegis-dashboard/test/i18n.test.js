@@ -382,3 +382,83 @@ test('Phase 2 VI/EN parity: DB Reset & Board Hardware Self-Test modal keys match
     assert.equal(viDiacritic.test(DICT.en[key]), false, `DICT.en.${key} leaked Vietnamese diacritics: ${DICT.en[key]}`);
   }
 });
+
+test('Audit Filter & Off-LAN Notification VI/EN parity with matching placeholders and zero diacritics in EN', () => {
+  const viDiacritic = /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i;
+  const requiredKeys = [
+    'admin.audit.searchPlaceholder',
+    'admin.audit.searchAria',
+    'admin.audit.preset.all',
+    'admin.audit.preset.today',
+    'admin.audit.preset.this_week',
+    'admin.audit.preset.this_month',
+    'admin.audit.preset.last_7d',
+    'admin.audit.preset.last_30d',
+    'admin.audit.preset.custom',
+    'admin.audit.fromDate',
+    'admin.audit.toDate',
+    'admin.audit.incidentType',
+    'admin.audit.incident.ALL',
+    'admin.audit.incident.FIRE',
+    'admin.audit.incident.GAS_LEAK',
+    'admin.audit.incident.EVAC_SOS',
+    'admin.audit.incident.SECURITY',
+    'admin.audit.incident.INFRASTRUCTURE',
+    'admin.audit.incident.ALL_CLEAR',
+    'admin.audit.incident.OFFSITE',
+    'admin.audit.incident.ADMIN_SECURITY',
+    'admin.audit.severity',
+    'admin.audit.sev.ALL',
+    'admin.audit.sev.CRITICAL',
+    'admin.audit.sev.EMERGENCY',
+    'admin.audit.sev.WARNING',
+    'admin.audit.sev.INFO',
+    'admin.audit.floor',
+    'admin.audit.excludeDuplicates',
+    'admin.audit.reset',
+    'admin.audit.exportCsv',
+    'admin.audit.exportCsvReady',
+    'admin.audit.countOfTotal',
+    'admin.audit.col.severity',
+    'admin.audit.col.incidentType',
+    'admin.audit.col.detail',
+    'admin.offsite.title',
+    'admin.offsite.note',
+    'admin.offsite.statusOn',
+    'admin.offsite.statusOff',
+    'admin.offsite.enableMaster',
+    'admin.offsite.minPriority',
+    'admin.offsite.wanUrl',
+    'admin.offsite.includeSos',
+    'admin.offsite.includeFacility',
+    'admin.offsite.includeCancel',
+    'admin.offsite.allowDrill',
+    'admin.offsite.ch.relay',
+    'admin.offsite.ch.telegram',
+    'admin.offsite.ch.smtp',
+    'admin.offsite.ch.webhook',
+    'admin.offsite.relay.audience',
+    'admin.offsite.relay.audienceAll',
+    'admin.offsite.relay.audienceAdminOp',
+    'admin.offsite.relay.keyConfigured',
+    'admin.offsite.relay.keyNotConfigured',
+    'admin.offsite.secretSet',
+    'admin.offsite.secretUnset',
+    'admin.offsite.clearSecret',
+    'admin.offsite.save',
+    'admin.offsite.rotateKey',
+    'admin.offsite.testBtn',
+    'admin.offsite.savedOk',
+    'admin.offsite.rotatedOk',
+    'admin.offsite.testOverall',
+    'admin.offsite.recentTitle',
+    'admin.offsite.recentEmpty',
+  ];
+  const placeholders = (str) => [...str.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort();
+  for (const key of requiredKeys) {
+    assert.ok(Object.hasOwn(DICT.vi, key), `missing DICT.vi.${key}`);
+    assert.ok(Object.hasOwn(DICT.en, key), `missing DICT.en.${key}`);
+    assert.deepEqual(placeholders(DICT.vi[key]), placeholders(DICT.en[key]), `placeholder mismatch for ${key}`);
+    assert.equal(viDiacritic.test(DICT.en[key]), false, `DICT.en.${key} leaked Vietnamese diacritics: ${DICT.en[key]}`);
+  }
+});

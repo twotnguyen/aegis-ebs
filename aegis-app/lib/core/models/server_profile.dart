@@ -3,6 +3,8 @@ import 'dart:convert';
 import '../protocol/net_validators.dart';
 
 /// Saved server endpoint preset (e.g. Home Wi-Fi, School Phone Hotspot, Localhost).
+/// Supports an optional WAN fallback endpoint (`wanHost`:`wanPort`) such as Tailscale,
+/// Cloudflare Tunnel, or a public IP for direct 2-way TLS `:9443` when outside LAN.
 class ServerProfile {
   const ServerProfile({
     required this.id,
@@ -10,6 +12,8 @@ class ServerProfile {
     required this.host,
     this.port = 9443,
     this.autoDiscover = false,
+    this.wanHost,
+    this.wanPort = 9443,
   });
 
   final String id;
@@ -17,19 +21,31 @@ class ServerProfile {
   final String host;
   final int port;
   final bool autoDiscover;
+  final String? wanHost;
+  final int wanPort;
+
+  bool get hasWanFallback => wanHost != null && wanHost!.trim().isNotEmpty;
 
   ServerProfile copyWith({
     String? name,
     String? host,
     int? port,
     bool? autoDiscover,
+    String? wanHost,
+    bool clearWanHost = false,
+    int? wanPort,
   }) {
+    final nextWanHost = clearWanHost
+        ? null
+        : (wanHost != null ? (wanHost.trim().isEmpty ? null : wanHost.trim()) : this.wanHost);
     return ServerProfile(
       id: id,
       name: name ?? this.name,
       host: host ?? this.host,
       port: port ?? this.port,
       autoDiscover: autoDiscover ?? this.autoDiscover,
+      wanHost: nextWanHost,
+      wanPort: wanPort ?? this.wanPort,
     );
   }
 
@@ -39,15 +55,23 @@ class ServerProfile {
         'host': host,
         'port': port,
         'autoDiscover': autoDiscover,
+        if (wanHost != null && wanHost!.trim().isNotEmpty) 'wanHost': wanHost!.trim(),
+        if ((wanHost != null && wanHost!.trim().isNotEmpty) || wanPort != 9443)
+          'wanPort': wanPort,
       };
 
-  factory ServerProfile.fromJson(Map<String, dynamic> j) => ServerProfile(
-        id: (j['id'] ?? '').toString(),
-        name: (j['name'] ?? 'Server').toString(),
-        host: (j['host'] ?? '127.0.0.1').toString(),
-        port: (j['port'] as num?)?.toInt() ?? 9443,
-        autoDiscover: j['autoDiscover'] == true,
-      );
+  factory ServerProfile.fromJson(Map<String, dynamic> j) {
+    final rawWan = j['wanHost']?.toString().trim();
+    return ServerProfile(
+      id: (j['id'] ?? '').toString(),
+      name: (j['name'] ?? 'Server').toString(),
+      host: (j['host'] ?? '127.0.0.1').toString(),
+      port: (j['port'] as num?)?.toInt() ?? 9443,
+      autoDiscover: j['autoDiscover'] == true,
+      wanHost: (rawWan != null && rawWan.isNotEmpty) ? rawWan : null,
+      wanPort: ((j['wanPort'] as num?)?.toInt() ?? 9443).clamp(1, 65535),
+    );
+  }
 
   static List<ServerProfile> defaultPresets() => const [
         ServerProfile(

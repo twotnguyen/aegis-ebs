@@ -64,8 +64,27 @@ class _WorkstationScreenState extends State<WorkstationScreen> with SingleTicker
 
   Color _statusColor(WorkstationEngine eng) {
     if (eng.isOnline) return AegisColors.ok;
+    if (eng.isRemoteRelay) return AegisColors.remoteRelay;
     if (eng.state == WorkstationLinkState.authRejected) return AegisColors.critical;
     return AegisColors.warning;
+  }
+
+  String _statusLabel(WorkstationEngine eng, {bool compact = false}) {
+    if (eng.isOnline) {
+      return eng.isViaWanFallback ? (compact ? 'WAN TLS' : 'ONLINE · WAN TLS') : 'ONLINE';
+    }
+    if (eng.isRemoteRelay) {
+      return compact ? 'REMOTE RELAY (E2EE)' : 'NGOÀI LAN · REMOTE RELAY (E2EE)';
+    }
+    if (eng.state == WorkstationLinkState.authRejected) return 'TỪ CHỐI XÁC THỰC';
+    return compact ? 'KẾT NỐI LẠI' : 'ĐANG KẾT NỐI LẠI';
+  }
+
+  IconData _statusIcon(WorkstationEngine eng) {
+    if (eng.isOnline) return Icons.verified_user;
+    if (eng.isRemoteRelay) return Icons.cloud_sync_outlined;
+    if (eng.state == WorkstationLinkState.authRejected) return Icons.gpp_bad_outlined;
+    return Icons.sync_problem;
   }
 
   @override
@@ -128,12 +147,14 @@ class _WorkstationScreenState extends State<WorkstationScreen> with SingleTicker
                             children: [
                               Row(
                                 children: [
-                                  AegisStatusBadge(
-                                    label: isOnline ? 'ONLINE' : 'ĐANG KẾT NỐI LẠI',
-                                    color: statusColor,
-                                    icon: isOnline ? Icons.verified_user : Icons.sync_problem,
+                                  Flexible(
+                                    child: AegisStatusBadge(
+                                      label: _statusLabel(eng),
+                                      color: statusColor,
+                                      icon: _statusIcon(eng),
+                                    ),
                                   ),
-                                  const Spacer(),
+                                  const SizedBox(width: 6),
                                   IconButton(
                                     tooltip: isOnline ? 'Đồng bộ ngay' : 'Kết nối lại ngay',
                                     visualDensity: VisualDensity.compact,
@@ -142,6 +163,29 @@ class _WorkstationScreenState extends State<WorkstationScreen> with SingleTicker
                                   ),
                                 ],
                               ),
+                              if (eng.isRemoteRelay) ...[
+                                const SizedBox(height: 10),
+                                Container(
+                                  width: double.infinity,
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                  decoration: BoxDecoration(
+                                    color: AegisColors.remoteRelay.withValues(alpha: p.isDark ? 0.18 : 0.09),
+                                    borderRadius: BorderRadius.circular(9),
+                                    border: Border.all(
+                                      color: AegisColors.remoteRelay.withValues(alpha: 0.48),
+                                    ),
+                                  ),
+                                  child: Text(
+                                    'Đang ở ngoài mạng LAN công ty — nhận cảnh báo mã hóa AES-256-GCM qua Remote Relay và tự quay lại LAN mỗi 15 giây.',
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      height: 1.35,
+                                      fontWeight: FontWeight.w600,
+                                      color: p.semanticText(AegisColors.remoteRelay),
+                                    ),
+                                  ),
+                                ),
+                              ],
                               const SizedBox(height: 14),
                               Text(
                                 eng.deviceProfile?.deviceCode ?? 'Chưa cấu hình',
@@ -334,11 +378,13 @@ class _WorkstationScreenState extends State<WorkstationScreen> with SingleTicker
                 children: [
                   Row(
                     children: [
-                      AegisStatusBadge(
-                        label: isOnline ? 'ONLINE' : 'KẾT NỐI LẠI',
-                        color: statusColor,
-                        icon: isOnline ? Icons.verified_user : Icons.sync_problem,
-                        compact: true,
+                      Flexible(
+                        child: AegisStatusBadge(
+                          label: _statusLabel(eng, compact: true),
+                          color: statusColor,
+                          icon: _statusIcon(eng),
+                          compact: true,
+                        ),
                       ),
                       const SizedBox(width: 8),
                       Expanded(
@@ -363,6 +409,17 @@ class _WorkstationScreenState extends State<WorkstationScreen> with SingleTicker
                       ),
                     ],
                   ),
+                  if (eng.isRemoteRelay) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      'NGOÀI LAN · REMOTE RELAY (E2EE) — tự dò lại LAN mỗi 15s',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: p.semanticText(AegisColors.remoteRelay),
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 4),
                   Row(
                     children: [
@@ -521,6 +578,30 @@ class _WorkstationScreenState extends State<WorkstationScreen> with SingleTicker
                   'Multicast hint: ok=${eng.multicastValidCount} · SQLite cục bộ (${eng.alerts.length} tin)',
                   style: TextStyle(color: p.muted, fontSize: 11.5),
                 ),
+                const SizedBox(height: 3),
+                Text(
+                  eng.hasUsableRemoteRelay
+                      ? 'Remote Relay E2EE: Đã đồng bộ (${eng.relayBootstrap!.normalizedBaseUrl}) · nhận=${eng.relayReceivedCount}'
+                      : 'Remote Relay E2EE: Chưa đồng bộ khóa (sẽ tự đồng bộ khi kết nối LAN)',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: eng.isRemoteRelay
+                        ? p.semanticText(AegisColors.remoteRelay)
+                        : p.muted,
+                    fontSize: 11.5,
+                    fontWeight: eng.isRemoteRelay ? FontWeight.w600 : FontWeight.w400,
+                  ),
+                ),
+                if (eng.serverProfile?.hasWanFallback == true) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    'WAN TLS dự phòng: ${eng.serverProfile!.wanHost}:${eng.serverProfile!.wanPort}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: p.muted, fontSize: 11.5),
+                  ),
+                ],
               ],
             ),
           ),

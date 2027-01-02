@@ -29,7 +29,91 @@ class AdminNocDashboard extends StatefulWidget {
 }
 
 class _AdminNocDashboardState extends State<AdminNocDashboard> {
-  String _eventFilter = 'ALL'; // ALL | CRITICAL | WARN | INFO
+  final _eventSearchCtrl = TextEditingController();
+  String _eventFilter = 'ALL'; // ALL | CRITICAL | EMERGENCY | WARNING | INFO
+  String _eventIncidentFilter = 'ALL';
+  String _eventTimeWindow = 'ALL'; // ALL | 15M | 1H | TODAY
+
+  @override
+  void dispose() {
+    _eventSearchCtrl.dispose();
+    super.dispose();
+  }
+
+  bool get _hasEventFilters =>
+      _eventFilter != 'ALL' ||
+      _eventIncidentFilter != 'ALL' ||
+      _eventTimeWindow != 'ALL' ||
+      _eventSearchCtrl.text.trim().isNotEmpty;
+
+  void _resetEventFilters() {
+    setState(() {
+      _eventFilter = 'ALL';
+      _eventIncidentFilter = 'ALL';
+      _eventTimeWindow = 'ALL';
+      _eventSearchCtrl.clear();
+    });
+  }
+
+  String _inferEventIncidentType(LiveSystemEvent ev) {
+    final hay = '${ev.kind} ${ev.source} ${ev.message}'.toUpperCase();
+    if (hay.contains('OFFSITE') || hay.contains('RELAY') || hay.contains('TELEGRAM') || hay.contains('SMTP')) {
+      return 'OFFSITE';
+    }
+    if (hay.contains('FIRE') || hay.contains('KY-026') || hay.contains('CHÁY')) return 'FIRE';
+    if (hay.contains('GAS') || hay.contains('MQ-2') || hay.contains('KHÍ')) return 'GAS_LEAK';
+    if (hay.contains('ALL_CLEAR') || hay.contains('ALL-CLEAR') || hay.contains('AN TOÀN') || hay.contains('CANCEL')) {
+      return 'ALL_CLEAR';
+    }
+    if (hay.contains('SOS') || hay.contains('EVAC') || hay.contains('SƠ TÁN')) return 'EVAC_SOS';
+    if (hay.contains('SECURITY') || hay.contains('AN NINH') || hay.contains('LOCKDOWN')) {
+      return 'SECURITY';
+    }
+    if (hay.contains('FACILITY') ||
+        hay.contains('POWER') ||
+        hay.contains('NET_OUTAGE') ||
+        hay.contains('WATER') ||
+        hay.contains('HVAC') ||
+        hay.contains('HARDWARE')) {
+      return 'INFRASTRUCTURE';
+    }
+    return 'ADMIN_SECURITY';
+  }
+
+  bool _matchesEventFilters(LiveSystemEvent ev) {
+    if (_eventFilter != 'ALL') {
+      final lvl = ev.level.toUpperCase();
+      if (_eventFilter == 'CRITICAL' && lvl != 'CRITICAL') return false;
+      if (_eventFilter == 'EMERGENCY' && lvl != 'EMERGENCY' && lvl != 'CRITICAL') return false;
+      if (_eventFilter == 'WARNING' && lvl != 'WARN' && lvl != 'WARNING') return false;
+      if (_eventFilter == 'INFO' && lvl != 'INFO' && lvl != 'OK') return false;
+    }
+    if (_eventIncidentFilter != 'ALL' && _inferEventIncidentType(ev) != _eventIncidentFilter) {
+      return false;
+    }
+    if (_eventTimeWindow != 'ALL') {
+      final parsed = DateTime.tryParse(ev.ts)?.toLocal();
+      if (parsed != null) {
+        final now = DateTime.now();
+        if (_eventTimeWindow == '15M' && now.difference(parsed) > const Duration(minutes: 15)) {
+          return false;
+        }
+        if (_eventTimeWindow == '1H' && now.difference(parsed) > const Duration(hours: 1)) {
+          return false;
+        }
+        if (_eventTimeWindow == 'TODAY') {
+          final startToday = DateTime(now.year, now.month, now.day);
+          if (parsed.isBefore(startToday)) return false;
+        }
+      }
+    }
+    final q = _eventSearchCtrl.text.trim().toLowerCase();
+    if (q.isNotEmpty) {
+      final hay = '${ev.kind} ${ev.level} ${ev.source} ${ev.message}'.toLowerCase();
+      if (!hay.contains(q)) return false;
+    }
+    return true;
+  }
 
   Color _zoneColor(ZoneStatusInfo z, OperatorEngine eng, AegisPalette p) {
     final hasPendingCd = eng.pendingSensorCountdowns.any(
@@ -192,12 +276,7 @@ class _AdminNocDashboardState extends State<AdminNocDashboard> {
     final anomalyCount = eng.healthAnomaliesCount;
     final isLive = eng.isLiveMode;
 
-    final filteredEvents = eng.liveEvents.where((ev) {
-      if (_eventFilter == 'ALL') return true;
-      if (_eventFilter == 'CRITICAL') return ev.level == 'CRITICAL';
-      if (_eventFilter == 'WARN') return ev.level == 'WARN' || ev.level == 'CRITICAL';
-      return ev.level == 'INFO' || ev.level == 'OK';
-    }).toList();
+    final filteredEvents = eng.liveEvents.where(_matchesEventFilters).toList();
 
     final kpiCard = Card(
       child: Padding(
@@ -583,37 +662,131 @@ class _AdminNocDashboardState extends State<AdminNocDashboard> {
                       const SizedBox(width: 8),
                       Flexible(
                         child: Text(
-                          'Dòng sự kiện trực tiếp (${filteredEvents.length})',
+                          'Dòng sự kiện trực tiếp (${filteredEvents.length}/${eng.liveEvents.length})',
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w800, color: p.text),
                         ),
                       ),
                     ],
                   ),
-                  Wrap(
-                    spacing: 6,
-                    children: [
-                      for (final f in const [
-                        ('ALL', 'Tất cả'),
-                        ('CRITICAL', 'Khẩn cấp'),
-                        ('WARN', 'Cảnh báo'),
-                        ('INFO', 'Hệ thống'),
-                      ])
-                        ChoiceChip(
-                          label: Text(f.$2, style: const TextStyle(fontSize: 11.5)),
-                          selected: _eventFilter == f.$1,
-                          visualDensity: VisualDensity.compact,
-                          onSelected: (_) => setState(() => _eventFilter = f.$1),
-                        ),
-                    ],
-                  ),
+                  if (_hasEventFilters)
+                    OutlinedButton.icon(
+                      key: const ValueKey('noc_timeline_reset_btn'),
+                      style: OutlinedButton.styleFrom(visualDensity: VisualDensity.compact),
+                      onPressed: _resetEventFilters,
+                      icon: const Icon(Icons.filter_alt_off_outlined, size: 15),
+                      label: const Text('Đặt lại', style: TextStyle(fontSize: 11.5)),
+                    ),
                 ],
               ),
             ),
             const SizedBox(height: 10),
+            // Search + Incident type + Time window filter row
+            LayoutBuilder(
+              builder: (_, c) {
+                final narrowBar = c.maxWidth < 460;
+                final searchBox = TextField(
+                  key: const ValueKey('noc_timeline_search'),
+                  controller: _eventSearchCtrl,
+                  decoration: InputDecoration(
+                    isDense: true,
+                    hintText: 'Tìm nguồn, thiết bị, nội dung sự kiện...',
+                    prefixIcon: const Icon(Icons.search_rounded, size: 17),
+                    suffixIcon: _eventSearchCtrl.text.isNotEmpty
+                        ? IconButton(
+                            icon: const Icon(Icons.close_rounded, size: 15),
+                            onPressed: () => setState(() => _eventSearchCtrl.clear()),
+                          )
+                        : null,
+                  ),
+                  onChanged: (_) => setState(() {}),
+                );
+                final incDrop = DropdownButtonFormField<String>(
+                  key: ValueKey('noc_inc_$_eventIncidentFilter'),
+                  isExpanded: true,
+                  initialValue: _eventIncidentFilter,
+                  decoration: const InputDecoration(isDense: true, labelText: 'Loại sự cố'),
+                  items: const [
+                    DropdownMenuItem(value: 'ALL', child: Text('Tất cả loại', style: TextStyle(fontSize: 12))),
+                    DropdownMenuItem(value: 'FIRE', child: Text('Cháy / Lửa', style: TextStyle(fontSize: 12))),
+                    DropdownMenuItem(value: 'GAS_LEAK', child: Text('Khí gas', style: TextStyle(fontSize: 12))),
+                    DropdownMenuItem(value: 'EVAC_SOS', child: Text('Sơ tán / SOS', style: TextStyle(fontSize: 12))),
+                    DropdownMenuItem(value: 'SECURITY', child: Text('An ninh', style: TextStyle(fontSize: 12))),
+                    DropdownMenuItem(value: 'INFRASTRUCTURE', child: Text('Hạ tầng', style: TextStyle(fontSize: 12))),
+                    DropdownMenuItem(value: 'ALL_CLEAR', child: Text('Báo an toàn', style: TextStyle(fontSize: 12))),
+                    DropdownMenuItem(value: 'OFFSITE', child: Text('Ngoài LAN', style: TextStyle(fontSize: 12))),
+                    DropdownMenuItem(value: 'ADMIN_SECURITY', child: Text('Quản trị', style: TextStyle(fontSize: 12))),
+                  ],
+                  onChanged: (v) => setState(() => _eventIncidentFilter = v ?? 'ALL'),
+                );
+                final timeDrop = DropdownButtonFormField<String>(
+                  key: ValueKey('noc_win_$_eventTimeWindow'),
+                  isExpanded: true,
+                  initialValue: _eventTimeWindow,
+                  decoration: const InputDecoration(isDense: true, labelText: 'Cửa sổ'),
+                  items: const [
+                    DropdownMenuItem(value: 'ALL', child: Text('Tất cả', style: TextStyle(fontSize: 12))),
+                    DropdownMenuItem(value: '15M', child: Text('15 phút', style: TextStyle(fontSize: 12))),
+                    DropdownMenuItem(value: '1H', child: Text('1 giờ', style: TextStyle(fontSize: 12))),
+                    DropdownMenuItem(value: 'TODAY', child: Text('Hôm nay', style: TextStyle(fontSize: 12))),
+                  ],
+                  onChanged: (v) => setState(() => _eventTimeWindow = v ?? 'ALL'),
+                );
+
+                if (narrowBar) {
+                  return Column(
+                    children: [
+                      searchBox,
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Expanded(child: incDrop),
+                          const SizedBox(width: 8),
+                          Expanded(child: timeDrop),
+                        ],
+                      ),
+                    ],
+                  );
+                }
+                return Row(
+                  children: [
+                    Expanded(flex: 4, child: searchBox),
+                    const SizedBox(width: 8),
+                    Expanded(flex: 3, child: incDrop),
+                    const SizedBox(width: 8),
+                    Expanded(flex: 2, child: timeDrop),
+                  ],
+                );
+              },
+            ),
+            const SizedBox(height: 8),
+            // Severity chips
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final f in const [
+                  ('ALL', 'Tất cả'),
+                  ('CRITICAL', 'CRITICAL'),
+                  ('EMERGENCY', 'EMERGENCY'),
+                  ('WARNING', 'WARNING'),
+                  ('INFO', 'INFO'),
+                ])
+                  ChoiceChip(
+                    key: ValueKey('noc_sev_${f.$1}'),
+                    label: Text(f.$2, style: const TextStyle(fontSize: 11.5)),
+                    selected: _eventFilter == f.$1,
+                    visualDensity: VisualDensity.compact,
+                    onSelected: (_) => setState(() => _eventFilter = f.$1),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 10),
             if (filteredEvents.isEmpty)
               Text(
-                'Chưa có sự kiện mới trong phiên làm việc.',
+                _hasEventFilters
+                    ? 'Không có sự kiện trực tiếp nào khớp bộ lọc hiện tại.'
+                    : 'Chưa có sự kiện mới trong phiên làm việc.',
                 style: TextStyle(fontSize: 12.5, color: p.muted),
               )
             else
@@ -632,7 +805,8 @@ class _AdminNocDashboardState extends State<AdminNocDashboard> {
                     final ev = filteredEvents[i];
                     final evColor = switch (ev.level) {
                       'CRITICAL' => AegisColors.critical,
-                      'WARN' => AegisColors.warning,
+                      'EMERGENCY' => AegisColors.emergency,
+                      'WARN' || 'WARNING' => AegisColors.warning,
                       'OK' => AegisColors.ok,
                       _ => AegisColors.info,
                     };

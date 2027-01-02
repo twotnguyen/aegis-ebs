@@ -8,17 +8,22 @@ import '../audio/alarm_sound_service.dart';
 import '../models/alert_item.dart';
 import '../models/building_topology.dart';
 import '../models/field_report.dart';
+import '../models/offsite_models.dart';
 import '../models/server_profile.dart';
 import '../protocol/ebsp_envelope.dart';
 import '../protocol/ebsp_tls_client.dart';
 import '../protocol/multicast_hint_listener.dart';
+import '../protocol/net_validators.dart';
 import '../protocol/udp_discovery.dart';
+import '../storage/app_settings_store.dart';
 import '../storage/local_inbox_db.dart';
+import 'remote_relay_client.dart';
 
 enum WorkstationLinkState {
   unconfigured,
   connecting,
   online,
+  remoteRelay,
   reconnecting,
   authRejected,
   stopped,
@@ -48,6 +53,8 @@ class WorkstationEngine extends ChangeNotifier {
   WorkstationEngine({
     required this.caPemBytes,
     required this.alarmSound,
+    this.settingsStore,
+    this.relayClientFactory,
     this.onEmergencyWindowTrigger,
     this.onNativeInfoNotification,
     this.onTrayStateChanged,
@@ -55,6 +62,8 @@ class WorkstationEngine extends ChangeNotifier {
 
   final Uint8List caPemBytes;
   final AlarmSoundService alarmSound;
+  final AppSettingsStore? settingsStore;
+  final RemoteRelayClient Function(RemoteRelayBootstrap bootstrap)? relayClientFactory;
   final Future<void> Function(AlertItem alert)? onEmergencyWindowTrigger;
   final Future<void> Function(String title, String body)? onNativeInfoNotification;
   final Future<void> Function(WorkstationLinkState state, bool hasActiveCritical)? onTrayStateChanged;
@@ -68,11 +77,17 @@ class WorkstationEngine extends ChangeNotifier {
   EbspTlsClient? _client;
   StreamSubscription<EbspEnvelope>? _frameSub;
   StreamSubscription<String?>? _closeSub;
+  RemoteRelayBootstrap? _relayBootstrap;
+  RemoteRelayClient? _relayClient;
+  StreamSubscription<RemoteAlertEvent>? _relayEventSub;
+  StreamSubscription<bool>? _relayConnSub;
   Timer? _heartbeatTimer;
   Timer? _reconnectTimer;
   int _generation = 0;
   int _reconnectAttempt = 0;
+  bool _viaWanFallback = false;
 
+  bool _disposed = false;
   WorkstationLinkState _state = WorkstationLinkState.unconfigured;
   String _statusMessage = 'Chưa cấu hình máy trạm';
   String _resolvedHost = '';
@@ -98,6 +113,13 @@ class WorkstationEngine extends ChangeNotifier {
 
   WorkstationLinkState get state => _state;
   bool get isOnline => _state == WorkstationLinkState.online;
+  bool get isRemoteRelay => _state == WorkstationLinkState.remoteRelay;
+  bool get isViaWanFallback => _viaWanFallback;
+  RemoteRelayBootstrap? get relayBootstrap => _relayBootstrap;
+  bool get hasUsableRemoteRelay => _relayBootstrap?.isUsable == true;
+  bool get isRelayStreamConnected => _relayClient?.isConnected == true;
+  int get relayReceivedCount => _relayClient?.receivedPackets ?? 0;
+  int get relayRejectedCount => _relayClient?.rejectedPackets ?? 0;
   String get statusMessage => _statusMessage;
   ServerProfile? get serverProfile => _serverProfile;
   DeviceProfile? get deviceProfile => _deviceProfile;
@@ -166,7 +188,11 @@ class WorkstationEngine extends ChangeNotifier {
     final myGen = _generation;
     _reconnectAttempt = 0;
     _verifiedTlsHost = '';
+    _viaWanFallback = false;
     await _disconnectTransport();
+    await _stopRemoteRelay();
+
+    _relayBootstrap ??= await settingsStore?.loadRemoteRelayBootstrap();
 
     if (_db == null || prevDeviceCode != device.deviceCode) {
       await _db?.close();
@@ -191,10 +217,122 @@ class WorkstationEngine extends ChangeNotifier {
   Future<void> stop() async {
     _generation++;
     _verifiedTlsHost = '';
+    _viaWanFallback = false;
     await _disconnectTransport();
+    await _stopRemoteRelay();
     await _multicast.stop();
     alarmSound.stopLoop();
     _setState(WorkstationLinkState.stopped, 'Đã ngắt kết nối máy trạm');
+  }
+
+  Future<void> _connectAndAuthenticate({
+    required int gen,
+    required String host,
+    required int port,
+    required DeviceProfile device,
+    required bool isWan,
+    String? discoveryNonce,
+    String? expectedServerId,
+  }) async {
+    _resolvedHost = host;
+    _resolvedPort = port;
+    if (_state != WorkstationLinkState.remoteRelay) {
+      _setState(
+        WorkstationLinkState.connecting,
+        isWan
+            ? 'Đang thử kết nối WAN TLS dự phòng tới $host:$port...'
+            : 'Đang bắt tay TLS tới $host:$port...',
+      );
+    }
+
+    final tls = await EbspTlsClient.connect(
+      host: host,
+      port: port,
+      caPemBytes: caPemBytes,
+    );
+    if (gen != _generation) {
+      await tls.close();
+      return;
+    }
+
+    final hello = await tls.hello(
+      clientType: 'DEVICE',
+      deviceId: device.deviceCode,
+      nonce: discoveryNonce,
+      expectedServerId: expectedServerId,
+    );
+    _verifiedTlsHost = host;
+    _viaWanFallback = isWan;
+    _serverId = (hello.payload['serverId'] ?? 'AEGIS-BLD-A').toString();
+    final hb = hello.payload['heartbeatIntervalMs'];
+    if (hb is num && hb.toInt() >= 1000) _heartbeatIntervalMs = hb.toInt();
+
+    final auth = await tls.request('AUTH_DEVICE', {
+      'deviceCode': device.deviceCode,
+      'credential': device.secret,
+      'deviceId': device.deviceCode,
+      'secret': device.secret,
+    });
+    if (gen != _generation) {
+      await tls.close();
+      return;
+    }
+    if (auth.payload['ok'] != true) {
+      final code = (auth.payload['code'] ?? 'AUTH_FAILED').toString();
+      await tls.close();
+      if (code == 'RATE_LIMITED') {
+        throw EbspTlsException('Bị giới hạn tốc độ đăng nhập ($code)', code: code);
+      }
+      _setState(
+        WorkstationLinkState.authRejected,
+        'Xác thực thiết bị ${device.deviceCode} bị từ chối ($code). Kiểm tra lại mã thiết bị hoặc mật khẩu.',
+      );
+      return;
+    }
+
+    _authenticatedDeviceId = (auth.payload['deviceId'] ?? device.deviceCode).toString();
+    _floorNumber = (auth.payload['floorNumber'] as num?)?.toInt() ?? 0;
+    _zoneCode = (auth.payload['zoneCode'] ?? '').toString();
+    _zoneLabel = (auth.payload['zoneLabel'] ?? _zoneCode).toString();
+    final hintKey = HintSignatureVerifier.decodeX509PublicKey(auth.payload['hintPublicKey']?.toString());
+    _multicast.updateSessionContext(
+      publicKey: hintKey,
+      floorNumber: _floorNumber,
+      zoneCode: _zoneCode,
+    );
+
+    // Sync Encrypted Remote Relay E2EE bootstrap received inside the authenticated TLS session
+    await _persistRelayBootstrapFromAuth(auth.payload['offsiteRelay']);
+
+    // Returning to LAN/WAN TLS -> immediately stop Remote Relay stream
+    await _stopRemoteRelay();
+
+    _client = tls;
+    _reconnectAttempt = 0;
+    _frameSub = tls.unsolicitedFrames.listen((env) => _onUnsolicitedFrame(gen, env));
+    _closeSub = tls.onClosed.listen((reason) {
+      if (gen != _generation) return;
+      _onDisconnected(gen, reason);
+    });
+    _startHeartbeat(gen);
+
+    _setState(
+      WorkstationLinkState.online,
+      isWan
+          ? 'Trực tuyến WAN · $_serverId ($host:$port) · $locationDisplay'
+          : 'Trực tuyến · $_serverId ($host:$port) · $locationDisplay',
+    );
+
+    await _postConnectSync(gen);
+  }
+
+  Future<void> _persistRelayBootstrapFromAuth(dynamic rawRelay) async {
+    if (rawRelay is! Map) return;
+    final bs = RemoteRelayBootstrap.fromJson(Map<String, dynamic>.from(rawRelay));
+    _relayBootstrap = bs;
+    try {
+      await settingsStore?.saveRemoteRelayBootstrap(bs);
+    } catch (_) {}
   }
 
   Future<void> _connectLoop(int gen) async {
@@ -203,6 +341,7 @@ class WorkstationEngine extends ChangeNotifier {
       final device = _deviceProfile;
       if (server == null || device == null) return;
 
+      Object? lastError;
       try {
         var host = server.host.trim();
         var port = server.port;
@@ -210,7 +349,12 @@ class WorkstationEngine extends ChangeNotifier {
         String? expectedServerId;
 
         if (server.autoDiscover || host.toLowerCase() == 'auto' || host.isEmpty) {
-          _setState(WorkstationLinkState.connecting, 'Đang quét tìm AEGIS-EBS Server trên LAN (UDP :9999)...');
+          if (_state != WorkstationLinkState.remoteRelay) {
+            _setState(
+              WorkstationLinkState.connecting,
+              'Đang quét tìm AEGIS-EBS Server trên LAN (UDP :9999)...',
+            );
+          }
           final found = await UdpDiscoveryService.scanLan();
           if (gen != _generation) return;
           if (found.isEmpty) {
@@ -225,91 +369,72 @@ class WorkstationEngine extends ChangeNotifier {
           expectedServerId = found.first.serverId;
         }
 
-        _resolvedHost = host;
-        _resolvedPort = port;
-        _setState(WorkstationLinkState.connecting, 'Đang bắt tay TLS tới $host:$port...');
-
-        final tls = await EbspTlsClient.connect(
+        await _connectAndAuthenticate(
+          gen: gen,
           host: host,
           port: port,
-          caPemBytes: caPemBytes,
-        );
-        if (gen != _generation) {
-          await tls.close();
-          return;
-        }
-
-        final hello = await tls.hello(
-          clientType: 'DEVICE',
-          deviceId: device.deviceCode,
-          nonce: discoveryNonce,
+          device: device,
+          isWan: false,
+          discoveryNonce: discoveryNonce,
           expectedServerId: expectedServerId,
         );
-        _verifiedTlsHost = host;
-        _serverId = (hello.payload['serverId'] ?? 'AEGIS-BLD-A').toString();
-        final hb = hello.payload['heartbeatIntervalMs'];
-        if (hb is num && hb.toInt() >= 1000) _heartbeatIntervalMs = hb.toInt();
-
-        final auth = await tls.request('AUTH_DEVICE', {
-          'deviceCode': device.deviceCode,
-          'credential': device.secret,
-          'deviceId': device.deviceCode,
-          'secret': device.secret,
-        });
-        if (gen != _generation) {
-          await tls.close();
+        if (_state == WorkstationLinkState.online || _state == WorkstationLinkState.authRejected) {
           return;
         }
-        if (auth.payload['ok'] != true) {
-          final code = (auth.payload['code'] ?? 'AUTH_FAILED').toString();
-          await tls.close();
-          if (code == 'RATE_LIMITED') {
-            throw EbspTlsException('Bị giới hạn tốc độ đăng nhập ($code)', code: code);
-          }
-          _setState(
-            WorkstationLinkState.authRejected,
-            'Xác thực thiết bị ${device.deviceCode} bị từ chối ($code). Kiểm tra lại mã thiết bị hoặc mật khẩu.',
-          );
-          return;
-        }
-
-        _authenticatedDeviceId = (auth.payload['deviceId'] ?? device.deviceCode).toString();
-        _floorNumber = (auth.payload['floorNumber'] as num?)?.toInt() ?? 0;
-        _zoneCode = (auth.payload['zoneCode'] ?? '').toString();
-        _zoneLabel = (auth.payload['zoneLabel'] ?? _zoneCode).toString();
-        final hintKey = HintSignatureVerifier.decodeX509PublicKey(auth.payload['hintPublicKey']?.toString());
-        _multicast.updateSessionContext(
-          publicKey: hintKey,
-          floorNumber: _floorNumber,
-          zoneCode: _zoneCode,
-        );
-
-        _client = tls;
-        _reconnectAttempt = 0;
-        _frameSub = tls.unsolicitedFrames.listen((env) => _onUnsolicitedFrame(gen, env));
-        _closeSub = tls.onClosed.listen((reason) {
-          if (gen != _generation) return;
-          _onDisconnected(gen, reason);
-        });
-        _startHeartbeat(gen);
-
-        _setState(
-          WorkstationLinkState.online,
-          'Trực tuyến · $_serverId ($host:$port) · $locationDisplay',
-        );
-
-        // Sync missed alerts, flush pending durable ACK_USER, flush offline Facility Reports, load topology
-        await _postConnectSync(gen);
-        return; // Connected! Disconnect handler schedules reconnect if link drops.
       } catch (e) {
+        lastError = e;
+      }
+
+      if (gen != _generation) return;
+
+      // Fallback Step 1: Optional WAN TLS :9443 direct endpoint (Tailscale / Cloudflare Tunnel / Static IP)
+      if (server.hasWanFallback && isValidNetworkHost(server.wanHost!)) {
+        try {
+          await _connectAndAuthenticate(
+            gen: gen,
+            host: server.wanHost!.trim(),
+            port: server.wanPort,
+            device: device,
+            isWan: true,
+          );
+          if (_state == WorkstationLinkState.online || _state == WorkstationLinkState.authRejected) {
+            return;
+          }
+        } catch (wanErr) {
+          lastError = wanErr;
+        }
+      }
+
+      if (gen != _generation) return;
+
+      _reconnectAttempt++;
+      _relayBootstrap ??= await settingsStore?.loadRemoteRelayBootstrap();
+      final relayReady = _relayBootstrap?.isUsable == true;
+
+      // Fallback Step 2: Encrypted Remote Relay (`aegis-relay/1`) while probing LAN every 15s
+      if (relayReady) {
+        await _ensureRemoteRelayActive(gen, _relayBootstrap!);
         if (gen != _generation) return;
-        _reconnectAttempt++;
+        _setState(
+          WorkstationLinkState.remoteRelay,
+          'NGOÀI LAN · REMOTE RELAY (E2EE) — ${_relayBootstrap!.normalizedBaseUrl} · tự dò LAN sau 15s',
+        );
+        if (_reconnectAttempt >= 2 && _serverProfile != null && !_serverProfile!.autoDiscover) {
+          final failover = await UdpDiscoveryService.scanLan(timeout: const Duration(milliseconds: 1200));
+          if (failover.isNotEmpty && gen == _generation) {
+            final ep = failover.first;
+            if (ep.serverHost != _resolvedHost || ep.tlsPort != _resolvedPort) {
+              _serverProfile = _serverProfile!.copyWith(host: ep.serverHost, port: ep.tlsPort);
+            }
+          }
+        }
+        await Future<void>.delayed(const Duration(seconds: 15));
+      } else {
         final delaySec = min(15, 2 * _reconnectAttempt);
         _setState(
           WorkstationLinkState.reconnecting,
-          'Mất kết nối ($e) — tự thử lại sau ${delaySec}s (lần $_reconnectAttempt)...',
+          'Mất kết nối ($lastError) — tự thử lại sau ${delaySec}s (lần $_reconnectAttempt)...',
         );
-        // After 2 failed attempts on a fixed IP, also try LAN rediscovery for HA failover!
         if (_reconnectAttempt >= 2 && _serverProfile != null && !_serverProfile!.autoDiscover) {
           final failover = await UdpDiscoveryService.scanLan(timeout: const Duration(milliseconds: 1200));
           if (failover.isNotEmpty && gen == _generation) {
@@ -323,6 +448,136 @@ class WorkstationEngine extends ChangeNotifier {
       }
     }
   }
+
+  Future<void> _ensureRemoteRelayActive(int gen, RemoteRelayBootstrap bootstrap) async {
+    if (_relayClient != null && _relayClient!.isRunning) return;
+    await _stopRemoteRelay();
+    final client = relayClientFactory?.call(bootstrap) ??
+        RemoteRelayClient(
+          bootstrap: bootstrap,
+          isUnreadStaleAllowed: (ev) {
+            final id = ev.alertId ?? ev.eventId;
+            return ev.isAlertPublishOrUpdate && !_alerts.any((a) => a.alertId == id);
+          },
+        );
+    _relayClient = client;
+    _relayEventSub = client.events.listen((ev) {
+      if (gen != _generation || isOnline) return;
+      unawaited(_handleRemoteAlertEvent(ev));
+    });
+    _relayConnSub = client.connectionState.listen((_) {
+      if (gen == _generation) notifyListeners();
+    });
+    await client.start();
+  }
+
+  Future<void> _stopRemoteRelay() async {
+    await _relayEventSub?.cancel();
+    _relayEventSub = null;
+    await _relayConnSub?.cancel();
+    _relayConnSub = null;
+    final old = _relayClient;
+    _relayClient = null;
+    if (old != null) {
+      await old.dispose();
+    }
+  }
+
+  Future<void> _handleRemoteAlertEvent(RemoteAlertEvent event) async {
+    if (event.isAlertPublishOrUpdate) {
+      final item = event.toAlertItem(receivedAtIso: EbspTlsClient.utcNowIso());
+      await _handleIncomingAlert(item);
+      return;
+    }
+
+    if (event.isAlertCancel) {
+      await _handleCancelPayload(
+        {
+          'alertId': (event.alertId != null && event.alertId!.isNotEmpty)
+              ? event.alertId!
+              : event.eventId,
+          'revision': event.revision ?? 1,
+          'reason': event.body.isNotEmpty ? event.body : 'Đã hủy (Remote Relay E2EE)',
+        },
+        event.eventId,
+      );
+      return;
+    }
+
+    final loc = event.locationSummary;
+    final bodyText = loc.isNotEmpty ? '$loc — ${event.body}' : event.body;
+    if (event.isSos) {
+      final title = event.title.isNotEmpty ? event.title : 'SOS Khẩn cấp Ngoài LAN (${event.category})';
+      _showCornerToast(IncomingToast(
+        id: _uuid.v4(),
+        title: '[NGOÀI LAN · SOS] $title',
+        body: bodyText,
+        isAllClear: false,
+        isSuccess: false,
+      ));
+      if (event.priority == AlertPriority.critical || event.priority == AlertPriority.emergency) {
+        final pseudoAlert = event.toAlertItem(receivedAtIso: EbspTlsClient.utcNowIso());
+        unawaited(alarmSound.playForAlert(pseudoAlert));
+        unawaited(onEmergencyWindowTrigger?.call(pseudoAlert));
+      } else {
+        unawaited(onNativeInfoNotification?.call('AEGIS-EBS · SOS Ngoài LAN', '$title — $bodyText'));
+      }
+      notifyListeners();
+      return;
+    }
+
+    if (event.isFacility) {
+      final title = event.title.isNotEmpty ? event.title : 'Sự cố vận hành (${event.category})';
+      _showCornerToast(IncomingToast(
+        id: _uuid.v4(),
+        title: '[NGOÀI LAN · SỰ CỐ] $title',
+        body: bodyText,
+        isAllClear: false,
+        isSuccess: false,
+      ));
+      unawaited(onNativeInfoNotification?.call('AEGIS-EBS · Sự cố Ngoài LAN', '$title — $bodyText'));
+      notifyListeners();
+      return;
+    }
+
+    // OFFSITE_TEST or other informational remote event
+    final title = event.title.isNotEmpty ? event.title : 'Kiểm thử Remote Relay (E2EE)';
+    _showCornerToast(IncomingToast(
+      id: _uuid.v4(),
+      title: '[REMOTE RELAY E2EE] $title',
+      body: bodyText.isNotEmpty ? bodyText : 'Kênh mã hóa AES-256-GCM ngoài LAN hoạt động tốt.',
+      isAllClear: false,
+      isSuccess: true,
+    ));
+    unawaited(onNativeInfoNotification?.call(
+      'AEGIS-EBS · Remote Relay (E2EE)',
+      '$title${bodyText.isNotEmpty ? ' — $bodyText' : ''}',
+    ));
+    notifyListeners();
+  }
+
+  @visibleForTesting
+  Future<void> handleRemoteAlertEventForTest(RemoteAlertEvent event) =>
+      _handleRemoteAlertEvent(event);
+
+  @visibleForTesting
+  Future<void> activateRemoteRelayForTest(
+    RemoteRelayBootstrap bootstrap, {
+    bool startNetwork = true,
+  }) async {
+    _relayBootstrap = bootstrap;
+    if (startNetwork) {
+      await _ensureRemoteRelayActive(_generation, bootstrap);
+    }
+    _setState(
+      WorkstationLinkState.remoteRelay,
+      'NGOÀI LAN · REMOTE RELAY (E2EE) — ${bootstrap.normalizedBaseUrl}',
+    );
+  }
+
+  @visibleForTesting
+  Future<void> applyAuthOffsiteRelayForTest(Map<String, dynamic> rawRelay) =>
+      _persistRelayBootstrapFromAuth(rawRelay);
 
   void _onDisconnected(int gen, String? reason) {
     if (gen != _generation) return;
@@ -863,7 +1118,7 @@ class WorkstationEngine extends ChangeNotifier {
     _state = next;
     _statusMessage = msg;
     _notifyTray();
-    notifyListeners();
+    if (!_disposed) notifyListeners();
   }
 
   void _notifyTray() {
@@ -888,9 +1143,11 @@ class WorkstationEngine extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     _generation++;
     _toastTimer?.cancel();
     unawaited(_disconnectTransport());
+    unawaited(_stopRemoteRelay());
     unawaited(_multicast.stop());
     unawaited(_db?.close());
     super.dispose();

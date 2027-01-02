@@ -84,6 +84,8 @@ public final class AlertService {
   /** Optional live online-device supplier used when online-only targeting is active. */
   private volatile Supplier<Set<String>> onlineDeviceIdsSupplier;
   private volatile boolean targetOnlineOnlyDefault;
+  /** Optional asynchronous Off-LAN notification dispatcher (called strictly after DB commit). */
+  private volatile OffsiteNotificationService offsiteNotifier;
 
   public AlertService(AlertRepo alerts, DeliveryRepo deliveries, ServerStore store,
                       TransactionalPublisher publisher, FanoutEngine engine, TargetResolver targets,
@@ -119,6 +121,28 @@ public final class AlertService {
 
   public void setTargetOnlineOnlyDefault(boolean onlineOnly) {
     this.targetOnlineOnlyDefault = onlineOnly;
+  }
+
+  public void setOffsiteNotifier(OffsiteNotificationService notifier) {
+    this.offsiteNotifier = notifier;
+  }
+
+  private String resolveZoneLabel(String buildingId, String zoneCode) {
+    if (zoneCode == null || zoneCode.isBlank()) return null;
+    try {
+      return store.zoneLabels(buildingId).getOrDefault(zoneCode, zoneCode);
+    } catch (SQLException e) {
+      return zoneCode;
+    }
+  }
+
+  private String resolveActorName(String userId) {
+    if (userId == null || userId.isBlank()) return null;
+    try {
+      return store.usernameById(userId).orElse(userId);
+    } catch (SQLException e) {
+      return userId;
+    }
   }
 
   private void notifyStateChanged() {
@@ -274,10 +298,19 @@ public final class AlertService {
           metaJson, expiresAt, deviceIds);
       TransactionalPublisher.Result result;
       try {
-        result = publisher.publish(req, alertId -> new AuditEvent(Json.uuid(), clock.instant(), userId,
-            "PUBLISH", scope.buildingId(), "OK", correlationId,
-            Json.write(Json.obj().put("requestId", requestId).put("alertId", alertId)
-                .put("priority", priority.name()).put("targets", deviceIds.size()))));
+        result = publisher.publish(req, alertId -> {
+          ObjectNode auditPayload = Json.obj()
+              .put("requestId", requestId)
+              .put("alertId", alertId)
+              .put("category", category)
+              .put("priority", priority.name())
+              .put("title", title)
+              .put("targets", deviceIds.size());
+          if (scope.floorNumber() != null) auditPayload.put("floorNumber", scope.floorNumber());
+          if (scope.zoneCode() != null) auditPayload.put("zoneCode", scope.zoneCode());
+          return new AuditEvent(Json.uuid(), clock.instant(), userId,
+              "PUBLISH", scope.buildingId(), "OK", correlationId, Json.write(auditPayload));
+        });
       } catch (SQLException duplicateRace) {
         Optional<ServerStore.OperationRow> winner = store.findOperationByRequestId(requestId);
         if (winner.isPresent()) {
@@ -298,6 +331,18 @@ public final class AlertService {
       status.alertsChanged();
       notifyStateChanged();
       fireHint(result.alert().id(), 1, scope.floorNumber(), scope.zoneCode());
+      OffsiteNotificationService offsite = this.offsiteNotifier;
+      if (offsite != null) {
+        try {
+          offsite.onAlertPublished(
+              result.alert().id(), 1, priority, category, title, instruction,
+              scope.floorNumber(), scope.zoneCode(),
+              resolveZoneLabel(scope.buildingId(), scope.zoneCode()),
+              userId, resolveActorName(userId), simulation, expiresAt);
+        } catch (RuntimeException e) {
+          LOG.warn("offsite publish hook failed alertId={}: {}", result.alert().id(), e.toString());
+        }
+      }
       return CommandOutcome.ok(result.alert().id(), 1, result.deliveries().size(), false);
     } catch (SQLException e) {
       LOG.warn("publish failed requestId={}", requestId, e);
@@ -343,19 +388,40 @@ public final class AlertService {
           old.metadataJson(), userId, requestId,
           sha256(alertId + "\n" + newRevision + "\n" + newTitle + "\n" + newBody));
       engine.recoverEnqueue(fresh); // continuation of an owned alert lifecycle
-      audit.append(userId, "UPDATE", alert.buildingId(), "OK", correlationId,
-          Json.obj().put("requestId", requestId).put("alertId", alertId).put("revision", newRevision));
-      status.alertsChanged();
-      notifyStateChanged();
       Integer hintFloor = null;
       String hintZone = null;
+      boolean sim = true;
       try {
-        JsonNode scopeNode = Json.MAPPER.readTree(old.metadataJson() == null ? "{}" : old.metadataJson())
-            .path("scope");
+        JsonNode oldMeta = Json.MAPPER.readTree(old.metadataJson() == null ? "{}" : old.metadataJson());
+        JsonNode scopeNode = oldMeta.path("scope");
         if (scopeNode.hasNonNull("floorNumber")) hintFloor = scopeNode.get("floorNumber").asInt();
         if (scopeNode.hasNonNull("zoneCode")) hintZone = scopeNode.get("zoneCode").asText();
+        sim = oldMeta.path("simulation").asBoolean(true);
       } catch (Exception ignored) { }
+      ObjectNode updAudit = Json.obj()
+          .put("requestId", requestId)
+          .put("alertId", alertId)
+          .put("revision", newRevision)
+          .put("category", alert.category())
+          .put("priority", alert.priority().name())
+          .put("title", newTitle);
+      if (hintFloor != null) updAudit.put("floorNumber", hintFloor);
+      if (hintZone != null && !hintZone.isBlank()) updAudit.put("zoneCode", hintZone);
+      audit.append(userId, "UPDATE", alert.buildingId(), "OK", correlationId, updAudit);
+      status.alertsChanged();
+      notifyStateChanged();
       fireHint(alertId, newRevision, hintFloor, hintZone);
+      OffsiteNotificationService offsite = this.offsiteNotifier;
+      if (offsite != null) {
+        try {
+          offsite.onAlertUpdated(
+              alertId, newRevision, alert.priority(), alert.category(), newTitle, newBody,
+              hintFloor, hintZone, resolveZoneLabel(alert.buildingId(), hintZone),
+              userId, resolveActorName(userId), sim, alert.expiresAt());
+        } catch (RuntimeException e) {
+          LOG.warn("offsite update hook failed alertId={}: {}", alertId, e.toString());
+        }
+      }
       return CommandOutcome.ok(alertId, newRevision, fresh.size(), false);
     } catch (ServerStore.ConflictException e) {
       Optional<ServerStore.OperationRow> winner = operationWinner(requestId, e);
@@ -415,10 +481,45 @@ public final class AlertService {
       Envelope cancelPush = new Envelope(Protocol.VERSION, "CANCEL_PUSH", Json.uuid(), requestId,
           Json.ts(clock.instant()), payload);
       engine.fanoutControl(alert.priority(), cancelPush, result.deviceIds());
-      audit.append(userId, "CANCEL", alert.buildingId(), "OK", correlationId,
-          Json.obj().put("requestId", requestId).put("alertId", alertId).put("reason", reason));
+      Integer cancelFloor = null;
+      String cancelZone = null;
+      String cancelTitle = "";
+      boolean cancelSim = true;
+      Optional<AlertRevision> curRev = alerts.findRevision(alertId, alert.currentRevision());
+      if (curRev.isPresent()) {
+        cancelTitle = curRev.get().title();
+        try {
+          JsonNode meta = Json.MAPPER.readTree(
+              curRev.get().metadataJson() == null ? "{}" : curRev.get().metadataJson());
+          JsonNode scopeNode = meta.path("scope");
+          if (scopeNode.hasNonNull("floorNumber")) cancelFloor = scopeNode.get("floorNumber").asInt();
+          if (scopeNode.hasNonNull("zoneCode")) cancelZone = scopeNode.get("zoneCode").asText();
+          cancelSim = meta.path("simulation").asBoolean(true);
+        } catch (Exception ignored) { }
+      }
+      ObjectNode cancelAudit = Json.obj()
+          .put("requestId", requestId)
+          .put("alertId", alertId)
+          .put("category", alert.category())
+          .put("priority", alert.priority().name())
+          .put("title", cancelTitle)
+          .put("reason", reason == null ? "" : reason);
+      if (cancelFloor != null) cancelAudit.put("floorNumber", cancelFloor);
+      if (cancelZone != null && !cancelZone.isBlank()) cancelAudit.put("zoneCode", cancelZone);
+      audit.append(userId, "CANCEL", alert.buildingId(), "OK", correlationId, cancelAudit);
       status.alertsChanged();
       notifyStateChanged();
+      OffsiteNotificationService offsite = this.offsiteNotifier;
+      if (offsite != null) {
+        try {
+          offsite.onAlertCancelled(
+              alertId, alert.currentRevision(), alert.category(), cancelTitle, reason,
+              cancelFloor, cancelZone, resolveZoneLabel(alert.buildingId(), cancelZone),
+              userId, resolveActorName(userId), cancelSim);
+        } catch (RuntimeException e) {
+          LOG.warn("offsite cancel hook failed alertId={}: {}", alertId, e.toString());
+        }
+      }
       return CommandOutcome.ok(alertId, alert.currentRevision(), result.deviceIds().size(), false);
     } catch (ServerStore.ConflictException e) {
       Optional<ServerStore.OperationRow> winner = operationWinner(requestId, e);

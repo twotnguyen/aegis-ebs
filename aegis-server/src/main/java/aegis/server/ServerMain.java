@@ -27,6 +27,7 @@ import java.util.concurrent.CountDownLatch;
  *          --ha-role --ha-port --ha-primary --ha-secret --ha-failover-ms
  *          --ws-tls --require-mtls --truststore --trustpass
  *          --fanout-workers --operator-ttl-ms --unique-device-secrets
+ *          --offsite-config
  */
 public final class ServerMain {
 
@@ -92,6 +93,12 @@ public final class ServerMain {
           : "rmi+tls://127.0.0.1:" + server.rmiPort() + "/" + EbsStatsService.NAME + " (read-only)"));
       System.out.println("  alert archive: " + (server.archivePort() < 0 ? "off"
           : "tls://127.0.0.1:" + server.archivePort() + " (Bài 6)"));
+      if (server.offsiteService() != null) {
+        OffsiteConfig oc = server.offsiteService().config();
+        System.out.println("  off-LAN relay: " + (oc.enabled()
+            ? ("ON (" + oc.enabledChannelCount() + " channel(s), minPriority=" + oc.minPriority() + ")")
+            : "standby (configure in Admin UI or AEGIS_OFFSITE_ENABLED=true)"));
+      }
       if (server.haPort() >= 0) {
         System.out.println("  HA primary   : tls :" + server.haPort() + " (Active-Standby replication)");
       }
@@ -125,6 +132,7 @@ public final class ServerMain {
     boolean targetOnlineOnly = true;
     boolean seed = true;
     Boolean allowDbReset = null;
+    Path offsiteConfigFile = null;
     long heartbeatMs = 10_000;
     long retryBaseMs = 3_000;
     String mcastGroup = "239.10.10.10";
@@ -249,6 +257,7 @@ public final class ServerMain {
         case "--target-online-only" -> targetOnlineOnly = true;
         case "--allow-db-reset" -> allowDbReset = Boolean.TRUE;
         case "--no-db-reset" -> allowDbReset = Boolean.FALSE;
+        case "--offsite-config" -> offsiteConfigFile = Path.of(requireArg(args, ++i, "--offsite-config"));
         default -> throw new IllegalArgumentException("unknown option: " + args[i]);
       }
     }
@@ -289,7 +298,8 @@ public final class ServerMain {
         .fanoutWorkers(fanoutWorkers)
         .operatorSessionTtlMs(operatorTtlMs)
         .uniqueDeviceSecrets(uniqueDeviceSecrets)
-        .sensorAutoPolicy(sensorMode, sensorCountdownSec, sensorCooldownSec, sensorFireScope, sensorGasScope);
+        .sensorAutoPolicy(sensorMode, sensorCountdownSec, sensorCooldownSec, sensorFireScope, sensorGasScope)
+        .offsiteConfigFile(offsiteConfigFile);
     if (allowDbReset != null) {
       builder.allowDbReset(allowDbReset);
     }

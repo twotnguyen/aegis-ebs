@@ -80,6 +80,16 @@ import {
   isAllowedDashboardHost,
   resolveSafeBridgeUrl,
   resolveSafeWsUrl,
+  AUDIT_TIME_PRESETS,
+  AUDIT_INCIDENT_TYPES,
+  AUDIT_SEVERITIES,
+  OFFSITE_CHANNELS,
+  computeDatePresetRange,
+  buildAuditQueryParams,
+  computeAuditSeverityCounts,
+  fetchAdminAuditCsv,
+  parseOffsiteList,
+  buildOffsiteConfigPayload,
 } from '../src/logic.js';
 import { encodeQrMatrix, renderQrSvg } from '../src/qr.js';
 
@@ -3096,4 +3106,329 @@ test('SEC-Pass2-1: panels.js authenticates /api/fleet/stats & prefers adminClien
     panelsSrc.includes("adminFetch('/api/fleet/stop'"),
     '#op-fleet-stop must use adminFetch when adminClient is authenticated',
   );
+});
+
+// --- Unified Audit Log Filters & Off-LAN Notifications Tests ----------------
+
+test('Audit-1: computeDatePresetRange computes exact local 00:00:00.000..23:59:59.999 UTC ISO bounds for all 7 presets', () => {
+  assert.deepEqual(AUDIT_TIME_PRESETS, ['all', 'today', 'this_week', 'this_month', 'last_7d', 'last_30d', 'custom']);
+
+  // Wednesday 2026-12-23 14:35:12 local time
+  const wed = new Date(2026, 11, 23, 14, 35, 12, 500);
+  const expStart = (y, m, d) => new Date(y, m, d, 0, 0, 0, 0).toISOString();
+  const expEnd = (y, m, d) => new Date(y, m, d, 23, 59, 59, 999).toISOString();
+
+  assert.deepEqual(computeDatePresetRange('all', wed), { from: null, to: null });
+  assert.deepEqual(computeDatePresetRange('unknown', wed), { from: null, to: null });
+
+  assert.deepEqual(computeDatePresetRange('today', wed), {
+    from: expStart(2026, 11, 23),
+    to: expEnd(2026, 11, 23),
+  });
+
+  // ISO week: Wed Dec 23 -> Monday Dec 21
+  assert.deepEqual(computeDatePresetRange('this_week', wed), {
+    from: expStart(2026, 11, 21),
+    to: expEnd(2026, 11, 23),
+  });
+
+  // Sunday edge case: Sun Dec 27 -> Monday Dec 21 (not next Monday)
+  const sun = new Date(2026, 11, 27, 9, 0, 0, 0);
+  assert.deepEqual(computeDatePresetRange('this_week', sun), {
+    from: expStart(2026, 11, 21),
+    to: expEnd(2026, 11, 27),
+  });
+
+  // This month: Dec 1..23
+  assert.deepEqual(computeDatePresetRange('this_month', wed), {
+    from: expStart(2026, 11, 1),
+    to: expEnd(2026, 11, 23),
+  });
+
+  // Last 7 days inclusive: Dec 17..23 (7 calendar days)
+  assert.deepEqual(computeDatePresetRange('last_7d', wed), {
+    from: expStart(2026, 11, 17),
+    to: expEnd(2026, 11, 23),
+  });
+
+  // Last 30 days inclusive: Nov 24..Dec 23 (30 calendar days across month boundary)
+  assert.deepEqual(computeDatePresetRange('last_30d', wed), {
+    from: expStart(2026, 10, 24),
+    to: expEnd(2026, 11, 23),
+  });
+
+  // Custom range: both dates, single side, reversed range swap, invalid calendar date rejected
+  assert.deepEqual(computeDatePresetRange('custom', wed, '2026-12-01', '2026-12-15'), {
+    from: expStart(2026, 11, 1),
+    to: expEnd(2026, 11, 15),
+  });
+  assert.deepEqual(computeDatePresetRange('custom', wed, '2026-12-15', '2026-12-01'), {
+    from: expStart(2026, 11, 1),
+    to: expEnd(2026, 11, 15),
+  });
+  assert.deepEqual(computeDatePresetRange('custom', wed, '2026-12-10', ''), {
+    from: expStart(2026, 11, 10),
+    to: null,
+  });
+  assert.deepEqual(computeDatePresetRange('custom', wed, '', '2026-12-10'), {
+    from: null,
+    to: expEnd(2026, 11, 10),
+  });
+  assert.deepEqual(computeDatePresetRange('custom', wed, '2026-02-31', 'invalid'), {
+    from: null,
+    to: null,
+  });
+});
+
+test('Audit-2: buildAuditQueryParams serializes all unified filters cleanly and omits pagination for CSV export', () => {
+  assert.deepEqual(AUDIT_INCIDENT_TYPES, [
+    'ALL', 'FIRE', 'GAS_LEAK', 'EVAC_SOS', 'SECURITY', 'INFRASTRUCTURE', 'ALL_CLEAR', 'OFFSITE', 'ADMIN_SECURITY',
+  ]);
+  assert.deepEqual(AUDIT_SEVERITIES, ['ALL', 'CRITICAL', 'EMERGENCY', 'WARNING', 'INFO']);
+
+  const wed = new Date(2026, 11, 23, 12, 0, 0, 0);
+  const full = buildAuditQueryParams({
+    limit: 120,
+    offset: 40,
+    action: 'OFFSITE_DISPATCH',
+    outcome: 'PARTIAL',
+    query: '  F05-A fire  ',
+    excludeDuplicates: true,
+    preset: 'today',
+    nowDate: wed,
+    incidentType: 'FIRE',
+    severity: 'CRITICAL',
+    floorNumber: 5,
+  });
+  assert.equal(full.get('limit'), '120');
+  assert.equal(full.get('offset'), '40');
+  assert.equal(full.get('action'), 'OFFSITE_DISPATCH');
+  assert.equal(full.get('outcome'), 'PARTIAL');
+  assert.equal(full.get('query'), 'F05-A fire');
+  assert.equal(full.get('excludeDuplicates'), 'true');
+  assert.equal(full.get('from'), new Date(2026, 11, 23, 0, 0, 0, 0).toISOString());
+  assert.equal(full.get('to'), new Date(2026, 11, 23, 23, 59, 59, 999).toISOString());
+  assert.equal(full.get('incidentType'), 'FIRE');
+  assert.equal(full.get('severity'), 'CRITICAL');
+  assert.equal(full.get('floorNumber'), '5');
+
+  // ALL / blank / out-of-range values are omitted cleanly
+  const minimal = buildAuditQueryParams({
+    limit: 999,
+    offset: 0,
+    action: 'ALL',
+    outcome: 'ALL',
+    query: '   ',
+    excludeDuplicates: false,
+    preset: 'all',
+    incidentType: 'ALL',
+    severity: 'ALL',
+    floorNumber: 'ALL',
+  });
+  assert.equal(minimal.get('limit'), '500'); // clamped
+  assert.equal(minimal.has('offset'), false);
+  assert.equal(minimal.has('action'), false);
+  assert.equal(minimal.has('outcome'), false);
+  assert.equal(minimal.has('query'), false);
+  assert.equal(minimal.get('excludeDuplicates'), 'false');
+  assert.equal(minimal.has('from'), false);
+  assert.equal(minimal.has('to'), false);
+  assert.equal(minimal.has('incidentType'), false);
+  assert.equal(minimal.has('severity'), false);
+  assert.equal(minimal.has('floorNumber'), false);
+
+  // CSV export omits limit/offset while keeping all filter criteria
+  const exp = buildAuditQueryParams({
+    limit: 50,
+    offset: 100,
+    incidentType: 'GAS_LEAK',
+    severity: 'EMERGENCY',
+    floorNumber: '3',
+    forExport: true,
+  });
+  assert.equal(exp.has('limit'), false);
+  assert.equal(exp.has('offset'), false);
+  assert.equal(exp.get('incidentType'), 'GAS_LEAK');
+  assert.equal(exp.get('severity'), 'EMERGENCY');
+  assert.equal(exp.get('floorNumber'), '3');
+
+  // Invalid floorNumber ignored
+  assert.equal(buildAuditQueryParams({ floorNumber: 15 }).has('floorNumber'), false);
+  assert.equal(buildAuditQueryParams({ floorNumber: 0 }).has('floorNumber'), false);
+});
+
+test('Audit-3: computeAuditSeverityCounts and fetchAdminAuditCsv enforce Bearer auth & CSV download safety', async () => {
+  assert.deepEqual(
+    computeAuditSeverityCounts({ severityCounts: { CRITICAL: 3, EMERGENCY: 1, WARNING: 4, INFO: 22 } }),
+    { CRITICAL: 3, EMERGENCY: 1, WARNING: 4, INFO: 22 },
+  );
+  assert.deepEqual(
+    computeAuditSeverityCounts({
+      audit: [
+        { severity: 'CRITICAL' },
+        { severity: 'WARNING' },
+        { severity: 'WARNING' },
+        { severity: 'INFO' },
+        {},
+      ],
+    }),
+    { CRITICAL: 1, EMERGENCY: 0, WARNING: 2, INFO: 2 },
+  );
+
+  // Missing token rejects with 401 and makes zero network requests
+  let calls = 0;
+  await assert.rejects(
+    () => fetchAdminAuditCsv({
+      bridgeBase: 'http://localhost:9445',
+      filters: { severity: 'CRITICAL' },
+      token: '',
+      fetchFn: async () => { calls += 1; },
+    }),
+    (err) => err.status === 401 && err.code === 'NOT_AUTHENTICATED',
+  );
+  assert.equal(calls, 0);
+
+  // Authorized fetch sends Bearer header, never places token in URL, honors filename
+  let captured = null;
+  const csvRes = await fetchAdminAuditCsv({
+    bridgeBase: 'http://localhost:9445/',
+    filters: { severity: 'CRITICAL', incidentType: 'FIRE', limit: 50 },
+    token: 'admin-bearer-xyz',
+    fetchFn: async (url, init) => {
+      captured = { url, init };
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'Content-Disposition': 'attachment; filename="audit-filtered.csv"' }),
+        blob: async () => new Blob(['seq_no,severity\r\n1,CRITICAL\r\n'], { type: 'text/csv' }),
+      };
+    },
+  });
+  assert.equal(csvRes.ok, true);
+  assert.equal(csvRes.filename, 'audit-filtered.csv');
+  assert.equal(captured.init.headers.Authorization, 'Bearer admin-bearer-xyz');
+  assert.equal(captured.url.includes('admin-bearer-xyz'), false);
+  assert.equal(captured.url.includes('limit='), false);
+  assert.ok(captured.url.includes('severity=CRITICAL'));
+  assert.ok(captured.url.includes('incidentType=FIRE'));
+});
+
+test('Offsite-1: parseOffsiteList & buildOffsiteConfigPayload omit blank secrets and support key rotation / clear flags', () => {
+  assert.deepEqual(OFFSITE_CHANNELS, ['ALL', 'RELAY', 'TELEGRAM', 'EMAIL', 'WEBHOOK']);
+  assert.deepEqual(parseOffsiteList('-100123, 456;\n789\r\n-100123'), ['-100123', '456', '789']);
+
+  // Leaving secret fields blank MUST omit botToken, smtp.password, webhook.secret so server preserves stored values
+  const preserved = buildOffsiteConfigPayload({
+    enabled: true,
+    minPriority: 'WARNING',
+    includeSos: true,
+    includeFacility: false,
+    includeCancelAndAllClear: true,
+    allowInDrill: false,
+    wanPublicUrl: ' https://aegis.example.com:9443 ',
+    relay: { enabled: true, baseUrl: 'https://ntfy.sh', topic: 'aegis-b01-abc', audience: 'ADMIN_OPERATOR_ONLY' },
+    telegram: { enabled: true, botToken: '   ', chatIds: '-1001, 2002' },
+    smtp: { enabled: true, host: 'smtp.gmail.com', port: '465', startTls: false, username: 'a@b.com', password: '', from: 'a@b.com', recipients: 'boss@b.com; ops@b.com' },
+    webhook: { enabled: true, url: 'https://hooks.example.com/aegis', secret: '  ' },
+  });
+  assert.equal(preserved.enabled, true);
+  assert.equal(preserved.minPriority, 'WARNING');
+  assert.equal(preserved.includeFacility, false);
+  assert.equal(preserved.allowInDrill, false);
+  assert.equal(preserved.wanPublicUrl, 'https://aegis.example.com:9443');
+  assert.equal(preserved.relay.audience, 'ADMIN_OPERATOR_ONLY');
+  assert.equal(Object.hasOwn(preserved.telegram, 'botToken'), false, 'blank botToken must be omitted');
+  assert.deepEqual(preserved.telegram.chatIds, ['-1001', '2002']);
+  assert.equal(preserved.smtp.port, 465);
+  assert.equal(preserved.smtp.startTls, false);
+  assert.equal(Object.hasOwn(preserved.smtp, 'password'), false, 'blank smtp password must be omitted');
+  assert.deepEqual(preserved.smtp.recipients, ['boss@b.com', 'ops@b.com']);
+  assert.equal(Object.hasOwn(preserved.webhook, 'secret'), false, 'blank webhook secret must be omitted');
+  assert.equal(Object.hasOwn(preserved, 'rotateRelayKey'), false);
+
+  // Explicit new secrets + rotateRelayKey + clear flags
+  const withSecrets = buildOffsiteConfigPayload({
+    enabled: true,
+    telegram: { enabled: true, botToken: '123456:NEWTOKEN', chatIds: '100' },
+    smtp: { enabled: true, host: 'smtp.example.com', port: 99999, password: 'app-password-1', recipients: 'x@y.z' },
+    webhook: { enabled: true, url: 'https://hooks.example.com', secret: 'whsec_123' },
+  }, { rotateRelayKey: true });
+  assert.equal(withSecrets.telegram.botToken, '123456:NEWTOKEN');
+  assert.equal(withSecrets.smtp.port, 587); // out-of-range port falls back to 587
+  assert.equal(withSecrets.smtp.password, 'app-password-1');
+  assert.equal(withSecrets.webhook.secret, 'whsec_123');
+  assert.equal(withSecrets.rotateRelayKey, true);
+
+  const cleared = buildOffsiteConfigPayload({
+    telegram: { botToken: 'ignored-when-cleared' },
+    smtp: { password: 'ignored-when-cleared' },
+    webhook: { secret: 'ignored-when-cleared' },
+    clearTelegramToken: true,
+    clearSmtpPassword: true,
+    clearWebhookSecret: true,
+  });
+  assert.equal(cleared.clearTelegramToken, true);
+  assert.equal(cleared.clearSmtpPassword, true);
+  assert.equal(cleared.clearWebhookSecret, true);
+  assert.equal(Object.hasOwn(cleared.telegram, 'botToken'), false);
+  assert.equal(Object.hasOwn(cleared.smtp, 'password'), false);
+  assert.equal(Object.hasOwn(cleared.webhook, 'secret'), false);
+});
+
+test('Audit & Off-LAN Wiring: index.html, panels.js, and styles.css wire upgraded Audit filters and Off-LAN panel', () => {
+  const html = readFileSync(fileURLToPath(new URL('../index.html', import.meta.url)), 'utf8');
+  const panelsSrc = readFileSync(fileURLToPath(new URL('../src/panels.js', import.meta.url)), 'utf8');
+  const css = readFileSync(fileURLToPath(new URL('../src/styles.css', import.meta.url)), 'utf8');
+
+  for (const id of [
+    'admin-audit-presets',
+    'admin-audit-custom-dates',
+    'admin-audit-from',
+    'admin-audit-to',
+    'admin-audit-search',
+    'admin-audit-exclude-dups',
+    'admin-audit-reset',
+    'admin-audit-export-csv',
+    'admin-audit-incident-type',
+    'admin-audit-severity',
+    'admin-audit-floor',
+    'admin-audit-sev-chips',
+    'admin-offsite-panel',
+    'offsite-enabled',
+    'offsite-min-priority',
+    'offsite-wan-url',
+    'offsite-relay-audience',
+    'offsite-rotate-key',
+    'offsite-save',
+    'offsite-test',
+    'admin-offsite-dispatches-table',
+  ]) {
+    assert.ok(html.includes(`id="${id}"`), `index.html must include #${id}`);
+  }
+
+  for (const preset of AUDIT_TIME_PRESETS) {
+    assert.ok(html.includes(`data-audit-preset="${preset}"`), `index.html must include preset button ${preset}`);
+  }
+
+  const actionSelect = html.match(/<select\s+id="admin-audit-action"[^>]*>([\s\S]*?)<\/select>/);
+  assert.ok(actionSelect, 'expected #admin-audit-action');
+  for (const act of [
+    'OFFSITE_DISPATCH',
+    'OFFSITE_CONFIG_UPDATED',
+    'SENSOR_AUTO_ESCALATED',
+    'MANUAL_EVAC_BROADCAST',
+    'REPORT_STATUS_UPDATE',
+    'SYSTEM_MODE_UPDATE',
+    'SENSOR_POLICY_UPDATE',
+  ]) {
+    assert.ok(actionSelect[1].includes(`value="${act}"`), `#admin-audit-action must include ${act}`);
+  }
+
+  assert.ok(panelsSrc.includes('/api/admin/offsite/config'), 'panels.js must wire /api/admin/offsite/config');
+  assert.ok(panelsSrc.includes('/api/admin/offsite/test'), 'panels.js must wire /api/admin/offsite/test');
+  assert.ok(panelsSrc.includes('buildAuditQueryParams('), 'panels.js must build audit queries via buildAuditQueryParams');
+  assert.ok(panelsSrc.includes('fetchAdminAuditCsv('), 'panels.js must export audit CSV via fetchAdminAuditCsv');
+  assert.ok(panelsSrc.includes('buildOffsiteConfigPayload('), 'panels.js must build offsite payload via buildOffsiteConfigPayload');
+  assert.ok(css.includes('.offsite-channels-grid'), 'styles.css must style .offsite-channels-grid');
+  assert.ok(css.includes('.audit-sev-chips'), 'styles.css must style .audit-sev-chips');
 });
